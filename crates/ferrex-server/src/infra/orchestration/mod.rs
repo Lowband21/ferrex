@@ -51,6 +51,7 @@ use ferrex_core::domain::scan::orchestration::{
     lease::{DequeueRequest, JobLease},
     missing::{MissingMediaRepository, MissingMediaSettler},
     queue::{DurableJobState, QueueService},
+    run_cancellation::RunCancellation,
     runtime::{
         InProcJobEventBus, LibraryActorHandle, LibraryCommandExecutor,
         OrchestratorRuntime, OrchestratorRuntimeBuilder,
@@ -339,6 +340,43 @@ impl ScanOrchestrator {
         self.runtime
             .submit_library_command_and_wait(library_id, command)
             .await
+    }
+
+    /// Queue a command without waiting for the library to get to it.
+    pub(crate) async fn submit_library_command(
+        &self,
+        library_id: LibraryId,
+        command: LibraryActorCommand,
+    ) -> Result<()> {
+        self.runtime
+            .submit_library_command(library_id, command)
+            .await
+    }
+
+    /// Cancel a run together with the work that only it needs. `false` means
+    /// that the run had already ended.
+    pub(crate) async fn cancel_run(
+        &self,
+        correlation_id: Uuid,
+        cancellation: RunCancellation,
+    ) -> Result<bool> {
+        let library_id = cancellation.library_id;
+        let Some(removed) =
+            self.runtime.queue().cancel_run(cancellation).await?
+        else {
+            return Ok(false);
+        };
+        info!(
+            library = %library_id,
+            correlation = %correlation_id,
+            removed = removed.len(),
+            stopped = removed.iter().filter(|job| job.was_leased).count(),
+            "removed the queued work of a cancelled scan"
+        );
+        self.runtime
+            .forget_removed_jobs(library_id, correlation_id, &removed)
+            .await;
+        Ok(true)
     }
 
     pub fn cursor_repository(&self) -> Arc<PostgresCursorRepository> {

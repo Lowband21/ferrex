@@ -1921,10 +1921,6 @@ mod tests {
             Ok(())
         }
 
-        async fn cancel_job(&self, _job_id: JobId) -> Result<()> {
-            Ok(())
-        }
-
         async fn queue_depth(&self, kind: JobKind) -> Result<usize> {
             Ok(self
                 .records()

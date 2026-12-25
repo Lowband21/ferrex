@@ -10,7 +10,8 @@
 //! - `config`, `budget`, and `scheduler` define runtime knobs, workload tokens,
 //!   and fair scheduling state.
 //! - `job`, `lease`, `queue`, and `persistence` define the durable queue port and
-//!   its Postgres adapter.
+//!   its Postgres adapter. `run_cancellation` empties the queue of a cancelled
+//!   scan run.
 //! - `runtime` owns mailbox execution, lease supervision, scan-event fan-out,
 //!   and the `LibraryCommandExecutor` entry point used by production producers.
 //! - `work_planning`, `maintenance`, and `scan_cursor` plan library/fs-watch
@@ -47,6 +48,7 @@ pub mod maintenance;
 pub mod missing;
 pub mod persistence;
 pub mod queue;
+pub mod run_cancellation;
 pub mod runtime;
 pub mod scan_cursor;
 pub mod scan_run;
@@ -114,6 +116,7 @@ pub use queue::{
     QueueInstrumentation, QueueService, QueueSnapshot, QueueSnapshotEntry,
     QueueTransitionOutcome, ReadyQueueCount,
 };
+pub use run_cancellation::{RemovedJob, RunCancellation};
 pub use runtime::{
     InProcJobEventBus, JobEventStream, LibraryActorHandle,
     LibraryCommandExecutor, OrchestratorCommand, OrchestratorRuntime,

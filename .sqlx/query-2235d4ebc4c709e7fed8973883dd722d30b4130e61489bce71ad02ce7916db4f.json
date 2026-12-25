@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE orchestrator_jobs AS job\n        SET correlation_id = (\n            SELECT owner.correlation_id\n            FROM orchestrator_job_enrollments owner\n            WHERE owner.job_id = job.id\n            ORDER BY owner.created_at, owner.correlation_id\n            LIMIT 1\n        )\n        WHERE job.id = ANY($2) AND job.correlation_id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2235d4ebc4c709e7fed8973883dd722d30b4130e61489bce71ad02ce7916db4f"
+}

@@ -13,7 +13,8 @@ use ferrex_core::{
         },
         orchestration::{
             DurableJobState, JobEvent, LibraryActorCommand, LibraryScanRun,
-            LibraryScanRunProgressUpdate, NewLibraryScanRun, StartMode,
+            LibraryScanRunProgressUpdate, NewLibraryScanRun, RunCancellation,
+            StartMode,
             context::SeriesRootPath,
             events::{JobEventPayload, ScanEvent, ScanSeedSummary},
             job::{JobId, JobKind, JobState},
@@ -21,6 +22,7 @@ use ferrex_core::{
             series::{SeriesBundleFinalization, SeriesBundleTracker},
         },
     },
+    error::MediaError,
     types::{
         LibraryId, MediaEvent, ScanPathReasonCategory, ScanPathReasonDetail,
         ScanProgressEvent, ScanStageLatencySummary, events::ScanSseEventType,
@@ -56,6 +58,7 @@ use tracing::{info, instrument, warn};
 use uuid::Uuid;
 
 const EVENT_VERSION: &str = "2";
+const SCAN_CANCELLED: &str = "scan_cancelled";
 const HISTORY_CAPACITY: usize = 256;
 const EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_HISTORY_CAPACITY: usize = 512;
@@ -426,19 +429,8 @@ impl ScanControlPlane {
         if let Err(err) =
             ensure_run_seeded(&run, &self.inner.orchestrator).await
         {
-            let finalized = run.fail_with_reason("start_command_failed").await;
-            if finalized && run.start_mode() == StartMode::Bulk {
-                let _ = self
-                    .inner
-                    .orchestrator
-                    .command_library(
-                        durable.library_id,
-                        LibraryActorCommand::Start {
-                            mode: StartMode::Maintenance,
-                            correlation_id: Some(run.correlation_id()),
-                        },
-                    )
-                    .await;
+            if run.fail_with_reason("start_command_failed").await {
+                return_to_maintenance(&self.inner.orchestrator, &run).await;
             }
             return Err(ScanControlError::internal(err.to_string()));
         }
@@ -601,11 +593,14 @@ impl ScanControlPlane {
             .await
             .map_err(|err| ScanControlError::internal(err.to_string()))?;
         if let Err(err) = run.resume().await {
-            let _ = self
-                .inner
-                .orchestrator
-                .command_library(library_id, LibraryActorCommand::Pause)
-                .await;
+            // A run that ended meanwhile leaves nothing to stay paused for.
+            if !matches!(err, ScanControlError::ScanTerminal) {
+                let _ = self
+                    .inner
+                    .orchestrator
+                    .command_library(library_id, LibraryActorCommand::Pause)
+                    .await;
+            }
             return Err(err);
         }
         if let Err(err) = seed_run_locked(&run, &self.inner.orchestrator).await
@@ -651,28 +646,10 @@ impl ScanControlPlane {
             .progress
             .lookup_for_library(scan_id, library_id)
             .await?;
-        let _transition = run.seed_transition.lock().await;
-        let finalized = run.cancel().await?;
-        if finalized
-            && run.start_mode() == StartMode::Bulk
-            && let Err(err) = self
-                .inner
-                .orchestrator
-                .command_library(
-                    library_id,
-                    LibraryActorCommand::Start {
-                        mode: StartMode::Maintenance,
-                        correlation_id: Some(run.correlation_id()),
-                    },
-                )
-                .await
-        {
-            warn!(
-                library = %library_id,
-                scan = %scan_id,
-                error = %err,
-                "scan canceled but library actor did not return to maintenance"
-            );
+        // A run that is still listing its folders is not waited for. What it
+        // tries to queue afterwards is refused.
+        if run.cancel().await? {
+            return_to_maintenance(&self.inner.orchestrator, &run).await;
         }
         let snapshot = run.snapshot().await?;
         let mode = scan_run_mode_from_start_mode(run.start_mode());
@@ -943,21 +920,11 @@ impl ScanRunProgressTracker {
                     error = %err,
                     "failed to replay interrupted scan seed during rehydration"
                 );
-                let finalized = run
+                if run
                     .fail_with_reason("rehydrated_start_command_failed")
-                    .await;
-                if finalized && run.start_mode() == StartMode::Bulk {
-                    let _ = self
-                        .inner
-                        .orchestrator
-                        .command_library(
-                            run.library_id(),
-                            LibraryActorCommand::Start {
-                                mode: StartMode::Maintenance,
-                                correlation_id: Some(run.correlation_id()),
-                            },
-                        )
-                        .await;
+                    .await
+                {
+                    return_to_maintenance(&self.inner.orchestrator, &run).await;
                 }
             }
             restored += 1;
@@ -1847,22 +1814,68 @@ impl ScanRun {
         Ok(Some(state.build_payload()))
     }
 
+    /// Cancel the run, in the queue first: nobody is told that the scan has
+    /// stopped while its work could still go on. `false` means that the run
+    /// exists only in this process.
     async fn cancel(&self) -> Result<bool, ScanControlError> {
-        let frame = {
-            let mut state = self.state.lock().await;
+        // Completion, failure and cancellation end a run only once.
+        let mut finalized = self.finalization.lock().await;
+        let artifacts = {
+            let state = self.state.lock().await;
             if state.is_terminal() {
                 return Err(ScanControlError::ScanTerminal);
             }
-            state.last_error = Some("scan_cancelled".to_string());
-            state
-                .transition(ScanPhase::Canceled, Utc::now())
-                .unwrap_or_else(|| QueuedFrame {
-                    event: ScanEventKind::Failed,
-                    payload: state.build_payload(),
-                })
+            state.terminal_artifacts(ScanLifecycleStatus::Canceled)
         };
-        self.emit_frame(frame.event, frame.payload).await;
-        Ok(self.finalize_history(ScanLifecycleStatus::Canceled).await)
+        let cancelled_at = artifacts.terminal_at;
+        let inner = self.inner.upgrade();
+        if let Some(inner) = &inner {
+            let cancelled = inner
+                .orchestrator
+                .cancel_run(
+                    self.correlation_id,
+                    RunCancellation {
+                        library_id: self.library_id,
+                        progress: artifacts.progress,
+                        cancelled_at,
+                        reason: SCAN_CANCELLED.to_string(),
+                    },
+                )
+                .await
+                .map_err(|err| {
+                    ScanControlError::internal(format!(
+                        "failed to cancel the scan in the queue: {err}"
+                    ))
+                })?;
+            if !cancelled {
+                return Err(ScanControlError::ScanTerminal);
+            }
+        }
+
+        let (payload, snapshot) = {
+            let mut state = self.state.lock().await;
+            let payload = state.mark_canceled(cancelled_at);
+            let artifacts =
+                state.terminal_artifacts(ScanLifecycleStatus::Canceled);
+            (payload, artifacts.snapshot)
+        };
+        self.publish_frame(ScanEventKind::Failed, payload).await;
+        let Some(inner) = inner else {
+            return Ok(false);
+        };
+        let final_events = self.event_log().await;
+        inner
+            .finalize_run(
+                self.scan_id,
+                self.run_key(),
+                self.correlation_id,
+                snapshot,
+                final_events,
+            )
+            .await;
+        *finalized = true;
+        info!(scan = %self.scan_id, library = %self.library_id, "canceled scan run");
+        Ok(true)
     }
 
     async fn snapshot(&self) -> Result<ScanSnapshot, ScanControlError> {
@@ -2845,6 +2858,28 @@ impl ScanRun {
     }
 }
 
+/// However a scan ends, its library goes back to watching for changes, and a
+/// pause does not outlive the scan that was paused.
+async fn return_to_maintenance(orchestrator: &ScanOrchestrator, run: &ScanRun) {
+    let command = LibraryActorCommand::Start {
+        mode: StartMode::Maintenance,
+        // The actor uses the ending run correlation as a generation guard:
+        // a delayed Maintenance(A) cannot replace a newer Bulk(B).
+        correlation_id: Some(run.correlation_id()),
+    };
+    if let Err(err) = orchestrator
+        .submit_library_command(run.library_id(), command)
+        .await
+    {
+        warn!(
+            library = %run.library_id(),
+            scan = %run.scan_id(),
+            error = %err,
+            "scan ended but its library did not go back to maintenance"
+        );
+    }
+}
+
 async fn ensure_run_seeded(
     run: &Arc<ScanRun>,
     orchestrator: &ScanOrchestrator,
@@ -2862,7 +2897,7 @@ async fn seed_run_locked(
         return Ok(false);
     }
 
-    orchestrator
+    let seeded = orchestrator
         .command_library(
             run.library_id(),
             LibraryActorCommand::Start {
@@ -2870,8 +2905,14 @@ async fn seed_run_locked(
                 correlation_id: Some(run.correlation_id()),
             },
         )
-        .await
-        .map_err(|err| ScanControlError::internal(err.to_string()))?;
+        .await;
+    match seeded {
+        Ok(()) => {}
+        // The run was cancelled while its folders were being listed, and
+        // nothing of it was queued.
+        Err(MediaError::Cancelled(_)) => return Ok(false),
+        Err(err) => return Err(ScanControlError::internal(err.to_string())),
+    }
 
     // Mailbox acknowledgement occurs only after the complete seed batch has
     // been enqueued durably. Persist that fact independently of the bounded
@@ -3271,7 +3312,7 @@ impl ScanRunState {
         }
 
         match next {
-            ScanPhase::Initializing => false,
+            ScanPhase::Initializing | ScanPhase::Canceled => false,
             ScanPhase::Discovering => {
                 matches!(self.phase, ScanPhase::Initializing)
             }
@@ -3302,10 +3343,19 @@ impl ScanRunState {
                     );
                 all_items_terminal || no_work_seed_completed
             }
-            ScanPhase::Failed | ScanPhase::Canceled => {
-                !self.phase.is_terminal()
-            }
+            ScanPhase::Failed => !self.phase.is_terminal(),
         }
+    }
+
+    /// The queue has let go of the run already. That holds even if its last
+    /// item was counted here in the meantime.
+    fn mark_canceled(&mut self, now: DateTime<Utc>) -> ScanProgressEvent {
+        self.phase = ScanPhase::Canceled;
+        self.status = ScanLifecycleStatus::Canceled;
+        self.last_error = Some(SCAN_CANCELLED.to_string());
+        self.terminal_at = Some(now);
+        self.quiescence_started_at = None;
+        self.build_payload()
     }
 
     fn transition(
@@ -3357,16 +3407,7 @@ impl ScanRunState {
                     payload: self.build_payload(),
                 })
             }
-            ScanPhase::Canceled => {
-                self.status = ScanLifecycleStatus::Canceled;
-                self.terminal_at = Some(now);
-                self.quiescence_started_at = None;
-                Some(QueuedFrame {
-                    event: ScanEventKind::Failed,
-                    payload: self.build_payload(),
-                })
-            }
-            ScanPhase::Initializing => None,
+            ScanPhase::Initializing | ScanPhase::Canceled => None,
         }
     }
 
@@ -6083,7 +6124,7 @@ impl ScanRunAggregatorInner {
                 .try_complete(self.quiescence_chrono, self.stall_timeout)
                 .await
             {
-                self.on_run_completed(run.clone()).await;
+                return_to_maintenance(&self.orchestrator, &run).await;
             }
         }
 
@@ -6548,7 +6589,7 @@ impl ScanRunAggregatorInner {
             };
 
             if completed {
-                self.on_run_completed(run.clone()).await;
+                return_to_maintenance(&self.orchestrator, &run).await;
             }
         }
     }
@@ -6645,7 +6686,8 @@ impl ScanRunAggregatorInner {
                             );
                         }
                         if completed {
-                            self.on_run_completed(run).await;
+                            return_to_maintenance(&self.orchestrator, &run)
+                                .await;
                         }
                     }
                 }
@@ -6797,34 +6839,6 @@ impl ScanRunAggregatorInner {
                 sequence = frame.sequence,
                 "published series bundle finalization"
             );
-        }
-    }
-
-    async fn on_run_completed(&self, run: Arc<ScanRun>) {
-        if run.start_mode() != StartMode::Bulk {
-            return;
-        }
-
-        let library_id = run.library_id();
-        let command = LibraryActorCommand::Start {
-            mode: StartMode::Maintenance,
-            // The actor uses the ending run correlation as a generation guard:
-            // a delayed Maintenance(A) cannot replace a newer Bulk(B).
-            correlation_id: Some(run.correlation_id()),
-        };
-
-        match self.orchestrator.command_library(library_id, command).await {
-            Ok(()) => info!(
-                library = %library_id,
-                scan = %run.scan_id(),
-                "initial bulk scan complete; switching to maintenance"
-            ),
-            Err(err) => warn!(
-                library = %library_id,
-                scan = %run.scan_id(),
-                error = %err,
-                "failed to transition library to maintenance"
-            ),
         }
     }
 

@@ -110,6 +110,22 @@ impl JobKind {
         }
     }
 
+    /// The path a stored dedupe key of this kind names, for kinds whose
+    /// subject is a file or folder. See [`DedupeKey`]'s `Display`.
+    pub fn stored_path(self, dedupe_key: &str) -> Option<&str> {
+        match self {
+            JobKind::ImageFetch | JobKind::TranscriptExtract => None,
+            JobKind::FolderScan
+            | JobKind::SeriesResolve
+            | JobKind::MediaAnalyze
+            | JobKind::MetadataEnrich
+            | JobKind::IndexUpsert
+            | JobKind::EpisodeMatch => {
+                dedupe_key.splitn(3, ':').nth(2).filter(|p| !p.is_empty())
+            }
+        }
+    }
+
     pub fn all_kinds() -> &'static [Self] {
         &[
             JobKind::FolderScan,
@@ -177,6 +193,21 @@ impl JobPayload {
             JobPayload::ImageFetch(job) => job.library_id,
             JobPayload::EpisodeMatch(job) => job.library_id,
             JobPayload::TranscriptExtract(job) => job.library_id,
+        }
+    }
+
+    /// Why the scan looked at this subject. Later pipeline stages do not carry
+    /// it.
+    pub fn scan_reason(&self) -> Option<ScanReason> {
+        match self {
+            JobPayload::FolderScan(job) => Some(job.scan_reason),
+            JobPayload::SeriesResolve(job) => Some(job.scan_reason),
+            JobPayload::MediaAnalyze(job) => Some(job.scan_reason),
+            JobPayload::MetadataEnrich(job) => Some(job.scan_reason),
+            JobPayload::EpisodeMatch(job) => Some(job.scan_reason),
+            JobPayload::IndexUpsert(_)
+            | JobPayload::ImageFetch(_)
+            | JobPayload::TranscriptExtract(_) => None,
         }
     }
 
@@ -781,6 +812,63 @@ mod tests {
         let legacy: IndexUpsertJob =
             serde_json::from_value(legacy).expect("decode legacy index job");
         assert_eq!(legacy.change, IndexingChange::Created);
+    }
+
+    #[test]
+    fn stored_dedupe_keys_give_back_the_path_they_were_built_from() {
+        let library_id = LibraryId::new();
+        let candidate =
+            |path: &str| MediaCandidate::new(library_id, path.into());
+        // A colon is legal in a file name and must not cut the path short.
+        let path = "/library/Mission: Impossible/film.mkv";
+        for (kind, key) in [
+            (
+                JobKind::FolderScan,
+                DedupeKey::FolderScan {
+                    candidate: candidate(path),
+                },
+            ),
+            (
+                JobKind::SeriesResolve,
+                DedupeKey::SeriesResolve {
+                    candidate: candidate(path),
+                },
+            ),
+            (
+                JobKind::MediaAnalyze,
+                DedupeKey::MediaAnalyze {
+                    candidate: candidate(path),
+                },
+            ),
+            (
+                JobKind::MetadataEnrich,
+                DedupeKey::MetadataEnrich {
+                    candidate: candidate(path),
+                },
+            ),
+            (
+                JobKind::EpisodeMatch,
+                DedupeKey::EpisodeMatch {
+                    candidate: candidate(path),
+                },
+            ),
+            (
+                JobKind::IndexUpsert,
+                DedupeKey::IndexUpsert {
+                    candidate: candidate(path),
+                },
+            ),
+        ] {
+            assert_eq!(kind.stored_path(&key.to_string()), Some(path));
+        }
+        let transcript = DedupeKey::TranscriptExtract {
+            library_id: library_id.to_uuid(),
+            media_file_id: Uuid::now_v7(),
+        };
+        assert_eq!(
+            JobKind::TranscriptExtract.stored_path(&transcript.to_string()),
+            None
+        );
     }
 
     #[test]

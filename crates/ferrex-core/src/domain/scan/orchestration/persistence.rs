@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::from_value;
 use sqlx::{Executor, PgConnection, PgPool};
+use std::collections::HashSet;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tracing::{debug, info, trace, warn};
@@ -25,6 +26,7 @@ use crate::domain::scan::orchestration::{
         LeaseExpiryScanner, QueueInstrumentation, QueueService, QueueSnapshot,
         QueueTransitionOutcome, ReadyQueueCount,
     },
+    run_cancellation,
     scan_cursor::{ScanCursor, ScanCursorId, ScanCursorRepository},
 };
 use crate::{error::MediaError, types::LibraryId};
@@ -259,38 +261,6 @@ where
     Ok(())
 }
 
-async fn enroll_job<'e, E>(
-    executor: E,
-    correlation_id: Option<uuid::Uuid>,
-    job_id: JobId,
-) -> Result<()>
-where
-    E: Executor<'e, Database = sqlx::Postgres>,
-{
-    let Some(correlation_id) = correlation_id else {
-        return Ok(());
-    };
-
-    sqlx::query!(
-        r#"
-        INSERT INTO orchestrator_job_enrollments (correlation_id, job_id)
-        VALUES ($1, $2)
-        ON CONFLICT (correlation_id, job_id) DO NOTHING
-        "#,
-        correlation_id,
-        job_id.0,
-    )
-    .execute(executor)
-    .await
-    .map_err(|err| {
-        MediaError::Internal(format!(
-            "orchestrator job enrollment failed: {err}"
-        ))
-    })?;
-
-    Ok(())
-}
-
 /// Atomically linearize a merge against an active durable job and enroll the
 /// requesting correlation. A terminal transition racing the earlier lookup
 /// wins this check and forces the caller to enqueue a new job generation.
@@ -345,9 +315,10 @@ where
 // Serialize lineage changes and late owner enrollment before taking job-row
 // locks. A fresh statement snapshot after this lock observes every descendant
 // published by an earlier worker, including one that had already leased its
-// parent before the new run joined. Sorted batch locks avoid cross-library
-// lock-order inversions.
-async fn lock_job_lineage(
+// parent before the new run joined. Cancelling a run takes the same lock, so an
+// enqueue is either finished and seen by it, or sees the cancelled run itself.
+// Sorted batch locks avoid cross-library lock-order inversions.
+pub(super) async fn lock_job_lineage(
     connection: &mut PgConnection,
     library_id: uuid::Uuid,
 ) -> Result<()> {
@@ -361,47 +332,171 @@ async fn lock_job_lineage(
     Ok(())
 }
 
-async fn enroll_active_job_in_pool(
-    pool: &PgPool,
+/// Who a request works for, once cancelled runs are taken out.
+struct RequestOwners {
     correlation_id: Option<uuid::Uuid>,
-    job_id: JobId,
-) -> Result<bool> {
-    let mut tx = pool.begin().await?;
-    let library_id = sqlx::query_scalar!(
-        "SELECT library_id FROM orchestrator_jobs WHERE id = $1",
-        job_id.0,
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(library_id) = library_id else {
-        return Ok(false);
-    };
-    lock_job_lineage(&mut tx, library_id).await?;
-    let enrolled = enroll_active_job(&mut *tx, correlation_id, job_id).await?;
-    tx.commit().await?;
-    Ok(enrolled)
+    /// The job is also wanted for its own sake: a file changed, or somebody
+    /// asked for it outside any run. Its own ID is then enrolled as an owner,
+    /// which no cancelled run takes away and which its follow-ups inherit.
+    standing: bool,
 }
 
-async fn enroll_follow_up(
+fn run_cancelled() -> MediaError {
+    MediaError::Cancelled("the scan this work belonged to was cancelled".into())
+}
+
+/// Correlations of cancelled runs among requests that have no parent job. For
+/// the others, the parent row itself tells whether its work is still wanted.
+async fn cancelled_correlations(
     connection: &mut PgConnection,
-    parent_job_id: Option<JobId>,
-    child_job_id: JobId,
-    library_id: uuid::Uuid,
-) -> Result<()> {
-    let Some(parent_job_id) = parent_job_id else {
-        return Ok(());
-    };
-    let parent_library = sqlx::query_scalar!(
-        "SELECT library_id FROM orchestrator_jobs WHERE id = $1",
-        parent_job_id.0,
+    libraries: &[uuid::Uuid],
+    requests: &[EnqueueRequest],
+) -> Result<HashSet<uuid::Uuid>> {
+    let correlations: Vec<uuid::Uuid> = requests
+        .iter()
+        .filter(|request| request.parent_job_id.is_none())
+        .filter_map(|request| request.correlation_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if correlations.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let cancelled = sqlx::query_scalar!(
+        r#"
+        SELECT correlation_id
+        FROM library_scan_runs
+        WHERE library_id = ANY($1)
+          AND correlation_id = ANY($2)
+          AND status = 'canceled'
+        "#,
+        libraries,
+        &correlations,
     )
-    .fetch_optional(&mut *connection)
+    .fetch_all(connection)
     .await?;
-    if parent_library != Some(library_id) {
+    Ok(cancelled.into_iter().collect())
+}
+
+/// Decides who a request works for, or refuses it when a cancelled run was the
+/// only one to want it. The caller holds the lineage lock.
+async fn request_owners(
+    connection: &mut PgConnection,
+    request: &EnqueueRequest,
+    cancelled: &HashSet<uuid::Uuid>,
+) -> Result<RequestOwners> {
+    let Some(parent_job_id) = request.parent_job_id else {
+        let from_file_change = matches!(
+            request.payload.scan_reason(),
+            Some(ScanReason::HotChange | ScanReason::WatcherOverflow)
+        );
+        let correlation_id = request
+            .correlation_id
+            .filter(|correlation_id| !cancelled.contains(correlation_id));
+        if correlation_id != request.correlation_id && !from_file_change {
+            return Err(run_cancelled());
+        }
+        return Ok(RequestOwners {
+            correlation_id,
+            standing: from_file_change || request.correlation_id.is_none(),
+        });
+    };
+
+    let parent = sqlx::query!(
+        r#"
+        SELECT library_id, correlation_id,
+               EXISTS (
+                   SELECT 1
+                   FROM orchestrator_job_enrollments owner
+                   WHERE owner.job_id = parent.id
+                     AND owner.correlation_id = $2
+               ) AS "owned!"
+        FROM orchestrator_jobs parent
+        WHERE parent.id = $1
+        "#,
+        parent_job_id.0,
+        request.correlation_id,
+    )
+    .fetch_optional(connection)
+    .await?
+    .ok_or_else(run_cancelled)?;
+    if parent.library_id != request.payload.library_id().to_uuid() {
         return Err(MediaError::InvalidMedia(
-            "follow-up parent is missing or belongs to another library".into(),
+            "follow-up parent belongs to another library".into(),
         ));
     }
+    Ok(RequestOwners {
+        // A job that outlived one of its runs keeps the lease it got under
+        // that run. Its follow-ups report to whoever still owns it.
+        correlation_id: match request.correlation_id {
+            Some(_) if !parent.owned => parent.correlation_id,
+            correlation_id => correlation_id,
+        },
+        standing: false,
+    })
+}
+
+/// Insert a new active job together with its owners. `false` means that an
+/// active job with the same dedupe key exists, and nothing was written.
+async fn insert_job(
+    connection: &mut PgConnection,
+    job_id: JobId,
+    request: &EnqueueRequest,
+    payload: &serde_json::Value,
+    dedupe_key: &str,
+    owners: &RequestOwners,
+) -> Result<bool> {
+    let owner_ids: Vec<uuid::Uuid> = owners
+        .correlation_id
+        .into_iter()
+        .chain(owners.standing.then_some(job_id.0))
+        .collect();
+    let state = if request.dependency_key.is_some() {
+        "deferred"
+    } else {
+        "ready"
+    };
+    let inserted = sqlx::query_scalar!(
+        r#"
+        WITH inserted AS (
+            INSERT INTO orchestrator_jobs (
+                id, library_id, kind, payload, priority, state, attempts,
+                available_at, dedupe_key, dependency_key, correlation_id,
+                created_at, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, 0, NOW(), $7, $8, $9, NOW(), NOW())
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), enrolled AS (
+            INSERT INTO orchestrator_job_enrollments (correlation_id, job_id)
+            SELECT owner.id, inserted.id
+            FROM inserted
+            CROSS JOIN UNNEST($10::uuid[]) AS owner(id)
+            ON CONFLICT (correlation_id, job_id) DO NOTHING
+        )
+        SELECT EXISTS (SELECT 1 FROM inserted) AS "inserted!"
+        "#,
+        job_id.0,
+        request.payload.library_id().to_uuid(),
+        request.payload.kind() as i16,
+        payload,
+        request.priority as i16,
+        state,
+        dedupe_key,
+        request.dependency_key.as_ref().map(DependencyKey::as_str),
+        owners.correlation_id,
+        &owner_ids,
+    )
+    .fetch_one(connection)
+    .await?;
+    Ok(inserted)
+}
+
+async fn refuse_lineage_cycle(
+    connection: &mut PgConnection,
+    parent_job_id: JobId,
+    child_job_id: JobId,
+) -> Result<()> {
     let would_cycle = sqlx::query_scalar!(
         r#"
         WITH RECURSIVE descendants(id) AS (
@@ -415,13 +510,21 @@ async fn enroll_follow_up(
         child_job_id.0,
         parent_job_id.0,
     )
-    .fetch_one(&mut *connection)
+    .fetch_one(connection)
     .await?;
     if would_cycle {
         return Err(MediaError::InvalidMedia(
             "follow-up job lineage must be acyclic".into(),
         ));
     }
+    Ok(())
+}
+
+async fn link_follow_up(
+    connection: &mut PgConnection,
+    parent_job_id: JobId,
+    child_job_id: JobId,
+) -> Result<()> {
     sqlx::query!(
         "INSERT INTO orchestrator_job_children(parent_job_id, child_job_id) VALUES($1, $2) ON CONFLICT DO NOTHING",
         parent_job_id.0, child_job_id.0,
@@ -449,6 +552,151 @@ async fn enroll_follow_up(
     .execute(connection)
     .await?;
     Ok(())
+}
+
+/// A pending transcript job whose public status row follows the queue.
+struct PendingTranscript {
+    job: TranscriptExtractJob,
+    attempts: i32,
+    correlation_id: Option<uuid::Uuid>,
+}
+
+/// Add one job, or join the active job that already does the same work.
+async fn queue_or_merge(
+    connection: &mut PgConnection,
+    request: &EnqueueRequest,
+    owners: &RequestOwners,
+) -> Result<(JobHandle, Option<PendingTranscript>)> {
+    let payload = serde_json::to_value(&request.payload).map_err(|e| {
+        MediaError::Internal(format!("failed to serialize job payload: {e}"))
+    })?;
+    let dedupe_key = request.dedupe_key().to_string();
+    let priority = request.priority as i16;
+    let transcript = transcript_payload(&request.payload);
+
+    // The active job behind a conflict can end before this request joins it.
+    // Starting over then creates a new generation instead of returning a
+    // handle to finished work.
+    for _attempt in 0..4 {
+        let job_id = JobId::new();
+        if insert_job(
+            connection,
+            job_id,
+            request,
+            &payload,
+            &dedupe_key,
+            owners,
+        )
+        .await?
+        {
+            trace!("enqueue accepted new job {}", job_id.0);
+            if let Some(parent_job_id) = request.parent_job_id {
+                link_follow_up(connection, parent_job_id, job_id).await?;
+            }
+            return Ok((
+                JobHandle::accepted(job_id, &request.payload, request.priority),
+                transcript.map(|job| PendingTranscript {
+                    job,
+                    attempts: 0,
+                    correlation_id: owners.correlation_id,
+                }),
+            ));
+        }
+
+        let Some(existing) = sqlx::query!(
+            r#"
+            SELECT id, priority, state, attempts, correlation_id
+            FROM orchestrator_jobs
+            WHERE dedupe_key = $1
+              AND state IN ('ready','deferred','leased')
+            ORDER BY created_at ASC
+            LIMIT 1
+            FOR UPDATE
+            "#,
+            &dedupe_key,
+        )
+        .fetch_optional(&mut *connection)
+        .await?
+        else {
+            continue;
+        };
+        let existing_id = JobId(existing.id);
+        if !enroll_active_job(
+            &mut *connection,
+            owners.correlation_id,
+            existing_id,
+        )
+        .await?
+        {
+            continue;
+        }
+        if owners.standing {
+            enroll_active_job(&mut *connection, Some(existing.id), existing_id)
+                .await?;
+        }
+        if priority < existing.priority {
+            sqlx::query!(
+                r#"
+                UPDATE orchestrator_jobs
+                SET priority = $1,
+                    available_at = LEAST(available_at, NOW()),
+                    updated_at = NOW()
+                WHERE id = $2 AND state IN ('ready','deferred')
+                "#,
+                priority,
+                existing.id,
+            )
+            .execute(&mut *connection)
+            .await?;
+        }
+        if owners.correlation_id.is_some() && existing.correlation_id.is_none()
+        {
+            sqlx::query!(
+                r#"
+                UPDATE orchestrator_jobs
+                SET correlation_id = $1,
+                    updated_at = NOW()
+                WHERE id = $2
+                "#,
+                owners.correlation_id,
+                existing.id,
+            )
+            .execute(&mut *connection)
+            .await?;
+        }
+        let pending_transcript = match transcript {
+            Some(job) if existing.state != "leased" => {
+                replace_pending_transcript_payload(
+                    &mut *connection,
+                    existing.id,
+                    &payload,
+                )
+                .await?;
+                Some(PendingTranscript {
+                    job,
+                    attempts: existing.attempts,
+                    correlation_id: owners
+                        .correlation_id
+                        .or(existing.correlation_id),
+                })
+            }
+            _ => None,
+        };
+        if let Some(parent_job_id) = request.parent_job_id {
+            refuse_lineage_cycle(connection, parent_job_id, existing_id)
+                .await?;
+            link_follow_up(connection, parent_job_id, existing_id).await?;
+        }
+        return Ok((
+            JobHandle::merged(existing_id, &request.payload, request.priority),
+            pending_transcript,
+        ));
+    }
+
+    Err(MediaError::Internal(
+        "enqueue could not linearize after repeated concurrent terminal transitions"
+            .into(),
+    ))
 }
 
 impl fmt::Debug for PostgresQueueService {
@@ -747,7 +995,7 @@ impl PostgresQueueService {
         (bits as f64) / (u64::MAX as f64)
     }
 
-    fn parse_priority(priority: i16) -> Result<JobPriority> {
+    pub(super) fn parse_priority(priority: i16) -> Result<JobPriority> {
         match priority {
             0 => Ok(JobPriority::P0),
             1 => Ok(JobPriority::P1),
@@ -841,18 +1089,25 @@ impl PostgresQueueService {
                   AND series_root_path = $3
                   AND status IN ('resolved', 'failed')
                 FOR UPDATE
+            ), waiting AS MATERIALIZED (
+                SELECT job.id
+                FROM orchestrator_jobs AS job
+                JOIN terminal_series AS series
+                  ON job.library_id = series.library_id
+                 AND job.dependency_key =
+                     'series_root:' || series.series_root_path
+                WHERE job.kind = $1
+                  AND job.state = 'deferred'
+                ORDER BY job.id
+                FOR UPDATE OF job
             )
             UPDATE orchestrator_jobs AS job
             SET state = 'ready',
                 dependency_key = NULL,
                 available_at = NOW(),
                 updated_at = NOW()
-            FROM terminal_series AS series
-            WHERE job.kind = $1
-              AND job.state = 'deferred'
-              AND job.library_id = series.library_id
-              AND job.dependency_key =
-                  'series_root:' || series.series_root_path
+            FROM waiting
+            WHERE job.id = waiting.id
             "#,
             JobKind::EpisodeMatch as i16,
             library_id.0,
@@ -896,18 +1151,25 @@ impl PostgresQueueService {
                             'series_root:' || series.series_root_path
                   )
                 FOR UPDATE
+            ), waiting AS MATERIALIZED (
+                SELECT job.id
+                FROM orchestrator_jobs AS job
+                JOIN terminal_series AS series
+                  ON job.library_id = series.library_id
+                 AND job.dependency_key =
+                     'series_root:' || series.series_root_path
+                WHERE job.kind = $1
+                  AND job.state = 'deferred'
+                ORDER BY job.id
+                FOR UPDATE OF job
             )
             UPDATE orchestrator_jobs AS job
             SET state = 'ready',
                 dependency_key = NULL,
                 available_at = NOW(),
                 updated_at = NOW()
-            FROM terminal_series AS series
-            WHERE job.kind = $1
-              AND job.state = 'deferred'
-              AND job.library_id = series.library_id
-              AND job.dependency_key =
-                  'series_root:' || series.series_root_path
+            FROM waiting
+            WHERE job.id = waiting.id
             "#,
             JobKind::EpisodeMatch as i16,
         )
@@ -1013,15 +1275,22 @@ async fn finalize_terminal_series_failure(
     let dependency_key = DependencyKey::series_root(series_root_path);
     let released = sqlx::query!(
         r#"
-        UPDATE orchestrator_jobs
+        UPDATE orchestrator_jobs AS job
         SET state = 'ready',
             dependency_key = NULL,
             available_at = NOW(),
             updated_at = NOW()
-        WHERE kind = $1
-          AND state = 'deferred'
-          AND library_id = $2
-          AND dependency_key = $3
+        FROM (
+            SELECT id
+            FROM orchestrator_jobs
+            WHERE kind = $1
+              AND state = 'deferred'
+              AND library_id = $2
+              AND dependency_key = $3
+            ORDER BY id
+            FOR UPDATE
+        ) AS waiting
+        WHERE job.id = waiting.id
         "#,
         JobKind::EpisodeMatch as i16,
         library_id.0,
@@ -1070,514 +1339,13 @@ impl QueueService for PostgresQueueService {
     }
 
     async fn enqueue(&self, request: EnqueueRequest) -> Result<JobHandle> {
-        if request.parent_job_id.is_some() {
-            return self
-                .enqueue_many(vec![request])
-                .await?
-                .into_iter()
-                .next()
-                .ok_or_else(|| {
-                    MediaError::Internal(
-                        "follow-up enqueue returned no handle".into(),
-                    )
-                });
-        }
-        request.validate()?;
-        let job_id = crate::domain::scan::orchestration::job::JobId::new();
-        let payload_json =
-            serde_json::to_value(&request.payload).map_err(|e| {
-                MediaError::Internal(format!(
-                    "failed to serialize job payload: {e}"
-                ))
-            })?;
-        let library_id = request.payload.library_id().to_uuid();
-        let kind = request.payload.kind() as i16;
-        let dedupe_key = request.dedupe_key().to_string();
-        let priority_val: i16 = request.priority as i16;
-        let correlation_id = request.correlation_id;
-        let dependency_key = request
-            .dependency_key
-            .as_ref()
-            .map(|key| key.as_str().to_string());
-        let state = if dependency_key.is_some() {
-            "deferred"
-        } else {
-            "ready"
-        };
-
-        // A merge target may become terminal at any point between discovery
-        // and enrollment. Retry the complete enqueue decision so that race
-        // creates a new generation rather than returning a terminal handle.
-        for _enqueue_attempt in 0..4 {
-            // Fast path: if an active job with the same dedupe_key exists, merge without
-            // causing a unique violation. This avoids noisy ERROR logs in Postgres.
-            if let Some(existing) = sqlx::query!(
-                r#"
-            SELECT id, priority, state, attempts
-            FROM orchestrator_jobs
-            WHERE dedupe_key = $1
-              AND state IN ('ready','deferred','leased')
-            ORDER BY created_at ASC
-            LIMIT 1
-            "#,
-                &dedupe_key,
-            )
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!("enqueue precheck failed: {e}"))
-            })? {
-                let existing_uuid = existing.id;
-                let existing_id =
-                    crate::domain::scan::orchestration::job::JobId(
-                        existing_uuid,
-                    );
-                let existing_priority = existing.priority;
-                let existing_state = existing.state;
-                let existing_attempts = existing.attempts;
-                if !enroll_active_job_in_pool(
-                    &self.pool,
-                    correlation_id,
-                    existing_id,
-                )
-                .await?
-                {
-                    continue;
-                }
-                // Try to elevate priority if incoming is higher and the job is not leased
-                if priority_val < existing_priority {
-                    let _ = sqlx::query!(
-                        r#"
-                    UPDATE orchestrator_jobs
-                    SET priority = $1,
-                        available_at = LEAST(available_at, NOW()),
-                        updated_at = NOW()
-                    WHERE id = $2 AND state IN ('ready','deferred')
-                    "#,
-                        priority_val,
-                        existing_uuid
-                    )
-                    .execute(&self.pool)
-                    .await;
-                }
-                if correlation_id.is_some() {
-                    let _ = sqlx::query!(
-                        r#"
-                    UPDATE orchestrator_jobs
-                    SET correlation_id = COALESCE(correlation_id, $1),
-                        updated_at = NOW()
-                    WHERE id = $2
-                      AND correlation_id IS NULL
-                    "#,
-                        correlation_id,
-                        existing_uuid
-                    )
-                    .execute(&self.pool)
-                    .await;
-                }
-                if existing_state.as_str() != "leased"
-                    && transcript_payload(&request.payload).is_some()
-                {
-                    replace_pending_transcript_payload(
-                        &self.pool,
-                        existing_uuid,
-                        &payload_json,
-                    )
-                    .await
-                    .map_err(|err| {
-                        MediaError::Internal(format!(
-                            "transcript merge payload update failed: {err}"
-                        ))
-                    })?;
-                }
-                if existing_state.as_str() != "leased"
-                    && let Some(job) = transcript_payload(&request.payload)
-                    && let Err(err) = mark_transcript_queue_status(
-                        &self.pool,
-                        &job,
-                        TranscriptProcessingState::Queued,
-                        existing_attempts,
-                        self.retry_config.max_attempts,
-                        None,
-                        None,
-                        correlation_id,
-                    )
-                    .await
-                {
-                    warn!(error = %err, job = %existing_uuid, "failed to mark transcript job queued");
-                }
-                return Ok(JobHandle::merged(
-                    existing_id,
-                    &request.payload,
-                    request.priority,
-                ));
-            }
-
-            // Attempt insert; rely on partial unique index uq_jobs_dedupe_active.
-            // We cannot reference a partial unique index in ON CONFLICT directly, so we
-            // perform a plain INSERT and treat unique violations as merge events.
-            let insert_res = sqlx::query!(
-            r#"
-            WITH inserted_job AS (
-                INSERT INTO orchestrator_jobs (
-                    id, library_id, kind, payload, priority, state,
-                    attempts, available_at, lease_owner, lease_id, lease_expires_at,
-                    dedupe_key, dependency_key, correlation_id, last_error,
-                    created_at, updated_at
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, 0, NOW(), NULL, NULL, NULL, $7, $8, $9, NULL, NOW(), NOW())
-                RETURNING id
-            )
-            INSERT INTO orchestrator_job_enrollments (correlation_id, job_id)
-            SELECT $9, id
-            FROM inserted_job
-            WHERE $9 IS NOT NULL
-            ON CONFLICT (correlation_id, job_id) DO NOTHING
-            "#,
-            job_id.0,
-            library_id,
-            kind,
-            payload_json,
-            priority_val,
-            state,
-            dedupe_key,
-            dependency_key,
-            correlation_id
-        )
-            .execute(&self.pool)
-            .await;
-
-            match insert_res {
-                Ok(_) => {
-                    trace!("enqueue accepted new job {}", job_id.0);
-                    if let Some(job) = transcript_payload(&request.payload)
-                        && let Err(err) = mark_transcript_queue_status(
-                            &self.pool,
-                            &job,
-                            TranscriptProcessingState::Queued,
-                            0,
-                            self.retry_config.max_attempts,
-                            None,
-                            None,
-                            correlation_id,
-                        )
-                        .await
-                    {
-                        warn!(error = %err, job = %job_id.0, "failed to mark transcript job queued");
-                    }
-                    return Ok(JobHandle::accepted(
-                        job_id,
-                        &request.payload,
-                        request.priority,
-                    ));
-                }
-                Err(sqlx::Error::Database(db_err)) => {
-                    // Unique violation => merge
-                    let code = db_err.code().map(|c| c.to_string());
-                    if code.as_deref() == Some("23505") {
-                        let existing = sqlx::query!(
-                            r#"
-                        SELECT id, priority, available_at, state, attempts
-                        FROM orchestrator_jobs
-                        WHERE dedupe_key = $1
-                          AND state IN ('ready','deferred','leased')
-                        ORDER BY created_at ASC
-                        LIMIT 1
-                        "#,
-                            &dedupe_key,
-                        )
-                        .fetch_optional(&self.pool)
-                        .await
-                        .map_err(|e| {
-                            MediaError::Internal(format!(
-                                "enqueue conflict lookup failed: {e}"
-                            ))
-                        })?;
-
-                        if let Some(row) = existing
-                            && enroll_active_job_in_pool(
-                                &self.pool,
-                                correlation_id,
-                                JobId(row.id),
-                            )
-                            .await?
-                        {
-                            let row_id = row.id;
-                            let row_state = row.state;
-                            let row_attempts = row.attempts;
-                            // Elevate priority if incoming is higher (lower numeric value)
-                            let existing_pri = row.priority;
-                            if priority_val < existing_pri {
-                                let update = sqlx::query!(
-                                    r#"
-                                UPDATE orchestrator_jobs
-                                SET priority = $1,
-                                    available_at = LEAST(available_at, NOW()),
-                                    updated_at = NOW()
-                                WHERE id = $2
-                                  AND state IN ('ready','deferred')
-                                "#,
-                                    priority_val,
-                                    row_id
-                                )
-                                .execute(&self.pool)
-                                .await
-                                .map_err(|e| {
-                                    MediaError::Internal(format!(
-                                        "enqueue merge elevation failed: {e}"
-                                    ))
-                                })?;
-
-                                if update.rows_affected() > 0 {
-                                    info!(
-                                        "enqueue merged and elevated priority for job {} to {}",
-                                        row_id, priority_val
-                                    );
-                                } else {
-                                    // Likely leased or moved terminal concurrently; best-effort merge only
-                                    info!(
-                                        "enqueue merge: elevation skipped due to state transition for job {}",
-                                        row_id
-                                    );
-                                }
-                            } else {
-                                info!(
-                                    "enqueue merged into existing job {} without priority change",
-                                    row_id
-                                );
-                            }
-                            if correlation_id.is_some() {
-                                let _ = sqlx::query!(
-                                r#"
-                                UPDATE orchestrator_jobs
-                                SET correlation_id = COALESCE(correlation_id, $1),
-                                    updated_at = NOW()
-                                WHERE id = $2
-                                  AND correlation_id IS NULL
-                                "#,
-                                correlation_id,
-                                row_id
-                            )
-                            .execute(&self.pool)
-                            .await;
-                            }
-                            if row_state.as_str() != "leased"
-                                && transcript_payload(&request.payload)
-                                    .is_some()
-                            {
-                                replace_pending_transcript_payload(
-                                &self.pool,
-                                row_id,
-                                &payload_json,
-                            )
-                            .await
-                            .map_err(|err| {
-                                MediaError::Internal(format!(
-                                    "transcript merge payload update failed: {err}"
-                                ))
-                            })?;
-                            }
-                            if row_state.as_str() != "leased"
-                                && let Some(job) =
-                                    transcript_payload(&request.payload)
-                                && let Err(err) = mark_transcript_queue_status(
-                                    &self.pool,
-                                    &job,
-                                    TranscriptProcessingState::Queued,
-                                    row_attempts,
-                                    self.retry_config.max_attempts,
-                                    None,
-                                    None,
-                                    correlation_id,
-                                )
-                                .await
-                            {
-                                warn!(error = %err, job = %row_id, "failed to mark transcript job queued");
-                            }
-                            return Ok(JobHandle::merged(
-                                crate::domain::scan::orchestration::job::JobId(
-                                    row_id,
-                                ),
-                                &request.payload,
-                                request.priority,
-                            ));
-                        } else {
-                            // No active row found; try a fresh insert once and, on conflict again, return the found ID
-                            let job_id2 =
-                            crate::domain::scan::orchestration::job::JobId::new(
-                            );
-                            let retry = sqlx::query!(
-                            r#"
-                            WITH inserted_job AS (
-                                INSERT INTO orchestrator_jobs (
-                                    id, library_id, kind, payload, priority, state,
-                                    attempts, available_at, lease_owner, lease_id, lease_expires_at,
-                                    dedupe_key, dependency_key, correlation_id,
-                                    last_error, created_at, updated_at
-                                )
-                                VALUES ($1, $2, $3, $4, $5, $6, 0, NOW(), NULL, NULL, NULL, $7, $8, $9, NULL, NOW(), NOW())
-                                RETURNING id
-                            )
-                            INSERT INTO orchestrator_job_enrollments (correlation_id, job_id)
-                            SELECT $9, id
-                            FROM inserted_job
-                            WHERE $9 IS NOT NULL
-                            ON CONFLICT (correlation_id, job_id) DO NOTHING
-                            "#,
-                            job_id2.0,
-                            library_id,
-                            kind,
-                            payload_json,
-                            priority_val,
-                            state,
-                            dedupe_key,
-                            dependency_key,
-                            correlation_id
-                        )
-                            .execute(&self.pool)
-                            .await;
-
-                            match retry {
-                                Ok(_) => {
-                                    info!(
-                                        "enqueue accepted new job {} on retry",
-                                        job_id2.0
-                                    );
-                                    if let Some(job) =
-                                    transcript_payload(&request.payload)
-                                    && let Err(err) =
-                                        mark_transcript_queue_status(
-                                            &self.pool,
-                                            &job,
-                                            TranscriptProcessingState::Queued,
-                                            0,
-                                            self.retry_config.max_attempts,
-                                            None,
-                                            None,
-                                            correlation_id,
-                                        )
-                                        .await
-                                {
-                                    warn!(error = %err, job = %job_id2.0, "failed to mark transcript job queued");
-                                }
-                                    return Ok(JobHandle::accepted(
-                                        job_id2,
-                                        &request.payload,
-                                        request.priority,
-                                    ));
-                                }
-                                Err(sqlx::Error::Database(db_err2))
-                                    if db_err2
-                                        .code()
-                                        .map(|c| c.to_string())
-                                        .as_deref()
-                                        == Some("23505") =>
-                                {
-                                    // Another concurrent inserter won; fetch and return the winner
-                                    let winner = sqlx::query!(
-                                    r#"
-                                    SELECT id, state, attempts, correlation_id
-                                    FROM orchestrator_jobs
-                                    WHERE dedupe_key = $1
-                                      AND state IN ('ready','deferred','leased')
-                                    ORDER BY created_at ASC
-                                    LIMIT 1
-                                    "#,
-                                    &dedupe_key,
-                                )
-                                .fetch_optional(&self.pool)
-                                .await
-                                .map_err(|e| {
-                                    MediaError::Internal(format!(
-                                        "enqueue conflict lookup (retry) failed: {e}"
-                                    ))
-                                })?;
-
-                                    if let Some(w) = winner
-                                        && enroll_active_job_in_pool(
-                                            &self.pool,
-                                            correlation_id,
-                                            JobId(w.id),
-                                        )
-                                        .await?
-                                    {
-                                        let winner_id = w.id;
-                                        let winner_state = w.state;
-                                        let winner_attempts = w.attempts;
-                                        let winner_correlation_id =
-                                            w.correlation_id;
-                                        if winner_state.as_str() != "leased"
-                                            && transcript_payload(
-                                                &request.payload,
-                                            )
-                                            .is_some()
-                                        {
-                                            replace_pending_transcript_payload(
-                                            &self.pool,
-                                            winner_id,
-                                            &payload_json,
-                                        )
-                                        .await
-                                        .map_err(|err| {
-                                            MediaError::Internal(format!(
-                                                "transcript merge payload update failed: {err}"
-                                            ))
-                                        })?;
-                                        }
-                                        if winner_state.as_str() != "leased"
-                                        && let Some(job) =
-                                            transcript_payload(&request.payload)
-                                        && let Err(err) = mark_transcript_queue_status(
-                                            &self.pool,
-                                            &job,
-                                            TranscriptProcessingState::Queued,
-                                            winner_attempts,
-                                            self.retry_config.max_attempts,
-                                            None,
-                                            None,
-                                            correlation_id.or(winner_correlation_id),
-                                        )
-                                        .await
-                                    {
-                                        warn!(error = %err, job = %winner_id, "failed to mark transcript job queued");
-                                    }
-                                        return Ok(JobHandle::merged(
-                                        crate::domain::scan::orchestration::job::JobId(
-                                            winner_id,
-                                        ),
-                                        &request.payload,
-                                        request.priority,
-                                    ));
-                                    }
-
-                                    continue;
-                                }
-                                Err(e) => {
-                                    return Err(MediaError::Internal(format!(
-                                        "enqueue retry insert failed: {e}"
-                                    )));
-                                }
-                            }
-                        }
-                    } else {
-                        return Err(MediaError::Internal(format!(
-                            "enqueue insert failed: {}",
-                            db_err
-                        )));
-                    }
-                }
-                Err(e) => {
-                    return Err(MediaError::Internal(format!(
-                        "enqueue insert failed: {e}"
-                    )));
-                }
-            }
-        }
-
-        Err(MediaError::Internal(
-            "enqueue could not linearize after repeated concurrent terminal transitions"
-                .into(),
-        ))
+        self.enqueue_many(vec![request])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                MediaError::Internal("enqueue returned no handle".into())
+            })
     }
 
     async fn enqueue_many(
@@ -1586,6 +1354,9 @@ impl QueueService for PostgresQueueService {
     ) -> Result<Vec<JobHandle>> {
         if requests.is_empty() {
             return Ok(Vec::new());
+        }
+        for request in &requests {
+            request.validate()?;
         }
 
         let mut tx = self.pool.begin().await.map_err(|e| {
@@ -1598,348 +1369,40 @@ impl QueueService for PostgresQueueService {
             .collect();
         libraries.sort_unstable();
         libraries.dedup();
-        for library_id in libraries {
-            lock_job_lineage(&mut tx, library_id).await?;
+        for library_id in &libraries {
+            lock_job_lineage(&mut tx, *library_id).await?;
         }
+        let cancelled =
+            cancelled_correlations(&mut tx, &libraries, &requests).await?;
 
         let mut out: Vec<JobHandle> = Vec::with_capacity(requests.len());
-        let mut transcript_status_updates: Vec<(
-            TranscriptExtractJob,
-            i32,
-            Option<uuid::Uuid>,
-        )> = Vec::new();
-
-        'requests: for request in requests {
-            for _enqueue_attempt in 0..4 {
-                request.validate()?;
-                let job_id =
-                    crate::domain::scan::orchestration::job::JobId::new();
-                let payload_json = serde_json::to_value(&request.payload)
-                    .map_err(|e| {
-                        MediaError::Internal(format!(
-                            "failed to serialize job payload: {e}"
-                        ))
-                    })?;
-                let library_id = request.payload.library_id().to_uuid();
-                let kind = request.payload.kind();
-                let dedupe_key = request.dedupe_key().to_string();
-                let priority_val: i16 = request.priority as u8 as i16;
-                let correlation_id = request.correlation_id;
-                let dependency_key = request
-                    .dependency_key
-                    .as_ref()
-                    .map(|key| key.as_str().to_string());
-                let state = if dependency_key.is_some() {
-                    "deferred"
-                } else {
-                    "ready"
-                };
-
-                // Fast-path merge check inside transaction
-                if let Some(existing) = sqlx::query!(
-                    r#"
-                SELECT id, priority, state, attempts, correlation_id
-                FROM orchestrator_jobs
-                WHERE dedupe_key = $1
-                  AND state IN ('ready','deferred','leased')
-                ORDER BY created_at ASC
-                LIMIT 1
-                FOR UPDATE
-                "#,
-                    &dedupe_key,
-                )
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| {
-                    MediaError::Internal(format!(
-                        "enqueue_many precheck failed: {e}"
-                    ))
-                })? {
-                    let existing_uuid = existing.id;
-                    let existing_id =
-                        crate::domain::scan::orchestration::job::JobId(
-                            existing_uuid,
-                        );
-                    let existing_priority = existing.priority;
-                    let existing_state = existing.state;
-                    let existing_attempts = existing.attempts;
-                    let existing_correlation_id = existing.correlation_id;
-                    if !enroll_active_job(&mut *tx, correlation_id, existing_id)
-                        .await?
-                    {
-                        continue;
-                    }
-                    if priority_val < existing_priority {
-                        let _ = sqlx::query!(
-                            r#"
-                        UPDATE orchestrator_jobs
-                        SET priority = $1,
-                            available_at = LEAST(available_at, NOW()),
-                            updated_at = NOW()
-                        WHERE id = $2 AND state IN ('ready','deferred')
-                        "#,
-                            priority_val,
-                            existing_uuid
-                        )
-                        .execute(&mut *tx)
-                        .await;
-                    }
-                    if correlation_id.is_some() {
-                        let _ = sqlx::query!(
-                            r#"
-                        UPDATE orchestrator_jobs
-                        SET correlation_id = COALESCE(correlation_id, $1),
-                            updated_at = NOW()
-                        WHERE id = $2
-                          AND correlation_id IS NULL
-                        "#,
-                            correlation_id,
-                            existing_uuid
-                        )
-                        .execute(&mut *tx)
-                        .await;
-                    }
-                    if existing_state.as_str() != "leased"
-                        && transcript_payload(&request.payload).is_some()
-                    {
-                        replace_pending_transcript_payload(
-                        &mut *tx,
-                        existing_uuid,
-                        &payload_json,
-                    )
-                    .await
-                    .map_err(|err| {
-                        MediaError::Internal(format!(
-                            "enqueue_many transcript merge payload update failed: {err}"
-                        ))
-                    })?;
-                    }
-                    if existing_state.as_str() != "leased"
-                        && let Some(job) = transcript_payload(&request.payload)
-                    {
-                        transcript_status_updates.push((
-                            job,
-                            existing_attempts,
-                            correlation_id.or(existing_correlation_id),
-                        ));
-                    }
-                    enroll_follow_up(
-                        &mut tx,
-                        request.parent_job_id,
-                        existing_id,
-                        library_id,
-                    )
-                    .await?;
-                    out.push(JobHandle::merged(
-                        existing_id,
-                        &request.payload,
-                        request.priority,
-                    ));
-                    continue 'requests;
-                }
-
-                // Try insert; merge on unique violation
-                let insert_res = sqlx::query!(
-                r#"
-                INSERT INTO orchestrator_jobs (
-                    id, library_id, kind, payload, priority, state,
-                    attempts, available_at, lease_owner, lease_id, lease_expires_at,
-                    dedupe_key, dependency_key, correlation_id, last_error,
-                    created_at, updated_at
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, 0, NOW(), NULL, NULL, NULL, $7, $8, $9, NULL, NOW(), NOW())
-                ON CONFLICT DO NOTHING
-                "#,
-                job_id.0,
-                library_id,
-                kind as i16,
-                payload_json,
-                priority_val,
-                state,
-                dedupe_key,
-                dependency_key,
-                correlation_id
-            )
-                .execute(&mut *tx)
-                .await;
-
-                match insert_res {
-                    Ok(result) if result.rows_affected() > 0 => {
-                        info!("enqueue_many accepted new job {}", job_id.0);
-                        enroll_job(&mut *tx, correlation_id, job_id).await?;
-                        if let Some(job) = transcript_payload(&request.payload)
-                        {
-                            transcript_status_updates.push((
-                                job,
-                                0,
-                                correlation_id,
-                            ));
-                        }
-                        enroll_follow_up(
-                            &mut tx,
-                            request.parent_job_id,
-                            job_id,
-                            library_id,
-                        )
-                        .await?;
-                        out.push(JobHandle::accepted(
-                            job_id,
-                            &request.payload,
-                            request.priority,
-                        ));
-                        continue 'requests;
-                    }
-                    Ok(_) => {
-                        let existing = sqlx::query!(
-                            r#"
-                            SELECT id, priority, available_at, state, attempts, correlation_id
-                            FROM orchestrator_jobs
-                            WHERE dedupe_key = $1
-                              AND state IN ('ready','deferred','leased')
-                            ORDER BY created_at ASC
-                            LIMIT 1
-                            FOR UPDATE
-                            "#,
-                            request.dedupe_key().to_string(),
-                        )
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(|e| {
-                            MediaError::Internal(format!(
-                                "enqueue_many conflict lookup failed: {e}"
-                            ))
-                        })?;
-
-                        if let Some(row) = existing
-                            && enroll_active_job(
-                                &mut *tx,
-                                correlation_id,
-                                JobId(row.id),
-                            )
-                            .await?
-                        {
-                            let row_id = row.id;
-                            let existing_pri = row.priority;
-                            let row_state = row.state;
-                            let row_attempts = row.attempts;
-                            let row_correlation_id = row.correlation_id;
-                            if priority_val < existing_pri {
-                                let _ = sqlx::query!(
-                                    r#"
-                                    UPDATE orchestrator_jobs
-                                    SET priority = $1,
-                                        available_at = LEAST(available_at, NOW()),
-                                        updated_at = NOW()
-                                    WHERE id = $2 AND state IN ('ready','deferred')
-                                    "#,
-                                    priority_val,
-                                    row_id
-                                )
-                                    .execute(&mut *tx)
-                                    .await
-                                    .map_err(|e| {
-                                        MediaError::Internal(format!(
-                                            "enqueue_many merge elevation failed: {e}"
-                                        ))
-                                    })?;
-                            }
-                            if correlation_id.is_some() {
-                                let _ = sqlx::query!(
-                                    r#"
-                                    UPDATE orchestrator_jobs
-                                    SET correlation_id = COALESCE(correlation_id, $1),
-                                        updated_at = NOW()
-                                    WHERE id = $2
-                                      AND correlation_id IS NULL
-                                    "#,
-                                    correlation_id,
-                                    row_id
-                                )
-                                .execute(&mut *tx)
-                                .await;
-                            }
-                            if row_state.as_str() != "leased"
-                                && transcript_payload(&request.payload)
-                                    .is_some()
-                            {
-                                replace_pending_transcript_payload(
-                                    &mut *tx,
-                                    row_id,
-                                    &payload_json,
-                                )
-                                .await
-                                .map_err(|err| {
-                                    MediaError::Internal(format!(
-                                        "enqueue_many transcript merge payload update failed: {err}"
-                                    ))
-                                })?;
-                            }
-                            if row_state.as_str() != "leased"
-                                && let Some(job) =
-                                    transcript_payload(&request.payload)
-                            {
-                                transcript_status_updates.push((
-                                    job,
-                                    row_attempts,
-                                    correlation_id.or(row_correlation_id),
-                                ));
-                            }
-                            enroll_follow_up(
-                                &mut tx,
-                                request.parent_job_id,
-                                JobId(row_id),
-                                library_id,
-                            )
-                            .await?;
-                            out.push(JobHandle::merged(
-                                crate::domain::scan::orchestration::job::JobId(
-                                    row_id,
-                                ),
-                                &request.payload,
-                                request.priority,
-                            ));
-                            continue 'requests;
-                        } else {
-                            // The conflict winner became terminal before it
-                            // could be enrolled. Retry this request so the next
-                            // iteration inserts a new active generation.
-                            continue;
-                        }
-                    }
-                    Err(e) => {
-                        drop(tx.rollback().await);
-                        return Err(MediaError::Internal(format!(
-                            "enqueue_many insert failed: {e}"
-                        )));
-                    }
-                }
-            }
-
-            drop(tx.rollback().await);
-            return Err(MediaError::Internal(
-                "enqueue_many could not linearize after repeated concurrent terminal transitions"
-                    .into(),
-            ));
+        let mut pending_transcripts = Vec::new();
+        for request in &requests {
+            let owners = request_owners(&mut tx, request, &cancelled).await?;
+            let (handle, transcript) =
+                queue_or_merge(&mut tx, request, &owners).await?;
+            pending_transcripts.extend(transcript);
+            out.push(handle);
         }
 
         tx.commit().await.map_err(|e| {
             MediaError::Internal(format!("enqueue_many tx commit failed: {e}"))
         })?;
 
-        for (job, attempts, correlation_id) in transcript_status_updates {
+        for transcript in pending_transcripts {
             if let Err(err) = mark_transcript_queue_status(
                 &self.pool,
-                &job,
+                &transcript.job,
                 TranscriptProcessingState::Queued,
-                attempts,
+                transcript.attempts,
                 self.retry_config.max_attempts,
                 None,
                 None,
-                correlation_id,
+                transcript.correlation_id,
             )
             .await
             {
-                warn!(error = %err, media_file_id = %job.media_file_id, "failed to mark transcript batch job queued");
+                warn!(error = %err, media_file_id = %transcript.job.media_file_id, "failed to mark transcript job queued");
             }
         }
 
@@ -2882,60 +2345,8 @@ impl QueueService for PostgresQueueService {
         Ok(QueueTransitionOutcome::Applied)
     }
 
-    async fn cancel_job(&self, job_id: JobId) -> Result<()> {
-        // Delete only non-leased jobs; leased jobs require different handling.
-        let row = sqlx::query!(
-            r#"
-            SELECT attempts, payload, correlation_id
-            FROM orchestrator_jobs
-            WHERE id = $1 AND state IN ('ready','deferred')
-            "#,
-            job_id.0,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!("cancel_job select failed: {e}"))
-        })?;
-
-        let res = sqlx::query!(
-            r#"
-            DELETE FROM orchestrator_jobs
-            WHERE id = $1 AND state IN ('ready','deferred')
-            "#,
-            job_id.0
-        )
-        .execute(&self.pool)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!("cancel_job delete failed: {e}"))
-        })?;
-
-        if res.rows_affected() > 0
-            && let Some(row) = row
-        {
-            let attempts = row.attempts;
-            let row_correlation_id = row.correlation_id;
-            let row_payload = row.payload;
-            if let Ok(payload) =
-                serde_json::from_value::<JobPayload>(row_payload)
-                && let Some(job) = transcript_payload(&payload)
-                && let Err(err) = mark_transcript_queue_status(
-                    &self.pool,
-                    &job,
-                    TranscriptProcessingState::Cancelled,
-                    attempts,
-                    self.retry_config.max_attempts,
-                    Some("transcript extraction job cancelled".to_string()),
-                    None,
-                    row_correlation_id,
-                )
-                .await
-            {
-                warn!(error = %err, job = %job_id.0, "failed to mark transcript cancellation status");
-            }
-        }
-        Ok(())
+    async fn reopen_if_removed(&self, lease: &JobLease) -> Result<bool> {
+        run_cancellation::reopen_if_removed(&self.pool, lease).await
     }
 
     async fn queue_depth(&self, kind: JobKind) -> Result<usize> {
@@ -3032,14 +2443,21 @@ impl QueueService for PostgresQueueService {
     ) -> Result<u64> {
         let updated = sqlx::query!(
             r#"
-            UPDATE orchestrator_jobs
+            UPDATE orchestrator_jobs AS job
             SET state = 'ready',
                 dependency_key = NULL,
                 available_at = NOW(),
                 updated_at = NOW()
-            WHERE library_id = $1
-              AND state = 'deferred'
-              AND dependency_key = $2
+            FROM (
+                SELECT id
+                FROM orchestrator_jobs
+                WHERE library_id = $1
+                  AND state = 'deferred'
+                  AND dependency_key = $2
+                ORDER BY id
+                FOR UPDATE
+            ) AS waiting
+            WHERE job.id = waiting.id
             "#,
             library_id.0,
             dependency_key.as_str()

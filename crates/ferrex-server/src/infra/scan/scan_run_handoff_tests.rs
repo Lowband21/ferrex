@@ -30,6 +30,52 @@ struct ScanFixture {
     control: ScanControlPlane,
 }
 
+/// An orchestrator over this database that persists seeds and nothing more: no
+/// scheduler or provider worker runs.
+async fn orchestrator(
+    pool: &PgPool,
+    uow: &Arc<AppUnitOfWork>,
+    library_id: LibraryId,
+    root: &std::path::Path,
+) -> Arc<ScanOrchestrator> {
+    let config = OrchestratorConfig::default();
+    let orchestrator = Arc::new(
+        ScanOrchestrator::new(
+            config.clone(),
+            Arc::new(TmdbApiProvider::new()),
+            Arc::new(ImageService::new(
+                uow.media_files_read.clone(),
+                uow.images.clone(),
+                root.with_file_name("images"),
+            )),
+            uow.clone(),
+            Arc::new(PostgresQueueService::new(pool.clone()).await.unwrap()),
+            Arc::new(PostgresCursorRepository::new(pool.clone())),
+            Arc::new(InMemoryBudget::new(config.budget.clone())),
+            ScannerFileFilterPolicy::default(),
+        )
+        .unwrap(),
+    );
+    orchestrator
+        .register_library(
+            LibraryActorConfig {
+                library: LibraryReference {
+                    id: library_id,
+                    name: "Synthetic handoff".into(),
+                    library_type: LibraryType::Movies,
+                    paths: vec![root.to_path_buf()],
+                },
+                root_paths: vec![root.to_path_buf()],
+                max_outstanding_jobs: 8,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    orchestrator.runtime().start_mailbox_runner().await.unwrap();
+    orchestrator
+}
+
 async fn scan_fixture(pool: &PgPool) -> ScanFixture {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("movies");
@@ -51,42 +97,7 @@ async fn scan_fixture(pool: &PgPool) -> ScanFixture {
         )))
         .unwrap(),
     );
-    let config = OrchestratorConfig::default();
-    let orchestrator = Arc::new(
-        ScanOrchestrator::new(
-            config.clone(),
-            Arc::new(TmdbApiProvider::new()),
-            Arc::new(ImageService::new(
-                uow.media_files_read.clone(),
-                uow.images.clone(),
-                fixture.path().join("images"),
-            )),
-            uow.clone(),
-            Arc::new(PostgresQueueService::new(pool.clone()).await.unwrap()),
-            Arc::new(PostgresCursorRepository::new(pool.clone())),
-            Arc::new(InMemoryBudget::new(config.budget.clone())),
-            ScannerFileFilterPolicy::default(),
-        )
-        .unwrap(),
-    );
-    orchestrator
-        .register_library(
-            LibraryActorConfig {
-                library: LibraryReference {
-                    id: library_id,
-                    name: "Synthetic handoff".into(),
-                    library_type: LibraryType::Movies,
-                    paths: vec![root.clone()],
-                },
-                root_paths: vec![root.clone()],
-                max_outstanding_jobs: 8,
-            },
-            false,
-        )
-        .await
-        .unwrap();
-    orchestrator.runtime().start_mailbox_runner().await.unwrap();
-    // The mailbox persists seed jobs; no scheduler/provider workers run.
+    let orchestrator = orchestrator(pool, &uow, library_id, &root).await;
     let control = ScanControlPlane::new(uow.clone(), orchestrator.clone());
     ScanFixture {
         _tempdir: fixture,
@@ -503,4 +514,193 @@ async fn manual_start_owns_followups_published_before_it_joins_a_leased_watcher(
     pool: PgPool,
 ) {
     watcher_before_manual_journey(pool, true, true).await;
+}
+
+/// The same database and folders after a restart: a new queue, orchestrator
+/// and scan manager that know only what was stored.
+async fn restarted(
+    pool: &PgPool,
+    fixture: &ScanFixture,
+) -> (Arc<ScanOrchestrator>, ScanControlPlane) {
+    let orchestrator =
+        orchestrator(pool, &fixture.uow, fixture.library_id, &fixture.root)
+            .await;
+    let control =
+        ScanControlPlane::new(fixture.uow.clone(), orchestrator.clone());
+    control.rehydrate_active_runs().await.unwrap();
+    (orchestrator, control)
+}
+
+async fn active_jobs(
+    pool: &PgPool,
+    library_id: LibraryId,
+) -> Vec<(i16, String)> {
+    sqlx::query_as(
+        "SELECT kind,state FROM orchestrator_jobs WHERE library_id=$1 AND state IN ('ready','deferred','leased') ORDER BY kind",
+    )
+    .bind(library_id.to_uuid())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Runs every folder job that is ready, as a worker would.
+async fn scan_ready_folders(orchestrator: &ScanOrchestrator) {
+    let queue = orchestrator.runtime().queue();
+    while let Some(lease) = queue
+        .dequeue(DequeueRequest {
+            kind: JobKind::FolderScan,
+            worker_id: "synthetic-folder-worker".into(),
+            lease_ttl: ChronoDuration::seconds(120),
+            selector: None,
+        })
+        .await
+        .unwrap()
+    {
+        assert_eq!(
+            orchestrator.runtime().dispatcher().dispatch(&lease).await,
+            DispatchStatus::Success
+        );
+        assert_eq!(
+            queue.complete_with_outcome(lease.lease_id).await.unwrap(),
+            QueueTransitionOutcome::Applied
+        );
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_start_that_loses_to_its_cancel_is_not_an_error(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let library_id = fixture.library_id;
+    let durable = fixture
+        .uow
+        .scan_runs
+        .get_or_create_active(
+            NewLibraryScanRun::new(library_id, ScanRunMode::Manual).running(),
+        )
+        .await
+        .unwrap()
+        .run;
+    let progress = &fixture.control.inner.progress;
+    let run = progress.register_durable_run(durable).await.unwrap();
+    // The queue has let go of the run before its folders arrive there.
+    let artifacts = run
+        .state
+        .lock()
+        .await
+        .terminal_artifacts(ScanLifecycleStatus::Canceled);
+    let cancellation = RunCancellation {
+        library_id,
+        progress: artifacts.progress,
+        cancelled_at: Utc::now(),
+        reason: SCAN_CANCELLED.to_string(),
+    };
+    let cancelled = fixture
+        .orchestrator
+        .cancel_run(run.correlation_id(), cancellation)
+        .await;
+    assert!(cancelled.unwrap());
+
+    let seeded = ensure_run_seeded(&run, &fixture.orchestrator).await;
+    assert!(!seeded.unwrap(), "nothing was queued");
+    assert!(active_jobs(&pool, library_id).await.is_empty());
+    fixture.orchestrator.shutdown().await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_cancelled_scan_stays_cancelled_and_loses_no_file(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let folder = fixture.root.join("Synthetic Movie");
+    std::fs::write(folder.join("feature.mkv"), b"synthetic fixture").unwrap();
+    let library_id = fixture.library_id;
+    let analysis = vec![(JobKind::MediaAnalyze as i16, "ready".to_string())];
+    let scan = fixture
+        .control
+        .start_library_scan(library_id, None, ScanRunMode::Manual)
+        .await
+        .unwrap()
+        .scan_id;
+    // The folder is done and remembered; only its film is still to be analysed.
+    scan_ready_folders(&fixture.orchestrator).await;
+    assert_eq!(active_jobs(&pool, library_id).await, analysis);
+
+    let cancelled = fixture
+        .control
+        .cancel_scan(library_id, &scan)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, ScanLifecycleStatus::Canceled);
+    assert!(active_jobs(&pool, library_id).await.is_empty());
+    assert!(fixture.control.active_scans().await.is_empty());
+    assert!(matches!(
+        fixture.control.cancel_scan(library_id, &scan).await,
+        Err(ScanControlError::ScanNotFound)
+    ));
+    fixture.orchestrator.shutdown().await.unwrap();
+
+    let (orchestrator, control) = restarted(&pool, &fixture).await;
+    assert!(control.active_scans().await.is_empty());
+    assert!(active_jobs(&pool, library_id).await.is_empty());
+
+    // The folder did not change, yet its film must not be missing for good.
+    control
+        .start_library_scan(library_id, None, ScanRunMode::Manual)
+        .await
+        .unwrap();
+    scan_ready_folders(&orchestrator).await;
+    assert_eq!(active_jobs(&pool, library_id).await, analysis);
+    orchestrator.shutdown().await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn cancel_does_not_wait_for_folders_that_are_still_being_queued(
+    pool: PgPool,
+) {
+    let fixture = scan_fixture(&pool).await;
+    let library_id = fixture.library_id;
+    // Stand in for a long enqueue: nothing can be queued for this library
+    // while another transaction holds its lineage lock.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("scan-job-lineage:{library_id}"))
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let scan = Uuid::now_v7();
+    let starting = tokio::spawn({
+        let control = fixture.control.clone();
+        async move {
+            control
+                .start_library_scan(library_id, Some(scan), ScanRunMode::Manual)
+                .await
+        }
+    });
+    let progress = &fixture.control.inner.progress;
+    while progress.lookup(&scan).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let cancelling = tokio::spawn({
+        let control = fixture.control.clone();
+        async move { control.cancel_scan(library_id, &scan).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    blocker.rollback().await.unwrap();
+
+    let cancelled = cancelling.await.unwrap().unwrap();
+    assert_eq!(cancelled.status, ScanLifecycleStatus::Canceled);
+    starting
+        .await
+        .unwrap()
+        .expect("starting a scan that somebody cancels is not an error");
+    assert!(active_jobs(&pool, library_id).await.is_empty());
+
+    // The library accepts the next scan as usual.
+    let next = fixture
+        .control
+        .start_library_scan(library_id, None, ScanRunMode::Manual)
+        .await
+        .unwrap();
+    assert_eq!(next.disposition, ScanStartDisposition::Created);
+    assert_eq!(active_jobs(&pool, library_id).await.len(), 2);
+    fixture.orchestrator.shutdown().await.unwrap();
 }

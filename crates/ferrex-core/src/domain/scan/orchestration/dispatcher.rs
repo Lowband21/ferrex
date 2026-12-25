@@ -76,8 +76,14 @@ fn priority_for_reason(reason: &ScanReason) -> JobPriority {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DispatchStatus {
     Success,
-    Retry { error: String },
-    DeadLetter { error: String },
+    Retry {
+        error: String,
+    },
+    DeadLetter {
+        error: String,
+    },
+    /// Nobody needs the job any more, so its follow-ups were refused.
+    Cancelled,
 }
 
 impl DispatchStatus {
@@ -257,10 +263,10 @@ where
 
 fn classify_media_error(err: MediaError) -> DispatchStatus {
     match err {
+        MediaError::Cancelled(_) => DispatchStatus::Cancelled,
         MediaError::InvalidMedia(msg)
         | MediaError::NotFound(msg)
-        | MediaError::Conflict(msg)
-        | MediaError::Cancelled(msg) => {
+        | MediaError::Conflict(msg) => {
             warn!(error = %msg, "dead-lettering job due to terminal data/intent error");
             DispatchStatus::DeadLetter { error: msg }
         }
@@ -1376,6 +1382,9 @@ where
                             "analyze_enqueue_deadletter:{}",
                             media.path_norm
                         ));
+                    }
+                    DispatchStatus::Cancelled => {
+                        return DispatchStatus::Cancelled;
                     }
                 }
             }
@@ -3137,10 +3146,6 @@ mod tests {
             _lease_id: LeaseId,
             _error: Option<String>,
         ) -> Result<()> {
-            Ok(())
-        }
-
-        async fn cancel_job(&self, _job_id: JobId) -> Result<()> {
             Ok(())
         }
 

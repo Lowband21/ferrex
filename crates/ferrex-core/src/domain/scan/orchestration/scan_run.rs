@@ -245,6 +245,13 @@ pub trait ScanRunRepository: Send + Sync {
         library_id: LibraryId,
     ) -> Result<Option<LibraryScanRun>>;
 
+    /// Whether somebody cancelled a scan of this library after `since`.
+    async fn was_canceled_since(
+        &self,
+        library_id: LibraryId,
+        since: DateTime<Utc>,
+    ) -> Result<bool>;
+
     async fn update_progress(
         &self,
         update: LibraryScanRunProgressUpdate,
@@ -839,6 +846,28 @@ impl ScanRunRepository for PostgresScanRunRepository {
         }
     }
 
+    async fn was_canceled_since(
+        &self,
+        library_id: LibraryId,
+        since: DateTime<Utc>,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar!(
+            r#"
+            SELECT EXISTS (
+                SELECT 1
+                FROM library_scan_runs
+                WHERE library_id = $1
+                  AND status = 'canceled'
+                  AND terminal_at > $2
+            ) AS "canceled!"
+            "#,
+            library_id.to_uuid(),
+            since,
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     async fn update_progress(
         &self,
         update: LibraryScanRunProgressUpdate,
@@ -1224,6 +1253,18 @@ mod tests {
                 .get(&scan_id)
                 .filter(|run| run.library_id == library_id)
                 .cloned())
+        }
+
+        async fn was_canceled_since(
+            &self,
+            library_id: LibraryId,
+            since: DateTime<Utc>,
+        ) -> Result<bool> {
+            Ok(self.runs.lock().await.values().any(|run| {
+                run.library_id == library_id
+                    && run.status == ScanLifecycleStatus::Canceled
+                    && run.terminal_at.is_some_and(|at| at > since)
+            }))
         }
 
         async fn update_progress(

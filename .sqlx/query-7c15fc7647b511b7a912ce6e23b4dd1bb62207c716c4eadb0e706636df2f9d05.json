@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE orchestrator_jobs AS job\n        SET state = 'ready',\n            dependency_key = NULL,\n            available_at = NOW(),\n            updated_at = NOW()\n        FROM (\n            SELECT id\n            FROM orchestrator_jobs\n            WHERE kind = $1\n              AND state = 'deferred'\n              AND library_id = $2\n              AND dependency_key = $3\n            ORDER BY id\n            FOR UPDATE\n        ) AS waiting\n        WHERE job.id = waiting.id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c15fc7647b511b7a912ce6e23b4dd1bb62207c716c4eadb0e706636df2f9d05"
+}

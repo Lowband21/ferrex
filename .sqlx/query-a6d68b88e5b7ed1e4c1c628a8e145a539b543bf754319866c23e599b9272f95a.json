@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, priority, state, attempts, correlation_id\n                FROM orchestrator_jobs\n                WHERE dedupe_key = $1\n                  AND state IN ('ready','deferred','leased')\n                ORDER BY created_at ASC\n                LIMIT 1\n                FOR UPDATE\n                ",
+  "query": "\n            SELECT id, priority, state, attempts, correlation_id\n            FROM orchestrator_jobs\n            WHERE dedupe_key = $1\n              AND state IN ('ready','deferred','leased')\n            ORDER BY created_at ASC\n            LIMIT 1\n            FOR UPDATE\n            ",
   "describe": {
     "columns": [
       {
@@ -42,5 +42,5 @@
       true
     ]
   },
-  "hash": "bdacab6d82b49ddaa6ff1e5a512896ce3440471cf5f0cab26e82eab263781e33"
+  "hash": "a6d68b88e5b7ed1e4c1c628a8e145a539b543bf754319866c23e599b9272f95a"
 }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM orchestrator_job_enrollments\n        WHERE correlation_id = $1 AND job_id = ANY($2)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "04c83a0934838b999336c3ff824658c68da2b0559f600a0433939a328c5a7b19"
+}

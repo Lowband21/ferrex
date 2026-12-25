@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE orchestrator_jobs\n                SET correlation_id = $1,\n                    updated_at = NOW()\n                WHERE id = $2\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aaf388e3b2436c680d1ccf4d86a43abef62cbb6be6c32c64efcabae123ea937a"
+}

@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT job.id, job.kind, job.priority, job.state, job.dedupe_key,\n               EXISTS (\n                   SELECT 1\n                   FROM orchestrator_job_enrollments other\n                   LEFT JOIN library_scan_runs run\n                     ON run.correlation_id = other.correlation_id\n                   WHERE other.job_id = job.id\n                     AND other.correlation_id <> $1\n                     AND (run.scan_id IS NULL\n                          OR run.status::text IN ('pending','running','paused'))\n               ) AS \"needed!\"\n        FROM orchestrator_job_enrollments mine\n        JOIN orchestrator_jobs job ON job.id = mine.job_id\n        WHERE mine.correlation_id = $1\n          AND job.state IN ('ready','deferred','leased')\n        ORDER BY (job.kind = $2), job.id\n        FOR UPDATE OF job\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "priority",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "state",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "dedupe_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "needed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "f0b56ccd9f0be0f61a310e3d9440a1c710c5dfeffa0be45f144028d06c844070"
+}

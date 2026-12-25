@@ -890,10 +890,6 @@ mod tests {
             Ok(())
         }
 
-        async fn cancel_job(&self, _job_id: JobId) -> Result<()> {
-            Ok(())
-        }
-
         async fn queue_depth(&self, _kind: JobKind) -> Result<usize> {
             Ok(0)
         }

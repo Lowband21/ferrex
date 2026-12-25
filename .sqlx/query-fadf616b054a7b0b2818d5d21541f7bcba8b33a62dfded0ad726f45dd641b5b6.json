@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT correlation_id\n        FROM library_scan_runs\n        WHERE library_id = ANY($1)\n          AND correlation_id = ANY($2)\n          AND status = 'canceled'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "correlation_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fadf616b054a7b0b2818d5d21541f7bcba8b33a62dfded0ad726f45dd641b5b6"
+}

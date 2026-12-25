@@ -40,6 +40,14 @@ impl CorrelationCache {
         guard.remove(job_id)
     }
 
+    /// Drops jobs that will never reach a worker.
+    pub async fn forget(&self, job_ids: impl IntoIterator<Item = JobId>) {
+        let mut guard = self.inner.lock().await;
+        for job_id in job_ids {
+            guard.remove(&job_id);
+        }
+    }
+
     pub async fn fetch_or_generate(&self, job_id: JobId) -> Uuid {
         self.fetch_persisted_or_generate(job_id, None).await
     }

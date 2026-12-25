@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT EXISTS (\n                SELECT 1\n                FROM library_scan_runs\n                WHERE library_id = $1\n                  AND status = 'canceled'\n                  AND terminal_at > $2\n            ) AS \"canceled!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "canceled!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "14a2437b34e12dfb74c838c1c1828f610634c735254fc2f48560a0ce4492f52d"
+}

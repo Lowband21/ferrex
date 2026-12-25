@@ -88,6 +88,13 @@ pub enum JobEventPayload {
         kind: JobKind,
         priority: JobPriority,
     },
+    /// The job left the queue unfinished: every run that needed it was
+    /// cancelled.
+    Cancelled {
+        job_id: JobId,
+        kind: JobKind,
+        priority: JobPriority,
+    },
     ThroughputTick {
         queue_depths: Vec<(JobKind, usize)>,
         sampled_at: DateTime<Utc>,

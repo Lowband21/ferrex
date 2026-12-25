@@ -1,11 +1,12 @@
 use std::{
     any::{type_name, type_name_of_val},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     sync::Arc,
 };
 
-use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
+use uuid::Uuid;
 
 use super::task_graph::{
     LibraryActorHandle, OrchestratorCommand, RuntimeTaskGraph,
@@ -18,15 +19,20 @@ use crate::domain::scan::orchestration::{
     correlation::CorrelationCache,
     dispatcher::JobDispatcher,
     enqueuer::PipelineEnqueuer,
-    events::ScanEventBus,
-    job::JobKind,
+    events::{EventMeta, JobEvent, JobEventPayload, ScanEventBus},
+    job::{JobId, JobKind},
     queue::{LeaseExpiryScanner, QueueService},
+    run_cancellation::RemovedJob,
     scheduler::WeightedFairScheduler,
 };
 use crate::{
     error::{MediaError, Result},
     types::ids::LibraryId,
 };
+
+/// How many cancelled scans a worker may miss while it does nothing. It only
+/// has to hear about those that touch the job it holds.
+const REMOVED_JOBS_BACKLOG: usize = 16;
 
 /// Orchestrator-owned command executor used by producers that should share the
 /// normal library actor mailbox and enqueue/event publication path.
@@ -61,6 +67,7 @@ where
     library_actors: Arc<RwLock<HashMap<LibraryId, LibraryActorHandle>>>,
     mailbox_tx:
         Arc<Mutex<Option<tokio::sync::mpsc::Sender<OrchestratorCommand>>>>,
+    removed_jobs: broadcast::Sender<Arc<HashSet<JobId>>>,
     task_graph: RuntimeTaskGraph,
 }
 
@@ -139,6 +146,7 @@ where
             scheduler,
             library_actors: Arc::new(RwLock::new(HashMap::new())),
             mailbox_tx: Arc::new(Mutex::new(None)),
+            removed_jobs: broadcast::Sender::new(REMOVED_JOBS_BACKLOG),
             task_graph: RuntimeTaskGraph::new(),
         }
     }
@@ -183,6 +191,62 @@ where
     /// have been deleted.
     pub async fn forget_library_scheduler_state(&self, library_id: LibraryId) {
         self.scheduler.forget_library(library_id).await;
+    }
+
+    /// Count the schedulable work again, after it changed without job events.
+    pub async fn refresh_scheduler(&self) -> Result<()> {
+        self.task_graph
+            .prime_scheduler_from_persistence(self.queue(), self.scheduler())
+            .await
+    }
+
+    /// Follow up on a cancelled run whose jobs have just left the queue.
+    ///
+    /// Workers that hold one of them stop at their next await and report it
+    /// themselves. The others are reported here, and are no longer offered.
+    pub async fn forget_removed_jobs(
+        &self,
+        library_id: LibraryId,
+        correlation_id: Uuid,
+        removed: &[RemovedJob],
+    ) {
+        let (leased, waiting): (Vec<_>, Vec<_>) =
+            removed.iter().partition(|job| job.was_leased);
+        if !leased.is_empty() {
+            let leased = leased.iter().map(|job| job.job_id).collect();
+            // Without a receiver there is no worker to stop.
+            let _ = self.removed_jobs.send(Arc::new(leased));
+        }
+        self.correlations
+            .forget(waiting.iter().map(|job| job.job_id))
+            .await;
+        if let Err(error) = self.refresh_scheduler().await {
+            tracing::warn!(
+                library = %library_id,
+                %error,
+                "scheduler keeps offering cancelled jobs until the next check"
+            );
+        }
+        for job in waiting {
+            let event = JobEvent {
+                meta: EventMeta::new(
+                    Some(correlation_id),
+                    library_id,
+                    job.dedupe_key.clone(),
+                    job.kind.stored_path(&job.dedupe_key).and_then(|path| {
+                        ferrex_model::SubjectKey::path(path).ok()
+                    }),
+                ),
+                payload: JobEventPayload::Cancelled {
+                    job_id: job.job_id,
+                    kind: job.kind,
+                    priority: job.priority,
+                },
+            };
+            if let Err(error) = self.events.publish(event).await {
+                tracing::warn!(job = %job.job_id, %error, "cancelled job was not announced");
+            }
+        }
     }
 
     pub async fn register_library_actor(
@@ -339,6 +403,7 @@ where
                 Arc::clone(&self.mailbox_tx),
                 self.correlations.clone(),
                 self.scheduler(),
+                &self.removed_jobs,
             )
             .await;
     }
@@ -1055,10 +1120,6 @@ mod tests {
                     "scripted dead-letter persistence failure".into(),
                 )),
             }
-        }
-
-        async fn cancel_job(&self, _job_id: JobId) -> Result<()> {
-            Ok(())
         }
 
         async fn queue_depth(&self, kind: JobKind) -> Result<usize> {

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE transcript_processing_status\n        SET status = 'cancelled',\n            last_error_excerpt = 'transcript extraction job cancelled',\n            next_retry_at = NULL,\n            started_at = NULL,\n            finished_at = NOW(),\n            updated_at = NOW()\n        WHERE library_id = $1 AND media_file_id = ANY($2)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3b349fb061706c4b1ad81f7c7bd418cf7b134aa27647837eeb65a5025782039"
+}

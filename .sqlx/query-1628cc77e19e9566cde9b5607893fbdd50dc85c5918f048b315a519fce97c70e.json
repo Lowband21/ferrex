@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE orchestrator_jobs\n                SET priority = $1,\n                    available_at = LEAST(available_at, NOW()),\n                    updated_at = NOW()\n                WHERE id = $2 AND state IN ('ready','deferred')\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1628cc77e19e9566cde9b5607893fbdd50dc85c5918f048b315a519fce97c70e"
+}

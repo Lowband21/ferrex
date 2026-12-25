@@ -194,7 +194,14 @@ pub trait QueueService: Send + Sync {
         Ok(QueueTransitionOutcome::Applied)
     }
 
-    async fn cancel_job(&self, job_id: super::job::JobId) -> Result<()>;
+    /// Whether a job this process held lost its row in the meantime, because
+    /// every run that needed it was cancelled.
+    ///
+    /// What the job left half done is then reopened, so that the next scan
+    /// does it again. Call it only after the job has stopped running.
+    async fn reopen_if_removed(&self, _lease: &JobLease) -> Result<bool> {
+        Ok(false)
+    }
 
     async fn queue_depth(&self, kind: JobKind) -> Result<usize>;
 

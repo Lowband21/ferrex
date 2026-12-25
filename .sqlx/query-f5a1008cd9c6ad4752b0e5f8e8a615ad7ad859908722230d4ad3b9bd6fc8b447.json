@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT dependency_key AS \"dependency_key!\"\n        FROM orchestrator_jobs\n        WHERE library_id = $1\n          AND state = 'deferred'\n          AND dependency_key = ANY($2)\n          AND id <> ALL($3)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dependency_key!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "f5a1008cd9c6ad4752b0e5f8e8a615ad7ad859908722230d4ad3b9bd6fc8b447"
+}

@@ -1,6 +1,11 @@
-use std::{collections::HashMap, fmt, future::Future, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    future::Future,
+    sync::Arc,
+};
 
-use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::{JobEventStream, ScanEventStream};
@@ -73,6 +78,8 @@ enum WorkerTransition {
     DeadLettered {
         error: String,
     },
+    /// The row is gone because every run that needed the job was cancelled.
+    Cancelled,
     Missing {
         operation: &'static str,
         error: String,
@@ -90,7 +97,25 @@ impl WorkerTransition {
             Self::Completed
                 | Self::TerminalFailed { .. }
                 | Self::DeadLettered { .. }
+                | Self::Cancelled
         )
+    }
+}
+
+/// Waits until the job is among those that left the queue with a cancelled
+/// run. The receiver must be older than the lease, so that no notice is lost.
+async fn removed_from_queue(
+    removed: &mut broadcast::Receiver<Arc<HashSet<JobId>>>,
+    job_id: JobId,
+) {
+    use broadcast::error::RecvError;
+
+    loop {
+        match removed.recv().await {
+            Ok(job_ids) if job_ids.contains(&job_id) => return,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
     }
 }
 
@@ -191,6 +216,32 @@ fn worker_transition_from_dead_letter(
     }
 }
 
+/// Tells a lost lease apart from a job that was cancelled while it ran.
+async fn cancelled_if_removed<Q>(
+    queue: &Q,
+    lease: &JobLease,
+    transition: WorkerTransition,
+) -> WorkerTransition
+where
+    Q: QueueService + ?Sized,
+{
+    if !matches!(transition, WorkerTransition::Missing { .. }) {
+        return transition;
+    }
+    match queue.reopen_if_removed(lease).await {
+        Ok(true) => WorkerTransition::Cancelled,
+        Ok(false) => transition,
+        Err(err) => {
+            tracing::warn!(
+                job = %lease.job.id.0,
+                error = %err,
+                "could not check whether the job was cancelled"
+            );
+            transition
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finalize_worker_transition<E>(
     transition: WorkerTransition,
@@ -278,6 +329,19 @@ async fn finalize_worker_transition<E>(
                 dedupe_key: dedupe_key.clone(),
                 retryable: false,
                 error: Some(error),
+            },
+        ),
+        WorkerTransition::Cancelled => (
+            JobEventPayload::Cancelled {
+                job_id,
+                kind: job_kind,
+                priority: job_priority,
+            },
+            LibraryActorCommand::JobFailed {
+                job_id,
+                dedupe_key: dedupe_key.clone(),
+                retryable: false,
+                error: Some("cancelled with its scan".into()),
             },
         ),
         WorkerTransition::Missing { operation, error } => {
@@ -891,6 +955,7 @@ impl RuntimeTaskGraph {
         >,
         correlations: CorrelationCache,
         scheduler: WeightedFairScheduler,
+        removed_jobs: &broadcast::Sender<Arc<HashSet<JobId>>>,
     ) where
         Q: QueueService + 'static,
         E: ScanEventBus + 'static,
@@ -908,6 +973,7 @@ impl RuntimeTaskGraph {
             let correlation_cache = correlations.clone();
             let shutdown = self.shutdown_token.clone();
             let scheduler = scheduler.clone();
+            let mut removed_jobs = removed_jobs.subscribe();
             let worker_kind = kind;
 
             self.spawn_task(RuntimeTaskKind::Worker(worker_kind), async move {
@@ -1024,68 +1090,60 @@ impl RuntimeTaskGraph {
                                 },
                             );
 
-                            let token = match b
-                                .acquire(workload_for(worker_kind), library_id)
-                                .await
-                            {
-                                Ok(t) => t,
-                                Err(err) => {
-                                    renew_task.stop().await;
-                                    tracing::error!(
-                                        "budget acquire error: {err}"
-                                    );
-                                    let execution_error = format!(
-                                        "budget acquire failed: {err}"
-                                    );
-                                    let transition = worker_transition_from_fail(
-                                        q.fail_with_outcome(
-                                            lease_id,
-                                            true,
-                                            Some(execution_error.clone()),
-                                        )
-                                        .await,
-                                        execution_error,
-                                        "fail_after_budget_acquire",
-                                    );
-                                    finalize_worker_transition(
-                                        transition,
-                                        &lease,
-                                        reservation.library_id,
-                                        &scheduler,
-                                        e.as_ref(),
-                                        &correlation_cache,
-                                        &mailbox_tx,
-                                    )
-                                    .await;
-                                    continue;
-                                }
-                            };
-
                             let dispatch_timeout =
                                 std::time::Duration::from_millis(
                                     lease_cfg.dispatch_timeout_ms.max(1),
                                 );
-                            let dispatch_status = match tokio::time::timeout(
-                                dispatch_timeout,
-                                d.dispatch(&lease),
-                            )
-                            .await
-                            {
-                                Ok(status) => status,
-                                Err(_) => {
-                                    let error = format!(
-                                        "job dispatch timed out after {} ms",
-                                        dispatch_timeout.as_millis()
-                                    );
-                                    tracing::error!(
-                                        job = %job_id.0,
-                                        kind = ?job_kind,
-                                        library = %library_id,
-                                        timeout_ms = dispatch_timeout.as_millis(),
-                                        "{error}"
-                                    );
-                                    DispatchStatus::Retry { error }
+                            let mut token = None;
+                            let run = async {
+                                match b
+                                    .acquire(
+                                        workload_for(worker_kind),
+                                        library_id,
+                                    )
+                                    .await
+                                {
+                                    Ok(acquired) => token = Some(acquired),
+                                    Err(err) => {
+                                        tracing::error!(
+                                            "budget acquire error: {err}"
+                                        );
+                                        return DispatchStatus::Retry {
+                                            error: format!(
+                                                "budget acquire failed: {err}"
+                                            ),
+                                        };
+                                    }
                                 }
+                                match tokio::time::timeout(
+                                    dispatch_timeout,
+                                    d.dispatch(&lease),
+                                )
+                                .await
+                                {
+                                    Ok(status) => status,
+                                    Err(_) => {
+                                        let error = format!(
+                                            "job dispatch timed out after {} ms",
+                                            dispatch_timeout.as_millis()
+                                        );
+                                        tracing::error!(
+                                            job = %job_id.0,
+                                            kind = ?job_kind,
+                                            library = %library_id,
+                                            timeout_ms = dispatch_timeout.as_millis(),
+                                            "{error}"
+                                        );
+                                        DispatchStatus::Retry { error }
+                                    }
+                                }
+                            };
+                            let dispatch_status = tokio::select! {
+                                status = run => status,
+                                () = removed_from_queue(
+                                    &mut removed_jobs,
+                                    job_id,
+                                ) => DispatchStatus::Cancelled,
                             };
 
                             renew_task.stop().await;
@@ -1118,7 +1176,16 @@ impl RuntimeTaskGraph {
                                         error,
                                     )
                                 }
+                                DispatchStatus::Cancelled => {
+                                    WorkerTransition::Missing {
+                                        operation: "cancel",
+                                        error: "job was cancelled".into(),
+                                    }
+                                }
                             };
+                            let transition =
+                                cancelled_if_removed(q.as_ref(), &lease, transition)
+                                    .await;
 
                             finalize_worker_transition(
                                 transition,
@@ -1131,7 +1198,9 @@ impl RuntimeTaskGraph {
                             )
                             .await;
 
-                            let _ = b.release(token).await;
+                            if let Some(token) = token {
+                                let _ = b.release(token).await;
+                            }
                         }
                         Ok(None) => {
                             scheduler.discard_stale(reservation.id).await;
@@ -1499,10 +1568,6 @@ mod tests {
             _error: Option<String>,
         ) -> Result<()> {
             panic!("dead_letter is not used by reconciliation tests")
-        }
-
-        async fn cancel_job(&self, _job_id: JobId) -> Result<()> {
-            panic!("cancel_job is not used by reconciliation tests")
         }
 
         async fn queue_depth(&self, _kind: JobKind) -> Result<usize> {

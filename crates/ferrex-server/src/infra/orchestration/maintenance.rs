@@ -237,6 +237,7 @@ impl MaintenanceScheduler {
             if self.is_in_flight(maintenance_library.id).await
                 || self.is_backing_off(maintenance_library.id, now).await
                 || self.manual_scan_active(maintenance_library.id).await
+                || self.recently_canceled(&maintenance_library, now).await
             {
                 continue;
             }
@@ -661,6 +662,32 @@ impl MaintenanceScheduler {
                     library = %library_id,
                     error = %err,
                     "failed to inspect active manual scan before maintenance scheduling"
+                );
+                true
+            }
+        }
+    }
+
+    /// Whoever cancels a scan does not want a sweep to pick the same work up
+    /// again a minute later. It waits for one scan interval.
+    async fn recently_canceled(
+        &self,
+        library: &MaintenanceLibrary,
+        now: DateTime<Utc>,
+    ) -> bool {
+        match self
+            .orchestrator
+            .unit_of_work
+            .scan_runs
+            .was_canceled_since(library.id, now - library.scan_interval())
+            .await
+        {
+            Ok(canceled) => canceled,
+            Err(err) => {
+                warn!(
+                    library = %library.id,
+                    error = %err,
+                    "failed to inspect canceled scans before maintenance scheduling"
                 );
                 true
             }

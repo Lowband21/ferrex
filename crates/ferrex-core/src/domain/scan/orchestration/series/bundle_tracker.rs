@@ -344,7 +344,10 @@ impl SeriesBundleTracker {
                     .observe_transition(*job_id, *kind, status);
                 expected || terminal
             }
+            // A cancelled episode is not coming in this pass, so the series
+            // is published with the episodes it has.
             JobEventPayload::DeadLettered { job_id, kind, .. }
+            | JobEventPayload::Cancelled { job_id, kind, .. }
                 if is_episode_pipeline_kind(*kind) =>
             {
                 let expected = progress
@@ -392,6 +395,7 @@ impl SeriesBundleTracker {
             | JobEventPayload::Dequeued { .. }
             | JobEventPayload::Completed { .. }
             | JobEventPayload::DeadLettered { .. }
+            | JobEventPayload::Cancelled { .. }
             | JobEventPayload::Failed { .. }
             | JobEventPayload::ThroughputTick { .. } => false,
         };
