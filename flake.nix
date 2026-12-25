@@ -1222,7 +1222,8 @@
             "x86_64-linux-android"
           ];
           rustToolchainPlayer = pkgsPlayer.callPackage ./nix/dev-toolchain.nix {
-            targets = androidRustTargets;
+            # The server console in the browser is WebAssembly.
+            targets = androidRustTargets ++ [ "wasm32-unknown-unknown" ];
           };
 
           ffmpegPkg = if pkgs ? ffmpeg-full then pkgs.ffmpeg-full else pkgs.ffmpeg;
