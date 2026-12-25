@@ -8,7 +8,7 @@
 use crate::infra::keep::Trouble;
 use crate::infra::{
     app_state::AppState,
-    backup::{Places, missed},
+    backup::{self, Places, missed},
     config::models::Replaced,
     connections,
     folders::{MISSING, PATIENCE, SILENT, Wrong},
@@ -352,9 +352,8 @@ fn misread(Problem { place, message }: Problem) -> Found {
 
 /// Whether the last backup could be made, and whether all are still there.
 async fn backups(state: &AppState) -> Vec<Found> {
+    let answers = backup::closed(state).await != Some(SILENT);
     let places = Places::of(state.settings_store());
-    let said = state.folders().ask(&places.folder).await;
-    let answers = said.wrong != Some(SILENT);
     let missed = spawn_blocking(move || missed::look(&places, answers));
     let missed = missed.await.ok().flatten().map(|missed| Found {
         key: "backup:missed".into(),

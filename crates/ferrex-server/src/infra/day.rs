@@ -1,6 +1,6 @@
 //! What the server did in the last 24 hours, from what it keeps anyway.
 
-use crate::infra::app_state::AppState;
+use crate::infra::{app_state::AppState, backup};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::day::{Day, Kind, Work};
 use ferrex_core::{
@@ -63,10 +63,11 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Day> {
     let lately = |at: &String| {
         DateTime::parse_from_rfc3339(at).is_ok_and(|at| at >= since)
     };
-    for backup in state.backups().view(state.settings_store()).list {
-        if lately(&backup.made_at) {
-            let about = backup.why.title();
-            done.push(moment(Kind::Backup, about, backup.made_at, false));
+    let made = backup::view(state).await.map(|all| all.list);
+    for one in made.unwrap_or_default() {
+        if lately(&one.made_at) {
+            let about = one.why.title();
+            done.push(moment(Kind::Backup, about, one.made_at, false));
         }
     }
     for task in state.regular().list() {

@@ -18,7 +18,7 @@ use crate::infra::{
         store::{Author, Store},
     },
     connections::{Connections, restored_keys},
-    folders,
+    folders::{self, EMPTY, MISSING, Wrong},
     http_app::release_version,
     keep, keys,
     regular::Task,
@@ -46,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 /// How a file begins while it is being uploaded.
-pub const UPLOADING: &str = ".uploading-";
+const UPLOADING: &str = ".uploading-";
 /// What to restore at the next start.
 const NEXT: &str = "restore-next.json";
 /// How the last restore ended.
@@ -138,10 +138,23 @@ impl Backups {
 
     /// Everything the console shows.
     pub fn view(&self, store: &Store) -> wire::Backups {
+        wire::Backups {
+            list: list(&Places::of(store).folder),
+            ..self.view_without(store, None)
+        }
+    }
+
+    /// The same without the backups themselves, if their folder is `closed`.
+    fn view_without(
+        &self,
+        store: &Store,
+        closed: Option<Wrong>,
+    ) -> wire::Backups {
         let places = Places::of(store);
         let restored: Option<Restored> = read_json(&places.home.join(LAST));
         wire::Backups {
             folder: places.folder.display().to_string(),
+            closed: closed.map(Into::into),
             next_at: due(store).map(|(_, next)| said(next)),
             busy: lock(&self.0.busy).map(|(since, done)| wire::Busy {
                 since: said(since),
@@ -153,7 +166,7 @@ impl Backups {
                 at: said(one.at),
                 failed: one.failed,
             }),
-            list: list(&places.folder),
+            list: Vec::new(),
         }
     }
 
@@ -203,6 +216,27 @@ impl Backups {
             .as_ref()
             .is_none_or(|one| (Utc::now() - one.at).abs() > TRY_AGAIN)
     }
+}
+
+/// Why nobody can look into the folder with the backups, as in `does not
+/// answer`. Nobody waits long to hear that.
+pub async fn closed(state: &AppState) -> Option<Wrong> {
+    let folder = Places::of(state.settings_store()).folder;
+    let said = state.folders().ask(&folder).await;
+    said.wrong.filter(|why| ![EMPTY, MISSING].contains(why))
+}
+
+/// Everything the console shows.
+pub async fn view(state: &AppState) -> anyhow::Result<wire::Backups> {
+    let store = state.settings_store().clone();
+    let backups = state.backups().clone();
+    let closed = closed(state).await;
+    // Another disk can take a while to wake up.
+    let view = spawn_blocking(move || match closed {
+        None => backups.view(&store),
+        closed => backups.view_without(&store, closed),
+    });
+    Ok(view.await?)
 }
 
 async fn make(
@@ -413,6 +447,21 @@ fn list(folder: &Path) -> Vec<wire::Backup> {
             }
         })
         .collect()
+}
+
+/// Where a backup from somewhere else goes until all of it is there, and the
+/// same file to write to.
+pub fn new_upload(
+    store: &Store,
+) -> anyhow::Result<(tempfile::NamedTempFile, fs::File)> {
+    let folder = Places::of(store).folder;
+    if let Some(why) = trouble(&folder) {
+        bail!(why);
+    }
+    let mut new = tempfile::Builder::new();
+    let new = new.prefix(UPLOADING).tempfile_in(folder)?;
+    let file = new.reopen()?;
+    Ok((new, file))
 }
 
 /// Takes a file from somewhere else into the folder, if it is a backup.
@@ -706,11 +755,11 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         let store = state.settings_store();
         let due = due(store);
         regular.due(Task::Backup, due.map(|(_, next)| next));
-        let late = due.is_some_and(|(last, _)| {
-            started.elapsed() >= SETTLE
-                && state.backups().may_try()
-                && !has_one_since(&Places::of(store).folder, last)
-        });
+        let may_try = started.elapsed() >= SETTLE && state.backups().may_try();
+        let late = match due {
+            Some((last, _)) if may_try => !has_one_since(&state, last).await,
+            _ => false,
+        };
         let why = match (asked, late) {
             (true, _) => Why::Asked,
             (false, true) => Why::Schedule,
@@ -755,8 +804,14 @@ fn due(store: &Store) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     })
 }
 
-fn has_one_since(folder: &Path, due: DateTime<Utc>) -> bool {
-    names(folder)
+async fn has_one_since(state: &AppState, due: DateTime<Utc>) -> bool {
+    if closed(state).await.is_some() {
+        return false;
+    }
+    let folder = Places::of(state.settings_store()).folder;
+    let names = spawn_blocking(move || names(&folder)).await;
+    names
+        .unwrap_or_default()
         .iter()
         .map(|name| parse(name))
         .any(|(at, why)| why == Why::Schedule && at.is_some_and(|at| at >= due))

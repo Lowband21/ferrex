@@ -31,7 +31,7 @@ use ferrex_core::{
     },
 };
 use futures::TryStreamExt;
-use std::{fs, io};
+use std::{fmt::Display, fs, io, path::PathBuf};
 use tokio::{io::AsyncWriteExt, task::spawn_blocking};
 use tracing::{error, info, warn};
 
@@ -39,12 +39,7 @@ type Answer = Json<ApiResponse<Backups>>;
 
 /// All backups and what is going on with them.
 pub async fn read(State(state): State<AppState>) -> AppResult<Answer> {
-    let store = state.settings_store().clone();
-    let backups = state.backups().clone();
-    // Another disk can take a while to wake up.
-    let view = spawn_blocking(move || backups.view(&store));
-    let view = view.await.map_err(|e| AppError::internal(e.to_string()))?;
-    Ok(Json(ApiResponse::success(view)))
+    Ok(Json(ApiResponse::success(backup::view(&state).await?)))
 }
 
 /// Starts to make one. Ask again to see how far it is.
@@ -77,7 +72,7 @@ pub async fn download(
     Extension(author): Extension<Author>,
     Path(name): Path<String>,
 ) -> AppResult<Response> {
-    let file = existing(&state, &name)?;
+    let file = existing(&state, &name).await?;
     let file = tokio::fs::File::open(file).await.map_err(files)?;
     let bytes = file.metadata().await.map_err(files)?.len();
     // It changes nothing here, but a copy of everything leaves the server.
@@ -102,13 +97,12 @@ pub async fn upload(
     body: Body,
 ) -> AppResult<Answer> {
     let store = state.settings_store().clone();
-    let folder = Places::of(&store).folder;
-    fs::create_dir_all(&folder).map_err(files)?;
-    let new = tempfile::Builder::new()
-        .prefix(backup::UPLOADING)
-        .tempfile_in(folder)
-        .map_err(files)?;
-    let mut file = tokio::fs::File::from_std(new.reopen().map_err(files)?);
+    let begun = {
+        let store = store.clone();
+        spawn_blocking(move || backup::new_upload(&store)).await
+    };
+    let (new, file) = begun.map_err(files)?.map_err(files)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut pieces = body.into_data_stream();
     while let Some(piece) = pieces.try_next().await.map_err(|error| {
         AppError::bad_request(format!("The upload broke off: {error}"))
@@ -137,7 +131,7 @@ pub async fn remove(
     Extension(author): Extension<Author>,
     Path(name): Path<String>,
 ) -> AppResult<Answer> {
-    let file = existing(&state, &name)?;
+    let file = existing(&state, &name).await?;
     let places = Places::of(state.settings_store());
     let change = about("backup.delete", "Deleted", &name);
     let gone = recorded(&state, &author, [change], async {
@@ -185,7 +179,7 @@ pub async fn restore(
     Extension(author): Extension<Author>,
     Path(name): Path<String>,
 ) -> AppResult<Response> {
-    existing(&state, &name)?;
+    existing(&state, &name).await?;
     let by = store::Author {
         id: Some(user.id),
         name: user.display_name,
@@ -276,8 +270,13 @@ pub(super) async fn may_reset(state: &AppState, user: &User) -> AppResult<()> {
     Err(AppError::forbidden("You may not delete everything here"))
 }
 
-fn existing(state: &AppState, name: &str) -> AppResult<std::path::PathBuf> {
-    backup::file(state.settings_store(), name)
+async fn existing(state: &AppState, name: &str) -> AppResult<PathBuf> {
+    if let Some(why) = backup::closed(state).await {
+        return Err(files(format!("it {why}")));
+    }
+    let (store, name) = (state.settings_store().clone(), name.to_owned());
+    let file = spawn_blocking(move || backup::file(&store, &name)).await;
+    file.map_err(files)?
         .ok_or_else(|| AppError::not_found("There is no such backup"))
 }
 
@@ -285,7 +284,7 @@ fn unusable(error: &anyhow::Error) -> AppError {
     AppError::new(StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}"))
 }
 
-fn files(error: io::Error) -> AppError {
+fn files(error: impl Display) -> AppError {
     let message = format!("The backup folder cannot be used: {error}");
     AppError::new(StatusCode::INSUFFICIENT_STORAGE, message)
 }

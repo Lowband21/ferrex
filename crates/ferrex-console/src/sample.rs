@@ -329,6 +329,7 @@ pub fn backups() -> Backups {
     };
     Backups {
         folder: "/var/lib/ferrex/backups".into(),
+        closed: None,
         next_at: Some("2026-12-26T03:00:00Z".into()),
         busy: None,
         failed: Some("The disk is full".into()),

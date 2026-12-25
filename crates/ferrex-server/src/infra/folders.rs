@@ -28,6 +28,8 @@ use tokio::{
     time::{timeout, timeout_at},
 };
 
+pub use ferrexctl::folders::SILENT;
+
 /// A folder that takes longer does not answer.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 /// What a folder said counts for so long. The server asks them all twice a
@@ -42,8 +44,6 @@ const NAMES: usize = 500;
 pub const EMPTY: &str = "is empty";
 /// What is said of a folder that is not there.
 pub const MISSING: &str = "is missing";
-/// What is said of a folder that takes too long.
-pub const SILENT: &str = "does not answer";
 
 /// Why a folder cannot be used, as in `is missing`.
 pub type Wrong = &'static str;

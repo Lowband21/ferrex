@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 /// A disk that sleeps needs up to half a minute.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// What is said of a folder that takes longer.
+pub const SILENT: &str = "does not answer";
 /// What is said of a folder that nobody gave to the container.
 const INSIDE: &str = "is inside the container and would be lost with it. Map \
                       a folder of the machine to it first";
@@ -58,7 +60,7 @@ pub fn trouble_with(folder: &Path, others: Vec<PathBuf>) -> Option<String> {
     });
     match tried {
         Some(tried) => tried.err(),
-        None => Some(format!("{} does not answer", folder.display())),
+        None => Some(format!("{} {SILENT}", folder.display())),
     }
 }
 
@@ -82,7 +84,7 @@ pub fn objection(folder: &Path) -> Option<String> {
             format!("cannot {what}: {error}")
         })
     });
-    tried.unwrap_or(Err("does not answer".into())).err()
+    tried.unwrap_or(Err(SILENT.into())).err()
 }
 
 /// Puts something into a folder for a moment. Rights alone do not tell

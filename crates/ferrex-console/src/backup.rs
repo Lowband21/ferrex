@@ -25,6 +25,8 @@ pub const START_FROM_NOTHING: &str = "/api/v1/admin/backups/start-from-nothing";
 pub struct Backups {
     /// The folder they are in.
     pub folder: String,
+    /// Why nobody can look into it, as in `does not answer`.
+    pub closed: Option<String>,
     /// When the next one is due, if they are made by themselves.
     pub next_at: Option<String>,
     /// What is being done right now.
@@ -172,6 +174,9 @@ pub const PRIVATE: &str = "It holds password hashes and keys. Keep a copy \
 impl Backups {
     /// Whether there is one, and from when.
     pub fn summary(&self, clock: &Clock) -> String {
+        if let Some(why) = &self.closed {
+            return format!("{} {why}", self.folder);
+        }
         match self.list.first() {
             Some(last) => {
                 format!("The last backup is from {}", clock.say(&last.made_at))
@@ -273,6 +278,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(all.summary(&clock), "The last backup is from 04:00");
+        let away = Backups {
+            folder: "/disk".into(),
+            closed: Some("does not answer".into()),
+            ..Default::default()
+        };
+        assert_eq!(away.summary(&clock), "/disk does not answer");
         assert_eq!(all.trouble(&clock), None);
         let restored = |failed| Restored {
             name: "a.tar".into(),

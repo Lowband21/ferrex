@@ -4,6 +4,7 @@ use crate::infra::{
     app_state::AppState,
     config::store::{ChangeError, Entry},
     errors::{AppError, AppResult},
+    folders::SILENT,
     settings,
 };
 use axum::{
@@ -281,7 +282,7 @@ async fn unusable_folder(
         let Ok(Some(mut message)) = asked.await else {
             continue;
         };
-        if now.declared().by == "NixOS" {
+        if now.declared().by == "NixOS" && message != SILENT {
             // The service may write into no other folder there.
             message += &format!(
                 ". On NixOS, set services.ferrex.settings.{key} to it, so \

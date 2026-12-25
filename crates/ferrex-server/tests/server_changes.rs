@@ -534,6 +534,10 @@ async fn what_the_console_does_is_recorded_once(pool: PgPool) -> Result<()> {
         send(M::POST, backup::GO_ON, json!({})).await;
         assert_eq!(missed::look(&Places::of(store), true), None);
     }
+    fs::write(&folder, "in its place")?;
+    let now = send(M::GET, backup::BACKUPS, json!({})).await;
+    assert_eq!(now["closed"], "is not a folder");
+    fs::remove_file(&folder)?;
     fs::rename(&away, &folder)?;
 
     let media = tempfile::tempdir()?;
@@ -699,7 +703,7 @@ async fn a_change_that_cannot_be_recorded_is_not_made(
     backups
         .make(ferrex.pool.clone(), store, chosen, Why::Asked)
         .await?;
-    let made = backups.view(store);
+    let mut made = backups.view(store);
     let file = backup::BACKUP.replace("{name}", &made.list[0].name);
     let restore = backup::RESTORE.replace("{name}", &made.list[0].name);
     let set = store.settings().set().clone();
@@ -789,6 +793,10 @@ async fn a_change_that_cannot_be_recorded_is_not_made(
             sqlx::query_scalar(state).fetch_one(&ferrex.pool).await?;
         assert_eq!(after, before, "{method} {path}");
         assert_eq!(*store.settings().set(), set, "{method} {path}");
+        if path == v1::admin::dev::RESET_DATABASE {
+            // It has made its backup before it finds out.
+            made = backups.view(store);
+        }
         assert_eq!(backups.view(store), made, "{method} {path}");
         let next = store.home().join("restore-next.json");
         assert!(!next.exists(), "{method} {path}");
