@@ -1,10 +1,16 @@
 //! The desk in this browser, and what it asks the browser to do.
 
-use crate::{frame::ANSWER, pages::settings, seam::Panes, sign_in::State, web};
+use crate::{
+    frame::ANSWER,
+    pages::settings,
+    seam::Panes,
+    sign_in::{self, State},
+    web,
+};
 use dioxus::{core::spawn_forever, prelude::*};
 use ferrex_console::{
-    ask::{Request, done},
-    browser::{Person, SESSION},
+    ask::Request,
+    browser::Person,
     desk::{Desk, Effect, Message, Place},
     page::Page,
 };
@@ -36,7 +42,7 @@ impl Bench {
 
     /// Asks who is signed in here.
     pub async fn look(self) {
-        self.welcome(crate::sign_in::look().await);
+        self.welcome(sign_in::look().await);
     }
 
     /// Somebody came or went. Everybody gets a desk of their own.
@@ -110,18 +116,28 @@ impl Bench {
 
     async fn ask(mut self, request: Request) {
         let answer = web::ask(&request).await;
-        if matches!(answer, Ok((401, _))) {
-            self.state.set(State::Out);
+        if !matches!(answer, Ok((401, _))) {
+            self.act(Message::Answered(request.ask, answer));
             return;
         }
-        self.act(Message::Answered(request.ask, answer));
+        // All accounts may be gone. Several requests may notice that at once,
+        // and somebody may be back before the last one does.
+        let state = sign_in::nobody().await;
+        let is_here = matches!(&*self.state.peek(), State::In(_));
+        if is_here {
+            self.state.set(state);
+        }
     }
 
     /// Signs out of this browser.
-    pub async fn leave(self) {
-        let answer = web::fetch("DELETE", SESSION, None).await;
-        if answer.is_some_and(|answer| done(Ok(answer)).is_ok()) {
-            self.welcome(State::Out);
+    pub async fn leave(mut self) {
+        match sign_in::leave().await {
+            Ok(()) => self.welcome(State::Out),
+            Err(trouble) => {
+                let why = trouble.message;
+                let text = format!("You are still signed in. {why}.");
+                self.desk.write().console.tell(text, true);
+            }
         }
     }
 

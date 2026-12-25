@@ -4,7 +4,7 @@ use crate::{bench::Bench, controls::sign, web};
 use dioxus::prelude::*;
 use ferrex_api_types::api::routes::v1::setup;
 use ferrex_console::{
-    ask::{Answer, Trouble, read},
+    ask::{Answer, Ask, Method, Request, Trouble, done, read},
     browser::{LOGIN, Login, Person, SESSION},
     page::Page,
 };
@@ -52,17 +52,40 @@ async fn send<T: for<'a> Deserialize<'a>>(
     read(answer)
 }
 
-/// Asks who is signed in here.
-pub async fn look() -> State {
-    let request = ferrex_console::ask::Request {
-        ask: ferrex_console::ask::Ask::Health,
-        method: ferrex_console::ask::Method::Get,
+/// Asks for the sign-in of this browser, or ends it.
+async fn session(method: Method) -> Answer {
+    let request = Request {
+        ask: Ask::Health,
+        method,
         path: SESSION.into(),
         body: None,
     };
-    if let Ok(person) = read::<Person>(web::ask(&request).await) {
-        return State::In(person);
+    web::ask(&request).await
+}
+
+/// Asks who is signed in here.
+pub async fn look() -> State {
+    let answer = session(Method::Get).await;
+    if answer.is_err() {
+        return State::Lost;
     }
+    match read::<Person>(answer) {
+        Ok(person) => State::In(person),
+        Err(_) => nobody().await,
+    }
+}
+
+/// Signs out of this browser.
+pub async fn leave() -> Result<(), Trouble> {
+    match session(Method::Delete).await {
+        // Nobody was signed in any more.
+        Ok((401, _)) => Ok(()),
+        answer => done(answer),
+    }
+}
+
+/// What nobody being signed in means: the server may have no account at all.
+pub async fn nobody() -> State {
     match send::<Status>("GET", setup::STATUS, None).await {
         Ok(status) if status.needs_setup => State::New,
         Ok(_) => State::Out,
@@ -85,28 +108,20 @@ async fn create(
     name: &str,
     password: &str,
 ) -> Result<Person, Trouble> {
-    let claim = match web::recall("claim") {
-        Some(claim) => claim,
-        None => {
-            let device = Some(json!({"device_name": "Browser"}));
-            let claim: Claim = send("POST", setup::CLAIM_START, device).await?;
-            let given = Some(json!({"claim_code": claim.claim_code}));
-            let path = setup::CLAIM_CONFIRM;
-            let claim: Confirmed = send("POST", path, given).await?;
-            web::remember("claim", &claim.claim_token);
-            claim.claim_token
-        }
-    };
+    // Every attempt has a claim of its own, because one ends after ten minutes.
+    let device = Some(json!({"device_name": "Browser"}));
+    let claim: Claim = send("POST", setup::CLAIM_START, device).await?;
+    let given = Some(json!({"claim_code": claim.claim_code}));
+    let claim: Confirmed = send("POST", setup::CLAIM_CONFIRM, given).await?;
     let account = json!({
         "username": name.trim().to_lowercase(),
         "display_name": name.trim(),
         "password": password,
         "setup_token": code.trim(),
-        "claim_token": claim,
+        "claim_token": claim.claim_token,
     });
     let path = setup::CREATE_ADMIN;
     let _: serde_json::Value = send("POST", path, Some(account)).await?;
-    web::forget("claim");
     enter(&name.trim().to_lowercase(), password).await
 }
 
@@ -169,7 +184,8 @@ pub fn SignIn(away: State) -> Element {
                         r#type: "button",
                         onclick: move |_| async move {
                             if !lost {
-                                web::fetch("DELETE", SESSION, None).await;
+                                // What did not work shows in the next look.
+                                let _ = leave().await;
                             }
                             bench.look().await;
                         },

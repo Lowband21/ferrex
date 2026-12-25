@@ -262,9 +262,10 @@ impl Desk {
         self.console.page()
     }
 
-    /// Whether changes would be lost.
+    /// Whether something would be lost that nobody has saved.
     pub fn has_drafts(&self) -> bool {
-        self.console.settings.bar().is_some()
+        let is_writing = self.account.is_some() || self.library.is_some();
+        is_writing || self.console.settings.bar().is_some()
     }
 
     /// Something happened. Returns what to do about it.
@@ -1027,7 +1028,9 @@ mod tests {
 
         // Whoever went on to something else still hears how it ended.
         desk.update(Message::Open(Page::Libraries));
+        assert!(!desk.has_drafts());
         desk.update(Message::WriteLibrary(None));
+        assert!(desk.has_drafts());
         desk.update(Message::Answered(clara, Ok((200, "{}".into()))));
         assert!(desk.library.is_some());
         assert_eq!(told(&desk), ("Clara is saved".into(), false));

@@ -104,11 +104,22 @@ pub async fn ask(request: &Request) -> Answer {
         let body = request.body.as_deref();
         fetch(request.method.name(), &request.path, body).await
     };
+    with_sign_in(once).await
+}
+
+async fn with_sign_in(once: impl AsyncFn() -> Option<(u16, String)>) -> Answer {
     let (status, body) = once().await.ok_or_else(Trouble::unreachable)?;
-    if status != 401 || !renew().await {
+    if status != 401 {
         return Ok((status, body));
     }
-    once().await.ok_or_else(Trouble::unreachable)
+    // Several requests may do so at the same moment, and the server gives all
+    // of them the same.
+    match fetch("POST", GO_ON, None).await {
+        Some((200, _)) => once().await.ok_or_else(Trouble::unreachable),
+        Some((401, _)) => Ok((status, body)),
+        // The server may only just start, which is no reason to sign out.
+        _ => Err(Trouble::unreachable()),
+    }
 }
 
 /// Sends one request with the cookies of this server.
@@ -135,12 +146,6 @@ pub async fn fetch(
     let status = answer.status();
     let text = JsFuture::from(answer.text().ok()?).await.ok()?;
     Some((status, text.as_string()?))
-}
-
-/// Goes on with a sign-in that has run out. Several requests may do so at the
-/// same moment, and the server gives all of them the same.
-async fn renew() -> bool {
-    matches!(fetch("POST", GO_ON, None).await, Some((200, _)))
 }
 
 /// Saves a file that the server makes. The browser asks for it itself, so it
@@ -208,6 +213,27 @@ pub fn listen_for_search() {
         );
     }
     // It listens for as long as the page is there.
+    listener.forget();
+}
+
+/// Has the browser ask before the page goes away with something that nobody
+/// has saved.
+pub fn ask_before_closing(would_lose: impl Fn() -> bool + 'static) {
+    let closing = move |event: web_sys::Event| {
+        if would_lose() {
+            event.prevent_default();
+            // Older browsers ask only because of this.
+            let name = "returnValue".into();
+            let _ = js_sys::Reflect::set(&event, &name, &true.into());
+        }
+    };
+    let listener = Closure::<dyn Fn(web_sys::Event)>::new(closing);
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback(
+            "beforeunload",
+            listener.as_ref().unchecked_ref(),
+        );
+    }
     listener.forget();
 }
 
