@@ -1,0 +1,816 @@
+---
+title: "Settings"
+description: "Every setting of a Ferrex server, with its limits, default and environment variable."
+sidebar:
+  order: 3
+---
+
+{/* Written by the tests of crates/ferrex-settings. Change the definitions there. */}
+
+Change settings in the console, or in `ferrex.toml` in the server's own folder. Ferrex notices an edited file within seconds. The folder is `/config` in a container and `/var/lib/ferrex` on NixOS. `FERREX_CONFIG_DIR` names another one.
+
+A value from the console or the file goes before one that the system declares, and that goes before the default.
+
+- **Containers.** Every setting has an environment variable. It locks the setting, so that the console shows it but cannot change it. For a secret, the variable with `_FILE` after its name reads it from a file.
+- **NixOS.** `services.ferrex.settings` takes the same names. The console can change them unless `services.ferrex.locked` names them.
+- **Command line.** `ferrexctl settings list`, `get`, `set` and `unset` work on the same files.
+
+```toml
+[scanning.watch]
+mode = "timer"
+every = "2m"
+```
+
+## Folders
+
+Where Ferrex finds your media and keeps its own files.
+
+### `folders.media`
+
+**Media folder.** The folder that holds your films and series. Libraries use folders inside it.
+
+The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__MEDIA` or `MEDIA_ROOT`.
+
+### `folders.cache`
+
+**Cache folder.** Artwork and other files that Ferrex can make again. An SSD keeps browsing quick.
+
+The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__CACHE` or `CACHE_DIR`.
+
+### `folders.images`
+
+**Artwork folder.** Posters and backgrounds. Leave it empty to keep them in the cache folder.
+
+The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__IMAGES` or `IMAGE_CACHE_DIR`.
+
+### `folders.conversion`
+
+**Conversion folder.** What the converter remembers about this machine's graphics. Leave it empty to keep it in the cache folder.
+
+The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__CONVERSION` or `TRANSCODE_CACHE_DIR`.
+
+## Scanning
+
+How Ferrex finds new and changed files.
+
+### `scanning.watch.mode`
+
+**Look for changes.** Automatic listens to local disks and checks network folders on a timer, because those often do not report changes.
+
+One of `automatic`, `listen`, `timer`. Default: `automatic`. Counts after a restart. Variable: `FERREX__SCANNING__WATCH__MODE`.
+
+### `scanning.watch.every`
+
+**Time between checks.** Used when folders are checked on a timer. Shorter finds new files sooner and reads the disks more often.
+
+A time from `1s` to `1d`. Default: `30s`. Counts after a restart. Variable: `FERREX__SCANNING__WATCH__EVERY`.
+
+### `scanning.sweep.enabled`
+
+**Check everything regularly.** Finds what listening missed. How often is set for each library.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SCANNING__SWEEP__ENABLED`.
+
+### `scanning.missing.keep`
+
+**Keep missing files for.** A title stays in the library this long after its file is gone. It protects you when a disk or share is away for a while.
+
+A time from `0s` to `90d`. Default: `15m`. Counts after a restart. Variable: `FERREX__SCANNING__MISSING__KEEP`.
+
+### `scanning.files.videos`
+
+**Files that are videos.** File endings that Ferrex adds to a library.
+
+A list of file endings. Default: `mp4, mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, 3gp, ts, m2ts, mts, ogv`. Counts after a restart. Variable: `FERREX__SCANNING__FILES__VIDEOS`.
+
+### `scanning.files.skip`
+
+**Skip files ending in.** For downloads that are still arriving, such as part or tmp.
+
+A list of file endings. Counts after a restart. Variable: `FERREX__SCANNING__FILES__SKIP`.
+
+### `scanning.files.skip_paths`
+
+**Skip folders.** Patterns such as **/.staging/**.
+
+A list. Counts after a restart. Variable: `FERREX__SCANNING__FILES__SKIP_PATHS`.
+
+### `scanning.at_once.folders`
+
+**Folders at the same time.** More is faster on SSDs and often slower on hard disks.
+
+A number from 1 to 256 folders. Default: `6`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__FOLDERS`.
+
+### `scanning.watch.slowest`
+
+**Longest time between checks.** A folder that cannot be read is checked less and less often, down to this.
+
+A time from `1s` to `1d`. Default: `5m`. Counts after a restart. Variable: `FERREX__SCANNING__WATCH__SLOWEST`.
+
+### `scanning.watch.settle`
+
+**Wait for a file to settle.** Collects changes that arrive together, so one download causes one scan.
+
+A time from `10ms` to `1m`. Default: `250ms`. Counts after a restart. Variable: `FERREX__SCANNING__WATCH__SETTLE`.
+
+### `scanning.watch.batch`
+
+**Changes handled together.** More than this at once leads to a full check of the folder.
+
+A number from 1 to 1000000 changes. Default: `8192`. Counts after a restart. Variable: `FERREX__SCANNING__WATCH__BATCH`.
+
+### `scanning.sweep.folders`
+
+**Folders per regular check.** Larger libraries are checked in turns of this size. Raise it if new titles in a large library take several checks to appear.
+
+A number from 1 to 1000000 folders. Default: `512`. Counts after a restart. Variable: `FERREX__SCANNING__SWEEP__FOLDERS`.
+
+### `scanning.sweep.jobs`
+
+**Waiting work per library.** A regular check adds no more than this for one library, so the others get their turn.
+
+A number from 1 to 100000 jobs. Default: `128`. Counts after a restart. Variable: `FERREX__SCANNING__SWEEP__JOBS`.
+
+### `scanning.sweep.tick`
+
+**Look for due checks every.** The shortest useful interval of a library is at least this long.
+
+A time from `1s` to `1h`. Default: `1m`. Counts after a restart. Variable: `FERREX__SCANNING__SWEEP__TICK`.
+
+### `scanning.sweep.after_error`
+
+**Wait after a failed check.** Gives a sleeping disk or a network share time to come back.
+
+A time from `1s` to `1d`. Default: `5m`. Counts after a restart. Variable: `FERREX__SCANNING__SWEEP__AFTER_ERROR`.
+
+### `scanning.sweep.stalled`
+
+**Treat a scan as stuck after.** Counts from its last progress.
+
+A time from `1m` to `1d`. Default: `30m`. Counts after a restart. Variable: `FERREX__SCANNING__SWEEP__STALLED`.
+
+### `scanning.missing.check`
+
+**Settle missing files every.** How often Ferrex looks whether the time above is over.
+
+A time from `1s` to `1d`. Default: `1m`. Counts after a restart. Variable: `FERREX__SCANNING__MISSING__CHECK`.
+
+### `scanning.at_once.folders_per_disk`
+
+**Folders at the same time per disk.** Spares a hard disk when libraries lie on several.
+
+A number from 1 to 256 folders. Default: `16`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__FOLDERS_PER_DISK`.
+
+### `scanning.at_once.series`
+
+**Series at the same time.** Working out seasons and episodes.
+
+A number from 1 to 64 series. Default: `2`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__SERIES`.
+
+### `scanning.at_once.files`
+
+**Files read at the same time.** Finding out what a video file contains.
+
+A number from 1 to 64 files. Default: `2`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__FILES`.
+
+### `scanning.at_once.metadata`
+
+**Titles looked up at the same time.** The provider slows down servers that ask too much.
+
+A number from 1 to 64 titles. Default: `4`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__METADATA`.
+
+### `scanning.at_once.index`
+
+**Titles stored at the same time.** Writing finished titles into the library.
+
+A number from 1 to 64 titles. Default: `1`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__INDEX`.
+
+### `scanning.at_once.artwork`
+
+**Artwork jobs at the same time.** Fetching the pictures of new titles.
+
+A number from 1 to 64 jobs. Default: `4`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__ARTWORK`.
+
+### `scanning.at_once.requests`
+
+**Requests to the provider per second.** Stay below what your key allows.
+
+A number from 1 to 1000 requests. Default: `100`. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__REQUESTS`.
+
+### `scanning.at_once.lookups`
+
+**Room for lookups.** How many lookups may be under way in all, whatever they are for.
+
+A number from 1 to 1024 lookups. Default: two for each processor thread. Counts after a restart. Variable: `FERREX__SCANNING__AT_ONCE__LOOKUPS`.
+
+### `scanning.retry.attempts`
+
+**Tries before giving up.** What still fails after this is listed as a problem.
+
+A number from 1 to 100 tries. Default: `5`. Counts after a restart. Variable: `FERREX__SCANNING__RETRY__ATTEMPTS`.
+
+### `scanning.retry.first`
+
+**Wait before the second try.** Every further wait is longer.
+
+A time from `100ms` to `1h`. Default: `2s`. Counts after a restart. Variable: `FERREX__SCANNING__RETRY__FIRST`.
+
+### `scanning.retry.longest`
+
+**Longest wait between tries.** Waits do not grow beyond this.
+
+A time from `100ms` to `1d`. Default: `5m`. Counts after a restart. Variable: `FERREX__SCANNING__RETRY__LONGEST`.
+
+### `scanning.retry.job_time`
+
+**Longest time for one job.** A job that takes longer is stopped and tried again.
+
+A time from `1m` to `1d`. Default: `30m`. Counts after a restart. Variable: `FERREX__SCANNING__RETRY__JOB_TIME`.
+
+## Metadata
+
+Where titles, artwork and details come from.
+
+### `metadata.tmdb_key`
+
+**TMDB key.** Ferrex asks The Movie Database for titles, artwork and cast. The key is free: create an account at themoviedb.org and copy the API key from its settings.
+
+A secret. Variable: `FERREX__METADATA__TMDB_KEY` or `TMDB_API_KEY`.
+
+### `metadata.language`
+
+**Language.** For titles and descriptions, such as en-US or de-DE. Leave it empty for the provider's own choice.
+
+A text. Variable: `FERREX__METADATA__LANGUAGE` or `TMDB_LANG`.
+
+### `metadata.region`
+
+**Region.** For release dates and age ratings, as two letters such as US or DE.
+
+A text. Variable: `FERREX__METADATA__REGION` or `TMDB_REGION`.
+
+### `metadata.tvdb_token`
+
+**TVDB token.** Only needed for series that use the episode order of TheTVDB.
+
+A secret. Variable: `FERREX__METADATA__TVDB_TOKEN` or `TVDB_API_TOKEN`.
+
+### `metadata.artwork_at_once`
+
+**Artwork downloads at the same time.** Fewer spare a slow internet connection during the first scan.
+
+A number from 1 to 64 downloads. Default: `12`. Counts after a restart. Variable: `FERREX__METADATA__ARTWORK_AT_ONCE` or `IMAGE_DOWNLOAD_CONCURRENCY`.
+
+## Conversion
+
+When a device or connection cannot take the original, the server changes as little of it as it can.
+
+### `conversion.enabled`
+
+**Convert films.** Off: every app plays only what it can play as it is.
+
+On or off. Default: `on`. Variable: `FERREX__CONVERSION__ENABLED`.
+
+### `conversion.at_once`
+
+**At the same time.** Automatic goes by what this machine managed when it was tested.
+
+A number from 1 to 64 films, or `automatic`. Default: `automatic`. Variable: `FERREX__CONVERSION__AT_ONCE`.
+
+### `conversion.largest`
+
+**Largest picture.** For converted films only. Originals always keep their size.
+
+One of `2160p`, `1080p`, `720p`, `480p`. Default: `2160p`. Variable: `FERREX__CONVERSION__LARGEST`.
+
+### `conversion.ffmpeg`
+
+**FFmpeg program.** The Ferrex packages bring their own. Set this to use another one.
+
+A text. Default: `ffmpeg`. Counts after a restart. Cannot be changed in the console. Variable: `FERREX__CONVERSION__FFMPEG` or `FFMPEG_PATH`.
+
+### `conversion.ffprobe`
+
+**FFprobe program.** Belongs to FFmpeg and reads what is in a file.
+
+A text. Default: `ffprobe`. Counts after a restart. Cannot be changed in the console. Variable: `FERREX__CONVERSION__FFPROBE` or `FFPROBE_PATH`.
+
+## Signing in
+
+What passwords and PINs have to look like, and how long devices stay signed in.
+
+### `sign_in.administrators.enforce`
+
+**Rules for administrators' passwords.** Applies the rules below when an administrator chooses a password.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__ADMINISTRATORS__ENFORCE`.
+
+### `sign_in.administrators.length`
+
+**Shortest administrator password.** Long passwords protect better than unusual characters.
+
+A number from 1 to 128 characters. Default: `8`. Variable: `FERREX__SIGN_IN__ADMINISTRATORS__LENGTH`.
+
+### `sign_in.administrators.uppercase`
+
+**Needs an uppercase letter.** For administrators.
+
+On or off. Default: `on`. Variable: `FERREX__SIGN_IN__ADMINISTRATORS__UPPERCASE`.
+
+### `sign_in.administrators.lowercase`
+
+**Needs a lowercase letter.** For administrators.
+
+On or off. Default: `on`. Variable: `FERREX__SIGN_IN__ADMINISTRATORS__LOWERCASE`.
+
+### `sign_in.administrators.number`
+
+**Needs a number.** For administrators.
+
+On or off. Default: `on`. Variable: `FERREX__SIGN_IN__ADMINISTRATORS__NUMBER`.
+
+### `sign_in.administrators.special`
+
+**Needs a special character.** For administrators.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__ADMINISTRATORS__SPECIAL`.
+
+### `sign_in.everyone.enforce`
+
+**Rules for everyone's passwords.** Applies the rules below when anyone else chooses a password.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__EVERYONE__ENFORCE`.
+
+### `sign_in.everyone.length`
+
+**Shortest password.** For everyone who is not an administrator.
+
+A number from 1 to 128 characters. Default: `8`. Variable: `FERREX__SIGN_IN__EVERYONE__LENGTH`.
+
+### `sign_in.everyone.uppercase`
+
+**Needs an uppercase letter.** For everyone who is not an administrator.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__EVERYONE__UPPERCASE`.
+
+### `sign_in.everyone.lowercase`
+
+**Needs a lowercase letter.** For everyone who is not an administrator.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__EVERYONE__LOWERCASE`.
+
+### `sign_in.everyone.number`
+
+**Needs a number.** For everyone who is not an administrator.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__EVERYONE__NUMBER`.
+
+### `sign_in.everyone.special`
+
+**Needs a special character.** For everyone who is not an administrator.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__EVERYONE__SPECIAL`.
+
+### `sign_in.pin.shortest`
+
+**Shortest PIN.** A PIN only works on a device that is already signed in.
+
+A number from 4 to 16 digits. Default: `4`. Variable: `FERREX__SIGN_IN__PIN__SHORTEST`.
+
+### `sign_in.pin.longest`
+
+**Longest PIN.** Televisions make long PINs tedious.
+
+A number from 4 to 16 digits. Default: `8`. Variable: `FERREX__SIGN_IN__PIN__LONGEST`.
+
+### `sign_in.pin.no_repeats`
+
+**Refuse repeated digits.** Such as 1111.
+
+On or off. Default: `on`. Variable: `FERREX__SIGN_IN__PIN__NO_REPEATS`.
+
+### `sign_in.pin.no_sequences`
+
+**Refuse sequences.** Such as 1234.
+
+On or off. Default: `on`. Variable: `FERREX__SIGN_IN__PIN__NO_SEQUENCES`.
+
+### `sign_in.pin.tries`
+
+**Tries before a PIN is locked.** Counted for each device.
+
+A number from 1 to 10 tries. Default: `3`. Variable: `FERREX__SIGN_IN__PIN__TRIES`.
+
+### `sign_in.pin.locked_minutes`
+
+**Lock a PIN for.** The password still works meanwhile.
+
+A number from 1 to 1440 minutes. Default: `5`. Variable: `FERREX__SIGN_IN__PIN__LOCKED_MINUTES`.
+
+### `sign_in.devices.remember`
+
+**Suggest staying signed in.** What the sign-in form suggests. People can still choose.
+
+On or off. Default: `off`. Variable: `FERREX__SIGN_IN__DEVICES__REMEMBER`.
+
+### `sign_in.devices.days`
+
+**Stay signed in for.** Counted from the last use of the device.
+
+A number from 1 to 365 days. Default: `30`. Variable: `FERREX__SIGN_IN__DEVICES__DAYS`.
+
+### `sign_in.pin.repeats`
+
+**Same digit in a row.** How often a digit may follow itself when repeated digits are refused.
+
+A number from 1 to 15 times. Default: `2`. Variable: `FERREX__SIGN_IN__PIN__REPEATS`.
+
+## Network
+
+How the server is reached at home and through your own proxy.
+
+### `network.listen`
+
+**Listen on.** 0.0.0.0 answers on every network of this machine, 127.0.0.1 only on the machine itself.
+
+A text. Default: `0.0.0.0`. Counts after a restart. Variable: `FERREX__NETWORK__LISTEN` or `SERVER_HOST`.
+
+### `network.port`
+
+**Port.** Apps that are already signed in look for the server on the port they know.
+
+A number from 1 to 65535. Default: `3000`. Counts after a restart. Variable: `FERREX__NETWORK__PORT` or `SERVER_PORT`.
+
+### `network.https.certificate`
+
+**Certificate.** A PEM file with the whole chain, if Ferrex itself should answer over HTTPS.
+
+The full path of a file. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__CERTIFICATE` or `TLS_CERT_PATH`.
+
+### `network.https.key`
+
+**Certificate key.** The PEM file with the private key that belongs to the certificate.
+
+The full path of a file. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__KEY` or `TLS_KEY_PATH`.
+
+### `network.https.require`
+
+**Refuse plain HTTP.** Automatic refuses it once there is a certificate or a trusted proxy. Without either, passwords cross your home network unencrypted.
+
+One of `automatic`, `always`, `never`. Default: `automatic`. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__REQUIRE` or `ENFORCE_HTTPS`.
+
+### `network.proxy.trusted`
+
+**Behind a proxy.** Turn this on only if every request comes through your own proxy. Ferrex then believes what the proxy says about the visitor's address and HTTPS.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__NETWORK__PROXY__TRUSTED` or `TRUST_PROXY_HEADERS`.
+
+### `network.https.oldest`
+
+**Oldest TLS version.** Ferrex apps use 1.3. Allow 1.2 only for an old browser or player.
+
+One of `1.3`, `1.2`. Default: `1.3`. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__OLDEST` or `TLS_MIN_VERSION`.
+
+### `network.https.ciphers`
+
+**TLS ciphers.** Leave it empty for all that are safe.
+
+A list. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__CIPHERS` or `TLS_CIPHER_SUITES`.
+
+### `network.https.hsts_seconds`
+
+**Remember HTTPS.** How many seconds browsers insist on HTTPS after a visit. 0 turns it off.
+
+A number from 0 to 63072000 seconds. Default: `31536000`. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__HSTS_SECONDS` or `HSTS_MAX_AGE`.
+
+### `network.https.hsts_subdomains`
+
+**Remember HTTPS for subdomains.** Affects every other service below the same name.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__HSTS_SUBDOMAINS` or `HSTS_INCLUDE_SUBDOMAINS`.
+
+### `network.https.hsts_preload`
+
+**Allow HTTPS preloading.** Lets browsers ship with the name on their HTTPS list. It is hard to undo.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__NETWORK__HTTPS__HSTS_PRELOAD` or `HSTS_PRELOAD`.
+
+### `network.browsers.origins`
+
+**Other web pages that may use the server.** Web addresses such as https://dash.example. Ferrex's own pages do not need an entry.
+
+A list. Default: `http://localhost:3000, http://localhost:5173`. Counts after a restart. Variable: `FERREX__NETWORK__BROWSERS__ORIGINS` or `CORS_ALLOWED_ORIGINS`.
+
+### `network.browsers.methods`
+
+**Methods for other web pages.** HTTP methods that those pages may use.
+
+A list. Default: `GET, POST, PUT, PATCH, DELETE, OPTIONS`. Counts after a restart. Variable: `FERREX__NETWORK__BROWSERS__METHODS` or `CORS_ALLOWED_METHODS`.
+
+### `network.browsers.headers`
+
+**Headers for other web pages.** HTTP headers that those pages may send.
+
+A list. Default: `Authorization, Content-Type, X-CSRF-Token`. Counts after a restart. Variable: `FERREX__NETWORK__BROWSERS__HEADERS` or `CORS_ALLOWED_HEADERS`.
+
+### `network.browsers.credentials`
+
+**Sign-ins from other web pages.** Lets those pages send the visitor's sign-in along.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__NETWORK__BROWSERS__CREDENTIALS` or `CORS_ALLOW_CREDENTIALS`.
+
+## Away from home
+
+An encrypted connection straight to this server, without a proxy or VPN.
+
+### `remote.enabled`
+
+**Reach the server from anywhere.** Devices connect directly. Your router usually has to forward the port.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__REMOTE__ENABLED` or `FERREX_DIRECT_ENABLED`.
+
+### `remote.listen`
+
+**Listen on.** The address and UDP port for these connections.
+
+An address with a port. Default: `0.0.0.0:33111`. Counts after a restart. Variable: `FERREX__REMOTE__LISTEN` or `FERREX_DIRECT_BIND`.
+
+### `remote.addresses`
+
+**Addresses for devices.** Up to eight names or addresses with a port where the server can be reached, such as media.example.org:33111.
+
+A list. Counts after a restart. Variable: `FERREX__REMOTE__ADDRESSES` or `FERREX_DIRECT_ADDRESSES`.
+
+### `remote.map_port`
+
+**Ask the router to forward the port.** Works with routers that support UPnP or NAT-PMP.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__REMOTE__MAP_PORT` or `FERREX_DIRECT_MAP_PORT`.
+
+### `remote.relay`
+
+**Relay.** Helps devices find a direct path when the router forwards nothing. It never carries films.
+
+An address with `https://`. Counts after a restart. Variable: `FERREX__REMOTE__RELAY` or `FERREX_DIRECT_RELAY_URL`.
+
+### `remote.directory`
+
+**Address directory.** Tells paired devices your new address when it changes.
+
+An address with `https://`. Counts after a restart. Variable: `FERREX__REMOTE__DIRECTORY` or `FERREX_DIRECT_DIRECTORY_URL`.
+
+### `remote.publish`
+
+**Publish the address.** Keeps the entry in the address directory up to date.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__REMOTE__PUBLISH` or `FERREX_DIRECT_PUBLISH`.
+
+### `remote.identity`
+
+**Identity file.** Proves to paired devices that this is their server. Without it they have to be paired again.
+
+The full path of a file. Counts after a restart. Cannot be changed in the console. Variable: `FERREX__REMOTE__IDENTITY` or `FERREX_DIRECT_KEY_FILE`.
+
+## Subtitle search
+
+Finds films by what is said in them. The text of the subtitles is stored for that.
+
+### `subtitles.search.enabled`
+
+**Search in subtitles.** Reads the subtitles of every film and episode, which takes a while the first time.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__ENABLED`.
+
+### `subtitles.search.languages`
+
+**Languages.** Two-letter codes such as en or de. Leave it empty for all languages.
+
+A list. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__LANGUAGES`.
+
+### `subtitles.search.embedded`
+
+**Subtitles inside video files.** Text subtitles only. Subtitles that are pictures are skipped.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__EMBEDDED`.
+
+### `subtitles.search.beside`
+
+**Subtitle files beside a video.** SubRip and WebVTT files.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__BESIDE`.
+
+### `subtitles.search.largest`
+
+**Largest subtitle.** Larger ones are skipped.
+
+A size from `1 KB` to `256 MB`. Default: `4 MB`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__LARGEST`.
+
+### `subtitles.search.lines`
+
+**Lines per film.** The rest of a longer subtitle is not searched.
+
+A number from 100 to 1000000 lines. Default: `20000`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__LINES`.
+
+### `subtitles.search.line_length`
+
+**Characters per line.** Longer lines are cut.
+
+A number from 80 to 100000 characters. Default: `4000`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__LINE_LENGTH`.
+
+### `subtitles.search.snippet`
+
+**Characters shown in results.** How much of a line a search result shows.
+
+A number from 40 to 2000 characters. Default: `320`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__SNIPPET`.
+
+### `subtitles.search.give_up`
+
+**Give up on a file after.** Reading subtitles from a slow disk can take longer.
+
+A time from `1s` to `1h`. Default: `15s`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__GIVE_UP`.
+
+### `subtitles.search.at_once`
+
+**Files at the same time.** More is faster and reads the disks more.
+
+A number from 1 to 32 files. Default: `1`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__AT_ONCE`.
+
+### `subtitles.search.redact`
+
+**Leave out personal details.** Removes what the switches below name before anything is stored.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__REDACT`.
+
+### `subtitles.search.redact_emails`
+
+**Leave out email addresses.** Also in home videos and recordings.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__REDACT_EMAILS`.
+
+### `subtitles.search.redact_phones`
+
+**Leave out phone numbers.** Anything that looks like a phone number.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__REDACT_PHONES`.
+
+### `subtitles.search.redact_links`
+
+**Leave out secrets in links.** Keys and passwords that are part of a web address.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__REDACT_LINKS`.
+
+### `subtitles.search.redact_tokens`
+
+**Leave out access tokens.** Text that looks like a key for a program.
+
+On or off. Default: `on`. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__REDACT_TOKENS`.
+
+### `subtitles.search.redact_more`
+
+**Leave out more.** Regular expressions for anything else that must not be stored.
+
+A list. Counts after a restart. Variable: `FERREX__SUBTITLES__SEARCH__REDACT_MORE`.
+
+## Discovery
+
+Finds titles by description and builds collections, with a language model that you choose.
+
+### `discovery.enabled`
+
+**Search by description.** Uses the model provider below for every search.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__DISCOVERY__ENABLED` or `FERREX_DISCOVERY_ENABLED`.
+
+### `discovery.key`
+
+**Provider key.** The key of the model provider. Searches are charged to it.
+
+A secret. Counts after a restart. Variable: `FERREX__DISCOVERY__KEY` or `FERREX_DISCOVERY_API_KEY`.
+
+### `discovery.model`
+
+**Model for searches.** The provider's name for the model. Leave it empty for the one Ferrex suggests.
+
+A text. Variable: `FERREX__DISCOVERY__MODEL`.
+
+### `discovery.provider`
+
+**Who runs the model.** The provider's name for the company that answers. It belongs to the model above.
+
+A text. Variable: `FERREX__DISCOVERY__PROVIDER`.
+
+### `discovery.local.enabled`
+
+**Use your own model.** Runs questions about your library on a model server of your own.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__ENABLED` or `FERREX_INTELLIGENCE_ENABLED`.
+
+### `discovery.local.address`
+
+**Model server.** The address of a server that understands the OpenAI interface.
+
+A web address. Default: `http://localhost:8081/v1`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__ADDRESS` or `FERREX_INTELLIGENCE_BASE_URL`.
+
+### `discovery.local.key`
+
+**Model server key.** Only if your model server asks for one.
+
+A secret. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__KEY` or `FERREX_INTELLIGENCE_API_KEY`.
+
+### `discovery.local.model`
+
+**Model.** The name your model server knows it by.
+
+A text. Default: `gemma-4-12b`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__MODEL` or `FERREX_INTELLIGENCE_MODEL`.
+
+### `discovery.local.answer_time`
+
+**Longest wait for an answer.** Large models on small machines need more.
+
+A time from `1s` to `1h`. Default: `1m`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__ANSWER_TIME` or `FERREX_INTELLIGENCE_MODEL_TIMEOUT_MS`.
+
+### `discovery.local.lookup_time`
+
+**Longest wait for a lookup.** Lookups in your library that the model asks for.
+
+A time from `1s` to `1h`. Default: `20s`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__LOOKUP_TIME` or `FERREX_INTELLIGENCE_TOOL_TIMEOUT_MS`.
+
+### `discovery.local.total_time`
+
+**Longest time for a question.** All answers and lookups together.
+
+A time from `1s` to `2h`. Default: `3m`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__TOTAL_TIME` or `FERREX_INTELLIGENCE_TOTAL_TIMEOUT_MS`.
+
+### `discovery.local.steps`
+
+**Steps per question.** How often the model may think again.
+
+A number from 1 to 200 steps. Default: `12`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__STEPS` or `FERREX_INTELLIGENCE_MAX_STEPS`.
+
+### `discovery.local.lookups`
+
+**Lookups per question.** How often the model may look something up.
+
+A number from 1 to 500 lookups. Default: `24`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__LOOKUPS` or `FERREX_INTELLIGENCE_MAX_TOOL_CALLS`.
+
+### `discovery.local.answer_bytes`
+
+**Longest answer.** In bytes.
+
+A number from 1024 to 16777216 bytes. Default: `65536`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__ANSWER_BYTES` or `FERREX_INTELLIGENCE_MAX_OUTPUT_BYTES`.
+
+### `discovery.local.lookup_bytes`
+
+**Longest lookup result.** In bytes.
+
+A number from 1024 to 67108864 bytes. Default: `262144`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__LOOKUP_BYTES` or `FERREX_INTELLIGENCE_MAX_TOOL_RESULT_BYTES`.
+
+### `discovery.local.retries`
+
+**Tries after a failure.** Only for failures that may pass.
+
+A number from 0 to 10 tries. Default: `1`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__RETRIES` or `FERREX_INTELLIGENCE_MAX_RETRIES`.
+
+### `discovery.local.per_person`
+
+**Questions per person at once.** Further questions wait until one is answered.
+
+A number from 1 to 16 questions. Default: `1`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__PER_PERSON` or `FERREX_INTELLIGENCE_PER_USER_CONCURRENCY`.
+
+## Database
+
+How Ferrex reaches PostgreSQL.
+
+### `database.address`
+
+**Address.** A PostgreSQL address such as postgresql://ferrex:password@db/ferrex.
+
+A secret. Counts after a restart. Cannot be changed in the console. Variable: `FERREX__DATABASE__ADDRESS` or `DATABASE_URL`.
+
+### `database.connections.most`
+
+**Most connections.** Stay below what the database allows. Its own limit is often 100 for all programs together.
+
+A number from 5 to 1000 connections. Default: `100`. Counts after a restart. Variable: `FERREX__DATABASE__CONNECTIONS__MOST` or `DB_MAX_CONNECTIONS`.
+
+### `database.connections.kept`
+
+**Connections kept open.** Open connections make the first request after a quiet time quicker.
+
+A number from 0 to 100 connections. Default: `5`. Counts after a restart. Variable: `FERREX__DATABASE__CONNECTIONS__KEPT` or `DB_MIN_CONNECTIONS`.
+
+## Log
+
+How much the server writes down about its work.
+
+### `log.level`
+
+**Detail.** More detail helps to find a fault and makes the log grow faster.
+
+One of `error`, `warn`, `info`, `debug`, `trace`. Default: `info`. Variable: `FERREX__LOG__LEVEL`.
+
+### `log.filter`
+
+**Filter.** Detail for single parts, such as ferrex_core::domain::scan=debug. It goes before the detail above.
+
+A text. Variable: `FERREX__LOG__FILTER` or `RUST_LOG`.

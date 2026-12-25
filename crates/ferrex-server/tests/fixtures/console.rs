@@ -1,0 +1,72 @@
+//! A server with one administrator, Anna, who is signed in.
+
+use super::common;
+use anyhow::{Result, anyhow};
+use axum::Router;
+use axum_test::TestServer;
+use ferrex_server::{
+    handlers::users::{UserService, user_service::CreateUserParams},
+    infra::{app_state::AppState, startup::NoopStartupHooks},
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::net::SocketAddr;
+use tempfile::TempDir;
+
+pub struct Console {
+    pub server: TestServer,
+    pub state: AppState,
+    /// What Anna's requests have as `authorization`.
+    pub bearer: String,
+    _folder: TempDir,
+}
+
+impl Console {
+    pub async fn open(pool: &PgPool) -> Result<Self> {
+        let hooks = &NoopStartupHooks;
+        let app = common::build_test_app_with_hooks(pool.clone(), hooks);
+        let (router, state, folder) = app.await?.into_parts();
+        let router: Router<()> = router.with_state(state.clone());
+        let server = TestServer::builder()
+            .http_transport()
+            .build(router.into_make_service_with_connect_info::<SocketAddr>())
+            .map_err(|e| anyhow!(e.to_string()))?;
+        let role =
+            sqlx::query_scalar("SELECT id FROM roles WHERE name='admin'")
+                .fetch_one(pool)
+                .await?;
+        UserService::new(&state)
+            .create_user(CreateUserParams {
+                username: "anna".into(),
+                display_name: "Anna".into(),
+                password: "Password#123".into(),
+                is_active: true,
+                role_ids: vec![role],
+                ..Default::default()
+            })
+            .await?;
+        let login = json!({"username": "anna", "password": "Password#123"});
+        let answer = server.post("/api/v1/auth/login").json(&login).await;
+        let token = answer.json::<Value>()["data"]["access_token"].clone();
+        let bearer = format!("Bearer {}", token.as_str().unwrap());
+        Ok(Self {
+            server,
+            state,
+            bearer,
+            _folder: folder,
+        })
+    }
+
+    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> T {
+        let request = self.server.get(path);
+        let answer = request.add_header("authorization", &self.bearer).await;
+        answer.assert_status_ok();
+        data(answer.json())
+    }
+}
+
+/// What an answer carries.
+pub fn data<T: DeserializeOwned>(body: Value) -> T {
+    serde_json::from_value(body["data"].clone()).unwrap()
+}

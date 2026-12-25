@@ -22,6 +22,12 @@ pub enum Value {
     List(Vec<String>),
 }
 
+impl From<&str> for Value {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_owned())
+    }
+}
+
 /// The word that leaves a number to Ferrex.
 pub const AUTOMATIC: &str = "automatic";
 

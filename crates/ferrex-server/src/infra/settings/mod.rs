@@ -1,0 +1,213 @@
+//! Puts changed settings to work while the server runs.
+
+/// Settings from the database of an earlier version.
+pub mod moved;
+/// The rules for signing in, as older apps know them.
+pub mod sign_in;
+
+use crate::infra::{
+    app_state::AppState,
+    config::store::{Author, ChangeError, Store},
+    log,
+};
+use ferrex_core::{
+    api::types::discovery_settings::DiscoveryModelOverride,
+    application::unit_of_work::AppUnitOfWork,
+    domain::users::user::User,
+    infra::{
+        intelligence::QwenDiscovery,
+        media::providers::tmdb_api_provider::MetadataChoice,
+    },
+};
+use ferrex_model::playback::{conversion::ConversionLimits, plan::Quality};
+use ferrex_settings::{
+    AUTOMATIC, Setting, Settings, Value,
+    catalog::{self, conversion, discovery, metadata},
+    change::{Change, Checked},
+};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+/// How often the server looks whether someone edited the files.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// What to ask the metadata provider with.
+pub fn metadata_choice(settings: &Settings) -> MetadataChoice {
+    MetadataChoice {
+        api_key: settings.get(&metadata::TMDB_KEY),
+        language: settings.get(&metadata::LANGUAGE),
+        region: settings.get(&metadata::REGION),
+        tvdb_token: settings.get(&metadata::TVDB_TOKEN),
+    }
+}
+
+const PICTURES: [(&str, Quality); 4] = [
+    ("2160p", Quality::P2160),
+    ("1080p", Quality::P1080),
+    ("720p", Quality::P720),
+    ("480p", Quality::P480),
+];
+
+/// What the server may convert.
+fn conversion_limits(settings: &Settings) -> ConversionLimits {
+    let largest = settings.get(&conversion::LARGEST);
+    let picture = PICTURES.into_iter().find(|(name, _)| *name == largest);
+    ConversionLimits {
+        convert: settings.get(&conversion::CONVERT),
+        at_once: settings.get(&conversion::AT_ONCE),
+        largest: picture.map_or(Quality::P2160, |(_, picture)| picture),
+    }
+}
+
+/// The settings that say the same as these limits.
+pub fn conversion_changes(limits: &ConversionLimits) -> Vec<Change> {
+    let picture = PICTURES.into_iter().find(|(_, p)| *p == limits.largest);
+    let at_once = match limits.at_once {
+        Some(films) => Value::Number(films.into()),
+        None => Value::Text(AUTOMATIC.into()),
+    };
+    [
+        (
+            conversion::CONVERT.name(),
+            Some(Value::Switch(limits.convert)),
+        ),
+        (conversion::AT_ONCE.name(), Some(at_once)),
+        (
+            conversion::LARGEST.name(),
+            picture.map(|(name, _)| Value::Text(name.into())),
+        ),
+    ]
+    .into_iter()
+    .map(|(key, value)| Change {
+        key: key.into(),
+        value,
+    })
+    .collect()
+}
+
+/// The model that was chosen for searches by description.
+pub fn discovery_model(settings: &Settings) -> Option<DiscoveryModelOverride> {
+    Some(DiscoveryModelOverride {
+        model: settings.get(&discovery::MODEL)?,
+        provider: settings.get(&discovery::PROVIDER)?,
+    })
+}
+
+/// The settings that choose this model, or none.
+pub fn discovery_changes(
+    wanted: Option<&DiscoveryModelOverride>,
+) -> Vec<Change> {
+    let text = |text: Option<&String>| text.cloned().map(Value::Text);
+    [
+        (&discovery::MODEL, text(wanted.map(|one| &one.model))),
+        (&discovery::PROVIDER, text(wanted.map(|one| &one.provider))),
+    ]
+    .into_iter()
+    .map(|(key, value)| Change {
+        key: key.name().into(),
+        value,
+    })
+    .collect()
+}
+
+/// The same repositories, with the rules for signing in from the settings.
+pub fn with_sign_in_rules(
+    repositories: &AppUnitOfWork,
+    store: &Arc<Store>,
+) -> Arc<AppUnitOfWork> {
+    let mut repositories = repositories.clone();
+    repositories.security_settings =
+        Arc::new(sign_in::SignInRules(Arc::clone(store)));
+    Arc::new(repositories)
+}
+
+/// Makes changes for someone and puts them to work.
+pub fn change(
+    state: &AppState,
+    seen: Option<u64>,
+    changes: &[Change],
+    by: &User,
+) -> Result<Checked, ChangeError> {
+    let by = Author {
+        id: Some(by.id),
+        name: by.display_name.clone(),
+    };
+    let checked = state.settings_store().change(seen, changes, &by)?;
+    apply(state, &checked.changed);
+    Ok(checked)
+}
+
+/// Takes back changes for someone and puts the earlier values to work.
+pub fn undo(
+    state: &AppState,
+    id: u64,
+    by: &User,
+) -> Result<Checked, ChangeError> {
+    let by = Author {
+        id: Some(by.id),
+        name: by.display_name.clone(),
+    };
+    let checked = state.settings_store().undo(id, &by)?;
+    apply(state, &checked.changed);
+    Ok(checked)
+}
+
+/// Puts every setting to work that is not read anywhere else at start.
+pub fn start(state: &AppState) {
+    apply(state, &catalog::settings().collect::<Vec<_>>());
+}
+
+/// Makes the parts of the server that can do so use the new values. The
+/// others read them at the next start.
+pub fn apply(state: &AppState, changed: &[&'static Setting]) {
+    let section = |setting: &&Setting| setting.key.split('.').next();
+    let sections: BTreeSet<_> = changed.iter().filter_map(section).collect();
+    let settings = state.settings();
+    if sections.contains(metadata::SECTION.id) {
+        state.metadata_provider().choose(metadata_choice(&settings));
+    }
+    if sections.contains(catalog::log::SECTION.id) {
+        log::choose(&settings);
+    }
+    if sections.contains(discovery::SECTION.id)
+        && !QwenDiscovery::configured()
+        && let Some(runtime) = state.discovery_runtime()
+    {
+        let chosen = discovery_model(&settings);
+        match runtime.prepare_discovery_model_settings(chosen.as_ref()) {
+            Ok(prepared) => runtime.apply_discovery_model_settings(prepared),
+            Err(error) => warn!(%error, "the chosen model cannot be used"),
+        }
+    }
+    if sections.contains(conversion::SECTION.id) {
+        state.playbacks().limit(conversion_limits(&settings));
+    }
+}
+
+/// Notices edits of the settings files.
+pub async fn watch(state: AppState, stop: CancellationToken) {
+    let mut known = state.settings_store().problems();
+    let mut looks = tokio::time::interval(LOOK);
+    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            _ = looks.tick() => {}
+        }
+        let store = state.settings_store();
+        let changed = store.refresh();
+        if !changed.is_empty() {
+            let keys: Vec<_> = changed.iter().map(|one| one.key).collect();
+            info!(settings = keys.join(", "), "the settings file was edited");
+            apply(&state, &changed);
+        }
+        let problems = store.problems();
+        if problems != known {
+            for problem in problems.iter().filter(|one| !known.contains(one)) {
+                warn!("{}: {}", problem.place, problem.message);
+            }
+            known = problems;
+        }
+    }
+}

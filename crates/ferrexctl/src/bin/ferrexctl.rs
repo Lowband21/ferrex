@@ -81,6 +81,9 @@ enum Command {
         #[arg(long)]
         tls_key: Option<PathBuf>,
     },
+    /// Show, change or check the server's settings
+    #[command(subcommand)]
+    Settings(ferrexctl::cli::settings::SettingsCommand),
     /// Try what this machine can convert video with, and say how to fix what
     /// it cannot
     Hardware {
@@ -662,6 +665,7 @@ async fn main() -> Result<()> {
             };
             cli::run_config_check(&opts).await?;
         }
+        Command::Settings(command) => ferrexctl::cli::settings::run(command)?,
         Command::Hardware { ffmpeg, ffprobe } => {
             let tool = |given: Option<PathBuf>, variable, name: &str| {
                 let set = std::env::var_os(variable).map(PathBuf::from);

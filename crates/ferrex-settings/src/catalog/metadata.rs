@@ -8,6 +8,7 @@ section! {
         "Ferrex asks The Movie Database for titles, artwork and cast. The key is free: create an account at themoviedb.org and copy the API key from its settings.",
         Kind::Secret { min: 16 },
         Fallback::Text(""),
+        applies: Applies::AtOnce,
         older: [OlderName::Same("TMDB_API_KEY")],
     }
     LANGUAGE: Option<String> = "metadata.language" {
@@ -15,6 +16,7 @@ section! {
         "For titles and descriptions, such as en-US or de-DE. Leave it empty for the provider's own choice.",
         Kind::Text { optional: true },
         Fallback::Text(""),
+        applies: Applies::AtOnce,
         older: [OlderName::Same("TMDB_LANG")],
     }
     REGION: Option<String> = "metadata.region" {
@@ -22,6 +24,7 @@ section! {
         "For release dates and age ratings, as two letters such as US or DE.",
         Kind::Text { optional: true },
         Fallback::Text(""),
+        applies: Applies::AtOnce,
         older: [OlderName::Same("TMDB_REGION")],
     }
     TVDB_TOKEN: Option<String> = "metadata.tvdb_token" {
@@ -29,6 +32,7 @@ section! {
         "Only needed for series that use the episode order of TheTVDB.",
         Kind::Secret { min: 16 },
         Fallback::Text(""),
+        applies: Applies::AtOnce,
         level: Level::Advanced,
         older: [OlderName::Same("TVDB_API_TOKEN")],
     }

@@ -567,8 +567,17 @@ async fn the_owner_sees_who_watches_what_and_sets_limits(
     assert!(!now.limits.convert);
     let address = playback.stream.take().unwrap();
     first.get(&viewer, media, &address).await.assert_status_ok();
+    // The next start finds the limits in the settings file.
     let second = server(&pool).await?;
-    second.state.playbacks().restore_limits().await?;
+    let home =
+        |server: &Server| server.state.settings_store().home().to_owned();
+    std::fs::create_dir_all(home(&second))?;
+    std::fs::copy(
+        home(&first).join("ferrex.toml"),
+        home(&second).join("ferrex.toml"),
+    )?;
+    second.state.settings_store().refresh();
+    ferrex_server::infra::settings::start(&second.state);
     let limits = second.state.playbacks().activity(id).await?.limits;
     assert_eq!(limits, now.limits);
     let mut again = stream.clone();

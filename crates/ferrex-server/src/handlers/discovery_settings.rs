@@ -2,6 +2,7 @@
 use crate::infra::{
     app_state::AppState,
     errors::{AppError, AppResult},
+    settings,
 };
 use axum::{
     Extension, Json,
@@ -11,9 +12,10 @@ use axum::{
 use ferrex_core::{
     api::types::{ApiResponse, discovery_settings::*},
     application::intelligence_runtime::IntelligenceRunManager,
-    database::repositories::discovery_settings::DiscoveryModelSettingsRepository,
     domain::{intelligence::IntelligenceProviderError, users::user::User},
+    infra::intelligence::QwenDiscovery,
 };
+use ferrex_settings::catalog::discovery::MODEL;
 
 fn provider_error(error: IntelligenceProviderError) -> AppError {
     use IntelligenceProviderError::*;
@@ -47,59 +49,47 @@ fn provider_error(error: IntelligenceProviderError) -> AppError {
     };
     AppError::new(status, message)
 }
-fn repository(state: &AppState) -> DiscoveryModelSettingsRepository {
-    DiscoveryModelSettingsRepository::new(state.postgres().pool().clone())
+/// What was chosen, unless the workstation's own model answers everything.
+fn chosen(state: &AppState) -> Option<DiscoveryModelOverride> {
+    if QwenDiscovery::configured() {
+        return None;
+    }
+    settings::discovery_model(&state.settings())
 }
+
+fn answer(
+    state: &AppState,
+    effective: DiscoveryEffectiveModels,
+) -> Json<ApiResponse<DiscoveryModelSettingsResponse>> {
+    let store = state.settings_store();
+    let last = store.history(Some(MODEL.name())).into_iter().next();
+    Json(ApiResponse::success(DiscoveryModelSettingsResponse {
+        version: 1,
+        revision: i64::try_from(store.revision()).unwrap_or(i64::MAX),
+        enabled: state.discovery_runtime().is_some(),
+        model_override: chosen(state),
+        effective,
+        updated_at: last.map(|entry| entry.at),
+    }))
+}
+
 pub async fn get_model_settings(
     State(state): State<AppState>,
     Extension(_admin): Extension<User>,
 ) -> AppResult<Json<ApiResponse<DiscoveryModelSettingsResponse>>> {
-    let _guard = state.discovery_model_settings_lock.lock().await;
-    let mut stored = repository(&state).get().await?;
-    if ferrex_core::infra::intelligence::QwenDiscovery::configured() {
-        stored.model_override = None;
-    }
-    let runtime = state.discovery_runtime();
-    let effective = match &stored.model_override {
-        Some(value) => DiscoveryEffectiveModels {
-            planning: value.clone(),
-            selection: value.clone(),
-            research: value.clone(),
-        },
-        None => IntelligenceRunManager::discovery_environment_models()
-            .map_err(provider_error)?,
+    let effective = match state.discovery_runtime() {
+        Some(runtime) => runtime.discovery_effective_models(),
+        None => IntelligenceRunManager::discovery_environment_models(),
     };
-    if let Some(runtime) = &runtime {
-        // Readback also reconciles a durable commit whose acknowledgement was lost.
-        // It publishes the retained value, never retries the original SQL mutation.
-        if runtime
-            .discovery_effective_models()
-            .map_err(provider_error)?
-            != effective
-        {
-            let prepared = runtime
-                .prepare_discovery_model_settings(
-                    stored.model_override.as_ref(),
-                )
-                .map_err(provider_error)?;
-            runtime.apply_discovery_model_settings(prepared);
-        }
-    }
-    Ok(Json(ApiResponse::success(DiscoveryModelSettingsResponse {
-        version: 1,
-        revision: stored.revision,
-        enabled: runtime.is_some(),
-        model_override: stored.model_override,
-        effective,
-        updated_at: stored.updated_at,
-    })))
+    Ok(answer(&state, effective.map_err(provider_error)?))
 }
+
 pub async fn update_model_settings(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
     request: Result<Json<DiscoveryModelSettingsUpdate>, JsonRejection>,
 ) -> AppResult<Json<ApiResponse<DiscoveryModelSettingsResponse>>> {
-    if ferrex_core::infra::intelligence::QwenDiscovery::configured() {
+    if QwenDiscovery::configured() {
         return Err(AppError::conflict(
             "Discovery is pinned to the workstation Qwen4 service.",
         ));
@@ -107,9 +97,8 @@ pub async fn update_model_settings(
     let Json(request)=request.map_err(|rejection| AppError::new(rejection.status(),"Invalid Discovery settings request. Supply a revision and an explicit override object or null."))?;
     request.validate().map_err(AppError::bad_request)?;
     let _guard = state.discovery_model_settings_lock.lock().await;
-    let repository = repository(&state);
-    let before = repository.get().await?;
-    if before.revision != request.expected_revision {
+    let seen = u64::try_from(request.expected_revision).unwrap_or_default();
+    if state.settings_store().revision() != seen {
         return Err(AppError::conflict(
             "Discovery settings changed. Reload before saving.",
         ));
@@ -120,26 +109,13 @@ pub async fn update_model_settings(
             "Hosted Discovery is disabled.",
         )
     })?;
+    let wanted = request.model_override.as_ref();
     let prepared = runtime
-        .prepare_discovery_model_settings(request.model_override.as_ref())
+        .prepare_discovery_model_settings(wanted)
         .map_err(provider_error)?;
     prepared.validate().await.map_err(provider_error)?;
     let effective = prepared.effective().map_err(provider_error)?;
-    let stored = repository
-        .compare_and_set(
-            request.expected_revision,
-            request.model_override.as_ref(),
-            admin.id,
-        )
-        .await?;
-    // No fallible work or await between positive commit and routing publication.
-    runtime.apply_discovery_model_settings(prepared);
-    Ok(Json(ApiResponse::success(DiscoveryModelSettingsResponse {
-        version: 1,
-        revision: stored.revision,
-        enabled: true,
-        model_override: stored.model_override,
-        effective,
-        updated_at: stored.updated_at,
-    })))
+    let changes = settings::discovery_changes(wanted);
+    settings::change(&state, Some(seen), &changes, &admin)?;
+    Ok(answer(&state, effective))
 }

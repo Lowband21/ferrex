@@ -126,11 +126,18 @@ impl Settings {
         let key = setting.key;
         if self.set.get(key).is_some() && !self.is_locked(setting) {
             Origin::Set
-        } else if self.declared.layer.get(key).is_some() {
+        } else if self.declares(setting) {
             Origin::Declared
         } else {
             Origin::Default
         }
+    }
+
+    /// Whether the system says something else than the default. A module may
+    /// pass on every default, and that is not worth telling people.
+    fn declares(&self, setting: &Setting) -> bool {
+        let declared = self.declared.layer.get(setting.key);
+        declared.is_some_and(|value| *value != setting.fallback())
     }
 
     /// Whether the console must not change it.

@@ -269,6 +269,10 @@ async fn build_test_app_internal<H: StartupHooks>(
         AppUnitOfWork::from_postgres(postgres.clone())
             .map_err(|err| anyhow!("failed to build unit of work: {err}"))?,
     );
+    let unit_of_work = ferrex_server::infra::settings::with_sign_in_rules(
+        &unit_of_work,
+        &store,
+    );
 
     #[cfg(feature = "demo")]
     let demo_coordinator =

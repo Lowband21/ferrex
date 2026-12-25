@@ -61,11 +61,9 @@ async fn discovery_model_routes_require_admin_and_bound_updates_before_provider_
     let body: Value = response.json();
     let admin =
         format!("Bearer {}", body["data"]["access_token"].as_str().unwrap());
-    server
-        .get(path)
-        .add_header("authorization", &admin)
-        .await
-        .assert_status_ok();
+    let current = server.get(path).add_header("authorization", &admin).await;
+    current.assert_status_ok();
+    let revision = current.json::<Value>()["data"]["revision"].clone();
     server.put(path).add_header("authorization",&admin).json(&json!({"expected_revision":0,"override":{"model":"vendor/model?injected=true","provider":"provider"}})).await.assert_status(StatusCode::BAD_REQUEST);
     server
         .put(path)
@@ -78,7 +76,7 @@ async fn discovery_model_routes_require_admin_and_bound_updates_before_provider_
     server
         .put(path)
         .add_header("authorization", &admin)
-        .json(&json!({"expected_revision":0,"override":null}))
+        .json(&json!({"expected_revision":revision,"override":null}))
         .await
         .assert_status(StatusCode::SERVICE_UNAVAILABLE);
     Ok(())

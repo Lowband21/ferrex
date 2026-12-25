@@ -10,7 +10,26 @@ let
     lib.mapAttrsToList (k: v: "${k}=${v}") (baseEnvironment // cfg.environment)
   ));
 
+  # What `settings` and `locked` declare. ferrexctl checks it while the system
+  # is built, so that a wrong name or value never reaches the server.
+  declaredSettings =
+    let
+      file = (pkgs.formats.toml { }).generate "ferrex-settings.toml"
+        ({ inherit (cfg) locked; } // cfg.settings);
+    in
+    if cfg.ctlPackage == null then file
+    else pkgs.runCommand "ferrex-settings.toml" { } ''
+      ${lib.getExe' cfg.ctlPackage "ferrexctl"} settings check ${file}
+      cp ${file} $out
+    '';
+
   baseEnvironment = {
+    # Settings. Values from here are the base that the console can override,
+    # except for those that `locked` names.
+    FERREX_CONFIG_DIR = "/var/lib/ferrex";
+    FERREX_DECLARED_BY = "NixOS";
+    FERREX_DECLARED_SETTINGS = toString declaredSettings;
+
     # Server
     SERVER_HOST = cfg.host;
     SERVER_PORT = toString cfg.port;
@@ -94,6 +113,36 @@ in
       description = ''
         Package providing ferrexctl. As the server's user,
         `sudo -u ferrex ferrexctl hardware` tries what films are converted with.
+      '';
+    };
+
+    # ── Settings ─────────────────────────────────────────────────────
+
+    settings = lib.mkOption {
+      type = (pkgs.formats.toml { }).type;
+      default = { };
+      example = lib.literalExpression ''
+        {
+          scanning.watch = { mode = "timer"; every = "2m"; };
+          conversion.at_once = 2;
+        }
+      '';
+      description = ''
+        Settings of the server, by the names listed at
+        <https://ferrexmedia.org/operator/settings/>. They are the base: what
+        someone changes in the console goes before them and survives a
+        rebuild. The console shows where the two differ and copies its value
+        out as Nix. They go before the older options of this module.
+      '';
+    };
+
+    locked = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "network" "folders.media" ];
+      description = ''
+        Settings that the console must not change, by name. A name such as
+        `network` covers everything below it.
       '';
     };
 

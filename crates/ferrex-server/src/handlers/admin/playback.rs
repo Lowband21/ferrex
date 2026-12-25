@@ -3,6 +3,7 @@
 use crate::infra::{
     app_state::AppState,
     errors::{AppError, AppResult},
+    settings,
 };
 use axum::{
     Extension, Json,
@@ -40,7 +41,8 @@ pub async fn limit(
     if !limits.is_valid() {
         return Err(AppError::bad_request("These limits make no sense"));
     }
-    state.playbacks().limit(limits, user.id).await?;
+    let changes = settings::conversion_changes(&limits);
+    settings::change(&state, None, &changes, &user)?;
     activity(State(state), Extension(user)).await
 }
 

@@ -335,6 +335,7 @@ pub fn contradictions(
         sign_in::RULES,
         network::RULES,
         remote::RULES,
+        discovery::RULES,
     ];
     rules
         .into_iter()

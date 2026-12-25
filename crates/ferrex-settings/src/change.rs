@@ -14,6 +14,7 @@ pub struct Change {
     pub key: String,
     /// Its new value. `None` returns to what the system declares, or to the
     /// default.
+    #[serde(default)]
     pub value: Option<Value>,
 }
 

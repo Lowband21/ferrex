@@ -10,6 +10,7 @@ pub mod change;
 pub mod environment;
 pub mod file;
 mod kind;
+pub mod reference;
 mod settings;
 mod value;
 pub mod wire;

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO settings_moved DEFAULT VALUES",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1739550b522aeaf2ce345162c0c4decbbc3b7020db97827f30a2a494d6ae4361"
+}

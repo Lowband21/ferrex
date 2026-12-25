@@ -1,5 +1,7 @@
 //! Finding titles by description, with a language model.
 
+use super::Rule;
+
 section! {
     "discovery", "Discovery", "Finds titles by description and builds collections, with a language model that you choose.";
 
@@ -16,6 +18,22 @@ section! {
         Kind::Secret { min: 8 },
         Fallback::Text(""),
         older: [OlderName::Same("FERREX_DISCOVERY_API_KEY")],
+    }
+    MODEL: Option<String> = "discovery.model" {
+        "Model for searches",
+        "The provider's name for the model. Leave it empty for the one Ferrex suggests.",
+        Kind::Text { optional: true },
+        Fallback::Text(""),
+        applies: Applies::AtOnce,
+        level: Level::Advanced,
+    }
+    PROVIDER: Option<String> = "discovery.provider" {
+        "Who runs the model",
+        "The provider's name for the company that answers. It belongs to the model above.",
+        Kind::Text { optional: true },
+        Fallback::Text(""),
+        applies: Applies::AtOnce,
+        level: Level::Advanced,
     }
     LOCAL: bool = "discovery.local.enabled" {
         "Use your own model",
@@ -122,3 +140,11 @@ section! {
         older: [OlderName::Same("FERREX_INTELLIGENCE_PER_USER_CONCURRENCY")],
     }
 }
+
+pub(super) const RULES: &[Rule] = &[Rule {
+    key: "discovery.provider",
+    broken: |settings| {
+        settings.get(&MODEL).is_some() != settings.get(&PROVIDER).is_some()
+    },
+    message: "and the model belong together. Set both or neither",
+}];

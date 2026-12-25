@@ -5,6 +5,7 @@ use axum::{
 
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
+use ferrex_settings::wire;
 
 #[cfg(feature = "demo")]
 use crate::handlers::admin::demo_handlers;
@@ -25,7 +26,7 @@ use crate::handlers::{
 };
 use crate::{
     handlers::{
-        admin::{dev_handlers, media_root},
+        admin::{dev_handlers, media_root, settings as admin_settings},
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
         media::{
@@ -794,6 +795,13 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
                 .put(crate::handlers::discovery_settings::update_model_settings)
                 .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
         )
+        .route(
+            wire::SETTINGS,
+            get(admin_settings::read).put(admin_settings::change),
+        )
+        .route(wire::CHECK, post(admin_settings::check))
+        .route(wire::HISTORY, get(admin_settings::history))
+        .route(wire::UNDO, post(admin_settings::undo))
         .route(
             v1::admin::security::SETTINGS,
             get(security_settings_handlers::get_security_settings)

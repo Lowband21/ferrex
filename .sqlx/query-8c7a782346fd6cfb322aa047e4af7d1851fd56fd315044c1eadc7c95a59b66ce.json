@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT moved_at FROM settings_moved",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "moved_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8c7a782346fd6cfb322aa047e4af7d1851fd56fd315044c1eadc7c95a59b66ce"
+}

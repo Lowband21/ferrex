@@ -659,21 +659,13 @@ impl Playbacks {
     }
 
     /// Sets what may be converted for films that are opened from now on.
-    pub async fn limit(
-        &self,
-        limits: ConversionLimits,
-        by: Uuid,
-    ) -> Result<(), MediaError> {
-        let _turn = self.deciding.lock().await;
-        self.store.set_limits(&limits, by).await?;
+    pub fn limit(&self, limits: ConversionLimits) {
         self.routes.limit(limits);
-        Ok(())
     }
 
-    /// Goes by the limits that were set before the server started.
-    pub async fn restore_limits(&self) -> Result<(), MediaError> {
-        self.routes.limit(self.store.limits().await?);
-        Ok(())
+    /// The limits that an earlier version kept in the database.
+    pub async fn earlier_limits(&self) -> Result<ConversionLimits, MediaError> {
+        self.store.limits().await
     }
 
     /// Has the hardware tried once more. Not while it is in use: both would be

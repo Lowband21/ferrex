@@ -5,12 +5,70 @@
 
 use crate::{
     catalog::{self, Applies, Fallback, Level, Place, Setting},
+    change::{Change, Refusal},
     environment,
     kind::{Item, Kind},
     settings::{Origin, Problem, Settings},
     value::Value,
 };
 use serde::{Deserialize, Serialize};
+
+/// Where the settings are read and changed.
+pub const SETTINGS: &str = "/api/v1/admin/settings";
+/// Where changes are checked without being made.
+pub const CHECK: &str = "/api/v1/admin/settings/check";
+/// Where earlier changes are listed. `?key=` names one setting.
+pub const HISTORY: &str = "/api/v1/admin/settings/history";
+/// Where one of them is undone.
+pub const UNDO: &str = "/api/v1/admin/settings/history/{id}/undo";
+
+/// What someone wants to change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeRequest {
+    /// The revision they looked at.
+    pub revision: Option<u64>,
+    /// All of it is changed, or nothing.
+    pub changes: Vec<Change>,
+}
+
+/// What changing it would do.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CheckAnswer {
+    /// Why some of it cannot be changed. Nothing is, unless this is empty.
+    pub refused: Vec<Refusal>,
+    /// The settings whose value in use would become another one.
+    pub changed: Vec<String>,
+    /// Those of them that count after a restart.
+    pub after_restart: Vec<String>,
+}
+
+/// Changes that were made together.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    /// Its number.
+    pub id: u64,
+    /// When it happened, as in `2026-12-25T01:30:00Z`.
+    pub at: String,
+    /// Who did it.
+    pub by: String,
+    /// What changed.
+    pub steps: Vec<HistoryStep>,
+}
+
+/// One setting before and after. `None` means it was not set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryStep {
+    /// The setting.
+    pub key: String,
+    /// What to call it. Missing if this server no longer has it.
+    pub title: Option<String>,
+    /// What was set before.
+    pub from: Option<Value>,
+    /// What was set afterwards.
+    pub to: Option<Value>,
+    /// Whether it is a secret, whose values are left out.
+    pub secret: bool,
+}
 
 /// All settings of a server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +82,10 @@ pub struct SettingsView {
     pub sections: Vec<SectionView>,
     /// What could not be used from files and the environment.
     pub problems: Vec<Problem>,
+    /// Settings that were changed and wait for a restart.
+    pub waiting: Vec<String>,
+    /// The folder on the server that holds the settings files.
+    pub folder: String,
 }
 
 /// Settings that belong together.
@@ -184,11 +246,17 @@ impl From<&Kind> for Shape {
 
 impl SettingsView {
     /// What to tell the console now. Secrets never become part of it.
+    ///
+    /// `started` are the settings that the server read at its start.
     pub fn new(
         settings: &Settings,
+        started: &Settings,
         revision: u64,
         problems: Vec<Problem>,
+        folder: String,
     ) -> Self {
+        let waiting = started.differences(settings).into_iter();
+        let waiting = waiting.filter(|one| one.applies == Applies::Restart);
         let by = &settings.declared().by;
         Self {
             revision,
@@ -207,6 +275,8 @@ impl SettingsView {
                 })
                 .collect(),
             problems,
+            waiting: waiting.map(|one| one.key.into()).collect(),
+            folder,
         }
     }
 }
@@ -276,7 +346,15 @@ mod tests {
         let mut set = Layer::default();
         set.set(key, secret("chosen-in-the-console-2222"));
         let settings = Settings::new(declared, set);
-        let view = SettingsView::new(&settings, 7, Vec::new());
+        let started = Settings::default();
+        let view = SettingsView::new(
+            &settings,
+            &started,
+            7,
+            Vec::new(),
+            "/config".into(),
+        );
+        assert!(view.waiting.is_empty(), "a new key counts at once");
 
         let json = serde_json::to_string(&view).unwrap();
         assert!(!json.contains("declared-secret"), "{json}");

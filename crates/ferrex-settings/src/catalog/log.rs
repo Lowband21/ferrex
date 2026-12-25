@@ -14,12 +14,14 @@ section! {
             Choice { value: "trace", title: "Everything" },
         ] },
         Fallback::Text("info"),
+        applies: Applies::AtOnce,
     }
     FILTER: Option<String> = "log.filter" {
         "Filter",
         "Detail for single parts, such as ferrex_core::domain::scan=debug. It goes before the detail above.",
         Kind::Text { optional: true },
         Fallback::Text(""),
+        applies: Applies::AtOnce,
         level: Level::Advanced,
         older: [OlderName::Same("RUST_LOG")],
     }

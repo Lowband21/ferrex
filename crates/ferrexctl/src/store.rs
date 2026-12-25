@@ -449,6 +449,7 @@ fn declared() -> (Declared, Vec<Problem>) {
         |name: &str| variable(name).filter(|text| !text.trim().is_empty());
     let (mut layer, mut problems) = older::scanner_settings();
     let mut locked = BTreeSet::new();
+    let mut file_says = Layer::default();
 
     if let Some(path) = given("FERREX_DECLARED_SETTINGS") {
         let text = fs::read_to_string(&path).map_err(|error| Problem {
@@ -457,7 +458,7 @@ fn declared() -> (Declared, Vec<Problem>) {
         });
         match text.and_then(|text| file::read(&text, &path)) {
             Ok(reading) => {
-                layer.cover_with(reading.layer);
+                file_says = reading.layer;
                 locked.extend(reading.locked);
                 problems.extend(reading.problems);
             }
@@ -469,13 +470,21 @@ fn declared() -> (Declared, Vec<Problem>) {
         environment::read(variable, |path| fs::read_to_string(path));
     problems.extend(environment.problems);
     // Whoever writes variables into a container's settings expects them to
-    // hold. A system such as NixOS says that its values are only the base.
-    let by = given("FERREX_DECLARED_BY");
-    if by.is_none() {
-        locked.extend(environment.names.keys());
-    }
-    layer.cover_with(environment.layer);
-    let by = by.unwrap_or_else(|| "the environment".into());
+    // hold. A system such as NixOS says that its values are only the base,
+    // and its variables also carry defaults that nobody chose.
+    let by = match given("FERREX_DECLARED_BY") {
+        Some(by) => {
+            layer.cover_with(environment.layer);
+            layer.cover_with(file_says);
+            by
+        }
+        None => {
+            locked.extend(environment.names.keys());
+            layer.cover_with(file_says);
+            layer.cover_with(environment.layer);
+            "the environment".into()
+        }
+    };
     (Declared { by, layer, locked }, problems)
 }
 

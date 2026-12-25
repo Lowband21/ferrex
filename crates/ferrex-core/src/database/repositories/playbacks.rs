@@ -271,35 +271,14 @@ impl Playbacks {
         Ok(watched.collect())
     }
 
-    /// What the server may convert. The defaults if nobody ever chose.
+    /// The limits that earlier versions kept here, or the defaults. They are
+    /// among the server's settings now.
     pub async fn limits(&self) -> Result<ConversionLimits> {
         let row = sqlx::query_scalar!("SELECT limits FROM conversion_limits")
             .fetch_optional(&self.pool)
             .await?;
         let limits = row.map(serde_json::from_value).transpose()?;
         Ok(limits.unwrap_or_default())
-    }
-
-    pub async fn set_limits(
-        &self,
-        limits: &ConversionLimits,
-        user_id: Uuid,
-    ) -> Result<()> {
-        sqlx::query!(
-            r#"
-            INSERT INTO conversion_limits (limits, updated_by)
-            VALUES ($1, $2)
-            ON CONFLICT (singleton) DO UPDATE SET
-                limits = EXCLUDED.limits,
-                updated_at = now(),
-                updated_by = EXCLUDED.updated_by
-            "#,
-            serde_json::to_value(limits)?,
-            user_id,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     /// Devices that told what they can play, the last seen first.

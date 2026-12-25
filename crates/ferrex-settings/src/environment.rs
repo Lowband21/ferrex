@@ -81,6 +81,13 @@ pub fn read(
     reading
 }
 
+/// Reads a value as someone types it on a command line.
+pub fn read_value(setting: &Setting, text: &str) -> Result<Value, String> {
+    let same = OlderName::Same("");
+    let value = parse(&setting.kind, text.trim(), &same)?;
+    setting.kind.check(&value)
+}
+
 fn parse(kind: &Kind, text: &str, form: &OlderName) -> Result<Value, String> {
     match form {
         OlderName::Same(_) => {}
