@@ -6,7 +6,7 @@
 //! is open.
 
 use crate::{
-    ask::{Answer, Ask, Method, Request},
+    ask::{Answer, Ask, Method, Request, done},
     backup,
     clock::Clock,
     console::Console,
@@ -14,6 +14,7 @@ use crate::{
     jobs::{self, Which},
     log::Level,
     page::{MENU, Page},
+    people::{self, Draft},
     question::Question,
 };
 use ferrex_api_types::api::{
@@ -22,6 +23,8 @@ use ferrex_api_types::api::{
 use ferrex_settings::Value;
 use std::collections::BTreeSet;
 use uuid::Uuid;
+
+pub use crate::page::Tab;
 
 /// What the app around the console knows about where it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,18 +50,8 @@ pub enum Subject {
     Backup(String),
     /// A line of the log, by its number.
     Line(u64),
-}
-
-/// The parts of the page about viewing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Tab {
-    /// Who is watching.
-    #[default]
-    Now,
-    /// What was watched.
-    History,
-    /// What it adds up to.
-    Statistics,
+    /// An account, by its id.
+    Account(Uuid),
 }
 
 /// What the menu says about a page.
@@ -83,10 +76,15 @@ pub struct Desk {
     pub section: Option<String>,
     /// What is explained beside the page.
     pub subject: Option<Subject>,
-    /// The open part of the page about viewing.
+    /// The open part of the page, if it has several.
     pub tab: Tab,
+    /// An account that somebody adds or changes, beside the page instead of
+    /// an explanation.
+    pub account: Option<Draft>,
     /// What is typed into the search of the log.
     pub find: String,
+    /// The one field with a secret whose text can be read at the moment.
+    pub revealed: Option<String>,
     /// Something that waits for a yes.
     pub question: Option<Question>,
     /// Artwork that was asked for.
@@ -118,6 +116,8 @@ pub enum Message {
     Choose(String, Value),
     /// A number was made larger or smaller by some steps.
     Step(String, i32),
+    /// Shows what is in a field with a secret, or hides it again.
+    Reveal(String),
     /// Sets a setting back to what holds without it.
     Unset(String),
     /// Forgets every change that was not applied.
@@ -128,8 +128,14 @@ pub enum Message {
     Undo(u64),
     /// Puts text on the clipboard.
     Copy(String),
-    /// Opens a part of the page about viewing.
+    /// Opens a part of the page.
     Tab(Tab),
+    /// Begins a new account, or a change of the one with this id.
+    WriteAccount(Option<Uuid>),
+    /// Something about it was typed or chosen.
+    EditAccount(people::Edit),
+    /// Saves it.
+    SaveAccount,
     /// Shows what one person watched, or everybody.
     Person(Option<String>),
     /// Something was typed into the search for a film or series.
@@ -222,6 +228,7 @@ impl Desk {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let requests = match message {
             Message::Tick(clock) => self.console.tick(clock),
+            Message::Answered(Ask::Account, answer) => self.saved(answer),
             Message::Answered(ask, answer) => self.console.answer(ask, answer),
             Message::Leave => return vec![Effect::Leave],
             Message::Open(page) => self.open(page),
@@ -243,7 +250,10 @@ impl Desk {
             }
             Message::Look(subject) => self.look(subject),
             Message::Close => {
-                self.subject = None;
+                // Whoever changed somebody still wants to look at them.
+                if self.account.take().is_none() {
+                    self.subject = None;
+                }
                 Vec::new()
             }
             Message::Type(key, text) => {
@@ -258,6 +268,11 @@ impl Desk {
                 self.console.settings.step(&key, steps);
                 self.update_setting(key)
             }
+            Message::Reveal(field) => {
+                let shown = self.revealed.as_ref() == Some(&field);
+                self.revealed = (!shown).then_some(field);
+                Vec::new()
+            }
             Message::Unset(key) => {
                 self.console.settings.unset(&key);
                 Vec::new()
@@ -271,9 +286,26 @@ impl Desk {
             Message::Copy(text) => return vec![Effect::Copy(text)],
             Message::Tab(tab) => {
                 self.subject = None;
+                self.account = None;
                 self.tab = tab;
                 self.look_back()
             }
+            Message::WriteAccount(id) => {
+                if let Some(all) = &self.console.people {
+                    let known = id.and_then(|id| all.account(id));
+                    let draft =
+                        known.map_or_else(|| Draft::new(all), Draft::of);
+                    self.account = Some(draft);
+                }
+                Vec::new()
+            }
+            Message::EditAccount(edit) => {
+                if let Some(draft) = &mut self.account {
+                    draft.edit(edit);
+                }
+                Vec::new()
+            }
+            Message::SaveAccount => self.save_account(),
             Message::Person(person) => {
                 let title = self.console.viewing.title().to_owned();
                 self.console.viewing.look_for(person, title)
@@ -411,9 +443,60 @@ impl Desk {
     fn open(&mut self, page: Page) -> Vec<Request> {
         self.search.clear();
         self.question = None;
+        self.revealed = None;
         self.subject = None;
-        self.tab = Tab::Now;
+        self.account = None;
+        self.tab = page.tabs().first().copied().unwrap_or_default();
         self.console.open(page)
+    }
+
+    fn save_account(&mut self) -> Vec<Request> {
+        let Some(draft) = self.account.as_mut().filter(|one| !one.sending)
+        else {
+            return Vec::new();
+        };
+        let wanted = match draft.wanted() {
+            Ok(wanted) => wanted,
+            Err(missing) => {
+                draft.wrong = Some(missing.into());
+                return Vec::new();
+            }
+        };
+        draft.sending = true;
+        let (method, path) = match draft.id {
+            None => (Method::Post, people::PEOPLE.to_owned()),
+            Some(id) => {
+                let path = people::PERSON.replace("{id}", &id.to_string());
+                (Method::Put, path)
+            }
+        };
+        let body = serde_json::to_string(&wanted).ok();
+        vec![Request {
+            ask: Ask::Account,
+            method,
+            path,
+            body,
+        }]
+    }
+
+    fn saved(&mut self, answer: Answer) -> Vec<Request> {
+        let Some(draft) = &mut self.account else {
+            return Vec::new();
+        };
+        draft.sending = false;
+        match done(answer) {
+            Ok(()) => {
+                let said = format!("{} is saved", draft.name.trim());
+                self.account = None;
+                self.console.tell(said, false);
+                // The list should have it at once.
+                self.console.open(self.console.page())
+            }
+            Err(trouble) => {
+                draft.wrong = Some(trouble.message);
+                Vec::new()
+            }
+        }
     }
 
     /// Whether the inspector explains this.
@@ -426,6 +509,7 @@ impl Desk {
         let home = match &subject {
             Subject::Stream(_) => Some(Page::Activity),
             Subject::Line(_) => Some(Page::Log),
+            Subject::Account(_) => Some(Page::People),
             _ => None,
         };
         let mut requests = match home {
@@ -438,6 +522,7 @@ impl Desk {
             _ => Vec::new(),
         });
         self.subject = Some(subject);
+        self.account = None;
         requests
     }
 
@@ -457,6 +542,7 @@ impl Desk {
                 viewing.look_for(person, title)
             }
             Tab::Statistics => Vec::new(),
+            Tab::Accounts | Tab::Rules => return Vec::new(),
         };
         // Both show who watches.
         requests.extend(self.console.add_up(days));
@@ -506,6 +592,24 @@ impl Desk {
                 let path = backup::RESTORE.replace("{name}", &name);
                 let said = Some("The server starts again and restores it");
                 self.console.act(about, Method::Post, path, nothing, said)
+            }
+            Question::SignOut { id, .. } => {
+                let path = people::SIGN_OUT.replace("{id}", &id.to_string());
+                let said = Some("Signed out");
+                self.console.act(about, Method::Post, path, nothing, said)
+            }
+            Question::RemoveAccount { id, .. } => {
+                self.subject = None;
+                let path = people::PERSON.replace("{id}", &id.to_string());
+                let said = Some("Deleted");
+                self.console.act(about, Method::Delete, path, nothing, said)
+            }
+            Question::RemoveDevice { account, id, .. } => {
+                let path = people::DEVICE
+                    .replace("{id}", &account.to_string())
+                    .replace("{device}", &id.to_string());
+                let said = Some("Signed out");
+                self.console.act(about, Method::Delete, path, nothing, said)
             }
             Question::RemoveBackup { name, .. } => {
                 self.subject = None;
@@ -565,6 +669,38 @@ mod tests {
         let effects = desk.update(Message::Type(key.into(), "50".into()));
         assert_eq!(effects, []);
         assert!(desk.is_subject(&Subject::Setting(key.into())));
+    }
+
+    #[test]
+    fn an_account_is_saved_once_and_stays_open_if_it_is_refused() {
+        let mut desk = desk();
+        desk.update(Message::Open(Page::People));
+        let people = r#"{"accounts":[],"libraries":[],"roles":[{"id":
+            "00000000-0000-0000-0000-00000000000b","name":"user","help":null}]}"#;
+        let body = format!(r#"{{"status":"success","data":{people}}}"#);
+        desk.update(Message::Answered(Ask::People, Ok((200, body))));
+        desk.update(Message::WriteAccount(None));
+        assert_eq!(desk.update(Message::SaveAccount), [], "it has no name");
+        assert!(desk.account.as_ref().unwrap().wrong.is_some());
+        for edit in [
+            people::Edit::Name("Ben".into()),
+            people::Edit::Password("secret words".into()),
+        ] {
+            desk.update(Message::EditAccount(edit));
+        }
+        let effects = desk.update(Message::SaveAccount);
+        assert_eq!(asked(&effects), [people::PEOPLE]);
+        assert_eq!(desk.update(Message::SaveAccount), [], "once is enough");
+        let refused = r#"{"error":{"message":"The name is taken"}}"#;
+        let refused = Ok((409, refused.to_owned()));
+        desk.update(Message::Answered(Ask::Account, refused));
+        let wrong = desk.account.as_ref().unwrap().wrong.as_deref();
+        assert_eq!(wrong, Some("The name is taken"));
+        desk.update(Message::SaveAccount);
+        let effects = desk
+            .update(Message::Answered(Ask::Account, Ok((200, "{}".into()))));
+        assert_eq!(desk.account, None);
+        assert_eq!(asked(&effects), [people::PEOPLE], "the list has it now");
     }
 
     #[test]

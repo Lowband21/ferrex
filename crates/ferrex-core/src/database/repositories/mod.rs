@@ -17,6 +17,7 @@ pub mod library;
 pub mod media;
 pub mod media_inspections;
 pub mod media_references;
+pub mod people;
 pub mod playbacks;
 pub mod processing_status;
 pub mod query;

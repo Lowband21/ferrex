@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT u.id, u.username::text AS \"username!\", u.display_name AS name,\n               u.is_active AS active, u.created_at,\n               GREATEST(\n                   u.last_login,\n                   (SELECT max(d.last_seen_at) FROM auth_device_sessions d\n                    WHERE d.user_id = u.id),\n                   (SELECT max(s.last_activity) FROM auth_sessions s\n                    WHERE s.user_id = u.id)\n               ) AS seen_at,\n               ARRAY(\n                   SELECT r.role_id FROM user_roles r WHERE r.user_id = u.id\n               ) AS \"roles!\",\n               COALESCE(p.all_libraries, false) AS \"everything!\",\n               ARRAY(\n                   SELECT g.library_id FROM account_library_grants g\n                   WHERE g.account_id = u.id\n               ) AS \"libraries!\"\n        FROM users u\n        LEFT JOIN account_content_policies p ON p.account_id = u.id\n        ORDER BY lower(u.display_name), u.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "username!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "seen_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "roles!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 7,
+        "name": "everything!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "libraries!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "dc822bb4cf71b687f817b43c219c2280fab82d5c7eee87ee2c51759f171864d9"
+}

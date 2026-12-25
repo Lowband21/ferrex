@@ -13,6 +13,7 @@ use crate::{
     log::{Level, Line, Page as LogPage, Question},
     machine::{self, Machine, Measurements},
     page::Page,
+    people::{self, People},
     settings::SettingsDesk,
     viewing::{self, History, Statistics, Viewing},
 };
@@ -57,6 +58,8 @@ pub struct Console {
     pub history: Option<(String, Vec<HistoryEntry>)>,
     /// The log as it is being looked at.
     pub log: LogDesk,
+    /// Everybody with an account.
+    pub people: Option<People>,
     /// All backups.
     pub backups: Option<Backups>,
     /// What works in the background.
@@ -74,6 +77,7 @@ enum Feed {
     Log,
     Backups,
     Jobs,
+    People,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,7 +98,7 @@ const PATIENCE: i64 = 30_000;
 const TELL_AFTER: u32 = 2;
 
 impl Feed {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Health,
         Self::Machine,
         Self::Activity,
@@ -103,6 +107,7 @@ impl Feed {
         Self::Log,
         Self::Backups,
         Self::Jobs,
+        Self::People,
     ];
 
     /// How often to ask, in milliseconds, while a page is open.
@@ -123,6 +128,8 @@ impl Feed {
             Self::Log => 5_000,
             Self::Backups if page == Page::Backups => 3_000,
             Self::Backups => return None,
+            Self::People if page == Page::People => 10_000,
+            Self::People => return None,
             Self::Jobs if page == Page::Jobs => 2_000,
             // The menu says whether something failed.
             Self::Jobs => 30_000,
@@ -138,6 +145,7 @@ impl Feed {
             Ask::Settings => Self::Settings,
             Ask::LogNews => Self::Log,
             Ask::Backups => Self::Backups,
+            Ask::People => Self::People,
             Ask::Jobs => Self::Jobs,
             _ => return None,
         })
@@ -240,6 +248,7 @@ impl Console {
                 Feed::Settings => (Ask::Settings, wire::SETTINGS.to_owned()),
                 Feed::Log => (Ask::LogNews, self.log.news().address()),
                 Feed::Backups => (Ask::Backups, backup::BACKUPS.to_owned()),
+                Feed::People => (Ask::People, people::PEOPLE.to_owned()),
                 Feed::Jobs => (Ask::Jobs, jobs::JOBS.to_owned()),
             };
             requests.push(get(ask, path));
@@ -253,6 +262,9 @@ impl Console {
             Ask::Health => put(&mut self.health, answer),
             Ask::Activity => put(&mut self.activity, answer),
             Ask::Backups => put(&mut self.backups, answer),
+            Ask::People => put(&mut self.people, answer),
+            // Whoever draws the form hears of it, not the console.
+            Ask::Account => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Viewing(number) => {
@@ -347,6 +359,7 @@ impl Console {
             Page::Log => Feed::Log,
             Page::Backups => Feed::Backups,
             Page::Jobs => Feed::Jobs,
+            Page::People => Feed::People,
             _ => Feed::Settings,
         };
         self.feeds.get(&feed).is_some_and(|timing| timing.denied)

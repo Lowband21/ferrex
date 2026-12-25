@@ -7,6 +7,7 @@ pub mod jobs;
 pub mod log;
 pub mod machine;
 pub mod media_root;
+pub mod people;
 pub mod playback;
 pub mod settings;
 pub mod viewing;

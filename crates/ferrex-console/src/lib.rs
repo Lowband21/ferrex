@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod log;
 pub mod machine;
 pub mod page;
+pub mod people;
 pub mod question;
 #[cfg(feature = "sample")]
 pub mod sample;

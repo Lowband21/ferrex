@@ -1,6 +1,7 @@
 //! Questions before something that cannot be taken back.
 
 use ferrex_api_types::api::types::playback::WatchingKey;
+use uuid::Uuid;
 
 /// Something that waits for a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,29 @@ pub enum Question {
         /// When it was made, in words.
         made: String,
     },
+    /// Signs somebody out everywhere.
+    SignOut {
+        /// The account.
+        id: Uuid,
+        /// Their name.
+        name: String,
+    },
+    /// Deletes an account.
+    RemoveAccount {
+        /// The account.
+        id: Uuid,
+        /// Their name.
+        name: String,
+    },
+    /// Signs one device out.
+    RemoveDevice {
+        /// Whose it is.
+        account: Uuid,
+        /// The device.
+        id: Uuid,
+        /// What it is called.
+        name: String,
+    },
     /// Deletes a backup.
     RemoveBackup {
         /// The backup.
@@ -36,6 +60,10 @@ impl Question {
         match self {
             Self::Stop { key, .. } => format!("stop {} {}", key.user, key.file),
             Self::Restore { name, .. } => format!("restore {name}"),
+            Self::SignOut { id, .. } => format!("sign out {id}"),
+            Self::RemoveAccount { id, .. } | Self::RemoveDevice { id, .. } => {
+                format!("remove {id}")
+            }
             Self::RemoveBackup { name, .. } => format!("remove {name}"),
         }
     }
@@ -47,6 +75,13 @@ impl Question {
             Self::Restore { made, .. } => {
                 format!("Go back to the backup from {made}?")
             }
+            Self::SignOut { name, .. } => {
+                format!("Sign {name} out everywhere?")
+            }
+            Self::RemoveAccount { name, .. } => {
+                format!("Delete the account of {name}?")
+            }
+            Self::RemoveDevice { name, .. } => format!("Sign {name} out?"),
             Self::RemoveBackup { made, .. } => {
                 format!("Delete the backup from {made}?")
             }
@@ -64,6 +99,19 @@ impl Question {
                  collections, accounts and settings. The server backs up how \
                  it is now first, and is away for a minute or two."
                 .into(),
+            Self::SignOut { .. } => {
+                "Every device asks for the password again. What plays now \
+                 stops within a minute."
+                    .into()
+            }
+            Self::RemoveAccount { .. } => {
+                "Their history, places in films, collections and channels go \
+                 with it. To keep them, let the account only not sign in."
+                    .into()
+            }
+            Self::RemoveDevice { .. } => {
+                "It asks for the password when somebody uses it again.".into()
+            }
             Self::RemoveBackup { .. } => {
                 "The file is gone for good. The others stay.".into()
             }
@@ -75,7 +123,8 @@ impl Question {
         match self {
             Self::Stop { .. } => "Stop",
             Self::Restore { .. } => "Restore",
-            Self::RemoveBackup { .. } => "Delete",
+            Self::SignOut { .. } | Self::RemoveDevice { .. } => "Sign out",
+            Self::RemoveBackup { .. } | Self::RemoveAccount { .. } => "Delete",
         }
     }
 }

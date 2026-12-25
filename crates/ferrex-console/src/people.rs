@@ -1,0 +1,470 @@
+//! Accounts: who may sign in, what they may do and see, and which devices
+//! they use.
+
+use crate::{
+    Facts, capital,
+    clock::{Clock, many},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// Everybody with an account. A POST with a [`Wanted`] adds one.
+pub const PEOPLE: &str = "/api/v1/admin/people";
+/// One of them. PUT with a [`Wanted`] changes and DELETE removes the account.
+pub const PERSON: &str = "/api/v1/admin/people/{id}";
+/// Signs somebody out everywhere.
+pub const SIGN_OUT: &str = "/api/v1/admin/people/{id}/sign-out";
+/// One device of somebody. DELETE signs it out and forgets it.
+pub const DEVICE: &str = "/api/v1/admin/people/{id}/devices/{device}";
+
+/// Everybody, and what can be chosen for them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct People {
+    /// The accounts, by name.
+    pub accounts: Vec<Account>,
+    /// What people can be here.
+    pub roles: Vec<Role>,
+    /// What they can be allowed to see.
+    pub libraries: Vec<Library>,
+}
+
+/// One account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    /// Its id.
+    pub id: Uuid,
+    /// What they type to sign in.
+    pub username: String,
+    /// What they are called.
+    pub name: String,
+    /// Whether they may sign in.
+    pub active: bool,
+    /// Whether it is the account that looks at this.
+    pub you: bool,
+    /// When it was made.
+    pub created_at: String,
+    /// When they were here last.
+    pub seen_at: Option<String>,
+    /// Their roles.
+    pub roles: Vec<Uuid>,
+    /// The libraries they see. Everything if there is no list.
+    pub libraries: Option<Vec<Uuid>>,
+    /// Their devices, the last seen first.
+    pub devices: Vec<Device>,
+}
+
+/// A device that somebody uses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    /// Its id.
+    pub id: Uuid,
+    /// What it is called.
+    pub name: String,
+    /// What it is, such as `android-tv`.
+    pub platform: Option<String>,
+    /// The version of the app on it.
+    pub version: Option<String>,
+    /// When it was here last.
+    pub seen_at: String,
+}
+
+/// What somebody can be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    /// Its id.
+    pub id: Uuid,
+    /// Its name, such as `admin`.
+    pub name: String,
+    /// What it allows, in a sentence.
+    pub help: Option<String>,
+}
+
+/// A library, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Library {
+    /// Its id.
+    pub id: Uuid,
+    /// Its name.
+    pub name: String,
+}
+
+/// An account as somebody wants it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    /// Only for a new account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// What they are called.
+    pub name: String,
+    /// A new password. Without it, the old one stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Their roles.
+    pub roles: Vec<Uuid>,
+    /// The libraries they see, or everything.
+    pub libraries: Option<Vec<Uuid>>,
+    /// Whether they may sign in.
+    pub active: bool,
+}
+
+impl std::fmt::Debug for Wanted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wanted")
+            .field("username", &self.username)
+            .field("name", &self.name)
+            .field("roles", &self.roles)
+            .field("libraries", &self.libraries)
+            .field("active", &self.active)
+            .finish_non_exhaustive()
+    }
+}
+
+impl People {
+    /// `6 people, 2 of them were here today`.
+    pub fn summary(&self, clock: &Clock) -> String {
+        let all = many(self.accounts.len() as u64, "person", "people");
+        let today = self.accounts.iter().filter(|one| {
+            let seen = one.seen_at.as_ref().and_then(|at| clock.read(at));
+            seen.is_some_and(|seen| seen.date_naive() == clock.today())
+        });
+        match today.count() {
+            0 => all,
+            1 => format!("{all}, one of them was here today"),
+            some => format!("{all}, {some} of them were here today"),
+        }
+    }
+
+    /// The account with this id.
+    pub fn account(&self, id: Uuid) -> Option<&Account> {
+        self.accounts.iter().find(|one| one.id == id)
+    }
+
+    /// `Administrator` or `Viewer, Curator`.
+    pub fn roles_of(&self, one: &Account) -> String {
+        let names = self
+            .roles
+            .iter()
+            .filter(|role| one.roles.contains(&role.id));
+        let names: Vec<_> = names.map(|role| role.title()).collect();
+        if names.is_empty() {
+            "No role".into()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// `Everything`, `Films, Series` or `5 libraries`.
+    pub fn sees(&self, one: &Account) -> String {
+        let Some(some) = &one.libraries else {
+            return "Everything".into();
+        };
+        let names = self.libraries.iter().filter(|lib| some.contains(&lib.id));
+        let names: Vec<_> =
+            names.map(|library| library.name.as_str()).collect();
+        match names.len() {
+            0 => "Nothing".into(),
+            1..=3 => names.join(", "),
+            more => format!("{more} libraries"),
+        }
+    }
+
+    /// What there is to know about somebody.
+    pub fn facts(&self, one: &Account, clock: &Clock) -> Facts {
+        let seen = one.seen_at.as_ref();
+        vec![
+            ("Signs in as", one.username.clone()),
+            ("Is", self.roles_of(one)),
+            ("Sees", self.sees(one)),
+            (
+                "Last here",
+                seen.map_or("Never".into(), |at| capital(&clock.ago(at))),
+            ),
+            ("Since", capital(&clock.say(&one.created_at))),
+        ]
+    }
+}
+
+impl Account {
+    /// Roles, or that they may not sign in, for the line below the name.
+    pub fn detail(&self, all: &People) -> String {
+        if !self.active {
+            return "May not sign in".into();
+        }
+        let devices = many(self.devices.len() as u64, "device", "devices");
+        format!("{}. {devices}", all.roles_of(self))
+    }
+}
+
+impl Role {
+    /// Its name for people.
+    pub fn title(&self) -> String {
+        match self.name.as_str() {
+            "admin" => "Administrator".into(),
+            "user" => "Viewer".into(),
+            other => capital(&other.replace(['_', '-'], " ")),
+        }
+    }
+}
+
+/// What somebody types about an account, a new one or one that is there.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Draft {
+    /// The account, unless it is a new one.
+    pub id: Option<Uuid>,
+    /// What they type to sign in. It follows the name until somebody changes
+    /// it.
+    pub username: String,
+    typed_username: bool,
+    /// What they are called.
+    pub name: String,
+    /// A new password.
+    pub password: String,
+    /// Their roles.
+    pub roles: BTreeSet<Uuid>,
+    /// The libraries they see. Everything if there is no list.
+    pub libraries: Option<BTreeSet<Uuid>>,
+    /// Whether they may sign in.
+    pub active: bool,
+    /// Why it was not saved.
+    pub wrong: Option<String>,
+    /// Whether it is on its way to the server.
+    pub sending: bool,
+}
+
+impl std::fmt::Debug for Draft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Draft")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Something that changes a [`Draft`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// What they are called.
+    Name(String),
+    /// What they type to sign in.
+    Username(String),
+    /// A new password.
+    Password(String),
+    /// Gives or takes a role.
+    Role(Uuid, bool),
+    /// Lets them see everything, or only some libraries.
+    Everything(bool),
+    /// Lets them see a library, or not.
+    Library(Uuid, bool),
+    /// Lets them sign in, or not.
+    Active(bool),
+}
+
+impl std::fmt::Debug for Edit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // One of them is a password.
+        f.write_str("Edit")
+    }
+}
+
+impl Draft {
+    /// A new account, which starts as somebody who only watches.
+    pub fn new(all: &People) -> Self {
+        let viewer = all.roles.iter().find(|role| role.name == "user");
+        Self {
+            id: None,
+            username: String::new(),
+            typed_username: false,
+            name: String::new(),
+            password: String::new(),
+            roles: viewer.map(|role| role.id).into_iter().collect(),
+            libraries: None,
+            active: true,
+            wrong: None,
+            sending: false,
+        }
+    }
+
+    /// An account that is there.
+    pub fn of(one: &Account) -> Self {
+        let some = one.libraries.as_ref();
+        Self {
+            id: Some(one.id),
+            username: one.username.clone(),
+            typed_username: true,
+            name: one.name.clone(),
+            password: String::new(),
+            roles: one.roles.iter().copied().collect(),
+            libraries: some.map(|some| some.iter().copied().collect()),
+            active: one.active,
+            wrong: None,
+            sending: false,
+        }
+    }
+
+    /// Takes in what somebody typed or chose.
+    pub fn edit(&mut self, edit: Edit) {
+        let put = |set: &mut BTreeSet<Uuid>, id, on| {
+            if on {
+                set.insert(id)
+            } else {
+                set.remove(&id)
+            };
+        };
+        self.wrong = None;
+        match edit {
+            Edit::Name(name) => {
+                if !self.typed_username {
+                    self.username = username(&name);
+                }
+                self.name = name;
+            }
+            Edit::Username(name) => {
+                self.typed_username = !name.is_empty();
+                self.username = name;
+            }
+            Edit::Password(password) => self.password = password,
+            Edit::Role(role, on) => put(&mut self.roles, role, on),
+            Edit::Everything(all) => {
+                self.libraries = (!all).then(BTreeSet::new);
+            }
+            Edit::Library(library, on) => {
+                if let Some(some) = &mut self.libraries {
+                    put(some, library, on);
+                }
+            }
+            Edit::Active(active) => self.active = active,
+        }
+    }
+
+    /// What to send, or what is still missing.
+    pub fn wanted(&self) -> Result<Wanted, &'static str> {
+        let new = self.id.is_none();
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Give them a name");
+        }
+        if new && self.username.trim().is_empty() {
+            return Err("Choose what they type to sign in");
+        }
+        if new && self.password.is_empty() {
+            return Err("Choose a password");
+        }
+        if self.roles.is_empty() {
+            return Err("Choose at least one role");
+        }
+        let password = self.password.clone();
+        Ok(Wanted {
+            username: new.then(|| self.username.trim().to_owned()),
+            name: name.to_owned(),
+            password: Some(password).filter(|word| !word.is_empty()),
+            roles: self.roles.iter().copied().collect(),
+            libraries: self
+                .libraries
+                .as_ref()
+                .map(|some| some.iter().copied().collect()),
+            active: self.active,
+        })
+    }
+}
+
+/// `Anna-Lena Ö.` signs in as `anna-lena`.
+fn username(name: &str) -> String {
+    let first = name.split_whitespace().next().unwrap_or_default();
+    let plain = first.to_lowercase();
+    let plain = plain
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    plain.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn role(id: u128, name: &str) -> Role {
+        Role {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            help: None,
+        }
+    }
+
+    fn all() -> People {
+        let library = |id: u128, name: &str| Library {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+        };
+        People {
+            accounts: vec![Account {
+                id: Uuid::from_u128(1),
+                username: "anna".into(),
+                name: "Anna".into(),
+                active: true,
+                you: true,
+                created_at: "2026-01-02T10:00:00Z".into(),
+                seen_at: Some("2026-12-25T18:00:00Z".into()),
+                roles: vec![Uuid::from_u128(10)],
+                libraries: Some(vec![Uuid::from_u128(21)]),
+                devices: Vec::new(),
+            }],
+            roles: vec![role(10, "admin"), role(11, "user")],
+            libraries: vec![library(20, "Films"), library(21, "Series")],
+        }
+    }
+
+    #[test]
+    fn somebody_is_told_in_words() {
+        // Friday, 25 December 2026, 19:58 in a place one hour ahead of UTC.
+        let clock = Clock::new(1_798_225_080_000, 60);
+        let all = all();
+        let summary = all.summary(&clock);
+        assert_eq!(summary, "1 person, one of them was here today");
+        let anna = &all.accounts[0];
+        assert_eq!(anna.detail(&all), "Administrator. 0 devices");
+        assert_eq!(all.sees(anna), "Series");
+        let nobody = Account {
+            libraries: Some(vec![]),
+            ..anna.clone()
+        };
+        assert_eq!(all.sees(&nobody), "Nothing");
+        let gone = Account {
+            active: false,
+            ..anna.clone()
+        };
+        assert_eq!(gone.detail(&all), "May not sign in");
+    }
+
+    #[test]
+    fn a_new_account_needs_little_and_gives_no_rights_away() {
+        let all = all();
+        let mut draft = Draft::new(&all);
+        assert_eq!(draft.wanted(), Err("Give them a name"));
+        draft.edit(Edit::Name("Ben Müller".into()));
+        assert_eq!(draft.username, "ben");
+        assert_eq!(draft.wanted(), Err("Choose a password"));
+        draft.edit(Edit::Password("secret words".into()));
+        let wanted = draft.wanted().unwrap();
+        assert_eq!(wanted.roles, [Uuid::from_u128(11)], "only a viewer");
+        assert_eq!(wanted.libraries, None);
+        assert!(!format!("{wanted:?} {draft:?}").contains("secret"));
+
+        draft.edit(Edit::Username("benny".into()));
+        draft.edit(Edit::Name("Benjamin".into()));
+        assert_eq!(draft.username, "benny", "somebody chose it");
+        draft.edit(Edit::Everything(false));
+        draft.edit(Edit::Library(Uuid::from_u128(20), true));
+        let some = draft.wanted().unwrap().libraries.unwrap();
+        assert_eq!(some, [Uuid::from_u128(20)]);
+    }
+
+    #[test]
+    fn a_known_account_keeps_what_nobody_touched() {
+        let all = all();
+        let mut draft = Draft::of(&all.accounts[0]);
+        draft.edit(Edit::Name("Anna B.".into()));
+        let wanted = draft.wanted().unwrap();
+        assert_eq!((wanted.username, wanted.password), (None, None));
+        assert_eq!(wanted.libraries, Some(vec![Uuid::from_u128(21)]));
+    }
+}

@@ -10,6 +10,7 @@ use crate::{
     jobs::{self, Failure, Jobs, Regular, Which, Work},
     log::{self, Level, Line, Page as LogPage},
     machine::{self, Lane, Measurements, Unit},
+    people::{self, Account, Device, Library, People, Role},
     viewing::{self, Counted, Day, History, Hour, Statistics, Viewing},
 };
 use chrono::DateTime;
@@ -429,6 +430,69 @@ fn day_after(after: u32) -> String {
     }
 }
 
+/// Four people, one of whom may not sign in any more.
+pub fn people() -> People {
+    let role = |id: u128, name: &str| Role {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        help: None,
+    };
+    let library = |id: u128, name: &str| Library {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+    };
+    let device = |id: u128, name: &str, platform: &str, day: u32| Device {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        platform: Some(platform.into()),
+        version: Some("0.209.0".into()),
+        seen_at: format!("2026-12-{day:02}T17:40:00Z"),
+    };
+    let account = |id: u128, name: &str, role: u128, day: u32| Account {
+        id: Uuid::from_u128(id),
+        username: name.to_lowercase(),
+        name: name.into(),
+        active: true,
+        you: false,
+        created_at: "2026-03-01T10:00:00Z".into(),
+        seen_at: Some(format!("2026-12-{day:02}T18:20:00Z")),
+        roles: vec![Uuid::from_u128(role)],
+        libraries: None,
+        devices: Vec::new(),
+    };
+    People {
+        accounts: vec![
+            Account {
+                you: true,
+                devices: vec![
+                    device(1, "Living room", "android-tv", 25),
+                    device(2, "Desk", "linux", 24),
+                ],
+                ..account(1, "Anna", 10, 25)
+            },
+            Account {
+                devices: vec![device(3, "Pixel 9", "android", 25)],
+                ..account(2, "Ben", 11, 25)
+            },
+            Account {
+                libraries: Some(vec![Uuid::from_u128(21)]),
+                devices: vec![device(4, "Tablet", "android", 22)],
+                ..account(3, "Clara", 11, 22)
+            },
+            Account {
+                active: false,
+                ..account(4, "Guest", 11, 3)
+            },
+        ],
+        roles: vec![role(10, "admin"), role(11, "user")],
+        libraries: vec![
+            library(20, "Films"),
+            library(21, "Children"),
+            library(22, "Series"),
+        ],
+    }
+}
+
 /// Devices that have played something.
 pub fn devices() -> Vec<PlaybackDevice> {
     let names = [
@@ -494,6 +558,7 @@ pub fn news() -> Vec<Message> {
         (Ask::Backups, answer(&backups())),
         (Ask::Jobs, answer(&jobs())),
         (Ask::Devices, answer(&devices())),
+        (Ask::People, answer(&people())),
         (Ask::Statistics, answer(&statistics())),
     ];
     let heard = heard.into_iter();
@@ -514,6 +579,7 @@ pub fn answers() -> Vec<(&'static str, String)> {
         (wire::SETTINGS, answer(&settings(&[]))),
         (wire::HISTORY, answer(&Vec::<HistoryEntry>::new())),
         (log::LOG, answer(&log())),
+        (people::PEOPLE, answer(&people())),
         (backup::BACKUPS, answer(&backups())),
         (jobs::JOBS, answer(&jobs())),
         (viewing::HISTORY, answer(&history())),

@@ -68,6 +68,10 @@ pub enum Ask {
     LogNews,
     /// Lines of the log for a new question, or further back.
     LogPage(u64),
+    /// Everybody with an account.
+    People,
+    /// To add an account or to change one.
+    Account,
     /// All backups.
     Backups,
     /// What works in the background.

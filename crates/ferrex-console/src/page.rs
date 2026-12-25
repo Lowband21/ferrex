@@ -32,6 +32,35 @@ pub enum Page {
     AllSettings,
 }
 
+/// A part of a page that has several.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    /// Who is watching.
+    #[default]
+    Now,
+    /// What was watched.
+    History,
+    /// What it adds up to.
+    Statistics,
+    /// Everybody with an account.
+    Accounts,
+    /// How people sign in.
+    Rules,
+}
+
+impl Tab {
+    /// What to call it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Now => "Now",
+            Self::History => "History",
+            Self::Statistics => "Statistics",
+            Self::Accounts => "Accounts",
+            Self::Rules => "Sign-in rules",
+        }
+    }
+}
+
 /// Pages that belong together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
@@ -108,6 +137,15 @@ impl Page {
     /// Whether there is something on it. An empty page is not in the menu.
     pub fn is_ready(self) -> bool {
         !matches!(self, Self::Review | Self::Connections)
+    }
+
+    /// Its parts, if it has several. The first one opens with it.
+    pub fn tabs(self) -> &'static [Tab] {
+        match self {
+            Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
+            Self::People => &[Tab::Accounts, Tab::Rules],
+            _ => &[],
+        }
     }
 
     /// The sections of settings that it is about.
