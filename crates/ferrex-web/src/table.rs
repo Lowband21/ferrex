@@ -88,6 +88,9 @@ pub fn Table(
             class: if measured { "measured" },
             role: "table",
             "aria-rowcount": "{count}",
+            // Where no row takes the keyboard, the arrow keys scroll all of
+            // them. Safari does not see to that by itself.
+            tabindex: if onchoose.is_none() { "0" },
             onscroll: move |event| {
                 let top = (event.scroll_top() / height).max(0.0) as usize;
                 let room = f64::from(event.client_height());

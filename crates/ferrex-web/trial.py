@@ -386,6 +386,8 @@ def visit(page, server, pictures, engine):
     page.get_by_role("tab", name="History").click()
     expect(page.get_by_text("Arrival").first).to_be_visible()
     keep("history")
+    page.locator(".table").focus()
+    expect(page.locator(".table")).to_be_focused()
 
     for name in ["Jobs", "Playback", "Metadata", "Network", "Backups", "People", "All settings"]:
         open_page(name)
