@@ -25,9 +25,11 @@ use ferrex_core::{
     },
 };
 use ferrex_settings::{
-    Applies, catalog,
+    Applies, Settings, catalog,
     catalog::{
+        backup,
         discovery::{MODEL, PROVIDER},
+        folders,
         metadata::TMDB_KEY,
     },
     change::{Change, Checked, Refusal},
@@ -36,6 +38,7 @@ use ferrex_settings::{
     },
 };
 use serde::Deserialize;
+use tokio::task::spawn_blocking;
 
 /// Every setting with its value and where that comes from.
 pub async fn read(
@@ -206,8 +209,9 @@ fn effects(checked: &Checked) -> CheckAnswer {
 }
 
 /// What only the outside world can object to. A TMDB key that TMDB does not
-/// accept would otherwise show up as missing artwork much later. When nobody
-/// can be asked, the value is believed.
+/// accept would otherwise show up as missing artwork much later, and a folder
+/// that nobody can write to as missing backups. When nobody can be asked, the
+/// value is believed.
 async fn objection(state: &AppState, changes: &[Change]) -> Option<Refusal> {
     let refuse = |key: &str, message: &str| {
         Some(Refusal {
@@ -217,6 +221,9 @@ async fn objection(state: &AppState, changes: &[Change]) -> Option<Refusal> {
     };
     let wanted = |key: &str| changes.iter().any(|one| one.key == key);
     let next = state.settings_store().check(changes).ok()?.settings;
+    if let Some(refused) = unusable_folder(state, changes, &next).await {
+        return Some(refused);
+    }
     if wanted(TMDB_KEY.name())
         && let Some(key) = next.get(&TMDB_KEY)
         && let Err(ProviderError::InvalidApiKey) =
@@ -241,6 +248,50 @@ async fn objection(state: &AppState, changes: &[Change]) -> Option<Refusal> {
                  needs: tools, structured answers and a known price",
             );
         }
+    }
+    None
+}
+
+/// A folder that somebody chooses for the server's own files, and in which it
+/// could not keep any.
+async fn unusable_folder(
+    state: &AppState,
+    changes: &[Change],
+    next: &Settings,
+) -> Option<Refusal> {
+    let now = state.settings();
+    let own = [
+        &folders::CACHE,
+        &folders::IMAGES,
+        &folders::CONVERTED,
+        &backup::FOLDER,
+    ];
+    // The way back to what counts without a choice stays open.
+    for Change { key, .. } in changes.iter().filter(|one| one.value.is_some()) {
+        let setting = own.into_iter().find(|one| one.name() == key);
+        let values = setting.map(|one| (now.get(one), next.get(one)));
+        let Some((before, Some(folder))) = values else {
+            continue;
+        };
+        if before.as_ref() == Some(&folder) {
+            continue;
+        }
+        let asked =
+            spawn_blocking(move || ferrexctl::folders::objection(&folder));
+        let Ok(Some(mut message)) = asked.await else {
+            continue;
+        };
+        if now.declared().by == "NixOS" {
+            // The service may write into no other folder there.
+            message += &format!(
+                ". On NixOS, set services.ferrex.settings.{key} to it, so \
+                 that the server may write there"
+            );
+        }
+        return Some(Refusal {
+            key: key.clone(),
+            message,
+        });
     }
     None
 }

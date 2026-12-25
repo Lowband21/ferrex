@@ -12,7 +12,6 @@ use crate::infra::{
     config::models::Replaced,
     connections,
     folders::{MISSING, PATIENCE, Wrong},
-    machine,
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
@@ -36,6 +35,7 @@ use ferrex_settings::{
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
+use ferrexctl::util::goes_with_the_container;
 use futures::future::join_all;
 use sqlx::PgPool;
 use std::{
@@ -308,7 +308,7 @@ async fn database(state: &AppState) -> Vec<Found> {
 fn home(state: &AppState) -> Vec<Found> {
     let home = state.settings_store().home();
     let goes = &state.needs().0.goes;
-    if !goes.get_or_init(|| machine::goes_with_the_container(home)) {
+    if !goes.get_or_init(|| goes_with_the_container(home)) {
         return Vec::new();
     }
     let home = home.display();

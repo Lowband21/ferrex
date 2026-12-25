@@ -11,7 +11,7 @@ use ferrex_settings::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 mod common;
 #[path = "fixtures/console.rs"]
@@ -88,6 +88,31 @@ async fn an_empty_setting_says_what_counts_then(pool: PgPool) -> Result<()> {
     );
     assert!(says("discovery.model").is_some());
     assert_eq!(says("metadata.region"), None);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_that_the_server_cannot_use_is_refused(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let disk = tempfile::tempdir()?;
+    let file = disk.path().join("a file");
+    std::fs::write(&file, "")?;
+    let choose = |folder: Option<PathBuf>| json!({"changes": [{"key": "backup.folder", "value": folder}]});
+    let (status, body) = console.change(choose(Some(file.join("new")))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let refused = &data::<CheckAnswer>(body).refused[0];
+    assert_eq!(refused.key, "backup.folder");
+    let why = "cannot be made: Not a directory";
+    assert!(refused.message.starts_with(why), "{}", refused.message);
+
+    let usable = disk.path().join("backups");
+    let (status, body) = console.change(choose(Some(usable))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drop(disk);
+    let (status, body) = console.change(choose(None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
 

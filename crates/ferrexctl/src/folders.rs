@@ -3,6 +3,7 @@
 //! People choose folders on disks that can be missing, read-only or somebody
 //! else's, and on shares that never answer once their server is gone.
 
+use crate::util::goes_with_the_container;
 use std::{
     fs,
     io::{self, ErrorKind},
@@ -15,6 +16,9 @@ use uuid::Uuid;
 
 /// A disk that sleeps needs up to half a minute.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// What is said of a folder that nobody gave to the container.
+const INSIDE: &str = "is inside the container and would be lost with it. Map \
+                      a folder of the machine to it first";
 
 /// Does something with a folder, but does not wait forever for an answer.
 pub fn patiently<T: Send + 'static>(
@@ -58,6 +62,29 @@ pub fn trouble_with(folder: &Path, others: Vec<PathBuf>) -> Option<String> {
     }
 }
 
+/// Why nothing could be kept in a folder that somebody is about to choose, to
+/// be read after what the folder is called. Nothing of this stays behind.
+pub fn objection(folder: &Path) -> Option<String> {
+    let folder = folder.to_owned();
+    let tried = patiently(move || {
+        // A missing one would be made in the closest one that is there.
+        let there = folder.ancestors().find(|one| one.exists());
+        let there = there.unwrap_or(&folder);
+        if goes_with_the_container(there) {
+            return Err(INSIDE.to_owned());
+        }
+        put_into(there).map_err(|error| {
+            let what = if there == folder {
+                "be written to"
+            } else {
+                "be made"
+            };
+            format!("cannot {what}: {error}")
+        })
+    });
+    tried.unwrap_or(Err("does not answer".into())).err()
+}
+
 /// Puts something into a folder for a moment. Rights alone do not tell
 /// whether that works on every share.
 fn put_into(folder: &Path) -> io::Result<()> {
@@ -99,12 +126,19 @@ pub(crate) mod tests {
     fn a_folder_that_does_not_work_says_why() {
         let disk = tempfile::tempdir().unwrap();
         let chosen = disk.path().join("ferrex/backups");
+        assert_eq!(objection(&chosen), None);
+        assert!(!disk.path().join("ferrex").exists(), "nobody chose it yet");
         assert_eq!(trouble(&chosen), None);
         assert_eq!(fs::read_dir(&chosen).unwrap().count(), 0);
 
         let new = chosen.join("new");
         if close(&chosen) {
-            for folder in [&chosen, &new] {
+            for (folder, why) in [
+                (&chosen, "cannot be written to: Permission denied"),
+                (&new, "cannot be made: Permission denied"),
+            ] {
+                let said = objection(folder).unwrap();
+                assert!(said.starts_with(why), "{said}");
                 let why = format!("{} cannot be written to", folder.display());
                 let said = trouble(folder).unwrap();
                 assert!(said.starts_with(&why), "{said}");
@@ -118,6 +152,7 @@ pub(crate) mod tests {
         open(&chosen);
         let file = chosen.join("a file");
         fs::write(&file, "").unwrap();
+        assert!(objection(&file.join("cache")).is_some());
         assert!(trouble(&file).is_some());
     }
 

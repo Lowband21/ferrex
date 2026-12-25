@@ -5,10 +5,9 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::machine::{KEPT, Lane, Measurements, Unit};
-use ferrexctl::util::is_mapped;
 use std::{
     collections::VecDeque,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -230,20 +229,6 @@ fn own_time(stat: &str) -> Option<f64> {
     // After the name and state: utime is the 11th, then stime, cutime, cstime.
     let ticks: f64 = times.get(10..14)?.iter().sum();
     Some(ticks / TICKS)
-}
-
-/// Whether a folder is a part of the container, which takes it along when
-/// somebody replaces it.
-pub fn goes_with_the_container(folder: &Path) -> bool {
-    // Only the settings of a container have a PUID.
-    if env::var_os("PUID").is_none() {
-        return false;
-    }
-    let mounts = fs::read_to_string("/proc/self/mountinfo").ok();
-    let folder = fs::canonicalize(folder).ok();
-    mounts
-        .zip(folder)
-        .is_some_and(|(mounts, folder)| !is_mapped(&mounts, &folder))
 }
 
 /// How many bytes of memory there are for this server.

@@ -4,7 +4,7 @@
 //! strings into strongly typed Ferrex config values.
 
 use std::{
-    env,
+    env, fs,
     path::{Path, PathBuf},
 };
 
@@ -29,6 +29,19 @@ pub fn in_a_container() -> bool {
     env::var_os("PUID").is_some()
 }
 
+/// Whether a folder is a part of the container, which takes it along when
+/// somebody replaces it.
+pub fn goes_with_the_container(folder: &Path) -> bool {
+    if !in_a_container() {
+        return false;
+    }
+    let mounts = fs::read_to_string("/proc/self/mountinfo").ok();
+    let folder = fs::canonicalize(folder).ok();
+    mounts
+        .zip(folder)
+        .is_some_and(|(mounts, folder)| !is_mapped(&mounts, &folder))
+}
+
 /// Whether a folder, or one above it, comes from outside of this container.
 /// `mounts` is what the system says in `/proc/self/mountinfo`.
 pub fn is_mapped(mounts: &str, folder: &Path) -> bool {
@@ -41,7 +54,8 @@ pub fn is_mapped_itself(mounts: &str, file: &Path) -> bool {
     mapped_places(mounts).any(|place| place == file)
 }
 
-fn mapped_places(mounts: &str) -> impl Iterator<Item = PathBuf> {
+/// Everything that comes from outside of this container.
+pub fn mapped_places(mounts: &str) -> impl Iterator<Item = PathBuf> {
     let places = mounts.lines().filter_map(|line| line.split(' ').nth(4));
     let mapped = places.filter(|place| *place != "/");
     // Spaces separate the fields, so one in a name is written as a number.

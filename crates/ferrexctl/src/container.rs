@@ -12,10 +12,10 @@ use crate::{
     loader,
     models::sources::EnvConfig,
     store::{self, Store},
-    util::is_mapped,
+    util::{is_mapped, mapped_places},
 };
 use anyhow::{Context, bail, ensure};
-use ferrex_settings::catalog::backup;
+use ferrex_settings::catalog::{backup, folders};
 use rustix::{
     fs::Mode,
     process::{Gid, Uid, geteuid, getgroups, umask},
@@ -36,6 +36,8 @@ use std::{
 
 /// What a group is called whose number has no meaning in here.
 const NOBODY: u32 = 65_534;
+/// Whatever is mapped below these belongs to the system.
+const SYSTEM: [&str; 4] = ["/dev", "/proc", "/run", "/sys"];
 
 /// Goes on as the user that `PUID` and `PGID` name, if root started this
 /// program. Call it before anything else happens: it starts the program anew.
@@ -152,6 +154,8 @@ fn make_ready(home: &Path, user: u32, group: u32) {
     wanted.retain(|folder| folder.is_absolute() && !folder.starts_with(home));
 
     let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let media = settings.get(&folders::MEDIA);
+    wanted.extend(to_choose(&mounts, media.as_deref()));
     // The user tries out afterwards what works. A share that never answers
     // must not keep the server from starting.
     patiently(move || {
@@ -160,6 +164,16 @@ fn make_ready(home: &Path, user: u32, group: u32) {
                 .ok();
         }
     });
+}
+
+/// The folders from outside that somebody may still choose in the console. By
+/// then nobody in here is root any more, who could hand a new one over.
+fn to_choose(mounts: &str, media: Option<&Path>) -> Vec<PathBuf> {
+    let others = mapped_places(mounts).filter(|place| {
+        let of_system = SYSTEM.iter().any(|system| place.starts_with(system));
+        !of_system && media.is_none_or(|media| !place.starts_with(media))
+    });
+    others.collect()
 }
 
 /// Makes a folder that somebody chose, and gives away what is new.
@@ -290,6 +304,16 @@ mod tests {
             given(&disk, &disk.join(way)).unwrap_err();
         }
         assert!(fs::read_dir(&image).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_mapped_folder_can_be_chosen_later() {
+        let mounts = "\
+            7 6 0:5 / /dev/shm rw - tmpfs shm rw\n\
+            8 6 8:1 /films /media/films rw - ext4 /dev/sda1 rw\n\
+            9 6 8:1 /new /backups rw - ext4 /dev/sda1 rw\n";
+        let all = to_choose(mounts, Some(Path::new("/media")));
+        assert_eq!(all, [Path::new("/backups")]);
     }
 
     #[test]
