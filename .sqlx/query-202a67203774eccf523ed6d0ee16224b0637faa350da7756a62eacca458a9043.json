@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.kept_outside (files_newer) VALUES (true)\n         ON CONFLICT (singleton) DO UPDATE SET files_newer = true",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "202a67203774eccf523ed6d0ee16224b0637faa350da7756a62eacca458a9043"
+}

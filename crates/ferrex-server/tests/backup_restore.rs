@@ -221,6 +221,12 @@ async fn a_lost_database_comes_back_by_itself(pool: PgPool) -> Result<()> {
 
     lose(&pool).await?;
     before_start(&pool, &store).await?;
+    let newer: bool = sqlx::query_scalar(
+        "DELETE FROM ferrex.kept_outside RETURNING files_newer",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(newer, "whoever joined since the backup is in the files");
     let after = everything(&pool).await?;
     assert_eq!(differences(&before, &after), Vec::<String>::new());
     assert_eq!(settings(home.path()), EVERY_4);

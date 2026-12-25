@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.users SET username = id::text, email = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "64b11dd24d344a3c75d9c4b0237dc7bbe360b9a7f6e3480680776a5603b635be"
+}

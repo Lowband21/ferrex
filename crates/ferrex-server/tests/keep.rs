@@ -1,6 +1,6 @@
 //! What comes back after somebody deleted the database, and what must not.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::Router;
 use axum_test::TestServer;
 use ferrex_connect::{Bridge, ConnectionDescriptor};
@@ -10,13 +10,13 @@ use ferrex_core::{
 };
 use ferrex_server::infra::{
     app_state::AppState,
-    keep::{Keeper, Start, Trouble},
+    keep::{self, Keeper, Start, Trouble},
     startup::NoopStartupHooks,
 };
 use serde_json::{Value, json};
 use sqlx::{
-    ConnectOptions, PgPool,
-    postgres::{PgListener, PgPoolOptions},
+    ConnectOptions, Connection, PgConnection, PgPool,
+    postgres::{PgConnectOptions, PgListener, PgPoolOptions},
 };
 use std::{
     fs,
@@ -83,10 +83,18 @@ async fn library(pool: &PgPool, name: &str, folder: &Path) -> Result<Uuid> {
     .await?)
 }
 
-/// Somebody deletes the database and makes a new one with the same name.
+/// Somebody deletes the database and makes a new one with the same name. To
+/// drop every table at once would take more locks than the tests have
+/// together, so the old one only gets out of the way.
 async fn delete_database(pool: &PgPool) -> Result<PgPool> {
     sqlx::raw_sql(
-        "DROP SCHEMA ferrex CASCADE; DROP SCHEMA public CASCADE;
+        "DO $$ DECLARE one text; BEGIN
+             FOR one IN SELECT extname FROM pg_extension
+                        WHERE extname <> 'plpgsql'
+             LOOP EXECUTE format('DROP EXTENSION %I CASCADE', one); END LOOP;
+         END $$;
+         ALTER SCHEMA ferrex RENAME TO lost;
+         ALTER SCHEMA public RENAME TO lost_as_well;
          CREATE SCHEMA public;",
     )
     .execute(pool)
@@ -669,6 +677,212 @@ async fn a_change_by_plain_sql_reaches_the_files(pool: PgPool) -> Result<()> {
     .await?;
     stop.cancel();
     timeout(Duration::from_secs(5), running).await??;
+    Ok(())
+}
+
+/// Runs what cannot run in a database that somebody is connected to.
+async fn from_outside(
+    database: &PgConnectOptions,
+    statement: &str,
+) -> Result<()> {
+    let other = database.clone().database("postgres");
+    let mut other = PgConnection::connect_with(&other).await?;
+    sqlx::query(statement).execute(&mut other).await?;
+    Ok(())
+}
+
+/// Copies the database, as a backup does.
+async fn copy(database: &PgConnectOptions) -> Result<PgConnectOptions> {
+    let name = database.get_database().context("no name")?;
+    let copy = format!("keep_{}", Uuid::new_v4().simple());
+    let create = format!("CREATE DATABASE {copy} TEMPLATE \"{name}\"");
+    // On a busy machine, connections that were closed take a while to go.
+    let mut tries = 1;
+    while let Err(error) = from_outside(database, &create).await {
+        ensure!(tries < 6, error);
+        tries += 1;
+    }
+    // The settings of a database are not copied.
+    let schemas = [("search_path", "ferrex,public")];
+    Ok(database.clone().database(&copy).options(schemas))
+}
+
+/// The revisions that clients compare.
+async fn revisions(pool: &PgPool, account: Uuid) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT p.revision, s.corpus_revision
+         FROM ferrex.account_content_policies p, ferrex.content_access_server s
+         WHERE p.account_id = $1",
+    )
+    .bind(account)
+    .fetch_one(pool)
+    .await?)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_database_from_a_backup_catches_up_with_the_files(
+    options: PgPoolOptions,
+    database: PgConnectOptions,
+) -> Result<()> {
+    let folder = TempDir::new()?;
+    let path = folder.path();
+
+    // Yesterday, when the backup was made.
+    let pool = options.clone().connect_with(database.clone()).await?;
+    let anna = person(&pool, "anna").await?;
+    let ben = person(&pool, "ben").await?;
+    let carl = person(&pool, "carl").await?;
+    let films = library(&pool, "Films", &path.join("films")).await?;
+    let series = library(&pool, "Series", &path.join("series")).await?;
+    let old = library(&pool, "Old", &path.join("old")).await?;
+    let film = Uuid::new_v4();
+    sqlx::raw_sql(&format!(
+        "INSERT INTO user_credentials (user_id, password_hash)
+         SELECT id, 'yesterday' FROM users;
+         UPDATE users SET email = 'us@example.org' WHERE id = '{anna}';
+         INSERT INTO permissions (name, category) VALUES ('watch', 'media');
+         INSERT INTO roles (name) VALUES ('kids');
+         INSERT INTO user_roles (user_id, role_id)
+         SELECT '{ben}', id FROM roles WHERE name = 'kids';
+         INSERT INTO libraries (name, library_type, paths, private_owner_id)
+         VALUES ('Home', 'personal_videos', ARRAY['/home videos'], '{anna}');
+         UPDATE libraries SET last_scan = '2026-01-02 03:04:05+00';
+         INSERT INTO media_files (id, library_id, media_id, media_type,
+             file_path, filename, file_size)
+         VALUES ('{film}', '{films}', '{film}', 'movie', '/films/one.mkv',
+             'one.mkv', 1);
+         INSERT INTO movie_references
+             (id, library_id, file_id, tmdb_id, title, batch_id)
+         VALUES ('{film}', '{films}', '{film}', 1, 'One', 1);
+         INSERT INTO auth_sessions (user_id, session_token_hash, expires_at)
+         SELECT id, encode(digest(username::text, 'sha256'), 'hex'),
+             now() + interval '1 day' FROM users;
+         INSERT INTO user_watch_progress (user_id, position, duration,
+             last_watched, updated_at, media_uuid, media_type)
+         SELECT id, 60, 5400, 1, 1, '{film}', 0 FROM users;"
+    ))
+    .execute(&pool)
+    .await?;
+    Keeper::start(&pool, path).await.write().await?;
+    pool.close().await;
+    let backup = copy(&database).await?;
+
+    // Today. Names, folders and an address go from one to another.
+    let pool = options.connect_with(database.clone()).await?;
+    sqlx::raw_sql(&format!(
+        "UPDATE user_credentials SET password_hash = 'today'
+         WHERE user_id = '{anna}';
+         UPDATE users SET display_name = 'Anna B.', email = NULL
+         WHERE id = '{anna}';
+         UPDATE users SET email = 'us@example.org' WHERE id = '{ben}';
+         DELETE FROM users WHERE id = '{carl}';
+         INSERT INTO users (username, display_name) VALUES ('dora', 'Dora');
+         INSERT INTO user_credentials (user_id, password_hash)
+         SELECT id, 'today' FROM users WHERE username = 'dora';
+         UPDATE roles SET name = 'children' WHERE name = 'kids';
+         INSERT INTO role_permissions (role_id, permission_id)
+         SELECT r.id, p.id FROM roles r, permissions p
+         WHERE r.name = 'children' AND p.name = 'watch';
+         UPDATE account_content_policies
+         SET all_libraries = false, revision = revision + 1
+         WHERE account_id = '{ben}';
+         INSERT INTO account_library_grants VALUES ('{ben}', '{films}');
+         DELETE FROM libraries WHERE id = '{old}';
+         INSERT INTO libraries (name, library_type, paths)
+         VALUES ('New', 'tvshows', ARRAY['/new']);
+         INSERT INTO private_library_members
+         SELECT id, '{anna}', '{ben}' FROM libraries WHERE name = 'Home';
+         UPDATE libraries SET name = 'Between' WHERE id = '{films}';
+         UPDATE libraries SET name = 'Films' WHERE id = '{series}';
+         UPDATE libraries SET name = 'Series', paths = ARRAY['/elsewhere'],
+             auto_scan = false
+         WHERE id = '{films}';"
+    ))
+    .execute(&pool)
+    .await?;
+    Keeper::start(&pool, path).await.write().await?;
+    let today = read(path);
+    let seen = revisions(&pool, ben).await?;
+    pool.close().await;
+
+    // The database is lost, and yesterday's comes back.
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(backup.clone())
+        .await?;
+    keep::files_are_newer(&pool).await?;
+    let keeper = Keeper::start(&pool, path).await;
+    let caught_up = Start::CaughtUp {
+        accounts: 3,
+        libraries: 4,
+    };
+    assert_eq!(keeper.started(), &Ok(caught_up));
+    // It has what the files have, or they would have to change.
+    assert_eq!(keeper.write().await, Ok(Vec::new()));
+    assert_eq!(read(path), today);
+    let now = revisions(&pool, ben).await?;
+    assert!(now.0 > seen.0 && now.1 > seen.1, "{now:?} after {seen:?}");
+
+    // What the files know nothing about is as it was yesterday.
+    let who: Vec<String> = sqlx::query_scalar(
+        "SELECT u.username::text FROM users u
+         JOIN user_watch_progress w ON w.user_id = u.id
+         JOIN auth_sessions s ON s.user_id = u.id ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(who, ["anna", "ben"]);
+    let titles: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT l.id FROM libraries l
+         JOIN movie_references m ON m.library_id = l.id
+         WHERE l.last_scan = '2026-01-02 03:04:05+00'",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(titles, [films]);
+
+    // From here on the database counts again.
+    let keeper = Keeper::start(&pool, path).await;
+    assert_eq!(keeper.started(), &Ok(Start::Joined));
+    pool.close().await;
+    let copy = backup.get_database().context("no name")?;
+    // PostgreSQL may still be closing a connection to it.
+    from_outside(&database, &format!("DROP DATABASE {copy} WITH (FORCE)")).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn newer_files_wait_until_they_can_be_used(pool: PgPool) -> Result<()> {
+    let folder = TempDir::new()?;
+    let people = folder.path().join(PEOPLE);
+    person(&pool, "anna").await?;
+    Keeper::start(&pool, folder.path()).await.write().await?;
+    let today = fs::read_to_string(&people)?;
+    sqlx::query("UPDATE users SET display_name = 'yesterday'")
+        .execute(&pool)
+        .await?;
+    let name = "SELECT display_name FROM users";
+
+    keep::files_are_newer(&pool).await?;
+    fs::write(&people, &today[..today.len() / 2])?;
+    let keeper = Keeper::start(&pool, folder.path()).await;
+    let trouble = keeper.trouble().context("it was used")?;
+    assert!(matches!(trouble, Trouble::Damaged { .. }), "{trouble}");
+    assert_eq!(keeper.write().await, Err(trouble));
+    let had: String = sqlx::query_scalar(name).fetch_one(&pool).await?;
+    assert_eq!(had, "yesterday");
+
+    // The operator puts the file back and restarts, as the log says. Nobody
+    // has to know any more which side is newer.
+    fs::write(&people, &today)?;
+    let keeper = Keeper::start(&pool, folder.path()).await;
+    let caught_up = Start::CaughtUp {
+        accounts: 1,
+        libraries: 0,
+    };
+    assert_eq!(keeper.started(), &Ok(caught_up));
+    let has: String = sqlx::query_scalar(name).fetch_one(&pool).await?;
+    assert_eq!(has, "anna");
+    assert_eq!(fs::read_to_string(&people)?, today);
     Ok(())
 }
 

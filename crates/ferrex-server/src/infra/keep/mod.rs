@@ -11,13 +11,16 @@
 //! goes with the files. That tells a deleted database from one that somebody
 //! emptied on purpose, and it keeps a server from writing over the files of
 //! another one, or over files that it could not put back.
+//!
+//! Only a database that came back from a backup is behind the files. Whoever
+//! restores it says so with [`files_are_newer`], and it catches up with them.
 
 mod database;
 mod files;
 
 pub use files::Trouble;
 
-use sqlx::{PgPool, postgres::PgListener};
+use sqlx::{PgExecutor, PgPool, postgres::PgListener};
 use std::{
     future::pending,
     path::Path,
@@ -38,6 +41,23 @@ const LONGEST: Duration = Duration::from_secs(10);
 const COMPARE: Duration = Duration::from_secs(600);
 /// After something failed.
 const AGAIN: Duration = Duration::from_secs(30);
+/// The migration that brings what the database notes about the files.
+pub const SINCE: i64 = 88;
+
+/// Notes that this database came back from an older backup. The next
+/// [`Keeper::start`] on it gives accounts and libraries the values of the
+/// files, once, and only then do the files follow it again.
+///
+/// Do not call this when somebody restores a backup on purpose, files and
+/// all: then the database counts, as always.
+///
+/// The note is in the database, since the restore may happen in another
+/// process, as `ferrex-server db migrate` on NixOS. It also outlives a server
+/// that stops too early and files that are of no use at first. In the
+/// transaction of the restore itself, nothing can come in between.
+pub async fn files_are_newer(on: impl PgExecutor<'_>) -> Result<(), Trouble> {
+    Ok(database::files_are_newer(on).await?)
+}
 
 /// How the database and the files came together.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +66,8 @@ pub enum Start {
     Joined,
     /// The database was empty, and everything is back.
     Restored { accounts: usize, libraries: usize },
+    /// The database was behind, and has what the files have.
+    CaughtUp { accounts: usize, libraries: usize },
 }
 
 /// Keeps one folder up to date with one database.
@@ -79,6 +101,15 @@ impl Keeper {
                 libraries,
                 "the database was empty, and everything is back. Passwords \
                  need the AUTH_PASSWORD_PEPPER they were set with"
+            ),
+            Ok(Start::CaughtUp {
+                accounts,
+                libraries,
+            }) => info!(
+                folder = %place,
+                accounts,
+                libraries,
+                "the database came from an older backup, and has caught up"
             ),
             Err(trouble) => error!(
                 "accounts and libraries are neither put back from {place} nor \
@@ -183,7 +214,14 @@ async fn bring_together(
         // somebody cleared it. All others are there to be put back, even if
         // their folder was missing when the server first started.
         let cleared = ours && found.joined;
-        if !found.used && !cleared {
+        if ours && found.files_newer {
+            database::make_room(&mut tx, &kept).await?;
+            database::put_back(&mut tx, &kept).await?;
+            start = Start::CaughtUp {
+                accounts,
+                libraries,
+            };
+        } else if !found.used && !cleared {
             database::put_back(&mut tx, &kept).await?;
             start = Start::Restored {
                 accounts,

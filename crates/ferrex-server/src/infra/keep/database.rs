@@ -4,7 +4,7 @@ use super::files::{
     Access, Account, AccountPermission, AccountRole, Credentials, Kept,
     Libraries, Library, People, Permission, Role, Server,
 };
-use sqlx::{PgConnection, PgPool, types::Json};
+use sqlx::{PgConnection, PgExecutor, PgPool, types::Json};
 use uuid::Uuid;
 
 /// What a server finds when it starts.
@@ -12,6 +12,8 @@ pub(super) struct Found {
     pub server_id: Uuid,
     /// It goes with the files.
     pub joined: bool,
+    /// It has not caught up with them.
+    pub files_newer: bool,
     /// It has accounts or libraries.
     pub used: bool,
 }
@@ -28,6 +30,9 @@ pub(super) async fn look(
                EXISTS (
                    SELECT FROM ferrex.kept_outside WHERE NOT files_newer
                ) AS "joined!",
+               EXISTS (
+                   SELECT FROM ferrex.kept_outside WHERE files_newer
+               ) AS "files_newer!",
                EXISTS (SELECT FROM ferrex.users)
                    OR EXISTS (SELECT FROM ferrex.libraries) AS "used!"
         FROM ferrex.content_access_server
@@ -36,6 +41,19 @@ pub(super) async fn look(
     )
     .fetch_one(connection)
     .await
+}
+
+/// Until it has caught up with them, this database does not go with the files.
+pub(super) async fn files_are_newer(
+    on: impl PgExecutor<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "INSERT INTO ferrex.kept_outside (files_newer) VALUES (true)
+         ON CONFLICT (singleton) DO UPDATE SET files_newer = true"
+    )
+    .execute(on)
+    .await?;
+    Ok(())
 }
 
 /// From now on, the files follow this database.
@@ -183,7 +201,55 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     }))
 }
 
-/// Puts everything into a database that has no accounts and no libraries.
+/// Removes what the files do not have, and makes room for what they have.
+///
+/// Accounts and libraries that are in both stay. So does everything else that
+/// hangs on them, such as history, sessions and titles.
+pub(super) async fn make_room(
+    connection: &mut PgConnection,
+    kept: &Kept,
+) -> Result<(), sqlx::Error> {
+    let libraries = &kept.libraries.libraries;
+    let libraries: Vec<_> = libraries.iter().map(|one| one.id).collect();
+    let accounts: Vec<_> =
+        kept.people.accounts.iter().map(|one| one.id).collect();
+    // An account cannot go before its private libraries.
+    sqlx::query!(
+        "DELETE FROM ferrex.libraries WHERE id <> ALL($1)",
+        &libraries,
+    )
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query!("DELETE FROM ferrex.users WHERE id <> ALL($1)", &accounts)
+        .execute(&mut *connection)
+        .await?;
+    // The files have all there is of these.
+    sqlx::query!(
+        "WITH credentials AS (DELETE FROM ferrex.user_credentials),
+              account_roles AS (DELETE FROM ferrex.user_roles),
+              account_permissions AS (DELETE FROM ferrex.user_permissions),
+              permissions AS (DELETE FROM ferrex.role_permissions),
+              grants AS (DELETE FROM ferrex.account_library_grants),
+              members AS (DELETE FROM ferrex.private_library_members)
+         DELETE FROM ferrex.roles WHERE is_system IS NOT TRUE"
+    )
+    .execute(&mut *connection)
+    .await?;
+    // A name, an address or a folder may have gone from one to another.
+    sqlx::query!("UPDATE ferrex.users SET username = id::text, email = NULL")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query!(
+        "UPDATE ferrex.libraries
+         SET name = id::text, paths = ARRAY['/' || id::text]"
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Puts everything into the database. What is there already takes the values
+/// of the files.
 ///
 /// Revisions are not kept. Clients refuse one that goes back, so they begin at
 /// the time in seconds. They count single changes, which is always slower.
@@ -264,7 +330,13 @@ async fn put_account_back(
         "INSERT INTO ferrex.users
              (id, username, display_name, email, avatar_url, is_active,
               created_at, preferences)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO UPDATE
+         SET username = EXCLUDED.username,
+             display_name = EXCLUDED.display_name, email = EXCLUDED.email,
+             avatar_url = EXCLUDED.avatar_url,
+             is_active = EXCLUDED.is_active,
+             created_at = EXCLUDED.created_at,
+             preferences = EXCLUDED.preferences",
         account.id,
         account.username,
         account.display_name,
@@ -335,13 +407,28 @@ async fn put_library_back(
     connection: &mut PgConnection,
     library: &Library,
 ) -> Result<(), sqlx::Error> {
+    // The kind and the owner of a library never change. Titles that are there
+    // are numbered with the size of a batch, so that stays with them.
     sqlx::query!(
         "INSERT INTO ferrex.libraries
              (id, name, library_type, paths, enabled, auto_scan,
               scan_interval_minutes, watch_for_changes, analyze_on_scan,
               max_retry_attempts, movie_ref_batch_size, created_at,
               private_owner_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT (id) DO UPDATE
+         SET name = EXCLUDED.name, paths = EXCLUDED.paths,
+             enabled = EXCLUDED.enabled, auto_scan = EXCLUDED.auto_scan,
+             scan_interval_minutes = EXCLUDED.scan_interval_minutes,
+             watch_for_changes = EXCLUDED.watch_for_changes,
+             analyze_on_scan = EXCLUDED.analyze_on_scan,
+             max_retry_attempts = EXCLUDED.max_retry_attempts,
+             created_at = EXCLUDED.created_at,
+             movie_ref_batch_size = CASE WHEN EXISTS (
+                 SELECT FROM ferrex.movie_references m
+                 WHERE m.library_id = libraries.id
+             ) THEN libraries.movie_ref_batch_size
+             ELSE EXCLUDED.movie_ref_batch_size END",
         library.id,
         library.name,
         library.library_type,

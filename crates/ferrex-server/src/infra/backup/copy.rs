@@ -5,6 +5,7 @@
 //! which the migrations build first. Those that came later run afterwards, as
 //! they would have in an update.
 
+use crate::infra::keep;
 use anyhow::{Context, ensure};
 use ferrex_console::backup::Holds;
 use ferrex_core::MIGRATOR;
@@ -314,6 +315,12 @@ impl Restore {
             table.rows
         );
         Ok(())
+    }
+
+    /// Accounts and libraries take the values of the files beside the
+    /// database once the server starts.
+    pub async fn files_are_newer(&mut self) -> anyhow::Result<()> {
+        Ok(keep::files_are_newer(&mut self.0).await?)
     }
 
     /// Checks that everything fits together and makes it count.

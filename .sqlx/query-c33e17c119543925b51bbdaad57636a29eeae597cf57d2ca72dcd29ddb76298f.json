@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH credentials AS (DELETE FROM ferrex.user_credentials),\n              account_roles AS (DELETE FROM ferrex.user_roles),\n              account_permissions AS (DELETE FROM ferrex.user_permissions),\n              permissions AS (DELETE FROM ferrex.role_permissions),\n              grants AS (DELETE FROM ferrex.account_library_grants),\n              members AS (DELETE FROM ferrex.private_library_members)\n         DELETE FROM ferrex.roles WHERE is_system IS NOT TRUE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c33e17c119543925b51bbdaad57636a29eeae597cf57d2ca72dcd29ddb76298f"
+}

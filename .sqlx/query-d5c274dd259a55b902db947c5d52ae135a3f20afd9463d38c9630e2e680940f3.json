@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.libraries\n         SET name = id::text, paths = ARRAY['/' || id::text]",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d5c274dd259a55b902db947c5d52ae135a3f20afd9463d38c9630e2e680940f3"
+}

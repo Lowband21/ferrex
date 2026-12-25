@@ -6,6 +6,7 @@
 //! server's home.
 
 use super::copy::{Counter, Moment, Restore, Table};
+use crate::infra::keep;
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Utc};
 use ferrex_console::backup::{Holds, Why};
@@ -216,7 +217,7 @@ pub async fn restore(
     let about = read_about(entries.next().context("the file is empty")??)?;
     let mut into = Restore::begin(pool).await?;
     into.settle().await?;
-    let filled = fill(&mut into, entries, &about).await;
+    let filled = fill(&mut into, entries, &about, files).await;
     let settled = into.settle().await;
     let kept = match filled {
         Ok(kept) => {
@@ -254,6 +255,7 @@ async fn fill(
     into: &mut Restore,
     entries: tar::Entries<'_, impl Read>,
     about: &About,
+    files: Files,
 ) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
     into.build(about.migration).await?;
     let mut tables = about.tables.iter();
@@ -285,6 +287,10 @@ async fn fill(
     }
     let complete = tables.next().is_none();
     ensure!(complete, "the backup is damaged: it ends too early");
+    if files == Files::Missing && about.migration >= keep::SINCE {
+        // Whoever joined or changed their password since then is in them.
+        into.files_are_newer().await?;
+    }
     into.finish(&about.counters).await?;
     Ok(kept)
 }
