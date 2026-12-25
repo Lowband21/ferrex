@@ -26,7 +26,8 @@ pub struct SettingsDesk {
     read_only: bool,
 }
 
-/// A value as something that can be typed, and the unit written beside it.
+/// A value as something that can be typed, and the unit of a plain number
+/// there.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Field {
     text: String,
@@ -197,14 +198,12 @@ impl SettingsDesk {
         };
         let unit = self.fields.get(key).and_then(|field| field.unit.clone());
         // `5` beside `minutes` is five minutes, and `90s` says it itself.
-        let digits = text.trim().chars().all(|c| c.is_ascii_digit());
-        let measured =
-            matches!(setting.shape, Shape::Time { .. } | Shape::Size { .. });
+        let (measured, plain) = (is_measured(&setting.shape), is_plain(&text));
         let read = match &unit {
             _ if text.trim().is_empty() && is_automatic(&setting.shape) => {
                 Ok(Value::from(AUTOMATIC))
             }
-            Some(unit) if measured && digits && !text.trim().is_empty() => {
+            Some(unit) if measured && plain && !text.trim().is_empty() => {
                 read_text(setting, &format!("{} {unit}", text.trim()))
             }
             _ => read_text(setting, &text),
@@ -215,18 +214,22 @@ impl SettingsDesk {
             Err(why) => (None, Some(why)),
         };
         let same = value.is_some() && value == setting.value;
-        let unit = unit.filter(|_| digits || !measured);
         let field = Field { text, unit };
         self.fields.insert(key.to_owned(), field);
         self.draft(key, from, To::Typed(value), wrong, same);
     }
 
-    /// Makes the number in a field larger or smaller.
+    /// Makes the number in a field larger or smaller. A time such as `90s`
+    /// stays as it is.
     pub fn step(&mut self, key: &str, steps: i32) {
         let Some(shape) = self.setting(key).map(|one| one.shape.clone()) else {
             return;
         };
-        let now = self.text(key).trim().parse::<i64>().unwrap_or(0);
+        let text = self.text(key).trim();
+        if is_measured(&shape) && !is_plain(text) {
+            return;
+        }
+        let now = text.parse::<i64>().unwrap_or(0);
         let next = now.saturating_add(steps.into());
         let (least, most) = match shape {
             Shape::Number { min, max, .. } => (min, max),
@@ -311,9 +314,13 @@ impl SettingsDesk {
         says.unwrap_or(NOTHING)
     }
 
-    /// The unit to write beside a field, such as `minutes`.
+    /// The unit to write beside a field, such as `minutes`. There is none
+    /// while the text names one itself, as in `90s`.
     pub fn unit(&self, key: &str) -> Option<&str> {
-        self.fields.get(key)?.unit.as_deref()
+        let field = self.fields.get(key)?;
+        let measured = is_measured(&self.setting(key)?.shape);
+        let unit = field.unit.as_deref();
+        unit.filter(|_| !measured || is_plain(&field.text))
     }
 
     /// The value to show, with the change that is not applied yet.
@@ -675,6 +682,15 @@ impl Field {
     }
 }
 
+fn is_measured(shape: &Shape) -> bool {
+    matches!(shape, Shape::Time { .. } | Shape::Size { .. })
+}
+
+/// Whether a text is only a number, so that it needs a unit beside it.
+fn is_plain(text: &str) -> bool {
+    text.trim().chars().all(|c| c.is_ascii_digit())
+}
+
 fn is_automatic(shape: &Shape) -> bool {
     matches!(
         shape,
@@ -867,6 +883,11 @@ mod tests {
         desk.type_text(EVERY, "90s".into());
         assert_eq!(desk.value(EVERY), text("1m 30s"));
         assert_eq!((desk.text(EVERY), desk.unit(EVERY)), ("90s", None));
+        desk.step(EVERY, 1);
+        assert_eq!(desk.text(EVERY), "90s", "the arrow keys count minutes");
+        desk.type_text(EVERY, "7".into());
+        assert_eq!(desk.unit(EVERY), Some("minutes"), "it is back");
+        assert_eq!(desk.value(EVERY), text("7m"));
         desk.unset(EVERY);
         assert_eq!(
             (desk.text(EVERY), desk.unit(EVERY)),

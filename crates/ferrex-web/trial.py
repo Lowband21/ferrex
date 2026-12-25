@@ -1028,8 +1028,8 @@ def by_keyboard(page, server, pictures, engine):
     write(page, "Time between checks", "soon")
     expect(page.locator(".problem")).to_be_visible()
     album.keep("wrong-value")
-    # Without the unit that stood beside the field, the time has to name it.
-    write(page, "Time between checks", "5m")
+    # With a plain number the unit is back that stood beside the field.
+    write(page, "Time between checks", "5")
     lead = page.get_by_role("button", name="Apply", exact=True)
     expect(lead).to_be_enabled()
     expect(details).to_be_hidden()
