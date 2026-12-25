@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id, file.media_id AS film,\n               file.is_available AND file.file_path <> ALL($2) AS \"stays!\"\n        FROM ferrex.media_files file\n        WHERE file.media_id IN (\n            SELECT film.id\n            FROM ferrex.media_files gone\n            JOIN ferrex.movie_references film ON film.id = gone.media_id\n            WHERE gone.library_id = $1 AND gone.file_path = ANY($2)\n        )\n        ORDER BY file.id\n        FOR UPDATE OF file\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "film",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "stays!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "0cd4cfea8facdda56daf20aa95c1087e2ccee6077f08998839971d635129d1f5"
+}

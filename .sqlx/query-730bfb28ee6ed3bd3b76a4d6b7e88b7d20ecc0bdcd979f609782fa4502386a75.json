@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH folders AS (\n            SELECT cursor.path_hash\n            FROM ferrex.scan_cursors cursor\n            WHERE cursor.library_id = $1\n              AND EXISTS (\n                  SELECT\n                  FROM unnest($2::text[]) AS path\n                  WHERE cursor.folder_path_norm = path\n                     OR cursor.folder_path_norm\n                        = regexp_replace(path, '/[^/]*$', '')\n                     OR starts_with(cursor.folder_path_norm, path || '/')\n              )\n            ORDER BY cursor.path_hash\n            FOR UPDATE\n        )\n        UPDATE ferrex.scan_cursors cursor\n        SET listing_hash = ''\n        FROM folders\n        WHERE cursor.library_id = $1 AND cursor.path_hash = folders.path_hash\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "730bfb28ee6ed3bd3b76a4d6b7e88b7d20ecc0bdcd979f609782fa4502386a75"
+}

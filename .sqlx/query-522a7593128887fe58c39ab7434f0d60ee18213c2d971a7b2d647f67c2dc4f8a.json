@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH number AS (\n                SELECT *\n                FROM unnest($1::bigint[], $2::smallint[], $3::smallint[])\n                     AS one(series, season, episode)\n            ),\n            state AS (\n                DELETE FROM ferrex.user_episode_state seen\n                USING number\n                WHERE seen.tmdb_series_id = number.series\n                  AND seen.season_number = number.season\n                  AND seen.episode_number = number.episode\n            )\n            DELETE FROM ferrex.user_resume_episodes seen\n            USING number\n            WHERE seen.tmdb_series_id = number.series\n              AND seen.season_number = number.season\n              AND seen.episode_number = number.episode\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int2Array",
+        "Int2Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "522a7593128887fe58c39ab7434f0d60ee18213c2d971a7b2d647f67c2dc4f8a"
+}

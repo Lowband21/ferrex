@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT ferrex.place_id($1, one.path) AS \"id!\", one.path AS \"path!\"\n            FROM ferrex.paths_at($1, COALESCE(\n                (\n                    SELECT said.place\n                    FROM ferrex.match_verdicts said\n                    WHERE said.library_id = $1 AND said.path = $2\n                ),\n                ferrex.place_in($1, $2)\n            )) AS one(path)\n            WHERE one.path <> $2\n              AND (\n                  EXISTS (\n                      SELECT\n                      FROM ferrex.series_scan_state folder\n                      WHERE folder.library_id = $1\n                        AND folder.series_root_path = one.path\n                  )\n                  OR EXISTS (\n                      SELECT\n                      FROM ferrex.match_decisions known\n                      WHERE known.id = ferrex.place_id($1, one.path)\n                  )\n              )\n            ORDER BY 2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "21d0b2c924c4b81305ffb4009cb17903b577e0adb4e6658bac94612b7bd6fb8f"
+}

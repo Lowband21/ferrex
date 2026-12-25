@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.series_scan_state\n        SET series_id = $3, status = 'resolved', resolved_at = now(),\n            failed_at = NULL, failure_reason = NULL, updated_at = now()\n        WHERE library_id = $1 AND series_root_path = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a02476d1c7f92bb648b9652c92913c4875335cb07edf82f742bdfe7ff47866a4"
+}

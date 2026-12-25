@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT id AS \"id!\" FROM ferrex.movie_references\n                WHERE id = ANY($1)\n                UNION ALL\n                SELECT id FROM ferrex.series WHERE id = ANY($1)\n                UNION ALL\n                SELECT id FROM ferrex.season_references WHERE id = ANY($1)\n                UNION ALL\n                SELECT id FROM ferrex.episode_references WHERE id = ANY($1)\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ab4b449fa226d96c6a76c5e96458d3ee85358c41abee6b01eda472c59042b0dc"
+}

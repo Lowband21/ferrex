@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO ferrex.match_verdicts AS known (\n                library_id, place, path, verdict, file_size, file_modified,\n                before, decided_by\n            )\n            VALUES (\n                $1, ferrex.place_in($1, $2), $2, 'ignore', $3, $4, $5, $7\n            )\n            ON CONFLICT (library_id, place) DO UPDATE\n            SET path = EXCLUDED.path, verdict = 'ignore',\n                file_size = EXCLUDED.file_size,\n                file_modified = EXCLUDED.file_modified,\n                before = COALESCE(known.before, '{}') || jsonb_build_object(\n                    'problems', COALESCE(known.before->'problems', '[]')\n                                || to_jsonb($6::uuid[]),\n                    -- What somebody said about the title counts again later.\n                    'said', CASE WHEN known.verdict = 'ignore'\n                            THEN known.before->'said'\n                            ELSE jsonb_build_object(\n                                'verdict', known.verdict,\n                                'by', known.decided_by,\n                                'at', known.decided_at\n                            ) END\n                ),\n                decided_by = EXCLUDED.decided_by, decided_at = now()\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "594d354e3972174c8db20d65b27019c89c22efaf49877e1dc460863eff770874"
+}

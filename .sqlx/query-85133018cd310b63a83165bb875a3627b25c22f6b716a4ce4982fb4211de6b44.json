@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH ignored AS (\n                SELECT id\n                FROM ferrex.media_problems\n                WHERE id = ANY($1) AND resolved_at IS NOT NULL\n                ORDER BY path, code\n                FOR UPDATE\n            )\n            UPDATE ferrex.media_problems problem\n            SET resolved_at = NULL\n            FROM ignored\n            WHERE problem.id = ignored.id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "85133018cd310b63a83165bb875a3627b25c22f6b716a4ce4982fb4211de6b44"
+}

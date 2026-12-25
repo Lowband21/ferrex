@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE ferrex.match_decisions\n            SET how = 'correction', grade = 'sure', reasons = '{}',\n                waits_since = NULL\n            WHERE chosen IS NOT NULL AND id IN (\n                SELECT ferrex.place_id($1, version.path)\n                FROM unnest($2::text[]) AS version(path)\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cbbf6456c9151e3bc6fae716779bf6954d60d37abcf7f68e401fdea1f8ea143b"
+}

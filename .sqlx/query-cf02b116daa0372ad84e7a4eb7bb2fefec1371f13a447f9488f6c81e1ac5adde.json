@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.playback_history SET title_id = $2\n             WHERE id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf02b116daa0372ad84e7a4eb7bb2fefec1371f13a447f9488f6c81e1ac5adde"
+}

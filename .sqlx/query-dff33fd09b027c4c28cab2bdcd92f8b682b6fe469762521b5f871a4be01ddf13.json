@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH gone AS (\n                DELETE FROM ferrex.episode_file_memberships\n                WHERE episode_id = $1 AND file_id = ANY($3)\n                RETURNING file_id, position, source\n            )\n            INSERT INTO ferrex.episode_file_memberships\n                (file_id, episode_id, position, source)\n            SELECT file.id, $2, COALESCE(gone.position, 0), gone.source\n            FROM unnest($3::uuid[]) AS file(id)\n            LEFT JOIN gone ON gone.file_id = file.id\n            ON CONFLICT (file_id, episode_id) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dff33fd09b027c4c28cab2bdcd92f8b682b6fe469762521b5f871a4be01ddf13"
+}

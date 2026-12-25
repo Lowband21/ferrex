@@ -870,8 +870,7 @@ pub struct ActorSystem {
     observer: Arc<NoopActorObserver>,
     folder_actor: Arc<dyn FolderScanActor>,
     analyze_actor: Arc<dyn MediaAnalyzeActor>,
-    metadata_actor: Arc<dyn MetadataActor>,
-    series_provider: Arc<dyn SeriesMetadataProvider>,
+    titles: Arc<TmdbMetadataActor>,
     indexer_actor: Arc<dyn IndexerActor>,
     image_actor: Arc<dyn ImageFetchActor>,
     events: Arc<InProcJobEventBus>,
@@ -897,16 +896,13 @@ impl ActorSystem {
     ) -> Self {
         let image_actor: Arc<dyn ImageFetchActor> =
             Arc::new(DefaultImageFetchActor::new(Arc::clone(&image_service)));
-        let tmdb_actor = Arc::new(TmdbMetadataActor::new(
+        let titles = Arc::new(TmdbMetadataActor::new(
             unit_of_work.media_refs.clone(),
             unit_of_work.media_files_write.clone(),
             tmdb,
             Arc::clone(&image_service),
             matches,
         ));
-        let metadata_actor: Arc<dyn MetadataActor> = tmdb_actor.clone();
-        let series_provider: Arc<dyn SeriesMetadataProvider> =
-            tmdb_actor.clone();
 
         Self {
             observer: Arc::new(NoopActorObserver),
@@ -914,8 +910,7 @@ impl ActorSystem {
                 file_filters.clone(),
             )),
             analyze_actor: Arc::new(DefaultMediaAnalyzeActor::new()),
-            metadata_actor,
-            series_provider,
+            titles,
             indexer_actor: Arc::new(DefaultIndexerActor::new(
                 unit_of_work.media_refs.clone(),
             )),
@@ -952,11 +947,16 @@ impl ActorSystem {
     }
 
     pub fn metadata_actor(&self) -> Arc<dyn MetadataActor> {
-        Arc::clone(&self.metadata_actor)
+        self.titles()
     }
 
     pub fn series_provider(&self) -> Arc<dyn SeriesMetadataProvider> {
-        Arc::clone(&self.series_provider)
+        self.titles()
+    }
+
+    /// Stores films and series with everything that TMDB says about them.
+    pub fn titles(&self) -> Arc<TmdbMetadataActor> {
+        Arc::clone(&self.titles)
     }
 
     pub fn indexer_actor(&self) -> Arc<dyn IndexerActor> {

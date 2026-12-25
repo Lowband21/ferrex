@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH open AS (\n                SELECT id\n                FROM ferrex.media_problems\n                WHERE library_id = $1 AND path = $2 AND resolved_at IS NULL\n                  AND kind IN ('unmatched','ambiguous')\n                ORDER BY code\n                FOR UPDATE\n            )\n            UPDATE ferrex.media_problems problem\n            SET resolved_at = now()\n            FROM open\n            WHERE problem.id = open.id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e0e1e30936dad8b964d60b425782c7e233e4e50e80844b32df377a747fce185"
+}

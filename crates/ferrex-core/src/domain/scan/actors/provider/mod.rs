@@ -4,7 +4,7 @@ pub mod decision;
 mod episode_catalog;
 pub(in crate::domain::scan) mod episode_evidence;
 pub mod evidence;
-mod identity_evidence;
+pub(crate) mod identity_evidence;
 mod local_nfo;
 pub mod tmdb;
 mod tmdb_catalog;

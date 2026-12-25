@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE ferrex.match_verdicts\n            SET was = CASE WHEN $2::text IS NULL THEN $3::bigint ELSE was END,\n                before = CASE\n                WHEN $2::text IS NULL THEN\n                    (\n                        COALESCE(before, '{}')\n                        - ARRAY['title', 'decision', 'taken']\n                    ) || $4::jsonb\n                ELSE jsonb_set(\n                    '{\"others\": {}}'::jsonb || COALESCE(before, '{}'),\n                    ARRAY['others', $2::text], $4::jsonb\n                ) END\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fd32b64fccdbda21a3b968d7e7b3432d498e44bf24de18a236ffbb99f78bf88e"
+}

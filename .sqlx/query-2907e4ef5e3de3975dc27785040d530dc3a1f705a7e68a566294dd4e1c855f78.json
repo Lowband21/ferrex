@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH progress AS (\n            DELETE FROM ferrex.user_watch_progress seen\n            USING jsonb_array_elements($1) AS one(made)\n            WHERE seen.user_id = (made->>'user_id')::uuid\n              AND seen.media_uuid = (made->>'media_uuid')::uuid\n              AND to_jsonb(seen) = made\n        ),\n        completed AS (\n            DELETE FROM ferrex.user_completed_media seen\n            USING jsonb_array_elements($2) AS one(made)\n            WHERE seen.user_id = (made->>'user_id')::uuid\n              AND seen.media_uuid = (made->>'media_uuid')::uuid\n              AND to_jsonb(seen) = made\n        ),\n        resume AS (\n            DELETE FROM ferrex.user_resume_movies seen\n            USING jsonb_array_elements($3) AS one(made)\n            WHERE seen.user_id = (made->>'user_id')::uuid\n              AND seen.media_uuid = (made->>'media_uuid')::uuid\n              AND to_jsonb(seen) = made\n        ),\n        episodes AS (\n            DELETE FROM ferrex.user_episode_state seen\n            USING jsonb_array_elements($4) AS one(made)\n            WHERE seen.user_id = (made->>'user_id')::uuid\n              AND seen.tmdb_series_id = (made->>'tmdb_series_id')::bigint\n              AND to_jsonb(seen) = made\n        )\n        DELETE FROM ferrex.user_resume_episodes seen\n        USING jsonb_array_elements($5) AS one(made)\n        WHERE seen.user_id = (made->>'user_id')::uuid\n          AND seen.tmdb_series_id = (made->>'tmdb_series_id')::bigint\n          AND to_jsonb(seen) = made\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2907e4ef5e3de3975dc27785040d530dc3a1f705a7e68a566294dd4e1c855f78"
+}

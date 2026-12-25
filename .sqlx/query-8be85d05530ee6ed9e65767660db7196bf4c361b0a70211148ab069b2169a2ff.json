@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sequence FROM ferrex.catalog_index_watch_sequence\n         ORDER BY account_id FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8be85d05530ee6ed9e65767660db7196bf4c361b0a70211148ab069b2169a2ff"
+}

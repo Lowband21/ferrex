@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id AS \"id!\"\n        FROM ferrex.match_verdicts\n        WHERE library_id = $1 AND verdict = 'ignore' AND place IN (\n            SELECT ferrex.place_in($1, path) FROM unnest($2::text[]) AS path\n        )\n        ORDER BY id\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8382e5c3fa5b4df74843e138d18413ffdd30f7499382a9af4daee61489d691c6"
+}

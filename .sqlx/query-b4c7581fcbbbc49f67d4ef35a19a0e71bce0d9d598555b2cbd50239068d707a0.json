@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    INSERT INTO ferrex.season_references (\n                        id, season_number, series_id, library_id,\n                        tmdb_series_id, created_at\n                    )\n                    VALUES (uuidv7(), $1, $2, $3, $4, now())\n                    RETURNING id\n                    ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b4c7581fcbbbc49f67d4ef35a19a0e71bce0d9d598555b2cbd50239068d707a0"
+}

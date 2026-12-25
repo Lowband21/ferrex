@@ -20,6 +20,7 @@ pub mod companion_live;
 pub mod config;
 /// HTTP content negotiation for JSON and FlatBuffers responses.
 pub mod content_negotiation;
+pub mod corrections;
 pub mod database;
 pub mod day;
 /// Demo-mode runtime flags and helpers.

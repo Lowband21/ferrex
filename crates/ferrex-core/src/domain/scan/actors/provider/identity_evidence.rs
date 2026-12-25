@@ -173,6 +173,18 @@ impl Said {
     }
 }
 
+/// What the name of a film's file says by itself, such as `dune 1984`. Files
+/// in the same folder that say the same are the same film.
+pub(crate) fn name_says(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let (title, year) = parse_loose_file_name(&name);
+    let title = clean_series_title(&PATH_ID.replace_all(&title, " "));
+    match year {
+        Some(year) => format!("{title} {year}").to_lowercase(),
+        None => title.to_lowercase(),
+    }
+}
+
 /// The title and the year in one of the names below.
 type Parsed = (String, Option<u16>);
 

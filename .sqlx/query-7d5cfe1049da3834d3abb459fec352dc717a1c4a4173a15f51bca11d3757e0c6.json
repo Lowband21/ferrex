@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH local AS (\n                    UPDATE ferrex.local_episode_keys\n                    SET series_id = $2\n                    WHERE episode_id = $1 AND series_id <> $2\n                )\n                UPDATE ferrex.episode_references\n                SET series_id = $2, season_id = $3, tmdb_series_id = $4,\n                    file_id = CASE WHEN file_id = ANY($5) THEN file_id\n                              ELSE $6 END,\n                    updated_at = now()\n                WHERE id = $1\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7d5cfe1049da3834d3abb459fec352dc717a1c4a4173a15f51bca11d3757e0c6"
+}

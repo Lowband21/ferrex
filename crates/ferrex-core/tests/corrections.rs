@@ -1,0 +1,1665 @@
+#![cfg(all(feature = "database", feature = "scan-runtime"))]
+//! Films and series get the title that somebody chose, and take it back.
+
+use chrono::Utc;
+use ferrex_core::{
+    database::{
+        repositories::{
+            match_decisions::MatchDecisions,
+            match_verdicts::{
+                ChosenTitle, KeptVerdict, MatchVerdicts, Place, Verdict,
+            },
+            media::PostgresMediaRepository,
+            media_problems::MediaProblems,
+            media_references::PostgresMediaReferencesRepository,
+        },
+        repository_ports::media_references::{
+            FoundSeason, FoundSeries, MediaReferencesRepository,
+        },
+    },
+    domain::scan::{
+        actors::provider::{
+            choice::How,
+            decision::{Candidate, Decision, Grade, MatchLog, Reason},
+            evidence::{Said, Subject},
+        },
+        orchestration::{FolderDeltaRepository, problem::MediaProblemLog},
+    },
+    error::Result,
+    traits::prelude::MediaIDLike,
+    types::{
+        details::{
+            EnhancedMovieDetails, EnhancedSeriesDetails, EpisodeDetails,
+            ExternalIds, SeasonDetails,
+        },
+        files::MediaFile,
+        ids::{EpisodeID, LibraryId, MovieID, SeasonID, SeriesID},
+        image::MediaImages,
+        media::{EpisodeReference, MovieReference, SeasonReference, Series},
+        titles::{MovieTitle, SeriesTitle},
+        urls::{EpisodeURL, MovieURL, SeasonURL, SeriesURL, UrlLike},
+    },
+};
+use ferrex_model::MediaID;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{path::Path, time::Duration};
+use uuid::Uuid;
+
+#[path = "fixtures/lock_order.rs"]
+mod lock_order;
+use lock_order::beside;
+
+const WRONG: u64 = 621191;
+const RIGHT: u64 = 14784;
+const FILE: &str = "/films/The Fall/The Fall.mkv";
+/// The same on another disk.
+const COPY: &str = "/more/The Fall/The Fall.mkv";
+
+struct Shelf {
+    pool: PgPool,
+    library: LibraryId,
+    titles: PostgresMediaReferencesRepository,
+    matches: MatchDecisions,
+    verdicts: MatchVerdicts,
+    poster: Uuid,
+    /// Two people who watch.
+    ann: Uuid,
+    ben: Uuid,
+}
+
+impl Shelf {
+    async fn of(pool: PgPool, kind: &str, folder: &str) -> Self {
+        let library = LibraryId::new();
+        sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,$3,ARRAY[$4])")
+            .bind(library.to_uuid())
+            .bind(format!("shelf-{library}"))
+            .bind(kind)
+            .bind(folder)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut people = Vec::new();
+        for name in ["ann", "ben"] {
+            let id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO users(id,username,display_name) VALUES($1,$2,$2)",
+            )
+            .bind(id)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+            people.push(id);
+        }
+        let poster = Uuid::now_v7();
+        sqlx::query("INSERT INTO tmdb_image_variants(id,tmdb_path,media_id,image_variant,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'/poster.jpg',uuidv7(),'poster','movie',300,450,9,100)")
+            .bind(poster)
+            .execute(&pool)
+            .await
+            .unwrap();
+        Self {
+            library,
+            titles: PostgresMediaReferencesRepository::new(pool.clone()),
+            matches: MatchDecisions::new(pool.clone()),
+            verdicts: MatchVerdicts::new(pool.clone()),
+            poster,
+            ann: people[0],
+            ben: people[1],
+            pool,
+        }
+    }
+
+    async fn films(pool: PgPool) -> Self {
+        Self::of(pool, "movies", "/films").await
+    }
+
+    /// Gives the library another disk.
+    async fn add_disk(&self) {
+        let add = "UPDATE libraries SET paths=array_append(paths,'/more')";
+        self.run(add, &[]).await;
+    }
+
+    async fn run(&self, sql: &str, ids: &[Uuid]) {
+        let mut query = sqlx::query(sql);
+        for id in ids {
+            query = query.bind(id);
+        }
+        query.execute(&self.pool).await.unwrap();
+    }
+
+    fn file(&self, media_id: MediaID, path: &str) -> MediaFile {
+        let path = Path::new(path);
+        MediaFile {
+            id: Uuid::now_v7(),
+            media_id,
+            path: path.into(),
+            filename: path.file_name().unwrap().to_string_lossy().into(),
+            size: 1,
+            discovered_at: Utc::now(),
+            created_at: Utc::now(),
+            media_file_metadata: None,
+            library_id: self.library,
+        }
+    }
+
+    /// Stores a film file as a scan does.
+    async fn store(&self, path: &str, tmdb_id: u64) -> Result<Uuid> {
+        let id = MovieID::new();
+        let film = MovieReference {
+            id,
+            library_id: self.library,
+            batch_id: None,
+            tmdb_id,
+            title: MovieTitle::new(format!("Film {tmdb_id}")).unwrap(),
+            details: film_details(tmdb_id, self.poster),
+            endpoint: MovieURL::from_string("/stream".into()),
+            file: self.file(MediaID::Movie(id), path),
+            theme_color: None,
+        };
+        Ok(self.titles.store_movie_reference(&film).await?.to_uuid())
+    }
+
+    /// A scan was not sure about it.
+    async fn doubt(&self, subject: Subject, path: &str, chosen: u64) {
+        let there = place(self, subject, path);
+        let now = self.verdicts.title_now(&there).await.unwrap();
+        let decision = Decision {
+            library_id: self.library,
+            subject,
+            path: path.into(),
+            media_id: now.map(|title| title.id),
+            said: Said::default(),
+            candidates: vec![Candidate {
+                tmdb_id: chosen,
+                title: "The Fall".into(),
+                ..Candidate::default()
+            }],
+            chosen: now.map(|_| chosen),
+            how: now.map_or(How::Tie, |_| How::TitleOnly),
+            grade: now.map_or(Grade::Unmatched, |_| Grade::Doubtful),
+            reasons: vec![
+                now.map_or(Reason::SeveralFit, |_| Reason::TitleOnly),
+            ],
+            measured: true,
+            compared: true,
+        };
+        self.matches.keep(&decision).await.unwrap();
+    }
+
+    async fn choose(&self, subject: Subject, path: &str, tmdb_id: u64) {
+        self.say(Verdict::Choose, subject, path, tmdb_id).await;
+    }
+
+    /// Somebody says that a film has the right title.
+    async fn confirm(&self, path: &str, tmdb_id: u64) {
+        self.say(Verdict::Confirm, Subject::Film, path, tmdb_id)
+            .await;
+    }
+
+    async fn say(
+        &self,
+        verdict: Verdict,
+        subject: Subject,
+        path: &str,
+        tmdb_id: u64,
+    ) {
+        let title = ChosenTitle {
+            tmdb_id,
+            name: format!("Film {tmdb_id}"),
+            year: Some(2006),
+        };
+        self.verdicts
+            .choose(self.library, subject, path, verdict, &title, self.ann)
+            .await
+            .unwrap();
+    }
+
+    async fn chosen(&self, path: &str) -> Option<u64> {
+        let film = Subject::Film;
+        self.matches.chosen(self.library, film, path).await.unwrap()
+    }
+
+    /// The files and folders that wait for somebody.
+    async fn waiting(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT path FROM review_open ORDER BY path")
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Begins to take back what somebody decided. Returns that, with all that
+    /// it counts for.
+    async fn go_back(
+        &self,
+        subject: Subject,
+        path: &str,
+    ) -> (KeptVerdict, Vec<Place>) {
+        let (said, all) = self.said(subject, path).await;
+        self.verdicts.go_back(&said, &all).await.unwrap();
+        (said, all)
+    }
+
+    /// What somebody decided, and everything that it counts for.
+    async fn said(
+        &self,
+        subject: Subject,
+        path: &str,
+    ) -> (KeptVerdict, Vec<Place>) {
+        let there = place(self, subject, path);
+        let said = self.verdicts.about(&there).await.unwrap().unwrap();
+        let all = self.verdicts.counts_for(&said).await.unwrap();
+        (said, all)
+    }
+
+    /// Notes that a scan knows what is in a folder.
+    async fn scanned(&self, folder: &str) {
+        sqlx::query("INSERT INTO scan_cursors(library_id,path_hash,folder_path_norm,listing_hash) VALUES($1,hashtext($2),$2,'known')")
+            .bind(self.library.to_uuid())
+            .bind(folder)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Takes back what somebody chose for a film, as the server does. Returns
+    /// what a scan has to look at then.
+    async fn take_back(&self, path: &str) -> Vec<String> {
+        let (said, all) = self.go_back(Subject::Film, path).await;
+        for one in &all {
+            if self.verdicts.is_behind(one).await.unwrap() {
+                let title = self.chosen(&one.path).await.unwrap();
+                self.store(&one.path, title).await.unwrap();
+            }
+        }
+        let again = self.verdicts.forget(&said, &all).await.unwrap();
+        again.into_iter().map(|place| place.path).collect()
+    }
+
+    async fn begin(&self, who: Uuid, film: Uuid, position: i32) {
+        let sql = format!(
+            "INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,{position},7200,{position},1)"
+        );
+        self.run(&sql, &[who, film]).await;
+    }
+
+    async fn finish(&self, who: Uuid, film: Uuid, tmdb_id: u64) {
+        self.run("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,7)", &[who, film]).await;
+        self.saw(who, json!({"Movie": film}), &format!("movie:{tmdb_id}"))
+            .await;
+    }
+
+    /// An entry in the ledger.
+    async fn saw(&self, who: Uuid, media: Value, key: &str) {
+        sqlx::query("WITH event AS (INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution) VALUES($1,uuidv7(),'v1:tmdb:'||$2,$3,'baseline',1,true) RETURNING event_id) INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,latest_status_event_id) SELECT $1,'v1:tmdb:'||$2,true,1,event_id FROM event")
+            .bind(who)
+            .bind(key)
+            .bind(media)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn collect(&self, title: &str, kind: &str, media: &[Uuid]) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id) VALUES($1,$2,$2,'user',$3)")
+            .bind(id)
+            .bind(title)
+            .bind(self.ann)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        for (position, one) in media.iter().enumerate() {
+            sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) VALUES($1,$2||':'||$3,$2::text::media_type,$3,$4)")
+                .bind(id)
+                .bind(kind)
+                .bind(one)
+                .bind(position as i32)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+        id
+    }
+
+    async fn members(&self, collection: Uuid) -> Vec<Uuid> {
+        let entries: Vec<(String, Uuid)> = sqlx::query_as("SELECT item_key,media_id FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key")
+            .bind(collection)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap();
+        for (key, id) in &entries {
+            assert!(key.ends_with(&format!(":{id}")), "{key} is about {id}");
+        }
+        entries.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// How far somebody is, or nothing if they are not in the middle of it.
+    async fn position(&self, who: Uuid, film: Uuid) -> Option<f32> {
+        let positions: Vec<(f32, f32)> = sqlx::query_as("SELECT p.position,r.position FROM user_watch_progress p JOIN user_resume_movies r USING(user_id,media_uuid) WHERE user_id=$1 AND media_uuid=$2")
+            .bind(who)
+            .bind(film)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap();
+        let (position, resume) = *positions.first()?;
+        assert_eq!(position, resume);
+        Some(position)
+    }
+
+    /// Everything that somebody has seen, by its key in the ledger.
+    async fn seen(&self, who: Uuid) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT canonical_media_key,completion_count FROM user_global_watch_state WHERE owner_id=$1 AND is_watched ORDER BY 1")
+            .bind(who)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Everything that a change of a title may touch.
+    async fn everything(&self) -> Value {
+        sqlx::query_scalar(
+            r#"
+            SELECT jsonb_build_object(
+                'films', (
+                    SELECT jsonb_agg(jsonb_build_array(
+                        film.id, film.tmdb_id, film.title, about.title,
+                        file.file_path
+                    ) ORDER BY film.id)
+                    FROM movie_references film
+                    JOIN movie_metadata about ON about.movie_id = film.id
+                    JOIN media_files file ON file.id = film.file_id
+                ),
+                'series', (
+                    SELECT jsonb_agg(jsonb_build_array(
+                        series.id, series.tmdb_id, series.title, about.name
+                    ) ORDER BY series.id)
+                    FROM series
+                    JOIN series_metadata about ON about.series_id = series.id
+                ),
+                'episodes', (
+                    SELECT jsonb_agg(jsonb_build_array(
+                        episode.series_id, episode.tmdb_series_id,
+                        season.season_number, episode.episode_number,
+                        season.tmdb_series_id, about.name, file.file_path
+                    ) ORDER BY episode.series_id, season.season_number,
+                               episode.episode_number, file.file_path)
+                    FROM episode_references episode
+                    JOIN season_references season
+                      ON season.id = episode.season_id
+                     AND season.series_id = episode.series_id
+                    JOIN episode_metadata about ON about.episode_id = episode.id
+                    JOIN episode_file_memberships member
+                      ON member.episode_id = episode.id
+                    JOIN media_files file ON file.id = member.file_id
+                ),
+                'progress', (
+                    SELECT jsonb_agg(to_jsonb(seen)
+                           ORDER BY user_id, media_uuid)
+                    FROM user_watch_progress seen
+                ),
+                'completed', (
+                    SELECT jsonb_agg(to_jsonb(seen)
+                           ORDER BY user_id, media_uuid)
+                    FROM user_completed_media seen
+                ),
+                'resume', (
+                    SELECT jsonb_agg(to_jsonb(seen)
+                           ORDER BY user_id, media_uuid)
+                    FROM user_resume_movies seen
+                ),
+                'state', (
+                    SELECT jsonb_agg(to_jsonb(seen) ORDER BY user_id,
+                           tmdb_series_id, season_number, episode_number)
+                    FROM user_episode_state seen
+                ),
+                'ledger', (
+                    SELECT jsonb_agg(jsonb_build_array(
+                        owner_id, canonical_media_key, media_id, kind,
+                        count_contribution
+                    ) ORDER BY event_order)
+                    FROM watch_events
+                ),
+                'seen', (
+                    SELECT jsonb_agg(jsonb_build_array(
+                        owner_id, canonical_media_key, completion_count
+                    ) ORDER BY owner_id, canonical_media_key)
+                    FROM user_global_watch_state
+                    WHERE is_watched
+                ),
+                'collections', (
+                    SELECT jsonb_agg(jsonb_build_array(
+                        collection_id, item_key, media_id, position_key
+                    ) ORDER BY collection_id, position_key)
+                    FROM collection_manual_memberships
+                ),
+                'history', (
+                    SELECT jsonb_agg(jsonb_build_array(id, title_id)
+                           ORDER BY id)
+                    FROM playback_history
+                ),
+                'decisions', (
+                    SELECT jsonb_agg(to_jsonb(decision) - 'file_id'
+                           ORDER BY id)
+                    FROM match_decisions decision
+                ),
+                'verdicts', (SELECT count(*) FROM match_verdicts)
+            )
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn place(shelf: &Shelf, subject: Subject, path: &str) -> Place {
+    Place {
+        id: Uuid::nil(),
+        library_id: shelf.library,
+        path: path.into(),
+        subject: Some(subject),
+    }
+}
+
+fn film_details(id: u64, poster: Uuid) -> EnhancedMovieDetails {
+    EnhancedMovieDetails {
+        original_language: None,
+        metadata_coverage: Vec::new(),
+        id,
+        title: format!("Film {id}"),
+        original_title: None,
+        overview: None,
+        release_date: None,
+        runtime: None,
+        vote_average: None,
+        vote_count: None,
+        popularity: None,
+        content_rating: None,
+        content_ratings: Vec::new(),
+        release_dates: Vec::new(),
+        genres: Vec::new(),
+        spoken_languages: Vec::new(),
+        production_companies: Vec::new(),
+        production_countries: Vec::new(),
+        homepage: None,
+        status: None,
+        tagline: None,
+        budget: None,
+        revenue: None,
+        poster_path: None,
+        backdrop_path: None,
+        logo_path: None,
+        primary_poster_iid: Some(poster),
+        primary_backdrop_iid: None,
+        images: MediaImages::default(),
+        cast: Vec::new(),
+        crew: Vec::new(),
+        videos: Vec::new(),
+        keywords: Vec::new(),
+        external_ids: ExternalIds::default(),
+        alternative_titles: Vec::new(),
+        translations: Vec::new(),
+        collection: None,
+        recommendations: Vec::new(),
+        similar: Vec::new(),
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_gets_the_right_title_and_keeps_everything_else(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let film = shelf.store(FILE, WRONG).await.unwrap();
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    shelf.begin(shelf.ann, film, 3000).await;
+    shelf.finish(shelf.ben, film, WRONG).await;
+    let favourites = shelf.collect("favourites", "movie", &[film]).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    // A scan that began before does not bring the old title back.
+    assert!(shelf.store(FILE, WRONG).await.is_err());
+    assert_eq!(shelf.store(FILE, RIGHT).await.unwrap(), film);
+    let after = shelf.everything().await;
+    assert_eq!(
+        after["films"],
+        json!([[film, RIGHT, "Film 14784", "Film 14784", FILE]])
+    );
+    assert_eq!(shelf.position(shelf.ann, film).await, Some(3000.0));
+    let key = format!("v1:tmdb:movie:{RIGHT}");
+    assert_eq!(shelf.seen(shelf.ben).await, [(key, 1)]);
+    assert_eq!(shelf.members(favourites).await, [film]);
+
+    // Another scan changes nothing.
+    assert_eq!(shelf.store(FILE, RIGHT).await.unwrap(), film);
+    assert_eq!(shelf.everything().await, after);
+
+    shelf.take_back(FILE).await;
+    assert_eq!(shelf.everything().await, before);
+    assert_eq!(shelf.chosen(FILE).await, None);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_joins_the_same_one_and_the_further_position_counts(
+    pool: PgPool,
+) {
+    let shelf = Shelf::films(pool).await;
+    let (ann, ben) = (shelf.ann, shelf.ben);
+    let good = "/films/The Fall (2006)/film.mkv";
+    let right = shelf.store(good, RIGHT).await.unwrap();
+    let wrong = shelf.store(FILE, WRONG).await.unwrap();
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    shelf.begin(ann, wrong, 3000).await;
+    shelf.begin(ann, right, 1000).await;
+    shelf.finish(ben, wrong, WRONG).await;
+    shelf.begin(ben, right, 2000).await;
+    let one = shelf.collect("one", "movie", &[wrong]).await;
+    let both = shelf.collect("both", "movie", &[wrong, right]).await;
+    let watched = "INSERT INTO playback_history(user_id,library_id,media_file_id,title_id,title,plays,converted) SELECT $1,library_id,id,media_id,'The Fall','original',false FROM media_files";
+    shelf.run(watched, &[ann]).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    assert_eq!(shelf.store(FILE, RIGHT).await.unwrap(), right);
+    let after = shelf.everything().await;
+    assert_eq!(after["films"].as_array().unwrap().len(), 1);
+    assert_eq!(shelf.position(ann, right).await, Some(3000.0));
+    assert_eq!(shelf.position(ben, right).await, None);
+    assert_eq!(after["completed"].as_array().unwrap().len(), 1);
+    assert_eq!(after["completed"][0]["media_uuid"], json!(right));
+    let key = format!("v1:tmdb:movie:{RIGHT}");
+    assert_eq!(shelf.seen(ben).await, [(key, 1)]);
+    assert_eq!(shelf.members(one).await, [right]);
+    assert_eq!(shelf.members(both).await, [right]);
+    let history = after["history"].as_array().unwrap();
+    assert!(history.iter().all(|entry| entry[1] == json!(right)));
+
+    shelf.take_back(FILE).await;
+    assert_eq!(shelf.everything().await, before);
+}
+
+/// What is in a live collection is for its owner to say. The film that is gone
+/// leaves a gap there, until the owner pins the right one.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_live_collection_waits_for_its_owner(pool: PgPool) {
+    use ferrex_core::{
+        api::types::{
+            collections::CollectionId,
+            live_collections::{
+                AcceptLivePolicyRequest, LiveCollectionPolicy,
+                LiveCollectionVersion, LiveOverlayAction,
+                UpdateLiveOverlayRequest,
+            },
+            semantic_discovery::{DiscoveryPipelineOptions, DiscoveryRequest},
+        },
+        database::{
+            repositories::{
+                collections::PostgresCollectionRepository,
+                content_access::PostgresContentAccessRepository,
+                live_collections::LiveCollectionRepository,
+            },
+            repository_ports::{
+                collections::{CollectionReadMode, CollectionRepository},
+                content_access::ContentAccessRepository,
+            },
+        },
+    };
+    let shelf = Shelf::films(pool.clone()).await;
+    let good = "/films/The Fall (2006)/film.mkv";
+    let right = shelf.store(good, RIGHT).await.unwrap();
+    let wrong = shelf.store(FILE, WRONG).await.unwrap();
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    let id = CollectionId(shelf.collect("fables", "movie", &[wrong]).await);
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let ann = access.resolve_corpus(shelf.ann).await.unwrap();
+    let live = LiveCollectionRepository::new(pool.clone());
+    let wish = DiscoveryRequest {
+        request_id: Uuid::now_v7(),
+        pipeline: DiscoveryPipelineOptions::default(),
+        prompt: "Stories that somebody tells a child".into(),
+        library_ids: Vec::new(),
+        filters: Default::default(),
+        reference_media_ids: Vec::new(),
+        pinned_media_ids: Vec::new(),
+        target_count: 3,
+        use_watch_history: false,
+        language: None,
+    };
+    let accept = AcceptLivePolicyRequest {
+        request_id: Uuid::now_v7(),
+        expected: LiveCollectionVersion::default(),
+        expected_collection_revision: 0,
+        policy: LiveCollectionPolicy {
+            discovery: wish,
+            refresh_interval_minutes: 60,
+            automatic: false,
+        },
+    };
+    live.accept_policy(&ann, id, accept).await.unwrap();
+    // What the owner sees in it. They can open it in the editor as well.
+    let collections = PostgresCollectionRepository::new(pool);
+    let shown = async || -> Vec<Uuid> {
+        collections
+            .collection_editable_snapshot(shelf.ann, id)
+            .await
+            .unwrap();
+        let mine = collections.authorized(&ann).unwrap();
+        let mode = CollectionReadMode::Normal;
+        let all = mine.list_collection_items(id, Default::default(), mode);
+        let items = all.await.unwrap().items;
+        items.iter().map(|item| *item.media_id.as_uuid()).collect()
+    };
+    assert_eq!(shown().await, [wrong]);
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    assert_eq!(shelf.store(FILE, RIGHT).await.unwrap(), right);
+    assert!(shown().await.is_empty());
+    shelf.take_back(FILE).await;
+    assert_eq!(shelf.everything().await, before);
+    assert_eq!(shown().await, [wrong]);
+
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+    let state = live.state(shelf.ann, id).await.unwrap();
+    let pin = UpdateLiveOverlayRequest {
+        request_id: Uuid::now_v7(),
+        expected: state.version,
+        expected_collection_revision: None,
+        media_id: MediaID::Movie(MovieID(right)),
+        action: LiveOverlayAction::Pin,
+    };
+    let done = live.update_overlay(&ann, id, pin).await.unwrap();
+    assert_eq!(done.removed, [MediaID::Movie(MovieID(wrong))]);
+    assert_eq!(shown().await, [right]);
+    assert_eq!(shelf.members(id.0).await, [right]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_was_watched_meanwhile_stays(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let (ann, ben) = (shelf.ann, shelf.ben);
+    let good = "/films/The Fall (2006)/film.mkv";
+    let right = shelf.store(good, RIGHT).await.unwrap();
+    let wrong = shelf.store(FILE, WRONG).await.unwrap();
+    shelf.begin(ann, wrong, 3000).await;
+    shelf.begin(ben, wrong, 500).await;
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+
+    let on = "UPDATE user_watch_progress SET position=6000 WHERE user_id=$1";
+    shelf.run(on, &[ann]).await;
+    shelf.take_back(FILE).await;
+    // Nobody knows with which file it went on.
+    assert_eq!(shelf.position(ann, right).await, Some(6000.0));
+    assert_eq!(shelf.position(ann, wrong).await, Some(3000.0));
+    assert_eq!(shelf.position(ben, right).await, None);
+    assert_eq!(shelf.position(ben, wrong).await, Some(500.0));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_with_another_file_stays(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let old = shelf.store("/films/Other/film.mkv", WRONG).await.unwrap();
+    assert_eq!(shelf.store(FILE, WRONG).await.unwrap(), old);
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    shelf.begin(shelf.ann, old, 3000).await;
+    shelf.finish(shelf.ben, old, WRONG).await;
+    let favourites = shelf.collect("favourites", "movie", &[old]).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    let new = shelf.store(FILE, RIGHT).await.unwrap();
+    assert_ne!(new, old);
+    assert_eq!(shelf.members(favourites).await, [old]);
+    let films = shelf.everything().await["films"].clone();
+    let films: Vec<_> = films.as_array().unwrap().iter().collect();
+    assert_eq!(films.len(), 2);
+    let file_of = |id: Uuid| {
+        let film = films.iter().find(|film| film[0] == json!(id)).unwrap();
+        film[4].as_str().unwrap().to_owned()
+    };
+    assert_eq!(file_of(old), "/films/Other/film.mkv");
+    assert_eq!(file_of(new), FILE);
+    // It is not known which of the two was watched.
+    for film in [old, new] {
+        assert_eq!(shelf.position(shelf.ann, film).await, Some(3000.0));
+    }
+    let keys = [RIGHT, WRONG].map(|id| (format!("v1:tmdb:movie:{id}"), 1));
+    assert_eq!(shelf.seen(shelf.ben).await, keys);
+
+    shelf.take_back(FILE).await;
+    assert_eq!(shelf.everything().await, before);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_file_that_nothing_fitted_leaves_the_library_again(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.doubt(Subject::Film, FILE, RIGHT).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, FILE, WRONG).await;
+    let film = shelf.store(FILE, WRONG).await.unwrap();
+    shelf.begin(shelf.ann, film, 3000).await;
+    // Somebody sees that it is yet another one.
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    assert_eq!(shelf.store(FILE, RIGHT).await.unwrap(), film);
+    assert_eq!(shelf.position(shelf.ann, film).await, Some(3000.0));
+
+    shelf.take_back(FILE).await;
+    let after = shelf.everything().await;
+    for what in ["films", "decisions", "verdicts"] {
+        assert_eq!(after[what], before[what], "{what}");
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_title_counts_for_every_version_of_the_film(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.2160p.mkv";
+    let other = "/films/Classics/Dune.2021.mkv";
+    let film = shelf.store(small, WRONG).await.unwrap();
+    for path in [large, other] {
+        assert_eq!(shelf.store(path, WRONG).await.unwrap(), film);
+    }
+    shelf.choose(Subject::Film, small, 841).await;
+    assert_eq!(shelf.chosen(large).await, Some(841));
+    assert_eq!(shelf.chosen(other).await, None);
+    assert_eq!(shelf.chosen("/films/Dune.1984.mkv").await, None);
+
+    let dune = shelf.store(small, 841).await.unwrap();
+    assert_ne!(dune, film, "the other film keeps its id");
+    let files: Vec<(String, Uuid)> =
+        sqlx::query_as("SELECT file_path,media_id FROM media_files")
+            .fetch_all(&shelf.pool)
+            .await
+            .unwrap();
+    for (path, media) in files {
+        let expected = if path == other { film } else { dune };
+        assert_eq!(media, expected, "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn nobody_has_to_decide_about_every_version(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.2160p.mkv";
+    let other = "/films/Classics/Dune.2021.mkv";
+    for path in [small, large, other] {
+        shelf.store(path, WRONG).await.unwrap();
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+    shelf
+        .run("UPDATE media_files SET fingerprint_mtime_ms=7", &[])
+        .await;
+    assert_eq!(shelf.waiting().await, [large, small, other]);
+    let before = shelf.everything().await["decisions"].clone();
+
+    shelf.choose(Subject::Film, small, 841).await;
+    assert_eq!(shelf.waiting().await, [other]);
+    // The next scan finds out the rest.
+    let again: Vec<String> = sqlx::query_scalar(
+        "SELECT file_path FROM media_files WHERE fingerprint_mtime_ms IS NULL ORDER BY 1",
+    )
+    .fetch_all(&shelf.pool)
+    .await
+    .unwrap();
+    assert_eq!(again, [large, small]);
+    shelf.store(small, 841).await.unwrap();
+
+    shelf.take_back(small).await;
+    assert_eq!(shelf.waiting().await, [large, small, other]);
+    assert_eq!(shelf.everything().await["decisions"], before);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn another_title_for_one_version_is_only_for_that_one(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.1080p.mkv";
+    let huge = "/films/Classics/Dune.1984.2160p.mkv";
+    let film = shelf.store(small, WRONG).await.unwrap();
+    for path in [small, huge, large] {
+        assert_eq!(shelf.store(path, WRONG).await.unwrap(), film);
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+    shelf.begin(shelf.ann, film, 3000).await;
+    shelf.finish(shelf.ben, film, WRONG).await;
+    // That counts for all of them.
+    shelf.confirm(small, WRONG).await;
+    assert!(shelf.waiting().await.is_empty());
+    let before = shelf.everything().await;
+
+    let behind = async || -> Vec<String> {
+        let ago = "UPDATE match_verdicts SET decided_at='2020-01-01'";
+        shelf.run(ago, &[]).await;
+        let behind = shelf.verdicts.behind().await.unwrap();
+        behind.into_iter().map(|place| place.path).collect()
+    };
+    shelf.choose(Subject::Film, large, RIGHT).await;
+    assert_eq!(behind().await, [large]);
+    let titles = [(small, WRONG), (large, RIGHT), (huge, WRONG)];
+    // However often scans store them, both films stay as they are.
+    for (path, tmdb_id) in titles.iter().chain(titles.iter().rev()) {
+        assert_eq!(shelf.chosen(path).await, Some(*tmdb_id), "{path}");
+        let stored = shelf.store(path, *tmdb_id).await.unwrap();
+        assert_eq!(stored == film, *tmdb_id == WRONG, "{path}");
+    }
+    let films = shelf.everything().await["films"].clone();
+    assert_eq!(films.as_array().unwrap().len(), 2);
+    assert!(behind().await.is_empty());
+
+    shelf.take_back(large).await;
+    assert_eq!(shelf.everything().await, before);
+
+    // It keeps its title when nobody vouches for the others any more.
+    shelf.choose(Subject::Film, large, RIGHT).await;
+    shelf.store(large, RIGHT).await.unwrap();
+    shelf.take_back(small).await;
+    for (path, chosen) in [(small, None), (large, Some(RIGHT)), (huge, None)] {
+        assert_eq!(shelf.chosen(path).await, chosen, "{path}");
+    }
+    assert_eq!(shelf.waiting().await, [huge, small]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn versions_can_be_taken_back_in_any_order(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.2160p.mkv";
+    let film = shelf.store(small, WRONG).await.unwrap();
+    for path in [small, large] {
+        assert_eq!(shelf.store(path, WRONG).await.unwrap(), film);
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+    shelf.begin(shelf.ann, film, 3000).await;
+    shelf.finish(shelf.ben, film, WRONG).await;
+    let before = shelf.everything().await;
+
+    // The first title counts for both, and the second one only for its file.
+    let choose = async || {
+        for (path, tmdb_id) in [(small, 841), (large, RIGHT)] {
+            shelf.choose(Subject::Film, path, tmdb_id).await;
+            shelf.store(path, tmdb_id).await.unwrap();
+        }
+    };
+    for order in [[large, small], [small, large]] {
+        choose().await;
+        for path in order {
+            assert!(shelf.take_back(path).await.is_empty());
+        }
+        // The next scan changes nothing.
+        for path in [small, large] {
+            assert_eq!(shelf.store(path, WRONG).await.unwrap(), film);
+        }
+        let after = shelf.everything().await;
+        let same = ["films", "progress", "completed", "decisions", "verdicts"];
+        for what in same {
+            assert_eq!(after[what], before[what], "{what} after {order:?}");
+        }
+        let key = format!("v1:tmdb:movie:{WRONG}");
+        assert_eq!(shelf.seen(shelf.ben).await, [(key, 1)]);
+        assert_eq!(shelf.waiting().await, [large, small]);
+    }
+
+    // Meanwhile somebody chooses yet another title for the film.
+    choose().await;
+    shelf.take_back(small).await;
+    shelf.choose(Subject::Film, small, 7).await;
+    shelf.store(small, 7).await.unwrap();
+    assert_eq!(shelf.take_back(large).await, [large]);
+    assert_eq!(shelf.chosen(large).await, Some(7));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn nothing_is_settled_by_a_decision_that_is_gone(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.2160p.mkv";
+    for path in [small, large] {
+        shelf.store(path, WRONG).await.unwrap();
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+    for (path, tmdb_id) in [(small, 841), (large, RIGHT)] {
+        shelf.choose(Subject::Film, path, tmdb_id).await;
+        shelf.store(path, tmdb_id).await.unwrap();
+    }
+    // Nobody can tell any more which version of the film this was.
+    let renamed = "/films/Classics/The Fall.mkv";
+    let media = PostgresMediaRepository::new(shelf.pool.clone());
+    let fingerprint = Default::default();
+    media
+        .move_media_by_path_impl(shelf.library, large, renamed, &fingerprint)
+        .await
+        .unwrap();
+    for path in [small, renamed] {
+        shelf.take_back(path).await;
+    }
+    let kept = shelf.matches.about(shelf.library, renamed).await.unwrap();
+    assert_eq!(kept, None, "the server decides anew");
+}
+
+/// Prints how long a decision takes if all films are in one folder.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "measures"]
+async fn a_film_beside_2000_others(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let path = "/films/Dune.1984.1080p.BluRay.x264-GRP.mkv";
+    shelf.store(path, WRONG).await.unwrap();
+    shelf.doubt(Subject::Film, path, WRONG).await;
+    shelf.run("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size) SELECT id,uuidv7(),'movie','/films/Film.No.'||n||'.2001.1080p.BluRay.x264-GRP.mkv',n,1 FROM libraries,generate_series(1,2000) AS n", &[]).await;
+    let began = std::time::Instant::now();
+    shelf.choose(Subject::Film, path, RIGHT).await;
+    let chosen = began.elapsed();
+    shelf.store(path, RIGHT).await.unwrap();
+    let began = std::time::Instant::now();
+    shelf.take_back(path).await;
+    let taken_back = began.elapsed();
+    println!("choosing took {chosen:?}, and taking it back {taken_back:?}");
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_version_without_a_title_does_not_hold_the_film_back(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.2160p.mkv";
+    let film = shelf.store(small, WRONG).await.unwrap();
+    for path in [small, large] {
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+    shelf.collect("favourites", "movie", &[film]).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, small, 841).await;
+    for path in [small, large] {
+        assert_eq!(shelf.store(path, 841).await.unwrap(), film);
+    }
+    // The film has its old id again, which others go by.
+    shelf.take_back(small).await;
+    assert_eq!(shelf.everything().await, before);
+    assert_eq!(shelf.waiting().await, [large, small]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_on_two_disks_changes_and_comes_back_on_both(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.add_disk().await;
+    let film = shelf.store(FILE, WRONG).await.unwrap();
+    let other = shelf.store(COPY, 7).await.unwrap();
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    shelf.doubt(Subject::Film, COPY, 7).await;
+    shelf.begin(shelf.ann, film, 3000).await;
+    shelf.finish(shelf.ben, other, 7).await;
+    shelf.collect("favourites", "movie", &[other]).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    assert!(shelf.waiting().await.is_empty());
+    for path in [FILE, COPY] {
+        assert_eq!(shelf.store(path, RIGHT).await.unwrap(), film);
+    }
+
+    // Each had a title of its own.
+    shelf.take_back(COPY).await;
+    assert_eq!(shelf.everything().await, before);
+    assert_eq!(shelf.waiting().await, [FILE, COPY]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_decision_comes_back_where_its_file_is_now(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let media = PostgresMediaRepository::new(shelf.pool.clone());
+    shelf.add_disk().await;
+    for path in [FILE, COPY] {
+        shelf.store(path, WRONG).await.unwrap();
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+    let about = async || -> String {
+        sqlx::query_scalar("SELECT path FROM match_verdicts")
+            .fetch_one(&shelf.pool)
+            .await
+            .unwrap()
+    };
+    shelf.doubt(Subject::Film, COPY, RIGHT).await;
+    assert_eq!(about().await, FILE, "it is still there");
+    let gone = vec![FILE.to_owned()];
+    media
+        .mark_unavailable_by_paths(shelf.library, gone, "deleted")
+        .await
+        .unwrap();
+    shelf.doubt(Subject::Film, COPY, RIGHT).await;
+    assert_eq!(about().await, COPY);
+
+    let renamed = "/more/The Fall (2006)/The Fall (2006).mkv";
+    let fingerprint = Default::default();
+    media
+        .move_media_by_path_impl(shelf.library, COPY, renamed, &fingerprint)
+        .await
+        .unwrap();
+    shelf.doubt(Subject::Film, renamed, RIGHT).await;
+    shelf.take_back(renamed).await;
+    assert_eq!(shelf.waiting().await, [renamed]);
+    let kept = shelf.matches.about(shelf.library, renamed).await.unwrap();
+    assert_eq!(kept.unwrap().decision.chosen, Some(WRONG));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn all_that_changes_together_has_the_same_scope(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.add_disk().await;
+    let scope = async |path: &str| {
+        let place = place(&shelf, Subject::Film, path);
+        shelf.verdicts.scope(&place).await.unwrap()
+    };
+    let dune = scope("/films/Classics/Dune.1984.720p.mkv").await;
+    for path in [
+        "/films/Classics/Dune.1984.2160p.mkv",
+        "/more/Classics/Dune.1984.720p.mkv",
+    ] {
+        assert_eq!(scope(path).await, dune);
+    }
+    for path in ["/films/Classics/Dune.2021.mkv", "/films/Dune.1984.720p.mkv"] {
+        assert_ne!(scope(path).await, dune);
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_scan_and_a_decision_never_wait_for_each_other(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    // What a scan needs after the files that it gives another title.
+    let later = ["catalog_index_state", "match_verdicts", "scan_cursors"];
+    let file = |path: &str| format!("media_files WHERE file_path='{path}'");
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let large = "/films/Classics/Dune.1984.2160p.mkv";
+    let late = "/films/Classics/Dune.1984.1080p.mkv";
+    shelf.scanned("/films/Classics").await;
+    shelf.store(small, WRONG).await.unwrap();
+    for path in [small, large] {
+        shelf.doubt(Subject::Film, path, WRONG).await;
+    }
+
+    let choose = shelf.choose(Subject::Film, small, 841);
+    beside(&shelf.pool, &file(small), &later, choose).await;
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT listing_hash FROM scan_cursors")
+            .fetch_all(&shelf.pool)
+            .await
+            .unwrap();
+    assert_eq!(known, [""], "the next scan looks at the folder");
+
+    // One of them had no title, and nobody knew the other one until now.
+    for path in [large, late] {
+        shelf.store(path, 841).await.unwrap();
+    }
+    let (said, all) = shelf.said(Subject::Film, small).await;
+    let go_back = shelf.verdicts.go_back(&said, &all);
+    beside(&shelf.pool, &file(small), &later, go_back)
+        .await
+        .unwrap();
+    shelf.store(late, WRONG).await.unwrap();
+    let forget = shelf.verdicts.forget(&said, &all);
+    let again = beside(&shelf.pool, &file(late), &later, forget)
+        .await
+        .unwrap();
+    let again: Vec<_> = again.into_iter().map(|place| place.path).collect();
+    assert_eq!(again, [late]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_verdict_follows_its_file(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.store(FILE, WRONG).await.unwrap();
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    let moved = "/films/The Fall (2006)/The Fall (2006).mkv";
+    let media = PostgresMediaRepository::new(shelf.pool.clone());
+    let fingerprint = Default::default();
+    media
+        .move_media_by_path_impl(shelf.library, FILE, moved, &fingerprint)
+        .await
+        .unwrap();
+    assert_eq!(shelf.chosen(FILE).await, None);
+    assert_eq!(shelf.chosen(moved).await, Some(RIGHT));
+
+    // The disk is mounted somewhere else.
+    shelf
+        .run("UPDATE libraries SET paths=ARRAY['/mnt/films']", &[])
+        .await;
+    let mounted = moved.replace("/films", "/mnt/films");
+    assert_eq!(shelf.chosen(&mounted).await, Some(RIGHT));
+
+    // A scan has found it there, and then the library gets a folder further
+    // up.
+    shelf.doubt(Subject::Film, &mounted, RIGHT).await;
+    shelf
+        .run("UPDATE libraries SET paths=ARRAY['/mnt']", &[])
+        .await;
+    assert_eq!(shelf.chosen(&mounted).await, Some(RIGHT));
+    shelf.choose(Subject::Film, &mounted, WRONG).await;
+    assert_eq!(shelf.chosen(&mounted).await, Some(WRONG));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_title_that_somebody_else_ignored_keeps_its_author(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.store(FILE, WRONG).await.unwrap();
+    shelf.confirm(FILE, WRONG).await;
+    let said = async || shelf.said(Subject::Film, FILE).await.0;
+    let by_ann = said().await;
+    assert_eq!(by_ann.by, Some(shelf.ann));
+    let ignore = async || {
+        let (library, ben) = (shelf.library, shelf.ben);
+        let ignored = shelf.verdicts.ignore(library, FILE, None, ben);
+        ignored.await.unwrap();
+    };
+
+    // Ben does it twice, and takes it back.
+    ignore().await;
+    ignore().await;
+    let by_ben = said().await;
+    assert_eq!(by_ben.verdict, Verdict::Ignore);
+    assert_eq!(by_ben.by, Some(shelf.ben));
+    shelf.verdicts.forget(&by_ben, &[]).await.unwrap();
+    assert_eq!(said().await, by_ann);
+
+    // The file changes.
+    ignore().await;
+    let problems = MediaProblems::new(shelf.pool.clone());
+    let changed = vec![FILE.to_owned()];
+    problems.notice_again(shelf.library, changed).await.unwrap();
+    assert_eq!(said().await, by_ann);
+
+    // Ann has no account any more.
+    ignore().await;
+    shelf
+        .run("DELETE FROM users WHERE id=$1", &[shelf.ann])
+        .await;
+    shelf.verdicts.forget(&said().await, &[]).await.unwrap();
+    let by_nobody = KeptVerdict { by: None, ..by_ann };
+    assert_eq!(said().await, by_nobody);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_file_waits_only_while_it_is_there(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let media = PostgresMediaRepository::new(shelf.pool.clone());
+    shelf.store(FILE, WRONG).await.unwrap();
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    assert_eq!(shelf.waiting().await, [FILE]);
+    // A program has put another file in its place.
+    let gone = vec![FILE.to_owned()];
+    media
+        .mark_unavailable_by_paths(shelf.library, gone, "replaced")
+        .await
+        .unwrap();
+    assert!(shelf.waiting().await.is_empty());
+    let fingerprint = Default::default();
+    media
+        .mark_available_with_fingerprint_impl(shelf.library, FILE, &fingerprint)
+        .await
+        .unwrap();
+    assert_eq!(shelf.waiting().await, [FILE]);
+}
+
+const FOLDER: &str = "/series/The Office";
+
+/// The seasons that a series has at TMDB, with so many episodes each.
+fn seasons(tmdb_id: u64, all: &[(u16, u16)]) -> Vec<FoundSeason> {
+    let season = |&(number, count): &(u16, u16)| FoundSeason {
+        details: SeasonDetails {
+            id: tmdb_id * 100 + u64::from(number),
+            season_number: number,
+            name: format!("Season {number} of {tmdb_id}"),
+            ..SeasonDetails::default()
+        },
+        episodes: (1..=count)
+            .map(|episode| EpisodeDetails {
+                id: tmdb_id * 10_000 + u64::from(number * 100 + episode),
+                season_number: number,
+                episode_number: episode,
+                name: format!("{tmdb_id} S{number}E{episode}"),
+                ..EpisodeDetails::default()
+            })
+            .collect(),
+    };
+    all.iter().map(season).collect()
+}
+
+impl Shelf {
+    fn series(&self, tmdb_id: u64) -> Series {
+        let name = format!("Series {tmdb_id}");
+        Series {
+            id: SeriesID::new(),
+            library_id: self.library,
+            tmdb_id,
+            title: SeriesTitle::new(name.clone()).unwrap(),
+            details: EnhancedSeriesDetails {
+                episode_run_time: Vec::new(),
+                original_language: None,
+                metadata_coverage: Vec::new(),
+                id: tmdb_id,
+                name,
+                original_name: None,
+                overview: None,
+                first_air_date: None,
+                last_air_date: None,
+                number_of_seasons: None,
+                number_of_episodes: None,
+                available_seasons: None,
+                available_episodes: None,
+                vote_average: None,
+                vote_count: None,
+                popularity: None,
+                content_rating: None,
+                content_ratings: Vec::new(),
+                release_dates: Vec::new(),
+                genres: Vec::new(),
+                networks: Vec::new(),
+                origin_countries: Vec::new(),
+                spoken_languages: Vec::new(),
+                production_companies: Vec::new(),
+                production_countries: Vec::new(),
+                homepage: None,
+                status: None,
+                tagline: None,
+                in_production: None,
+                poster_path: None,
+                backdrop_path: None,
+                logo_path: None,
+                primary_poster_iid: Some(self.poster),
+                primary_backdrop_iid: None,
+                images: MediaImages::default(),
+                cast: Vec::new(),
+                crew: Vec::new(),
+                videos: Vec::new(),
+                keywords: Vec::new(),
+                external_ids: ExternalIds::default(),
+                alternative_titles: Vec::new(),
+                translations: Vec::new(),
+                episode_groups: Vec::new(),
+                recommendations: Vec::new(),
+                similar: Vec::new(),
+            },
+            endpoint: SeriesURL::from_string("/series".into()),
+            discovered_at: Utc::now(),
+            created_at: Utc::now(),
+            theme_color: None,
+        }
+    }
+
+    /// Stores the folder of a series with these files as a scan does.
+    async fn store_series(
+        &self,
+        folder: &str,
+        tmdb_id: u64,
+        files: &[(u16, u16)],
+    ) -> Uuid {
+        let titles = &self.titles;
+        let mut series = self.series(tmdb_id);
+        let id = titles.store_series_reference(&series).await.unwrap();
+        series.id = SeriesID(id.to_uuid());
+        for &(season, number) in files {
+            let found = seasons(tmdb_id, &[(season, number)]).remove(0);
+            let reference = SeasonReference {
+                id: SeasonID::new(),
+                library_id: self.library,
+                season_number: season.into(),
+                series_id: series.id,
+                tmdb_series_id: tmdb_id,
+                details: found.details,
+                endpoint: SeasonURL::from_string("/season".into()),
+                discovered_at: Utc::now(),
+                created_at: Utc::now(),
+                theme_color: None,
+            };
+            let season_id =
+                titles.store_season_reference(&reference).await.unwrap();
+            let episode = EpisodeID::new();
+            let path = format!(
+                "{folder}/Season {season}/S{season:02}E{number:02}.mkv"
+            );
+            let source = json!({
+                "address": {
+                    "kind": "numbered", "season": season, "first": number,
+                    "last": number,
+                },
+                "order": "tmdb-aired",
+                "sidecar": null,
+            });
+            let episode = EpisodeReference {
+                id: episode,
+                library_id: self.library,
+                episode_number: number.into(),
+                season_number: season.into(),
+                season_id: SeasonID(season_id.to_uuid()),
+                series_id: series.id,
+                tmdb_series_id: tmdb_id,
+                details: found.episodes[usize::from(number) - 1].clone(),
+                endpoint: EpisodeURL::from_string("/episode".into()),
+                file: self.file(MediaID::Episode(episode), &path),
+                discovered_at: Utc::now(),
+                created_at: Utc::now(),
+            };
+            titles
+                .store_episode_bundle(&[episode], Some(&source), None)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO series_scan_state(library_id,series_root_path,status,series_id) VALUES($1,$2,'resolved',$3) ON CONFLICT(library_id,series_root_path) DO UPDATE SET series_id=EXCLUDED.series_id")
+            .bind(self.library.to_uuid())
+            .bind(folder)
+            .bind(series.id.to_uuid())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        series.id.to_uuid()
+    }
+
+    async fn retitle(&self, tmdb_id: u64, all: &[(u16, u16)]) -> Uuid {
+        self.retitle_folder(FOLDER, tmdb_id, all).await
+    }
+
+    async fn retitle_folder(
+        &self,
+        folder: &str,
+        tmdb_id: u64,
+        all: &[(u16, u16)],
+    ) -> Uuid {
+        let (series, seasons) = (self.series(tmdb_id), seasons(tmdb_id, all));
+        let found = FoundSeries {
+            folder,
+            series: &series,
+            seasons: &seasons,
+        };
+        self.titles.retitle_series(&found).await.unwrap().to_uuid()
+    }
+
+    async fn watch_episode(
+        &self,
+        who: Uuid,
+        series: u64,
+        (season, number): (u16, u16),
+        position: i32,
+        completed: bool,
+    ) {
+        let sql = format!(
+            "INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed) VALUES($1,{series},{season},{number},{position},1800,{position},{completed})"
+        );
+        self.run(&sql, &[who]).await;
+    }
+
+    /// Season, episode, position and whether it was seen to the end.
+    async fn states(
+        &self,
+        who: Uuid,
+        series: u64,
+    ) -> Vec<(i16, i16, f32, bool)> {
+        sqlx::query_as("SELECT season_number,episode_number,s.position,s.is_completed FROM user_episode_state s JOIN user_resume_episodes r USING(user_id,tmdb_series_id,season_number,episode_number,position,is_completed) WHERE user_id=$1 AND tmdb_series_id=$2 ORDER BY 1,2")
+            .bind(who)
+            .bind(series as i64)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn episode(
+        &self,
+        series: Uuid,
+        (season, number): (u16, u16),
+    ) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM episode_references WHERE series_id=$1 AND season_number=$2 AND episode_number=$3")
+            .bind(series)
+            .bind(season as i16)
+            .bind(number as i16)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn season(&self, series: Uuid, number: i16) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM season_references WHERE series_id=$1 AND season_number=$2")
+            .bind(series)
+            .bind(number)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+const US: u64 = 2316;
+const UK: u64 = 2996;
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_series_changes_with_all_its_episodes(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let ann = shelf.ann;
+    let files = [(1, 1), (1, 2), (3, 1)];
+    let series = shelf.store_series(FOLDER, US, &files).await;
+    shelf.doubt(Subject::Series, FOLDER, US).await;
+    shelf.watch_episode(ann, US, (1, 1), 1700, true).await;
+    shelf.watch_episode(ann, US, (1, 2), 600, false).await;
+    shelf.watch_episode(ann, US, (3, 1), 300, false).await;
+    let first = shelf.episode(series, (1, 1)).await;
+    let key = format!("episode:{US}:1:1");
+    shelf.saw(ann, json!({"Episode": first}), &key).await;
+    let shows = shelf.collect("shows", "series", &[series]).await;
+    let before = shelf.everything().await;
+
+    // The other one has only two seasons, so that a file is left over.
+    shelf.choose(Subject::Series, FOLDER, UK).await;
+    let now = shelf.retitle(UK, &[(1, 6), (2, 6)]).await;
+    assert_eq!(now, series);
+    let after = shelf.everything().await;
+    assert_eq!(after["series"][0][1], json!(UK));
+    let names: Vec<_> = after["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|episode| episode[5].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["2996 S1E1", "2996 S1E2"]);
+    assert_eq!(shelf.episode(series, (1, 1)).await, first);
+    assert_eq!(
+        shelf.states(ann, UK).await,
+        [(1, 1, 1700.0, true), (1, 2, 600.0, false)]
+    );
+    assert_eq!(shelf.states(ann, US).await, [(3, 1, 300.0, false)]);
+    let key = format!("v1:tmdb:episode:{UK}:1:1");
+    assert_eq!(shelf.seen(ann).await, [(key, 1)]);
+    assert_eq!(shelf.members(shows).await, [series]);
+
+    let (said, all) = shelf.go_back(Subject::Series, FOLDER).await;
+    let us = [(1, 6), (3, 25)];
+    assert_eq!(shelf.retitle(US, &us).await, series);
+    shelf.verdicts.forget(&said, &all).await.unwrap();
+    // The next scan finds the file that was left over.
+    shelf.store_series(FOLDER, US, &files[2..]).await;
+    assert_eq!(shelf.everything().await, before);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_joins_the_series_that_is_there(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let ann = shelf.ann;
+    let there = "/series/The Office (UK)";
+    let right = shelf.store_series(there, UK, &[(1, 1)]).await;
+    let files = [(1, 1), (1, 2)];
+    let wrong = shelf.store_series(FOLDER, US, &files).await;
+    shelf.doubt(Subject::Series, FOLDER, US).await;
+    shelf.watch_episode(ann, US, (1, 1), 900, false).await;
+    shelf.watch_episode(ann, UK, (1, 1), 100, false).await;
+    shelf.watch_episode(ann, US, (1, 2), 200, false).await;
+    let shows = shelf.collect("shows", "series", &[wrong]).await;
+    let second = shelf.episode(wrong, (1, 2)).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Series, FOLDER, UK).await;
+    assert_eq!(shelf.retitle(UK, &[(1, 6)]).await, right);
+    let after = shelf.everything().await;
+    assert_eq!(after["series"].as_array().unwrap().len(), 1);
+    let episodes = after["episodes"].as_array().unwrap();
+    assert_eq!(episodes.len(), 3, "the first episode has two files");
+    assert_eq!(shelf.episode(right, (1, 2)).await, second);
+    assert_eq!(
+        shelf.states(ann, UK).await,
+        [(1, 1, 900.0, false), (1, 2, 200.0, false)]
+    );
+    assert!(shelf.states(ann, US).await.is_empty());
+    assert_eq!(shelf.members(shows).await, [right]);
+
+    let (said, all) = shelf.go_back(Subject::Series, FOLDER).await;
+    assert_eq!(shelf.retitle(US, &[(1, 6)]).await, wrong);
+    shelf.verdicts.forget(&said, &all).await.unwrap();
+    assert_eq!(shelf.everything().await, before);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn seasons_and_episodes_in_collections_join_as_well(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let there = "/series/The Office (UK)";
+    let right = shelf.store_series(there, UK, &[(1, 1)]).await;
+    let files = [(1, 1), (1, 2), (2, 1)];
+    let wrong = shelf.store_series(FOLDER, US, &files).await;
+    shelf.doubt(Subject::Series, FOLDER, US).await;
+    // The other series has the first episode and the first season as well.
+    let pilot = shelf.episode(right, (1, 1)).await;
+    let uk = shelf.season(right, 1).await;
+    let first = shelf.episode(wrong, (1, 1)).await;
+    let second = shelf.episode(wrong, (1, 2)).await;
+    let us = [shelf.season(wrong, 1).await, shelf.season(wrong, 2).await];
+    let one = shelf.collect("one", "episode", &[first, second]).await;
+    let both = shelf.collect("both", "episode", &[first, pilot]).await;
+    let seasons = shelf.collect("seasons", "season", &us).await;
+    let known = [us[0], us[1], uk];
+    let all = shelf.collect("all seasons", "season", &known).await;
+
+    shelf.choose(Subject::Series, FOLDER, UK).await;
+    shelf.retitle(UK, &[(1, 6), (2, 6)]).await;
+    let next = shelf.season(right, 2).await;
+    assert_eq!(shelf.members(one).await, [pilot, second]);
+    assert_eq!(shelf.members(both).await, [pilot]);
+    assert_eq!(shelf.members(seasons).await, [uk, next]);
+    assert_eq!(shelf.members(all).await, [next, uk]);
+
+    // What was gone comes back with another id.
+    let (said, places) = shelf.go_back(Subject::Series, FOLDER).await;
+    assert_eq!(shelf.retitle(US, &[(1, 6), (2, 22)]).await, wrong);
+    shelf.verdicts.forget(&said, &places).await.unwrap();
+    let first = shelf.episode(wrong, (1, 1)).await;
+    let us = [shelf.season(wrong, 1).await, shelf.season(wrong, 2).await];
+    assert_eq!(shelf.members(one).await, [first, second]);
+    assert_eq!(shelf.members(both).await, [first, pilot]);
+    assert_eq!(shelf.members(seasons).await, us);
+    assert_eq!(shelf.members(all).await, [us[0], us[1], uk]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_series_on_two_disks_changes_and_comes_back_on_both(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    shelf.add_disk().await;
+    let ann = shelf.ann;
+    let more = "/more/The Office";
+    let series = shelf.store_series(FOLDER, US, &[(1, 1)]).await;
+    assert_eq!(shelf.store_series(more, US, &[(1, 2)]).await, series);
+    for folder in [FOLDER, more] {
+        shelf.doubt(Subject::Series, folder, US).await;
+    }
+    shelf.watch_episode(ann, US, (1, 1), 1700, true).await;
+    shelf.watch_episode(ann, US, (1, 2), 600, false).await;
+    let first = shelf.episode(series, (1, 1)).await;
+    let key = format!("episode:{US}:1:1");
+    shelf.saw(ann, json!({"Episode": first}), &key).await;
+    let shows = shelf.collect("shows", "series", &[series]).await;
+    let before = shelf.everything().await;
+
+    let seasons = [(1, 6)];
+    shelf.choose(Subject::Series, FOLDER, UK).await;
+    assert!(shelf.waiting().await.is_empty());
+    let right = shelf.retitle(UK, &seasons).await;
+    assert_ne!(right, series, "the other folder still has it");
+    assert_eq!(shelf.retitle_folder(more, UK, &seasons).await, right);
+    let after = shelf.everything().await;
+    assert_eq!(after["series"].as_array().unwrap().len(), 1);
+    assert_eq!(shelf.members(shows).await, [right]);
+
+    // What changed last goes back first.
+    let (said, all) = shelf.go_back(Subject::Series, more).await;
+    let folders: Vec<_> = all.iter().map(|one| one.path.as_str()).collect();
+    assert_eq!(folders, [more, FOLDER]);
+    for folder in folders {
+        let now = shelf.retitle_folder(folder, US, &seasons).await;
+        assert_eq!(now, series);
+    }
+    shelf.verdicts.forget(&said, &all).await.unwrap();
+    assert_eq!(shelf.everything().await, before);
+    assert_eq!(shelf.waiting().await, [more, FOLDER]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_that_nothing_fitted_leaves_the_library_again(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    shelf.doubt(Subject::Series, FOLDER, UK).await;
+    let before = shelf.everything().await;
+
+    shelf.choose(Subject::Series, FOLDER, UK).await;
+    shelf.store_series(FOLDER, UK, &[(1, 1), (1, 2)]).await;
+    let (said, all) = shelf.go_back(Subject::Series, FOLDER).await;
+    assert_eq!(said.was, None);
+    shelf.verdicts.forget(&said, &all).await.unwrap();
+    assert_eq!(shelf.everything().await, before);
+    let (status, series): (String, Option<Uuid>) =
+        sqlx::query_as("SELECT status::text,series_id FROM series_scan_state")
+            .fetch_one(&shelf.pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), series), ("failed", None));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_decision_about_a_series_takes_its_folder_last(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    shelf.add_disk().await;
+    let more = "/more/The Office";
+    shelf.store_series(FOLDER, US, &[(1, 1)]).await;
+    shelf.choose(Subject::Series, FOLDER, UK).await;
+    // Nobody knew that it is on this disk as well.
+    shelf.store_series(more, US, &[(1, 2)]).await;
+    for folder in [FOLDER, more] {
+        shelf.scanned(folder).await;
+    }
+
+    // Without a file of its own, a decision is all that they both take first.
+    let (verdict, folders) = ("match_verdicts", ["scan_cursors"]);
+    let choose = shelf.choose(Subject::Series, FOLDER, 7);
+    beside(&shelf.pool, verdict, &folders, choose).await;
+    let (said, all) = shelf.said(Subject::Series, FOLDER).await;
+    let go_back = shelf.verdicts.go_back(&said, &all);
+    beside(&shelf.pool, verdict, &folders, go_back)
+        .await
+        .unwrap();
+    let forget = shelf.verdicts.forget(&said, &all);
+    beside(&shelf.pool, verdict, &folders, forget)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_seasons_of_a_folder_are_found_among_many_episodes(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let files = [(1, 1), (3, 1), (3, 2)];
+    let series = shelf.store_series(FOLDER, US, &files).await;
+    let other = shelf.store_series("/series/Other", UK, &[(2, 1)]).await;
+    // Another version of these is played, so that the folder has only copies.
+    shelf.run("UPDATE episode_references SET file_id=(SELECT file_id FROM episode_references WHERE series_id=$2) WHERE series_id=$1 AND season_number=3", &[series, other]).await;
+    shelf.run("WITH files AS (INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size) SELECT library_id,uuidv7(),'episode','/series/Other/'||n,n,1 FROM series,generate_series(1,20000) AS n WHERE id=$1 RETURNING id,filename) INSERT INTO episode_references(series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) SELECT season.series_id,season.id,files.id,2,1+files.filename::integer,season.tmdb_series_id FROM files,season_references season WHERE season.series_id=$1", &[other]).await;
+    shelf.run("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size) SELECT library_id,uuidv7(),'episode','/series/The Office/'||n,n,1 FROM series,generate_series(1,2000) AS n WHERE id=$1", &[series]).await;
+    shelf
+        .run("ANALYZE media_files,episode_references", &[])
+        .await;
+    let seasons = shelf.titles.seasons_in_folder(shelf.library, FOLDER);
+    let seasons = tokio::time::timeout(Duration::from_secs(5), seasons).await;
+    assert_eq!(seasons.expect("it takes no time").unwrap(), [1, 3]);
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT EXISTS (\n            SELECT\n            FROM (SELECT ferrex.place_in($1, $2) AS place) here\n            JOIN ferrex.match_verdicts said ON said.library_id = $1\n            WHERE said.tmdb_id IS NOT NULL AND said.says = $3\n              AND said.place <> here.place\n              AND regexp_replace(said.place, '[^/]*$', '')\n                  = regexp_replace(here.place, '[^/]*$', '')\n        ) AS \"taken!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "taken!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "85ca662ffb273b428cfae41550cec3899f43f666ed8882afe17ad16e3d05dd78"
+}

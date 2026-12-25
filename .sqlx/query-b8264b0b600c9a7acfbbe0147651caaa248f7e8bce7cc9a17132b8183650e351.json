@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH files AS (\n                SELECT id\n                FROM ferrex.media_files\n                WHERE library_id = $1 AND media_type = 'episode'\n                  AND starts_with(file_path, $2 || '/')\n            )\n            SELECT episode.season_number AS \"season_number!\"\n            FROM files\n            JOIN ferrex.episode_references episode\n              ON episode.file_id = files.id\n            UNION\n            SELECT episode.season_number\n            FROM files\n            JOIN ferrex.episode_file_memberships member\n              ON member.file_id = files.id\n            JOIN ferrex.episode_references episode\n              ON episode.id = member.episode_id\n            ORDER BY 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "season_number!",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b8264b0b600c9a7acfbbe0147651caaa248f7e8bce7cc9a17132b8183650e351"
+}

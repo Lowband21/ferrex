@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH move AS (\n            SELECT *\n            FROM unnest($1::text[], $2::text[], $3::jsonb[])\n                 AS one(from_key, into_key, into_media)\n        )\n        INSERT INTO ferrex.watch_events (\n            owner_id, event_id, canonical_media_key, media_id, kind,\n            count_contribution, status_contribution\n        )\n        SELECT seen.owner_id, uuidv7(), move.into_key, move.into_media,\n               'baseline', 1, true\n        FROM move\n        JOIN ferrex.user_global_watch_state seen\n          ON seen.canonical_media_key = move.from_key AND seen.is_watched\n        WHERE NOT EXISTS (\n            SELECT\n            FROM ferrex.user_global_watch_state known\n            WHERE known.owner_id = seen.owner_id\n              AND known.canonical_media_key = move.into_key\n              AND known.completion_count > 0\n        )\n        ON CONFLICT DO NOTHING\n        RETURNING owner_id, event_id, canonical_media_key\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "event_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "canonical_media_key",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d7d53249f8528ab43f998bf5eff7ebd1f2812d90a85090e53f2fcdde7866a596"
+}

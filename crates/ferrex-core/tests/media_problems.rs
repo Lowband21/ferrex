@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use chrono::{Duration, Utc};
 use ferrex_core::{
     api::types::{MediaProblem, MediaProblemKind, ScanRunMode},
-    database::repositories::media_problems::{
-        MediaProblemFilter, MediaProblems,
+    database::repositories::{
+        match_verdicts::{MatchVerdicts, Place},
+        media_problems::{MediaProblemFilter, MediaProblems},
     },
     domain::scan::{
         FolderScanOutcome,
@@ -23,7 +24,7 @@ use ferrex_core::{
             },
             lease::{DequeueRequest, JobLease},
             persistence::PostgresQueueService,
-            problem::{MediaProblemLog, ProblemCode},
+            problem::{FileStamp, Ignored, MediaProblemLog, ProblemCode},
             queue::{
                 FailOutcome, LeaseExpiryScanner, QueueService,
                 QueueTransitionOutcome,
@@ -477,4 +478,131 @@ async fn problems_are_filtered_and_paged(pool: PgPool) {
         one.problems.list(&everything, 2, Some("somewhere")).await,
         Err(MediaError::InvalidMedia(_))
     ));
+}
+
+/// The files and folders that wait for somebody, and why.
+async fn waiting(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT path,section FROM review_open ORDER BY path")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+async fn ann(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users(id,username,display_name) VALUES(uuidv7(),'ann','Ann') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_file_is_ignored_on_every_disk_of_its_library(pool: PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let verdicts = MatchVerdicts::new(pool.clone());
+    let who = ann(&pool).await;
+    let (library, file) = (fixture.library.id, fixture.file());
+    let lease = fixture.lease(JobKind::MetadataEnrich, None).await;
+    fixture.give_up(&lease, "media_match_not_found").await;
+    let copy = "/more/Film/film.mkv".to_owned();
+    sqlx::query("UPDATE libraries SET paths=array_append(paths,'/more')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO media_problems(library_id,path,code,kind,message,source,finding) SELECT library_id,$1,code,kind,message,source,finding FROM media_problems")
+        .bind(&copy)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let both =
+        [&copy, &file].map(|path| (path.clone(), "unmatched".to_owned()));
+    assert_eq!(waiting(&pool).await, both);
+
+    let stamp = Some(FileStamp {
+        size: 5,
+        modified: 7,
+    });
+    verdicts.ignore(library, &file, stamp, who).await.unwrap();
+    assert!(waiting(&pool).await.is_empty());
+    assert!(fixture.open().await.is_empty());
+    // The copy never looked like this one.
+    for (folder, file, stamp) in [
+        (fixture.folder(), &file, stamp),
+        ("/more/Film".to_owned(), &copy, None),
+    ] {
+        let problems = &fixture.problems;
+        let ignored = problems.ignored_in_folder(library, &folder).await;
+        assert_eq!(ignored.unwrap(), Ignored::from([(file.clone(), stamp)]));
+    }
+
+    let there = Place {
+        id: Uuid::nil(),
+        library_id: library,
+        path: copy,
+        subject: None,
+    };
+    let said = verdicts.about(&there).await.unwrap().unwrap();
+    verdicts.forget(&said, &[]).await.unwrap();
+    assert_eq!(waiting(&pool).await, both);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn nobody_hears_of_an_ignored_file_until_it_changes(pool: PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let verdicts = MatchVerdicts::new(pool.clone());
+    let who = ann(&pool).await;
+    let (library, file) = (fixture.library.id, fixture.file());
+    let fail = async || {
+        let lease = fixture.lease(JobKind::MetadataEnrich, None).await;
+        fixture.give_up(&lease, "media_match_not_found").await;
+    };
+    let ignored = async || {
+        let folder = fixture.folder();
+        let problems = &fixture.problems;
+        problems.ignored_in_folder(library, &folder).await.unwrap()
+    };
+    fail().await;
+    let unmatched = [(file.clone(), "unmatched".to_owned())];
+    assert_eq!(waiting(&pool).await, unmatched);
+
+    let stamp = FileStamp {
+        size: 5,
+        modified: 7,
+    };
+    verdicts
+        .ignore(library, &file, Some(stamp), who)
+        .await
+        .unwrap();
+    assert!(fixture.open().await.is_empty());
+    assert!(waiting(&pool).await.is_empty());
+    assert_eq!(
+        ignored().await,
+        Ignored::from([(file.clone(), Some(stamp))])
+    );
+    fail().await;
+    assert!(fixture.open().await.is_empty());
+
+    // It is another file now.
+    let changed = vec![file.clone()];
+    fixture
+        .problems
+        .notice_again(library, changed)
+        .await
+        .unwrap();
+    assert!(ignored().await.is_empty());
+    fail().await;
+    assert_eq!(waiting(&pool).await, unmatched);
+
+    // Somebody takes it back.
+    verdicts.ignore(library, &file, None, who).await.unwrap();
+    assert_eq!(ignored().await, Ignored::from([(file.clone(), None)]));
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM match_verdicts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let said = verdicts.get(id).await.unwrap().unwrap();
+    verdicts.forget(&said, &[]).await.unwrap();
+    assert_eq!(waiting(&pool).await, unmatched);
+    assert_eq!(fixture.open().await.len(), 1);
 }

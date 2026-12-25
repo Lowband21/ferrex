@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT to_jsonb(decision) AS \"decision!\"\n        FROM ferrex.match_decisions decision\n        WHERE id = ferrex.place_id($1, $2)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "decision!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b4e343d1958f18bd39f89cd05702f9561ccb046c2464b06c786772e2c2faffea"
+}

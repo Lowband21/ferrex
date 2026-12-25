@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH progress AS (\n            DELETE FROM ferrex.user_watch_progress begun\n            USING ferrex.user_completed_media seen\n            WHERE begun.media_uuid = ANY($1)\n              AND seen.media_uuid = begun.media_uuid\n              AND seen.user_id = begun.user_id\n        )\n        DELETE FROM ferrex.user_resume_movies begun\n        USING ferrex.user_completed_media seen\n        WHERE begun.media_uuid = ANY($1)\n          AND seen.media_uuid = begun.media_uuid\n          AND seen.user_id = begun.user_id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ed580391441994d64c7684f99b55d54394bce4f8c4a1e85c6fb3f30cfef83b73"
+}

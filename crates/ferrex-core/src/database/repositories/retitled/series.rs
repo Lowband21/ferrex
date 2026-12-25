@@ -1,0 +1,704 @@
+//! Folders of series that turn out to have another title.
+//!
+//! A folder is moved as a whole. Where its files say the season and the number
+//! of an episode, and the other series has it, the episode gets its details at
+//! once. All other files leave the library for the moment, and the next scan
+//! finds out what they are.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::Path,
+};
+
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{
+    Change, Tx, changed, lock_catalog, number, remove_files, set_media,
+};
+use crate::{
+    database::{
+        repositories::{
+            match_verdicts::{Chosen, Was, chosen_on, look_again},
+            watch_status::carried::{self, Move, Watchable},
+        },
+        repository_ports::{
+            media_references::{FoundSeason, FoundSeries},
+            tmdb_metadata::{
+                persist_episode_metadata, persist_season_metadata,
+                persist_series_metadata, upsert_series,
+            },
+        },
+    },
+    domain::{
+        media::tv_parser::EpisodeAddress,
+        scan::actors::provider::evidence::Subject,
+    },
+    error::Result,
+    types::{
+        details::{EpisodeDetails, SeasonDetails},
+        ids::SeriesID,
+    },
+};
+
+/// An episode, and one of the files that it is in.
+struct Held {
+    episode: Uuid,
+    season: i16,
+    number: i16,
+    file: Uuid,
+    path: String,
+    is_available: bool,
+    /// The file goes by this episode, and not by another one that is in it.
+    is_first: bool,
+    /// How the file says which episode it is.
+    source: Option<Value>,
+    /// Somebody made it up, so that no catalog has it.
+    is_local: bool,
+}
+
+/// Gives the folder of a series the title that somebody chose for it.
+pub(crate) async fn retitle(
+    tx: &mut Tx<'_>,
+    found: &FoundSeries<'_>,
+) -> Result<SeriesID> {
+    let library = found.series.library_id.to_uuid();
+    let tmdb_id = found.series.tmdb_id;
+    let below = format!("{}/", found.folder);
+    lock_files(tx, library, &below).await?;
+    lock_catalog(tx).await?;
+    let chosen = chosen_on(tx, library, Subject::Series, found.folder).await?;
+    let chosen = chosen.filter(|chosen| chosen.tmdb_id == Some(tmdb_id));
+    let old = series_of(tx, library, found.folder).await?;
+    let Some((chosen, old)) = chosen.zip(old) else {
+        return Err(changed());
+    };
+    if old.tmdb_id == tmdb_id {
+        return Ok(SeriesID(old.id));
+    }
+    let known = sqlx::query_scalar!(
+        "SELECT id FROM ferrex.series
+         WHERE library_id = $1 AND tmdb_id = $2 FOR UPDATE",
+        library,
+        number(tmdb_id)?,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let is_elsewhere = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT FROM ferrex.series WHERE tmdb_id = $1 AND id <> $2
+        ) AS "elsewhere!"
+        "#,
+        number(old.tmdb_id)?,
+        old.id,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    carried::lock_accounts(tx).await?;
+
+    let (held, others): (Vec<_>, Vec<_>) = held(tx, old.id)
+        .await?
+        .into_iter()
+        .partition(|one| one.path.starts_with(&below));
+    let stays = others.iter().any(|one| one.is_available);
+    let mut retitling = Retitling {
+        found,
+        library,
+        old,
+        id: match known {
+            Some(id) => id,
+            None if !stays => old.id,
+            None => id_for(tx, found, &chosen).await?,
+        },
+        episodes: found
+            .seasons
+            .iter()
+            .flat_map(|season| &season.episodes)
+            .map(|one| ((one.season_number, one.episode_number), one))
+            .collect(),
+        elsewhere: others
+            .iter()
+            .filter(|one| one.is_available)
+            .map(|one| one.episode)
+            .collect(),
+        seasons: HashMap::new(),
+        moves: Vec::new(),
+    };
+    if known.is_none() {
+        retitling.store_series(tx).await?;
+    }
+    let (going, lost) = retitling.sort(&held);
+    retitling.move_episodes(tx, &held, &going).await?;
+    let Retitling { id, moves, .. } = retitling;
+    let seasons = sqlx::query!(
+        r#"
+        SELECT season.id AS "old!", same.id AS "new!"
+        FROM ferrex.season_references season
+        JOIN ferrex.season_references same USING (season_number)
+        WHERE season.series_id = $1 AND same.series_id = $2
+          AND season.id <> same.id
+        "#,
+        old.id,
+        id,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut left = lost.clone();
+    if id != old.id {
+        left.extend(going);
+    }
+    leave(tx, old.id, &left).await?;
+    remove_files(tx, &lost).await?;
+    let change = Change {
+        old,
+        new: id,
+        seasons: seasons.into_iter().map(|row| (row.old, row.new)).collect(),
+        moves,
+        stays,
+        is_elsewhere,
+    };
+    change.carry(tx, Some(&chosen)).await?;
+    if !stays && id != old.id {
+        sqlx::query!("DELETE FROM ferrex.series WHERE id = $1", old.id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query!(
+        r#"
+        UPDATE ferrex.series_scan_state
+        SET series_id = $3, status = 'resolved', resolved_at = now(),
+            failed_at = NULL, failure_reason = NULL, updated_at = now()
+        WHERE library_id = $1 AND series_root_path = $2
+        "#,
+        library,
+        found.folder,
+        id,
+    )
+    .execute(&mut **tx)
+    .await?;
+    // The next scan completes the episodes.
+    let mut paths: Vec<_> = held.into_iter().map(|one| one.path).collect();
+    paths.push(found.folder.to_owned());
+    look_again(tx, library, &paths).await?;
+    Ok(SeriesID(id))
+}
+
+/// Takes folders of series out of the library, because nobody knows any more
+/// what they are.
+pub(crate) async fn take_away(
+    tx: &mut Tx<'_>,
+    library: Uuid,
+    folders: &[String],
+) -> Result<()> {
+    for folder in folders {
+        lock_files(tx, library, &format!("{folder}/")).await?;
+    }
+    lock_catalog(tx).await?;
+    for folder in folders {
+        take_one_away(tx, library, folder).await?;
+    }
+    Ok(())
+}
+
+async fn take_one_away(
+    tx: &mut Tx<'_>,
+    library: Uuid,
+    folder: &str,
+) -> Result<()> {
+    let below = format!("{folder}/");
+    if let Some(old) = series_of(tx, library, folder).await? {
+        let held = held(tx, old.id).await?.into_iter();
+        let (held, others): (Vec<_>, Vec<_>) =
+            held.partition(|one| one.path.starts_with(&below));
+        let files: Vec<_> = held.iter().map(|one| one.file).collect();
+        leave(tx, old.id, &files).await?;
+        remove_files(tx, &files).await?;
+        if others.is_empty() {
+            sqlx::query!("DELETE FROM ferrex.series WHERE id = $1", old.id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    sqlx::query!(
+        r#"
+        UPDATE ferrex.series_scan_state
+        SET series_id = NULL, status = 'failed', resolved_at = NULL,
+            failed_at = now(), failure_reason = 'media_match_not_found',
+            updated_at = now()
+        WHERE library_id = $1 AND series_root_path = $2
+        "#,
+        library,
+        folder,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Locks the files of a folder. The catalog comes after them, as for films.
+async fn lock_files(tx: &mut Tx<'_>, library: Uuid, below: &str) -> Result<()> {
+    sqlx::query!(
+        "SELECT id FROM ferrex.media_files
+         WHERE library_id = $1 AND media_type = 'episode'
+           AND starts_with(file_path, $2)
+         ORDER BY id FOR UPDATE",
+        library,
+        below,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Takes files out of a series. Episodes and seasons without any go with them.
+async fn leave(tx: &mut Tx<'_>, series: Uuid, files: &[Uuid]) -> Result<()> {
+    // An episode with another file goes by that one.
+    sqlx::query!(
+        r#"
+        UPDATE ferrex.episode_references episode
+        SET file_id = other.file_id
+        FROM (
+            SELECT DISTINCT ON (member.episode_id)
+                   member.episode_id, member.file_id
+            FROM ferrex.episode_file_memberships member
+            JOIN ferrex.media_files file ON file.id = member.file_id
+            WHERE member.file_id <> ALL($2)
+            ORDER BY member.episode_id, file.is_available DESC,
+                     member.file_id
+        ) other
+        WHERE episode.series_id = $1 AND episode.file_id = ANY($2)
+          AND other.episode_id = episode.id
+        "#,
+        series,
+        files,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM ferrex.episode_references
+         WHERE series_id = $1 AND file_id = ANY($2)",
+        series,
+        files,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        r#"
+        DELETE FROM ferrex.season_references season
+        WHERE season.series_id = $1
+          AND NOT EXISTS (
+              SELECT
+              FROM ferrex.episode_references episode
+              WHERE episode.season_id = season.id
+          )
+        "#,
+        series,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// The series that a folder has.
+async fn series_of(
+    tx: &mut Tx<'_>,
+    library: Uuid,
+    folder: &str,
+) -> Result<Option<Was>> {
+    let series = sqlx::query!(
+        r#"
+        SELECT series.id, series.tmdb_id AS "tmdb_id!"
+        FROM ferrex.series_scan_state folder
+        JOIN ferrex.series ON series.id = folder.series_id
+        WHERE folder.library_id = $1 AND folder.series_root_path = $2
+          AND series.tmdb_id IS NOT NULL
+        FOR UPDATE OF series
+        "#,
+        library,
+        folder,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(series.map(|row| Was {
+        id: row.id,
+        tmdb_id: row.tmdb_id.unsigned_abs(),
+    }))
+}
+
+/// Every episode of a series with every file that it is in.
+async fn held(tx: &mut Tx<'_>, series: Uuid) -> Result<Vec<Held>> {
+    Ok(sqlx::query_as!(
+        Held,
+        r#"
+        SELECT episode.id AS episode, episode.season_number AS season,
+               episode.episode_number AS number, file.id AS file,
+               file.file_path AS path, file.is_available,
+               file.media_id = episode.id AS "is_first!",
+               copy.source AS "source?",
+               COALESCE(about.tmdb_id = 0, false) AS "is_local!"
+        FROM ferrex.episode_references episode
+        CROSS JOIN LATERAL (
+            SELECT member.file_id, member.source
+            FROM ferrex.episode_file_memberships member
+            WHERE member.episode_id = episode.id
+            UNION ALL
+            -- Older servers did not write down more than this.
+            SELECT episode.file_id, NULL
+            WHERE NOT EXISTS (
+                SELECT
+                FROM ferrex.episode_file_memberships member
+                WHERE member.episode_id = episode.id
+                  AND member.file_id = episode.file_id
+            )
+        ) copy
+        JOIN ferrex.media_files file ON file.id = copy.file_id
+        LEFT JOIN ferrex.episode_metadata about ON about.episode_id = episode.id
+        WHERE episode.series_id = $1
+        ORDER BY episode.season_number, episode.episode_number, file.id
+        "#,
+        series,
+    )
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// The id for a series that the library does not have yet. One that comes back
+/// gets the id that it had.
+async fn id_for(
+    tx: &mut Tx<'_>,
+    found: &FoundSeries<'_>,
+    chosen: &Chosen,
+) -> Result<Uuid> {
+    let new = found.series.id.to_uuid();
+    let Some((_, was)) = chosen.back() else {
+        return Ok(new);
+    };
+    let is_taken = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (SELECT FROM ferrex.series WHERE id = $1) AS "taken!"
+        "#,
+        was.id,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(if is_taken { new } else { was.id })
+}
+
+/// Whether a file says the season and the number of its episodes, so that they
+/// are the same in every series.
+fn is_numbered(held: &Held) -> bool {
+    #[derive(Deserialize)]
+    struct Source {
+        address: EpisodeAddress,
+        order: String,
+        sidecar: Option<Sidecar>,
+    }
+
+    #[derive(Deserialize)]
+    struct Sidecar {
+        tmdb_id: Option<u64>,
+        imdb_id: Option<String>,
+        tvdb_id: Option<u64>,
+        season_tmdb_id: Option<u64>,
+    }
+
+    let address = match &held.source {
+        Some(source) => {
+            let Ok(source) = Source::deserialize(source) else {
+                return false;
+            };
+            let names_episode = source.sidecar.is_some_and(|one| {
+                one.tmdb_id.is_some()
+                    || one.imdb_id.is_some()
+                    || one.tvdb_id.is_some()
+                    || one.season_tmdb_id.is_some()
+            });
+            if names_episode || source.order != "tmdb-aired" {
+                return false;
+            }
+            Some(source.address)
+        }
+        None => EpisodeAddress::from_path(Path::new(&held.path)),
+    };
+    let (season, number) = (held.season, held.number);
+    matches!(
+        address,
+        Some(EpisodeAddress::Numbered { season: said, first, last })
+            if i32::from(said) == i32::from(season)
+                && (i32::from(first)..=i32::from(last))
+                    .contains(&i32::from(number))
+    )
+}
+
+struct Retitling<'a> {
+    found: &'a FoundSeries<'a>,
+    library: Uuid,
+    old: Was,
+    /// The series that has the title now.
+    id: Uuid,
+    episodes: HashMap<(u16, u16), &'a EpisodeDetails>,
+    /// Episodes of the old series that are in other folders, too.
+    elsewhere: HashSet<Uuid>,
+    /// The seasons of the new one, as far as they were needed.
+    seasons: HashMap<i16, Uuid>,
+    moves: Vec<Move>,
+}
+
+impl<'a> Retitling<'a> {
+    fn is_same(&self) -> bool {
+        self.id == self.old.id
+    }
+
+    async fn store_series(&self, tx: &mut Tx<'_>) -> Result<()> {
+        let series = self.found.series;
+        if self.is_same() {
+            sqlx::query!(
+                "UPDATE ferrex.series SET tmdb_id = $2 WHERE id = $1",
+                self.id,
+                number(series.tmdb_id)?,
+            )
+            .execute(&mut **tx)
+            .await?;
+        }
+        upsert_series(tx, series, self.id).await?;
+        persist_series_metadata(tx, self.id, series.tmdb_id, &series.details)
+            .await
+    }
+
+    fn details(&self, held: &Held) -> Option<&'a EpisodeDetails> {
+        let season = u16::try_from(held.season).ok()?;
+        let number = u16::try_from(held.number).ok()?;
+        self.episodes.get(&(season, number)).copied()
+    }
+
+    /// Files whose episodes the other series has as well, and all others.
+    fn sort(&self, held: &[Held]) -> (Vec<Uuid>, Vec<Uuid>) {
+        let lost = held.iter().filter(|one| {
+            let is_there =
+                one.is_local || is_numbered(one) && self.details(one).is_some();
+            !is_there
+        });
+        let lost: BTreeSet<_> = lost.map(|one| one.file).collect();
+        let all: BTreeSet<_> = held.iter().map(|one| one.file).collect();
+        all.into_iter().partition(|file| !lost.contains(file))
+    }
+
+    async fn move_episodes(
+        &mut self,
+        tx: &mut Tx<'_>,
+        held: &[Held],
+        going: &[Uuid],
+    ) -> Result<()> {
+        let mut episodes: BTreeMap<_, Vec<&Held>> = BTreeMap::new();
+        for one in held.iter().filter(|one| going.contains(&one.file)) {
+            episodes
+                .entry((one.season, one.number))
+                .or_default()
+                .push(one);
+        }
+        for files in episodes.into_values() {
+            let one = files[0];
+            let season = self.season(tx, one).await?;
+            let into = self.move_episode(tx, season, &files).await?;
+            if let Some(details) = self.details(one).filter(|_| {
+                // It has them already if it was there before.
+                !one.is_local && into.is_new
+            }) {
+                let tmdb_id = self.found.series.tmdb_id;
+                persist_episode_metadata(tx, into.id, tmdb_id, details).await?;
+            }
+            let watchable = |series, id| {
+                let season = one.season.unsigned_abs();
+                let number = one.number.unsigned_abs();
+                Watchable::episode(id, series, season, number)
+            };
+            self.moves.push(Move {
+                from: watchable(self.old.tmdb_id, one.episode),
+                into: watchable(self.found.series.tmdb_id, into.id),
+            });
+        }
+        Ok(())
+    }
+
+    /// The season that an episode belongs to in the other series.
+    async fn season(&mut self, tx: &mut Tx<'_>, one: &Held) -> Result<Uuid> {
+        if let Some(id) = self.seasons.get(&one.season) {
+            return Ok(*id);
+        }
+        let tmdb_id = self.found.series.tmdb_id;
+        let known = sqlx::query_scalar!(
+            "SELECT id FROM ferrex.season_references
+             WHERE series_id = $1 AND season_number = $2",
+            self.id,
+            one.season,
+        )
+        .fetch_optional(&mut **tx)
+        .await?;
+        let is_new = known.is_none();
+        let id = match known {
+            Some(id) => id,
+            None => {
+                sqlx::query_scalar!(
+                    r#"
+                    INSERT INTO ferrex.season_references (
+                        id, season_number, series_id, library_id,
+                        tmdb_series_id, created_at
+                    )
+                    VALUES (uuidv7(), $1, $2, $3, $4, now())
+                    RETURNING id
+                    "#,
+                    one.season,
+                    self.id,
+                    self.library,
+                    number(tmdb_id)?,
+                )
+                .fetch_one(&mut **tx)
+                .await?
+            }
+        };
+        if self.is_same() {
+            sqlx::query!(
+                "UPDATE ferrex.season_references
+                 SET tmdb_series_id = $2, theme_color = NULL WHERE id = $1",
+                id,
+                number(tmdb_id)?,
+            )
+            .execute(&mut **tx)
+            .await?;
+        }
+        let mut seasons = self.found.seasons.iter();
+        let details = seasons.find(|found| {
+            i32::from(found.details.season_number) == i32::from(one.season)
+        });
+        // Only a season with nothing but local episodes has none.
+        let local = SeasonDetails {
+            name: "Specials".into(),
+            ..SeasonDetails::default()
+        };
+        match details {
+            Some(FoundSeason { details, .. }) if is_new || self.is_same() => {
+                persist_season_metadata(tx, id, tmdb_id, details).await?;
+            }
+            None if is_new => {
+                persist_season_metadata(tx, id, tmdb_id, &local).await?;
+            }
+            _ => {}
+        }
+        self.seasons.insert(one.season, id);
+        Ok(id)
+    }
+
+    /// Moves an episode with those of its files that are in the folder.
+    async fn move_episode(
+        &self,
+        tx: &mut Tx<'_>,
+        season: Uuid,
+        files: &[&Held],
+    ) -> Result<Moved> {
+        let one = files[0];
+        let tmdb_id = number(self.found.series.tmdb_id)?;
+        let known = if self.is_same() {
+            None
+        } else {
+            sqlx::query_scalar!(
+                "SELECT id FROM ferrex.episode_references
+                 WHERE series_id = $1 AND season_number = $2
+                   AND episode_number = $3",
+                self.id,
+                one.season,
+                one.number,
+            )
+            .fetch_optional(&mut **tx)
+            .await?
+        };
+        let all: Vec<_> = files.iter().map(|held| held.file).collect();
+        if known.is_none() && !self.elsewhere.contains(&one.episode) {
+            // The file it goes by can be one that leaves the library.
+            sqlx::query!(
+                r#"
+                WITH local AS (
+                    UPDATE ferrex.local_episode_keys
+                    SET series_id = $2
+                    WHERE episode_id = $1 AND series_id <> $2
+                )
+                UPDATE ferrex.episode_references
+                SET series_id = $2, season_id = $3, tmdb_series_id = $4,
+                    file_id = CASE WHEN file_id = ANY($5) THEN file_id
+                              ELSE $6 END,
+                    updated_at = now()
+                WHERE id = $1
+                "#,
+                one.episode,
+                self.id,
+                season,
+                tmdb_id,
+                &all,
+                one.file,
+            )
+            .execute(&mut **tx)
+            .await?;
+            return Ok(Moved {
+                id: one.episode,
+                is_new: true,
+            });
+        }
+        let id = match known {
+            Some(id) => id,
+            None => {
+                sqlx::query_scalar!(
+                    r#"
+                    INSERT INTO ferrex.episode_references (
+                        id, season_id, series_id, tmdb_series_id,
+                        episode_number, season_number, file_id
+                    )
+                    VALUES (uuidv7(), $1, $2, $3, $4, $5, $6)
+                    RETURNING id
+                    "#,
+                    season,
+                    self.id,
+                    tmdb_id,
+                    one.number,
+                    one.season,
+                    one.file,
+                )
+                .fetch_one(&mut **tx)
+                .await?
+            }
+        };
+        sqlx::query!(
+            r#"
+            WITH gone AS (
+                DELETE FROM ferrex.episode_file_memberships
+                WHERE episode_id = $1 AND file_id = ANY($3)
+                RETURNING file_id, position, source
+            )
+            INSERT INTO ferrex.episode_file_memberships
+                (file_id, episode_id, position, source)
+            SELECT file.id, $2, COALESCE(gone.position, 0), gone.source
+            FROM unnest($3::uuid[]) AS file(id)
+            LEFT JOIN gone ON gone.file_id = file.id
+            ON CONFLICT (file_id, episode_id) DO NOTHING
+            "#,
+            one.episode,
+            id,
+            &all,
+        )
+        .execute(&mut **tx)
+        .await?;
+        let first = files.iter().filter(|held| held.is_first);
+        let first: Vec<_> = first.map(|held| held.file).collect();
+        set_media(tx, &first, id).await?;
+        Ok(Moved {
+            id,
+            is_new: known.is_none(),
+        })
+    }
+}
+
+struct Moved {
+    id: Uuid,
+    /// The other series did not have it.
+    is_new: bool,
+}

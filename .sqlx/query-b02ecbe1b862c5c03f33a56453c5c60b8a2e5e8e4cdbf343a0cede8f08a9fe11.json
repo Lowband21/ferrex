@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH files AS (\n            SELECT id\n            FROM ferrex.media_files\n            WHERE library_id = $1 AND file_path = ANY($2)\n            ORDER BY id\n            FOR NO KEY UPDATE\n        )\n        UPDATE ferrex.media_files file\n        SET fingerprint_mtime_ms = NULL, fingerprint_weak_hash = NULL\n        FROM files\n        WHERE file.id = files.id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b02ecbe1b862c5c03f33a56453c5c60b8a2e5e8e4cdbf343a0cede8f08a9fe11"
+}

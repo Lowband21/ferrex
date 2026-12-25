@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT series.id, series.tmdb_id AS \"tmdb_id!\"\n        FROM ferrex.series_scan_state folder\n        JOIN ferrex.series ON series.id = folder.series_id\n        WHERE folder.library_id = $1 AND folder.series_root_path = $2\n          AND series.tmdb_id IS NOT NULL\n        FOR UPDATE OF series\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "tmdb_id!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "f2b1456bc14f1a0af3e24ab55124297c65145a8b24300d57e8ebdfb1770af99d"
+}

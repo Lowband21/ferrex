@@ -7,9 +7,27 @@ use crate::{
     types::{
         EpisodeID, EpisodeReference, LibraryId, Media, MovieBatchId, MovieID,
         MovieReference, SeasonID, SeasonReference, Series, SeriesID,
+        details::{EpisodeDetails, SeasonDetails},
         library::LibraryType,
     },
 };
+
+/// The title that the folder of a series turned out to have, and what TMDB
+/// says about the seasons in it.
+#[derive(Debug)]
+pub struct FoundSeries<'a> {
+    pub folder: &'a str,
+    /// Its id only counts if the library does not have the series yet.
+    pub series: &'a Series,
+    pub seasons: &'a [FoundSeason],
+}
+
+/// A season with all its episodes.
+#[derive(Clone, Debug)]
+pub struct FoundSeason {
+    pub details: SeasonDetails,
+    pub episodes: Vec<EpisodeDetails>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TvReferenceOrphanCleanup {
@@ -226,6 +244,18 @@ pub trait MediaReferencesRepository: Send + Sync {
         movie: &MovieReference,
     ) -> Result<MediaID>;
     async fn store_series_reference(&self, series: &Series) -> Result<MediaID>;
+
+    /// The numbers of the seasons that the folder of a series has files of.
+    async fn seasons_in_folder(
+        &self,
+        library_id: LibraryId,
+        folder: &str,
+    ) -> Result<Vec<u16>>;
+    /// Gives the folder of a series the title that somebody chose for it, with
+    /// all its seasons and episodes.
+    async fn retitle_series(&self, found: &FoundSeries<'_>)
+    -> Result<SeriesID>;
+
     async fn store_season_reference(
         &self,
         season: &SeasonReference,

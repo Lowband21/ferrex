@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.series_scan_state\n        SET series_id = NULL, status = 'failed', resolved_at = NULL,\n            failed_at = now(), failure_reason = 'media_match_not_found',\n            updated_at = now()\n        WHERE library_id = $1 AND series_root_path = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "62a4b3265d0cb4706a51460cb207f86b0c3f8ccb54096caaec8f309c5423d0ad"
+}

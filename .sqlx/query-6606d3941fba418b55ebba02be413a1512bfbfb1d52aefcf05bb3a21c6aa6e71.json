@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.episode_references\n         WHERE series_id = $1 AND file_id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6606d3941fba418b55ebba02be413a1512bfbfb1d52aefcf05bb3a21c6aa6e71"
+}

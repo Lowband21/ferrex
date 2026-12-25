@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT film.id\n        FROM ferrex.media_files file\n        JOIN ferrex.movie_references film\n          ON film.id = file.media_id AND film.library_id = file.library_id\n        WHERE file.library_id = $1 AND file.file_path = $2\n          AND film.tmdb_id <> $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "02bea186a1e19b089489db92ac925a9ccf440130d3b8b30cc03fc2d9f35d8d54"
+}

@@ -14,13 +14,13 @@ use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use tracing::warn;
 use uuid::Uuid;
 
-use super::match_decisions;
+use super::{match_decisions, match_verdicts};
 use crate::{
     api::types::{MediaProblem, MediaProblemKind, MediaProblemsResponse},
     domain::scan::orchestration::{
         job::{ImageFetchJob, JobPayload},
         lease::JobLease,
-        problem::{MediaProblemLog, ProblemCode},
+        problem::{Ignored, MediaProblemLog, ProblemCode},
         work_planning::PlanningError,
     },
     error::{MediaError, Result},
@@ -218,6 +218,26 @@ impl MediaProblemLog for MediaProblems {
         .await?
         .into_iter()
         .collect())
+    }
+
+    async fn ignored_in_folder(
+        &self,
+        library_id: LibraryId,
+        folder: &str,
+    ) -> Result<Ignored> {
+        match_verdicts::ignored(&self.pool, library_id.to_uuid(), folder).await
+    }
+
+    async fn notice_again(
+        &self,
+        library_id: LibraryId,
+        paths: Vec<String>,
+    ) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let library = library_id.to_uuid();
+        match_verdicts::notice_again(&self.pool, library, &paths).await
     }
 
     async fn forget_paths(
@@ -418,6 +438,13 @@ async fn store(
              AS seen(path, code, kind, message)
         LEFT JOIN media_files file
           ON file.file_path = seen.path AND file.library_id = $1
+        WHERE NOT EXISTS (
+            SELECT
+            FROM ferrex.match_verdicts said
+            WHERE said.library_id = $1
+              AND said.place = ferrex.place_in($1, seen.path)
+              AND said.verdict = 'ignore'
+        )
         ORDER BY seen.path, seen.code
         ON CONFLICT (library_id, path, code) DO UPDATE
         SET media_file_id = COALESCE(EXCLUDED.media_file_id, problem.media_file_id),

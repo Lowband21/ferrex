@@ -382,9 +382,18 @@ fn judge(fits: Fits, another_number: bool) -> (Grade, Vec<Reason>) {
     }
 }
 
-/// Where decisions are kept.
+/// Where decisions are kept, and what people said about them.
 #[async_trait]
 pub trait MatchLog: Send + Sync {
+    /// The title that somebody chose for a film file or the folder of a
+    /// series. It comes before everything else.
+    async fn chosen(
+        &self,
+        library_id: LibraryId,
+        subject: Subject,
+        path: &str,
+    ) -> Result<Option<u64>>;
+
     /// Keeps a decision in the place of the last one about the same path.
     async fn keep(&self, decision: &Decision) -> Result<()>;
 }

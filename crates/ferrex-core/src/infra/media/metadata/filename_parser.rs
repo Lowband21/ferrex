@@ -6,9 +6,47 @@ use crate::{
         library::LibraryType,
     },
 };
-use regex::Regex;
-use std::path::Path;
+use regex::{Captures, Regex};
+use std::{path::Path, sync::LazyLock};
 use tracing::info;
+
+// Patterns in the names of films. When somebody decides about a film, the
+// names of all files beside it are read, so these are compiled only once.
+static FILM_EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\.(mkv|mp4|avi|mov|wmv|flv|webm|m4v|mpg|mpeg)$")
+        .expect("film extension pattern")
+});
+// Only a dash after a digit or a closing bracket counts, so a hyphenated
+// title such as "Spider-Man" keeps its last word.
+static FILM_RELEASE_GROUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([0-9\)\]])-\w+$").expect("film release group pattern")
+});
+static IN_BRACKETS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[.*?\]").expect("bracket pattern"));
+static IN_PARENTHESES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\([^()]*\)").expect("parenthesis pattern"));
+// Each indicator must stand between delimiters, so short ones like "TS" or
+// "DV" do not cut titles such as "Boogie Nights" mid-word.
+static QUALITY_CUTOFF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)[\s._\-\(\[]+(?:BluRay|Bluray|BDRip|BRRip|WEBRip|WEB-DL|WEBDL-1080p|WebDl|SDTV|HDTV|DVDRip|CAM|TS|HC|HDCAM|HDRip|dvd|dvdrip|xvid|divx|x264|x265|h264|h265|hevc|10bit|10\s*bit|HDR|HDR10|DV|AC3|AAC|DTS|FLAC|Remux|REMUX|1080p|720p|480p|2160p|4K|UHD|\d{3,4}p)(?:[\s._\-\)\]]|$).*$"
+    )
+    .expect("quality pattern")
+});
+// Edition cues require an explicit tag or a delimited suffix.
+static EDITION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\s*(?:\{edition-[^}]+\}|\s+-\s+(?:unrated|extended(?: cut| edition)?|director'?s?\s*cut|theatrical(?: cut| edition)?|special\s*edition|ultimate\s*edition|final\s*cut|remastered|uncut))\s*$"
+    )
+    .expect("edition pattern")
+});
+static YEAR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:19|20)\d{2}").expect("year pattern"));
+static FOUR_DIGITS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{4}\b").expect("number pattern"));
+static RELEASE_GROUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-(\w+)(?:\.\w+)?$").expect("release group pattern")
+});
 
 #[derive(Debug, Clone, Default)]
 pub struct FilenameParser {
@@ -203,17 +241,10 @@ impl FilenameParser {
 
         // Remove file extension first before any processing
         let mut cleaned_title = filename.to_string();
-        cleaned_title =
-            Regex::new(r"(?i)\.(mkv|mp4|avi|mov|wmv|flv|webm|m4v|mpg|mpeg)$")
-                .unwrap()
-                .replace(&cleaned_title, "")
-                .to_string();
+        cleaned_title = FILM_EXTENSION.replace(&cleaned_title, "").to_string();
 
         // Remove a trailing release group ("Movie.2019-GRP", "x264-GRP").
-        // Only a dash after a digit or a closing bracket counts, so a
-        // hyphenated title such as "Spider-Man" keeps its last word.
-        cleaned_title = Regex::new(r"([0-9\)\]])-\w+$")
-            .unwrap()
+        cleaned_title = FILM_RELEASE_GROUP
             .replace(&cleaned_title, "${1}")
             .to_string();
 
@@ -243,38 +274,20 @@ impl FilenameParser {
         let mut cleaned = title.to_string();
 
         // Remove file extensions first (case-insensitive)
-        cleaned =
-            Regex::new(r"(?i)\.(mkv|mp4|avi|mov|wmv|flv|webm|m4v|mpg|mpeg)$")
-                .unwrap()
-                .replace(&cleaned, "")
-                .to_string();
+        cleaned = FILM_EXTENSION.replace(&cleaned, "").to_string();
 
         // First pass: Remove everything in square brackets
-        cleaned = Regex::new(r"\[.*?\]")
-            .unwrap()
-            .replace_all(&cleaned, " ")
-            .to_string();
+        cleaned = IN_BRACKETS.replace_all(&cleaned, " ").to_string();
 
         // Remove everything after the first occurrence of common quality/format indicators
         // This handles cases like "Movie Title (2014) (1080p..." by cutting at the second parenthesis
-        // Each indicator must stand between delimiters, so short ones like
-        // "TS" or "DV" do not cut titles such as "Boogie Nights" mid-word.
-        let quality_cutoff_regex = Regex::new(
-            r"(?i)[\s._\-\(\[]+(?:BluRay|Bluray|BDRip|BRRip|WEBRip|WEB-DL|WEBDL-1080p|WebDl|SDTV|HDTV|DVDRip|CAM|TS|HC|HDCAM|HDRip|dvd|dvdrip|xvid|divx|x264|x265|h264|h265|hevc|10bit|10\s*bit|HDR|HDR10|DV|AC3|AAC|DTS|FLAC|Remux|REMUX|1080p|720p|480p|2160p|4K|UHD|\d{3,4}p)(?:[\s._\-\)\]]|$).*$"
-        ).unwrap();
-        cleaned = quality_cutoff_regex.replace(&cleaned, "").to_string();
-
-        // Edition cues require an explicit tag or a delimited suffix.
-        let edition_regex = Regex::new(
-            r"(?i)\s*(?:\{edition-[^}]+\}|\s+-\s+(?:unrated|extended(?: cut| edition)?|director'?s?\s*cut|theatrical(?: cut| edition)?|special\s*edition|ultimate\s*edition|final\s*cut|remastered|uncut))\s*$"
-        ).unwrap();
-        cleaned = edition_regex.replace(&cleaned, "").to_string();
+        cleaned = QUALITY_CUTOFF.replace(&cleaned, "").to_string();
+        cleaned = EDITION.replace(&cleaned, "").to_string();
 
         // Now remove any remaining content in parentheses (but be careful about nested or unmatched)
-        let paren_regex = Regex::new(r"\([^()]*\)").unwrap();
         while cleaned.contains('(') || cleaned.contains(')') {
             let old_len = cleaned.len();
-            cleaned = paren_regex.replace_all(&cleaned, " ").to_string();
+            cleaned = IN_PARENTHESES.replace_all(&cleaned, " ").to_string();
             // Also remove any lone parentheses
             cleaned = cleaned.replace(['(', ')'], " ");
             if cleaned.len() == old_len {
@@ -289,9 +302,11 @@ impl FilenameParser {
         // title ("1917", "Blade Runner 2049"), and a title that is its own
         // year ("1984 (1984)") keeps it.
         if let Some(y) = year {
-            let stripped = Regex::new(&format!(r"\b{y}\b"))
-                .unwrap()
-                .replace_all(&cleaned, "")
+            let year = y.to_string();
+            let stripped = FOUR_DIGITS
+                .replace_all(&cleaned, |found: &Captures<'_>| {
+                    found[0].replace(&year, "")
+                })
                 .to_string();
             if !stripped.trim().is_empty() {
                 cleaned = stripped;
@@ -319,11 +334,10 @@ impl FilenameParser {
     /// last one is. A later year after other words, as in
     /// "Back.to.the.Future.1985.Remastered.2020", is not taken.
     pub fn extract_year(&self, filename: &str) -> Option<u16> {
-        let year_regex = Regex::new(r"(?:19|20)\d{2}").ok()?;
         let bytes = filename.as_bytes();
         // A year stands alone: no digit before it and no letter or digit
         // after it, so "1920x1080" is not a year.
-        let mut candidates = year_regex.find_iter(filename).filter(|m| {
+        let mut candidates = YEAR.find_iter(filename).filter(|m| {
             m.start() > 0
                 && !bytes[m.start() - 1].is_ascii_digit()
                 && bytes
@@ -389,9 +403,7 @@ impl FilenameParser {
     /// Extract release group (usually at the end after a dash)
     pub fn extract_release_group(&self, filename: &str) -> Option<String> {
         // Look for pattern like "-GROUP" at the end of filename (before extension)
-        let group_regex = Regex::new(r"-(\w+)(?:\.\w+)?$").ok()?;
-
-        if let Some(captures) = group_regex.captures(filename)
+        if let Some(captures) = RELEASE_GROUP.captures(filename)
             && let Some(group_match) = captures.get(1)
         {
             return Some(group_match.as_str().to_string());

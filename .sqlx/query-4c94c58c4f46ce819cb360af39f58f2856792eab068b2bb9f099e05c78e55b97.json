@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH files AS (\n                SELECT id\n                FROM media_files\n                WHERE library_id = $1\n                  AND file_path = ANY($2)\n                  AND fingerprint_mtime_ms IS NOT NULL\n                ORDER BY id\n                FOR NO KEY UPDATE\n            )\n            UPDATE media_files AS file\n            SET fingerprint_mtime_ms = NULL,\n                fingerprint_weak_hash = NULL\n            FROM files\n            WHERE file.id = files.id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4c94c58c4f46ce819cb360af39f58f2856792eab068b2bb9f099e05c78e55b97"
+}

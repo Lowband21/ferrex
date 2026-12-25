@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO ferrex.watch_ordinary_mutations AS known\n                (owner_id, canonical_media_key, revision)\n            SELECT one.id, touched.key, 1\n            FROM ferrex.users one\n            CROSS JOIN unnest($2::text[]) AS touched(key)\n            WHERE one.id = ANY($1)\n            ON CONFLICT (owner_id, canonical_media_key) DO UPDATE\n            SET revision = known.revision + 1, last_action_id = NULL,\n                last_viewing_id = NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac4cb7e570c890d26192276506256acceb796cb4bd054c5418602ed9e707c1b0"
+}

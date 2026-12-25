@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH number AS (\n            SELECT DISTINCT *\n            FROM unnest($2::bigint[], $3::smallint[], $4::smallint[])\n                 AS one(series, season, episode)\n        )\n        SELECT (\n            SELECT COALESCE(jsonb_agg(to_jsonb(seen)), '[]')\n            FROM ferrex.user_watch_progress seen\n            WHERE seen.media_uuid = ANY($1)\n        ) AS \"progress!\", (\n            SELECT COALESCE(jsonb_agg(to_jsonb(seen)), '[]')\n            FROM ferrex.user_completed_media seen\n            WHERE seen.media_uuid = ANY($1)\n        ) AS \"completed!\", (\n            SELECT COALESCE(jsonb_agg(to_jsonb(seen)), '[]')\n            FROM ferrex.user_resume_movies seen\n            WHERE seen.media_uuid = ANY($1)\n        ) AS \"resume!\", (\n            SELECT COALESCE(jsonb_agg(to_jsonb(seen)), '[]')\n            FROM number\n            JOIN ferrex.user_episode_state seen\n              ON seen.tmdb_series_id = number.series\n             AND seen.season_number = number.season\n             AND seen.episode_number = number.episode\n        ) AS \"episodes!\", (\n            SELECT COALESCE(jsonb_agg(to_jsonb(seen)), '[]')\n            FROM number\n            JOIN ferrex.user_resume_episodes seen\n              ON seen.tmdb_series_id = number.series\n             AND seen.season_number = number.season\n             AND seen.episode_number = number.episode\n        ) AS \"resume_episodes!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "progress!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "completed!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "resume!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "episodes!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "resume_episodes!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int8Array",
+        "Int2Array",
+        "Int2Array"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4ac54c5d1bf9eef5850fe57e37179c1fb27f53f0abf79943f26dbef3c386cd7f"
+}

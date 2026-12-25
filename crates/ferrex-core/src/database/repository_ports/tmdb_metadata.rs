@@ -8,6 +8,8 @@ use ferrex_model::MediaID;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::database::repositories::{match_verdicts::Was, retitled};
+use crate::database::repository_ports::media_references::FoundSeries;
 use crate::database::repository_ports::tmdb_metadata_batch_bulk::load_movie_details_for_batch;
 use crate::database::repository_ports::tmdb_metadata_bulk::{
     load_episode_details_bulk, load_movie_details_bulk,
@@ -219,34 +221,48 @@ impl<'a> TmdbMetadataRepository<'a> {
             ))
         })?;
 
+        let change = retitled::film::prepare(&mut tx, movie).await?;
         let actual_file_id = store_media_file(&mut tx, &movie.file).await?;
+        let chosen = retitled::film::chosen(&mut tx, movie).await?;
 
-        // `movie.id` may be a newly generated UUID; if a row already exists for
+        // This may be a newly generated UUID; if a row already exists for
         // `(tmdb_id, library_id)`, Postgres will keep the existing `id`.
+        let id =
+            retitled::film::id_for(&mut tx, movie, chosen.as_ref()).await?;
         let canonical =
-            upsert_tmdb_movie_reference(&mut tx, movie, actual_file_id).await?;
+            upsert_tmdb_movie_reference(&mut tx, movie, id, actual_file_id)
+                .await?;
 
-        // Ensure the `media_files.media_id` matches the canonical movie reference id.
-        // This prevents downstream components (indexing, watch state, etc.) from
-        // observing a generated media id that wasn't actually inserted due
-        // to an `(tmdb_id, library_id)` conflict.
-        sqlx::query!(
-            r#"
+        if let Some(change) = change {
+            let film = Was {
+                id: canonical.id.to_uuid(),
+                tmdb_id: movie.tmdb_id,
+            };
+            change.finish(&mut tx, film, chosen.as_ref()).await?;
+        } else {
+            // Ensure the `media_files.media_id` matches the canonical movie
+            // reference id. This prevents downstream components (indexing,
+            // watch state, etc.) from observing a generated media id that
+            // wasn't actually inserted due to an `(tmdb_id, library_id)`
+            // conflict.
+            sqlx::query!(
+                r#"
             UPDATE media_files
             SET media_id = $1
             WHERE id = $2
             "#,
-            canonical.id.as_uuid(),
-            actual_file_id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to align media_files.media_id for movie: {}",
-                e
-            ))
-        })?;
+                canonical.id.as_uuid(),
+                actual_file_id
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                MediaError::Internal(format!(
+                    "Failed to align media_files.media_id for movie: {}",
+                    e
+                ))
+            })?;
+        }
 
         persist_movie_metadata(
             &mut tx,
@@ -279,7 +295,8 @@ impl<'a> TmdbMetadataRepository<'a> {
             ))
         })?;
 
-        let series_id = upsert_series(&mut tx, series).await?;
+        let series_id =
+            upsert_series(&mut tx, series, series.id.to_uuid()).await?;
 
         persist_series_metadata(
             &mut tx,
@@ -297,6 +314,18 @@ impl<'a> TmdbMetadataRepository<'a> {
         })?;
 
         Ok(series_id)
+    }
+
+    /// Gives the folder of a series the title that somebody chose for it, with
+    /// all its seasons and episodes.
+    pub async fn retitle_series(
+        &self,
+        found: &FoundSeries<'_>,
+    ) -> Result<SeriesID> {
+        let mut tx = self.pool.begin().await?;
+        let id = retitled::series::retitle(&mut tx, found).await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
     pub async fn store_season_reference(
@@ -373,6 +402,23 @@ impl<'a> TmdbMetadataRepository<'a> {
         });
         let mut tx = self.pool.begin().await?;
         let actual_file_id = store_media_file(&mut tx, &first.file).await?;
+        // The series can have got another title since its episodes were
+        // looked up.
+        let is_same = sqlx::query_scalar!(
+            r#"
+            SELECT COALESCE(tmdb_id, 0) = $2 AS "same!"
+            FROM ferrex.series
+            WHERE id = $1
+            FOR SHARE
+            "#,
+            first.series_id.to_uuid(),
+            first.tmdb_series_id as i64,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if is_same == Some(false) {
+            return Err(retitled::changed());
+        }
 
         let mut ids = vec![first.id; episodes.len()];
         for index in indexes {
@@ -1070,7 +1116,7 @@ async fn persist_movie_metadata(
     .await
 }
 
-async fn persist_series_metadata(
+pub(crate) async fn persist_series_metadata(
     tx: &mut Transaction<'_, Postgres>,
     series_id: Uuid,
     tmdb_id: u64,
@@ -1179,7 +1225,7 @@ async fn persist_series_metadata(
     .await
 }
 
-async fn persist_season_metadata(
+pub(crate) async fn persist_season_metadata(
     tx: &mut Transaction<'_, Postgres>,
     season_id: Uuid,
     tmdb_series_id: u64,
@@ -1342,7 +1388,7 @@ async fn persist_season_metadata(
     Ok(())
 }
 
-async fn persist_episode_metadata(
+pub(crate) async fn persist_episode_metadata(
     tx: &mut Transaction<'_, Postgres>,
     episode_id: Uuid,
     series_tmdb_id: u64,
@@ -3109,6 +3155,7 @@ struct CanonicalMovieReference {
 async fn upsert_tmdb_movie_reference(
     tx: &mut Transaction<'_, Postgres>,
     movie: &MovieReference,
+    id: Uuid,
     file_id: Uuid,
 ) -> Result<CanonicalMovieReference> {
     let canonical = sqlx::query_as!(
@@ -3123,7 +3170,7 @@ async fn upsert_tmdb_movie_reference(
             updated_at = NOW()
         RETURNING id, batch_id
         "#,
-        movie.id.to_uuid(),
+        id,
         movie.library_id.as_uuid(),
         file_id,
         movie.tmdb_id as i64,
@@ -3140,9 +3187,10 @@ async fn upsert_tmdb_movie_reference(
     })
 }
 
-async fn upsert_series(
+pub(crate) async fn upsert_series(
     tx: &mut Transaction<'_, Postgres>,
     series: &Series,
+    id: Uuid,
 ) -> Result<SeriesID> {
     let tmdb_id = if series.tmdb_id == 0 {
         None
@@ -3168,7 +3216,7 @@ async fn upsert_series(
                 updated_at = NOW()
             RETURNING id
             "#,
-            series.id.to_uuid(),
+            id,
             series.library_id.as_uuid(),
             tmdb_value,
             series.title.as_str(),
@@ -3193,7 +3241,7 @@ async fn upsert_series(
                 updated_at = NOW()
             RETURNING id
             "#,
-            series.id.to_uuid(),
+            id,
             series.library_id.as_uuid(),
             series.title.as_str(),
             series.theme_color.as_deref(),

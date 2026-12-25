@@ -645,7 +645,7 @@ const FOUND: [(&str, &str); 22] = [
 ];
 /// What people made, what the server made for them, and what only libraries
 /// have that cannot be scanned from the start.
-const STAYS: [&str; 14] = [
+const STAYS: [&str; 15] = [
     "account_library_grants",
     "catalog_assets",
     "catalog_changes",
@@ -659,6 +659,7 @@ const STAYS: [&str; 14] = [
     "intelligence_artifacts",
     "intelligence_runs",
     "lab_snapshots",
+    "match_verdicts",
     "private_library_members",
 ];
 

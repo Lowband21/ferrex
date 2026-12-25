@@ -4,6 +4,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
+    time::UNIX_EPOCH,
 };
 
 use async_trait::async_trait;
@@ -15,7 +16,7 @@ use ferrex_model::{
 };
 use tracing::{error, warn};
 
-use super::choice::choose;
+use super::choice::{Choice, How, choose};
 use super::decision::{Decision, MatchLog};
 use super::evidence::{About, Said, Subject};
 
@@ -23,7 +24,9 @@ use crate::{
     database::repository_ports::{
         images::VarInput,
         media_files::MediaFilesWritePort,
-        media_references::{CatalogKey, MediaReferencesRepository},
+        media_references::{
+            CatalogKey, FoundSeason, FoundSeries, MediaReferencesRepository,
+        },
     },
     domain::media::tv_parser::{EpisodeAddress, TvParser},
     error::{MediaError, Result},
@@ -46,6 +49,7 @@ use crate::{
         image::MediaImages,
         media::{EpisodeReference, MovieReference, SeasonReference, Series},
         numbers::{EpisodeNumber, SeasonNumber},
+        prelude::LibraryReference,
         titles::{MovieTitle, SeriesTitle},
         urls::{EpisodeURL, MovieURL, SeasonURL, SeriesURL, UrlLike},
     },
@@ -55,18 +59,22 @@ use crate::domain::scan::actors::metadata::{
     DefaultMetadataActor, MediaReadyForIndex, MetadataActor, MetadataCommand,
 };
 use crate::domain::scan::orchestration::context::{
-    EpisodeLink, EpisodeRef, ScanNodeKind, SeasonLink, SeasonRef, SeriesHint,
-    SeriesLink, SeriesRef, SeriesRootPath, SeriesScanHierarchy,
+    EpisodeLink, EpisodeRef, FolderScanContext, MovieScanHierarchy,
+    ScanNodeKind, SeasonLink, SeasonRef, SeriesHint, SeriesLink, SeriesRef,
+    SeriesRootPath, SeriesScanHierarchy,
 };
 use crate::domain::scan::{
     AnalyzeScanHierarchy, MediaFingerprint,
     actors::analyze::MediaAnalyzed,
     orchestration::{
-        job::{ImageFetchJob, ImageFetchPriority, ScanReason},
+        job::{
+            ImageFetchJob, ImageFetchPriority, MetadataEnrichJob, ScanReason,
+        },
         series::{
             SeriesFolderClues, SeriesLocator, SeriesMetadataProvider,
             SeriesResolution, collapse_whitespace,
         },
+        work_planning::folder_around,
     },
 };
 use tmdb_api::{
@@ -389,9 +397,24 @@ impl TmdbMetadataActor {
         hint: &SeriesHint,
     ) -> Result<Series> {
         let subject = Subject::Series;
-        let said = Said::of_series(Path::new(root.as_str()), hint).await?;
-        let region = hint.region.as_deref();
-        let choice = choose(&*self.tmdb, subject, &said, None, region).await?;
+        let said = Said::of_series(Path::new(root.as_str()), hint).await;
+        let chosen = self
+            .matches
+            .chosen(library_id, subject, root.as_str())
+            .await?;
+        let (said, choice) = match chosen {
+            Some(tmdb_id) => {
+                let choice = Choice::known(tmdb_id, How::Correction);
+                (said.unwrap_or_default(), choice)
+            }
+            None => {
+                let said = said?;
+                let region = hint.region.as_deref();
+                let choice =
+                    choose(&*self.tmdb, subject, &said, None, region).await?;
+                (said, choice)
+            }
+        };
         let mut decision =
             Decision::new(library_id, subject, root.as_str(), said, &choice);
         let tmdb_id = match choice.outcome {
@@ -422,6 +445,174 @@ impl TmdbMetadataActor {
         decision.settle(series_ref.id.to_uuid(), &about);
         self.keep(&decision).await;
         Ok(series_ref)
+    }
+
+    /// Stores a film file without waiting for a scan, with the title that
+    /// somebody chose for it.
+    pub async fn store_film(
+        &self,
+        library: &LibraryReference,
+        path: &str,
+    ) -> Result<MediaReadyForIndex> {
+        let file = tokio::fs::metadata(path).await?;
+        let modified = file.modified()?.duration_since(UNIX_EPOCH);
+        let context = folder_around(library, Path::new(path))?;
+        let (node, folder) = match context {
+            FolderScanContext::Movie(folder) => {
+                (ScanNodeKind::MovieFolder, folder)
+            }
+            FolderScanContext::MovieLibraryRoot(folder) => {
+                (ScanNodeKind::MovieFile, folder)
+            }
+            _ => {
+                return Err(MediaError::InvalidMedia(
+                    "only a library of films has films".into(),
+                ));
+            }
+        };
+        let job = MetadataEnrichJob {
+            library_id: library.id,
+            media_id: MediaID::Movie(MovieID::new()),
+            variant: VideoMediaType::Movie,
+            hierarchy: AnalyzeScanHierarchy::Movie(MovieScanHierarchy {
+                movie_root_path: folder.movie_root_path,
+                movie_id: None,
+                extra_tag: None,
+            }),
+            node,
+            path_norm: path.to_owned(),
+            // This is what the scan of a folder remembers of a file.
+            fingerprint: MediaFingerprint {
+                size: file.len(),
+                mtime: modified
+                    .map(|since| since.as_millis() as i64)
+                    .unwrap_or_default(),
+                ..MediaFingerprint::default()
+            },
+            scan_reason: ScanReason::UserRequested,
+        };
+        self.enrich_movie(job.into()).await
+    }
+
+    /// Gives the folder of a series the title that somebody chose for it. This
+    /// is for a folder that has another title in the library.
+    pub async fn retitle_series(
+        &self,
+        library_id: LibraryId,
+        root: &SeriesRootPath,
+        hint: &SeriesHint,
+    ) -> Result<MediaReadyForIndex> {
+        let subject = Subject::Series;
+        let folder = root.as_str();
+        let chosen = self.matches.chosen(library_id, subject, folder).await?;
+        let tmdb_id = chosen.ok_or_else(|| {
+            MediaError::Conflict("nobody chose a title for this folder".into())
+        })?;
+        let known = self
+            .media_refs
+            .get_series_by_tmdb_id(library_id, tmdb_id)
+            .await?;
+        let series = match known {
+            Some(series) => series,
+            None => self.build_series_reference(library_id, tmdb_id).await?,
+        };
+        let mut seasons = Vec::new();
+        let numbers = self
+            .media_refs
+            .seasons_in_folder(library_id, folder)
+            .await?;
+        for number in numbers {
+            seasons.extend(self.find_season(&series, number).await?);
+        }
+        let found = FoundSeries {
+            folder,
+            series: &series,
+            seasons: &seasons,
+        };
+        let id = self.media_refs.retitle_series(&found).await?;
+        self.image_service
+            .prewarm_card_backdrop(series.details.primary_backdrop_iid);
+        let said = Said::of_series(Path::new(folder), hint).await;
+        let choice = Choice::known(tmdb_id, How::Correction);
+        let mut decision = Decision::new(
+            library_id,
+            subject,
+            folder,
+            said.unwrap_or_default(),
+            &choice,
+        );
+        decision.settle(id.to_uuid(), &About::from(&series.details));
+        self.keep(&decision).await;
+        let title = series.title.as_str().to_string();
+        Ok(ready_series(library_id, root, id, None, title, tmdb_id))
+    }
+
+    /// A season and what TMDB lists about each of its episodes. A scan finds
+    /// out the rest.
+    async fn find_season(
+        &self,
+        series: &Series,
+        number: u16,
+    ) -> Result<Option<FoundSeason>> {
+        let tmdb_id = series.tmdb_id;
+        let season = match self.tmdb.get_season(tmdb_id, number, None).await {
+            Ok(season) => season,
+            Err(ProviderError::NotFound) => return Ok(None),
+            Err(error) => {
+                return Err(MediaError::Internal(format!(
+                    "Failed to fetch season {number} for series {tmdb_id}: \
+                     {error}"
+                )));
+            }
+        };
+        let mut episodes: Vec<_> =
+            season.episodes.iter().map(Self::episode_details).collect();
+        self.store_stills(&mut episodes).await?;
+        let season = self
+            .build_season_reference(series.library_id, series, number, season)
+            .await?;
+        Ok(Some(FoundSeason {
+            details: season.details,
+            episodes,
+        }))
+    }
+
+    /// Registers the pictures of episodes, so that they can be shown.
+    async fn store_stills(
+        &self,
+        episodes: &mut [EpisodeDetails],
+    ) -> Result<()> {
+        let mut pictured = Vec::new();
+        let mut stills = Vec::new();
+        let paths: Vec<_> = episodes
+            .iter()
+            .map(|episode| episode.still_path.clone().unwrap_or_default())
+            .collect();
+        for (at, path) in paths.iter().enumerate() {
+            let path = path.trim();
+            if path.is_empty() {
+                continue;
+            }
+            pictured.push(at);
+            stills.push(VarInput {
+                media_id: Uuid::now_v7(),
+                media_type: ImageMediaType::Episode,
+                tmdb_path: path,
+                imz: ImageSize::thumbnail(),
+                width: 0,
+                height: 0,
+                lang: "",
+                v_avg: 0.0,
+                v_cnt: 0,
+                is_primary: true,
+            });
+        }
+        let images = &self.image_service.images;
+        let stored = images.upsert_variants(&stills).await?;
+        for (at, still) in pictured.into_iter().zip(stored) {
+            episodes[at].primary_still_iid = Some(still.iid);
+        }
+        Ok(())
     }
 
     fn extract_technical_metadata(
@@ -2022,15 +2213,31 @@ impl TmdbMetadataActor {
         let dedicated_folder = command.analyzed.node != ScanNodeKind::MovieFile;
         let library_id = command.analyzed.library_id;
         let subject = Subject::Film;
-        let said = Said::of_film(&path, dedicated_folder).await?;
-        // A file that already belongs to a movie (rewritten in place, or a
-        // replacement in the movie's folder) keeps that movie unless its own
-        // sidecar or name says otherwise.
-        let known = self
-            .known_movie_tmdb_id(library_id, command.analyzed.media_id)
-            .await?;
-        let choice = choose(&*self.tmdb, subject, &said, known, None).await?;
         let path_norm = command.analyzed.path_norm.as_str();
+        let said = Said::of_film(&path, dedicated_folder).await;
+        let chosen =
+            self.matches.chosen(library_id, subject, path_norm).await?;
+        let (said, choice) = match chosen {
+            // It no longer matters if a file beside the film makes no sense.
+            Some(tmdb_id) => {
+                let choice = Choice::known(tmdb_id, How::Correction);
+                let said = said
+                    .or_else(|_| Said::of_film_name(&path, dedicated_folder));
+                (said.unwrap_or_default(), choice)
+            }
+            None => {
+                let said = said?;
+                // A file that already belongs to a movie (rewritten in place,
+                // or a replacement in the movie's folder) keeps that movie
+                // unless its own sidecar or name says otherwise.
+                let known = self
+                    .known_movie_tmdb_id(library_id, command.analyzed.media_id)
+                    .await?;
+                let choice =
+                    choose(&*self.tmdb, subject, &said, known, None).await?;
+                (said, choice)
+            }
+        };
         let mut decision =
             Decision::new(library_id, subject, path_norm, said, &choice);
         let tmdb_id = match choice.outcome {
@@ -3358,6 +3565,38 @@ impl TmdbMetadataActor {
         })
     }
 
+    /// What TMDB says about an episode, without anybody who took part in it.
+    fn episode_details(details: &tmdb_api::tvshow::Episode) -> EpisodeDetails {
+        EpisodeDetails {
+            cast: Vec::new(),
+            metadata_coverage: Vec::new(),
+            id: details.inner.id,
+            episode_number: details.inner.episode_number as u16,
+            season_number: details.inner.season_number as u16,
+            name: details.inner.name.clone(),
+            overview: details.inner.overview.clone(),
+            air_date: details.inner.air_date.as_ref().map(|d| d.to_string()),
+            runtime: details.inner.runtime,
+            still_path: details.inner.still_path.clone(),
+            primary_still_iid: None,
+            vote_average: Some(details.inner.vote_average as f32),
+            vote_count: Some(details.inner.vote_count as u32),
+            production_code: if details.inner.production_code.is_empty() {
+                None
+            } else {
+                Some(details.inner.production_code.clone())
+            },
+            external_ids: ExternalIds::default(),
+            images: MediaImages::default(),
+            videos: Vec::new(),
+            keywords: Vec::new(),
+            translations: Vec::new(),
+            guest_stars: Vec::new(),
+            crew: Vec::new(),
+            content_ratings: Vec::new(),
+        }
+    }
+
     async fn create_episode_reference(
         &self,
         command: &MetadataCommand,
@@ -3429,43 +3668,7 @@ impl TmdbMetadataActor {
                             "episode_identity_conflict".into(),
                         ));
                     }
-                    let mapped = EpisodeDetails {
-                        cast: Vec::new(),
-                        metadata_coverage: Vec::new(),
-                        id: details.inner.id,
-                        episode_number: details.inner.episode_number as u16,
-                        season_number: details.inner.season_number as u16,
-                        name: details.inner.name.clone(),
-                        overview: details.inner.overview.clone(),
-                        air_date: details
-                            .inner
-                            .air_date
-                            .as_ref()
-                            .map(|d| d.to_string()),
-                        runtime: details.inner.runtime,
-                        still_path: details.inner.still_path.clone(),
-                        primary_still_iid: None,
-                        vote_average: Some(details.inner.vote_average as f32),
-                        vote_count: Some(details.inner.vote_count as u32),
-                        production_code: if details
-                            .inner
-                            .production_code
-                            .is_empty()
-                        {
-                            None
-                        } else {
-                            Some(details.inner.production_code.clone())
-                        },
-                        external_ids: ExternalIds::default(),
-                        images: MediaImages::default(),
-                        videos: Vec::new(),
-                        keywords: Vec::new(),
-                        translations: Vec::new(),
-                        guest_stars: Vec::new(),
-                        crew: Vec::new(),
-                        content_ratings: Vec::new(),
-                    };
-                    mapped
+                    Self::episode_details(&details)
                 }
                 Err(ProviderError::NotFound) => {
                     return Err(MediaError::InvalidMedia(format!(
@@ -3738,6 +3941,54 @@ impl MetadataActor for TmdbMetadataActor {
     }
 }
 
+/// A series that everybody can be told about.
+fn ready_series(
+    library_id: LibraryId,
+    root: &SeriesRootPath,
+    id: SeriesID,
+    slug: Option<String>,
+    title: String,
+    tmdb_id: u64,
+) -> MediaReadyForIndex {
+    let series = SeriesRef {
+        id,
+        slug,
+        title: Some(title.clone()),
+    };
+    let hierarchy = AnalyzeScanHierarchy::Series(SeriesScanHierarchy::new(
+        SeriesLink::Resolved(series),
+        root.clone(),
+    ));
+    let analyzed = MediaAnalyzed {
+        library_id,
+        media_id: MediaID::Series(id),
+        variant: VideoMediaType::Series,
+        hierarchy: hierarchy.clone(),
+        node: ScanNodeKind::SeriesRoot,
+        path_norm: root.as_str().to_string(),
+        fingerprint: MediaFingerprint::default(),
+        analyzed_at: Utc::now(),
+        analysis: crate::domain::scan::actors::analyze::AnalysisContext {
+            technical: None,
+            demo_note: None,
+            tmdb_id_hint: Some(tmdb_id),
+            probe_error: None,
+        },
+        thumbnails: Vec::new(),
+    };
+    MediaReadyForIndex {
+        library_id,
+        media_id: analyzed.media_id,
+        variant: analyzed.variant,
+        hierarchy,
+        node: analyzed.node.clone(),
+        normalized_title: Some(title),
+        analyzed,
+        prepared_at: Utc::now(),
+        image_jobs: vec![],
+    }
+}
+
 #[async_trait]
 impl SeriesMetadataProvider for TmdbMetadataActor {
     async fn resolve_series(
@@ -3750,44 +4001,14 @@ impl SeriesMetadataProvider for TmdbMetadataActor {
         let series_ref = self
             .resolve_series_from_hint(library_id, series_root_path, hint)
             .await?;
-        let hierarchy = SeriesScanHierarchy::new(
-            SeriesLink::Resolved(SeriesRef {
-                id: series_ref.id,
-                slug: hint.slug.clone(),
-                title: Some(series_ref.title.as_str().to_string()),
-            }),
-            series_root_path.clone(),
+        let ready = ready_series(
+            library_id,
+            series_root_path,
+            series_ref.id,
+            hint.slug.clone(),
+            series_ref.title.as_str().to_string(),
+            series_ref.tmdb_id,
         );
-
-        let analyzed = MediaAnalyzed {
-            library_id,
-            media_id: MediaID::Series(series_ref.id),
-            variant: VideoMediaType::Series,
-            hierarchy: AnalyzeScanHierarchy::Series(hierarchy.clone()),
-            node: ScanNodeKind::SeriesRoot,
-            path_norm: series_root_path.as_str().to_string(),
-            fingerprint: MediaFingerprint::default(),
-            analyzed_at: Utc::now(),
-            analysis: crate::domain::scan::actors::analyze::AnalysisContext {
-                technical: None,
-                demo_note: None,
-                tmdb_id_hint: Some(series_ref.tmdb_id),
-                probe_error: None,
-            },
-            thumbnails: Vec::new(),
-        };
-
-        let ready = MediaReadyForIndex {
-            library_id,
-            media_id: analyzed.media_id,
-            variant: analyzed.variant,
-            hierarchy: AnalyzeScanHierarchy::Series(hierarchy.clone()),
-            node: analyzed.node.clone(),
-            normalized_title: Some(series_ref.title.as_str().to_string()),
-            analyzed,
-            prepared_at: Utc::now(),
-            image_jobs: vec![],
-        };
 
         Ok(SeriesResolution {
             series_ref: SeriesRef {

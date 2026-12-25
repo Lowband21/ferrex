@@ -8,7 +8,8 @@
 //! what is done is in the database.
 
 use crate::infra::{
-    app_state::AppState, demo_mode, playback::inspector::Inspector,
+    app_state::AppState, corrections::Corrections, demo_mode,
+    playback::inspector::Inspector,
 };
 use ferrex_core::{
     database::repositories::match_decisions::{
@@ -28,7 +29,7 @@ use ferrex_core::{
     types::LibraryId,
 };
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     fmt,
     path::Path,
     sync::Arc,
@@ -63,9 +64,13 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         Arc::clone(&provider) as Arc<dyn Catalog>,
         Arc::clone(state.inspector()),
     );
+    let corrections = Corrections::of(&state);
     let work = async {
+        let mut failed = HashSet::new();
         loop {
-            let done = grader.round(provider.is_configured()).await;
+            let stored = corrections.catch_up(&mut failed).await;
+            let graded = grader.round(provider.is_configured()).await;
+            let done = stored.and_then(|stored| Ok(stored + graded?));
             sleep(match done {
                 Ok(0) => PAUSE,
                 Ok(_) => Duration::from_secs(1),

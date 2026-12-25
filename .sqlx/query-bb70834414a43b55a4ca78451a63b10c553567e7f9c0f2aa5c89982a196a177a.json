@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.match_decisions\n             WHERE id = ferrex.place_id($1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb70834414a43b55a4ca78451a63b10c553567e7f9c0f2aa5c89982a196a177a"
+}

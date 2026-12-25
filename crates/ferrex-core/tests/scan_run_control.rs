@@ -14,14 +14,16 @@ use ferrex_core::{
         build_root_scan_context,
         config::OrchestratorConfig,
         context::{
-            EpisodeHint, EpisodeLink, EpisodeScanHierarchy, ScanNodeKind,
-            SeasonLink, SeriesHint, SeriesLink, SeriesRootPath,
+            EpisodeHint, EpisodeLink, EpisodeScanHierarchy, MovieRootPath,
+            MovieScanHierarchy, ScanNodeKind, SeasonLink, SeriesHint,
+            SeriesLink, SeriesRootPath,
         },
         events::JobEventPayload,
         job::{
-            DependencyKey, EnqueueRequest, EpisodeMatchJob, FolderScanJob,
-            JobId, JobKind, JobPayload, JobPriority, MediaFingerprint,
-            ScanReason, SeriesResolveJob,
+            AnalyzeScanHierarchy, DependencyKey, EnqueueRequest,
+            EpisodeMatchJob, FolderScanJob, JobId, JobKind, JobPayload,
+            JobPriority, MediaFingerprint, MetadataEnrichJob, ScanReason,
+            SeriesResolveJob,
         },
         lease::{DequeueRequest, JobLease, QueueSelector},
         persistence::PostgresQueueService,
@@ -29,6 +31,7 @@ use ferrex_core::{
             FailOutcome, LeaseExpiryScanner, QueueService,
             QueueTransitionOutcome,
         },
+        scan_cursor::ScanCursorId,
     },
     error::MediaError,
     types::{
@@ -46,6 +49,9 @@ use std::{
 };
 use tokio::sync::Barrier;
 use uuid::Uuid;
+
+#[path = "fixtures/lock_order.rs"]
+mod lock_order;
 
 async fn library(pool: &PgPool, library_type: LibraryType) -> LibraryReference {
     let id = LibraryId::new();
@@ -211,6 +217,29 @@ fn episode(
         }),
     )
     .with_dependency(DependencyKey::series_root(root));
+    request.correlation_id = Some(owner);
+    request
+}
+
+/// Looks up the film in a folder.
+fn enrich(lib: &LibraryReference, folder: &str, owner: Uuid) -> EnqueueRequest {
+    let mut request = EnqueueRequest::new(
+        JobPriority::P1,
+        JobPayload::MetadataEnrich(MetadataEnrichJob {
+            library_id: lib.id,
+            media_id: MediaID::new(VideoMediaType::Movie),
+            variant: VideoMediaType::Movie,
+            hierarchy: AnalyzeScanHierarchy::Movie(MovieScanHierarchy {
+                movie_root_path: MovieRootPath::try_new(folder).unwrap(),
+                movie_id: None,
+                extra_tag: None,
+            }),
+            node: ScanNodeKind::MovieFolder,
+            path_norm: format!("{folder}/film.mkv"),
+            fingerprint: MediaFingerprint::default(),
+            scan_reason: ScanReason::BulkSeed,
+        }),
+    );
     request.correlation_id = Some(owner);
     request
 }
@@ -496,6 +525,40 @@ async fn a_series_stays_for_episodes_somebody_else_waits_for(pool: PgPool) {
         HashSet::from([awaited_job, waiting]),
         "without its series, the other run's episode would wait forever"
     );
+}
+
+/// Whoever gives a file another title has the file first, and its folder last.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn cancelling_takes_files_before_their_folders(pool: PgPool) {
+    let lib = library(&pool, LibraryType::Movies).await;
+    let queue = PostgresQueueService::new(pool.clone()).await.unwrap();
+    let scan = start(&pool, &lib, ScanRunMode::Manual).await;
+    let folder = format!("{}/film", lib.paths[0].display());
+    enqueue(&queue, enrich(&lib, &folder, scan)).await;
+    sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size,fingerprint_mtime_ms) VALUES($1,uuidv7(),'movie',$2||'/film.mkv','film.mkv',1,7)")
+        .bind(lib.id.to_uuid())
+        .bind(&folder)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cursor = ScanCursorId::new(lib.id, &vec![folder.clone().into()]);
+    sqlx::query("INSERT INTO scan_cursors(library_id,path_hash,folder_path_norm,listing_hash) VALUES($1,$2,$3,'known')")
+        .bind(lib.id.to_uuid())
+        .bind(cursor.path_hash as i64)
+        .bind(&folder)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let cancel = cancel(&queue, &lib, scan);
+    lock_order::beside(&pool, "media_files", &["scan_cursors"], cancel)
+        .await
+        .expect("run was active");
+    let forgotten: bool = sqlx::query_scalar("SELECT listing_hash='' AND fingerprint_mtime_ms IS NULL FROM scan_cursors,media_files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(forgotten, "the next scan looks at both");
 }
 
 /// Never finishes a folder called "stuck" by itself.

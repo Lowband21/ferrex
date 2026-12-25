@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.collection_definitions\n        SET revision = revision + 1,\n            etag = concat('collection:', id::text, ':v', revision + 1),\n            updated_at = now()\n        WHERE id = ANY($1)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86778938c7038b4e5524ff41ac219c0463bb7a3ac3949ace4d4227a374c85cc1"
+}

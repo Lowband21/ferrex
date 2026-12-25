@@ -15,6 +15,8 @@
 //!    group. A failing series resolution locks its own row before the episode
 //!    matches it releases, and every release locks those by ID, so nothing can
 //!    wait for this transaction while this transaction waits for it.
+//! 4. Files by ID, and then what is remembered about folders. Whoever gives
+//!    files another title takes both in the same order.
 //!
 //! Workers lease with `SKIP LOCKED` and finish one row at a time, so they hold
 //! no other queue row while they wait for one of these.
@@ -307,34 +309,51 @@ async fn reopen_unfinished(
         }
     }
 
-    if !folders.is_empty() {
-        let folders: Vec<i64> = folders.into_iter().collect();
+    if !files.is_empty() {
         sqlx::query!(
             r#"
-            UPDATE scan_cursors
-            SET listing_hash = ''
-            WHERE library_id = $1
-              AND path_hash = ANY($2)
-              AND listing_hash <> ''
+            WITH files AS (
+                SELECT id
+                FROM media_files
+                WHERE library_id = $1
+                  AND file_path = ANY($2)
+                  AND fingerprint_mtime_ms IS NOT NULL
+                ORDER BY id
+                FOR NO KEY UPDATE
+            )
+            UPDATE media_files AS file
+            SET fingerprint_mtime_ms = NULL,
+                fingerprint_weak_hash = NULL
+            FROM files
+            WHERE file.id = files.id
             "#,
             library_id.to_uuid(),
-            &folders,
+            &files,
         )
         .execute(&mut *connection)
         .await?;
     }
-    if !files.is_empty() {
+    if !folders.is_empty() {
+        let folders: Vec<i64> = folders.into_iter().collect();
         sqlx::query!(
             r#"
-            UPDATE media_files
-            SET fingerprint_mtime_ms = NULL,
-                fingerprint_weak_hash = NULL
-            WHERE library_id = $1
-              AND file_path = ANY($2)
-              AND fingerprint_mtime_ms IS NOT NULL
+            WITH folders AS (
+                SELECT path_hash
+                FROM scan_cursors
+                WHERE library_id = $1
+                  AND path_hash = ANY($2)
+                  AND listing_hash <> ''
+                ORDER BY path_hash
+                FOR UPDATE
+            )
+            UPDATE scan_cursors AS cursor
+            SET listing_hash = ''
+            FROM folders
+            WHERE cursor.library_id = $1
+              AND cursor.path_hash = folders.path_hash
             "#,
             library_id.to_uuid(),
-            &files,
+            &folders,
         )
         .execute(connection)
         .await?;

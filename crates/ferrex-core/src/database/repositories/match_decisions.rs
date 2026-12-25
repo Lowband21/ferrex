@@ -8,10 +8,11 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::match_verdicts::{chosen_on, found};
 use crate::{
     domain::scan::actors::provider::{
         decision::{Decision, MatchLog, Measured},
-        evidence::{About, Household, ProviderId, Title, spoken},
+        evidence::{About, Household, ProviderId, Subject, Title, spoken},
     },
     error::{MediaError, Result},
     types::LibraryId,
@@ -524,8 +525,23 @@ impl MatchDecisions {
 
 #[async_trait]
 impl MatchLog for MatchDecisions {
+    async fn chosen(
+        &self,
+        library_id: LibraryId,
+        subject: Subject,
+        path: &str,
+    ) -> Result<Option<u64>> {
+        let mut connection = self.pool.acquire().await?;
+        let library = library_id.to_uuid();
+        let chosen = chosen_on(&mut connection, library, subject, path).await?;
+        Ok(chosen.and_then(|chosen| chosen.tmdb_id))
+    }
+
     async fn keep(&self, decision: &Decision) -> Result<()> {
-        self.write(decision, true).await
+        self.write(decision, true).await?;
+        let mut connection = self.pool.acquire().await?;
+        let library = decision.library_id.to_uuid();
+        found(&mut connection, library, &decision.path).await
     }
 }
 

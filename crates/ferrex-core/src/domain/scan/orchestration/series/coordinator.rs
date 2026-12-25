@@ -115,6 +115,16 @@ impl SeriesCoordinator {
         Ok(SeriesDiscoveryOutcome::new(state))
     }
 
+    /// Whether it is known which series a folder is.
+    pub async fn is_resolved(
+        &self,
+        library_id: LibraryId,
+        series_root_path: &SeriesRootPath,
+    ) -> Result<bool> {
+        let state = self.states.get(library_id, series_root_path).await?;
+        Ok(state.is_some_and(|state| state.is_resolved()))
+    }
+
     /// Record an episode's unresolved series root and decide whether it can
     /// advance immediately or must wait behind the series-root dependency.
     pub async fn prepare_episode_dependency(

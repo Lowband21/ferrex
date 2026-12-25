@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ferrex.user_completed_media AS known\n            (user_id, media_uuid, media_type, completed_at)\n        SELECT seen.user_id, move.new, seen.media_type, seen.completed_at\n        FROM unnest($1::uuid[], $2::uuid[]) AS move(old, new)\n        JOIN ferrex.user_completed_media seen ON seen.media_uuid = move.old\n        ON CONFLICT (user_id, media_uuid) DO UPDATE\n        SET completed_at = GREATEST(known.completed_at, EXCLUDED.completed_at)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1118232c3262ed86aa3ad6ebb262b856c01a7ed5f536e9eed4f2c5222d226037"
+}

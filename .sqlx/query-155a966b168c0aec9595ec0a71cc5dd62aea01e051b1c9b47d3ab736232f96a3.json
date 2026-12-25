@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.watch_events event\n        SET canonical_media_key = moved.key,\n            media_id = moved.media,\n            kind = CASE WHEN moved.repeated THEN 'baseline'\n                   ELSE event.kind END,\n            count_contribution = CASE WHEN moved.repeated THEN 1\n                                 ELSE event.count_contribution END\n        FROM unnest($1::uuid[], $2::text[], $3::jsonb[], $4::boolean[])\n             AS moved(event, key, media, repeated)\n        WHERE event.event_id = moved.event\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray",
+        "JsonbArray",
+        "BoolArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "155a966b168c0aec9595ec0a71cc5dd62aea01e051b1c9b47d3ab736232f96a3"
+}

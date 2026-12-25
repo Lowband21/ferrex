@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH move AS (\n            SELECT *\n            FROM unnest(\n                $1::bigint[], $2::smallint[], $3::smallint[],\n                $4::bigint[], $5::smallint[], $6::smallint[]\n            ) AS one(\n                series, season, episode, new_series, new_season, new_episode\n            )\n        ),\n        state AS (\n            INSERT INTO ferrex.user_episode_state AS known (\n                user_id, tmdb_series_id, season_number, episode_number,\n                position, duration, last_watched, is_completed,\n                last_media_uuid\n            )\n            SELECT seen.user_id, move.new_series, move.new_season,\n                   move.new_episode, seen.position, seen.duration,\n                   seen.last_watched, seen.is_completed, seen.last_media_uuid\n            FROM move\n            JOIN ferrex.user_episode_state seen\n              ON seen.tmdb_series_id = move.series\n             AND seen.season_number = move.season\n             AND seen.episode_number = move.episode\n            ON CONFLICT (\n                user_id, tmdb_series_id, season_number, episode_number\n            ) DO UPDATE\n            SET position = GREATEST(known.position, EXCLUDED.position),\n                duration = CASE WHEN EXCLUDED.position > known.position\n                           THEN EXCLUDED.duration ELSE known.duration END,\n                last_watched = GREATEST(\n                    known.last_watched, EXCLUDED.last_watched\n                ),\n                is_completed = known.is_completed OR EXCLUDED.is_completed,\n                last_media_uuid = COALESCE(\n                    known.last_media_uuid, EXCLUDED.last_media_uuid\n                )\n        )\n        INSERT INTO ferrex.user_resume_episodes AS known (\n            user_id, tmdb_series_id, season_number, episode_number,\n            position, duration, last_watched, is_completed\n        )\n        SELECT seen.user_id, move.new_series, move.new_season,\n               move.new_episode, seen.position, seen.duration,\n               seen.last_watched, seen.is_completed\n        FROM move\n        JOIN ferrex.user_resume_episodes seen\n          ON seen.tmdb_series_id = move.series\n         AND seen.season_number = move.season\n         AND seen.episode_number = move.episode\n        ON CONFLICT (\n            user_id, tmdb_series_id, season_number, episode_number\n        ) DO UPDATE\n        SET position = GREATEST(known.position, EXCLUDED.position),\n            duration = CASE WHEN EXCLUDED.position > known.position\n                       THEN EXCLUDED.duration ELSE known.duration END,\n            last_watched = GREATEST(\n                known.last_watched, EXCLUDED.last_watched\n            ),\n            is_completed = known.is_completed OR EXCLUDED.is_completed\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int2Array",
+        "Int2Array",
+        "Int8Array",
+        "Int2Array",
+        "Int2Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23e4029100e185db173f35b48fe093cc74901d6c7be11585e4765930f1214b8b"
+}

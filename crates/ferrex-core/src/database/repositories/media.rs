@@ -1099,6 +1099,13 @@ impl PostgresMediaRepository {
             )));
         };
 
+        super::match_verdicts::moved(
+            self.pool(),
+            library_id.to_uuid(),
+            old_path,
+            new_path,
+        )
+        .await?;
         Ok(row.id)
     }
 

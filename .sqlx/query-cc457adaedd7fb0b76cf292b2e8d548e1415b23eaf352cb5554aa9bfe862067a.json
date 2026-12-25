@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ferrex.media_files\n         WHERE media_id IN (\n             SELECT media_id FROM ferrex.media_files\n             WHERE library_id = $1 AND file_path = ANY($2)\n         )\n         ORDER BY id FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cc457adaedd7fb0b76cf292b2e8d548e1415b23eaf352cb5554aa9bfe862067a"
+}

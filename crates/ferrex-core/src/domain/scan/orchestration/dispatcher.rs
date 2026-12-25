@@ -42,7 +42,9 @@ use crate::domain::scan::orchestration::{
         TranscriptExtractTrigger,
     },
     lease::JobLease,
-    problem::{MediaProblemLog, NoopMediaProblemLog, ProblemCode},
+    problem::{
+        FileStamp, Ignored, MediaProblemLog, NoopMediaProblemLog, ProblemCode,
+    },
     queue::QueueService,
     scan_cursor::{ScanCursor, ScanCursorId, ScanCursorRepository},
     series::{
@@ -714,6 +716,15 @@ impl FollowUpPlanner {
     }
 }
 
+/// The work that follows once a title is stored: its pictures, and telling
+/// everybody about it.
+pub fn work_after(ready: &MediaReadyForIndex) -> Vec<EnqueueRequest> {
+    let planner = FollowUpPlanner::new();
+    let mut work = planner.image_fetches_for_ready(ready);
+    work.push(planner.index_for_ready(ready.library_id, ready));
+    work
+}
+
 struct FolderScanFlow<Q, E, C>
 where
     Q: QueueService + Send + Sync + 'static,
@@ -963,6 +974,53 @@ where
             found.push((folder.to_string(), ProblemCode::FolderWithoutVideo));
         }
         self.problems.report(lease, found).await
+    }
+
+    /// Whether nobody knows the series of this folder and somebody said that
+    /// it does not matter.
+    async fn is_unwanted(
+        &self,
+        context: &FolderScanContext,
+        ignored: &Ignored,
+    ) -> Result<bool> {
+        let FolderScanContext::Series(series) = context else {
+            return Ok(false);
+        };
+        let root = &series.series_root_path;
+        if !ignored.contains_key(root.as_str()) {
+            return Ok(false);
+        }
+        let coordinator = &self.series_coordinator;
+        Ok(!coordinator.is_resolved(series.library_id, root).await?)
+    }
+
+    /// Files that somebody ignored are left alone for as long as they stay as
+    /// they were.
+    async fn leave_out_ignored(
+        &self,
+        context: &FolderScanContext,
+        files: Vec<MediaFileDiscovered>,
+        ignored: &Ignored,
+    ) -> Result<Vec<MediaFileDiscovered>> {
+        let mut changed = Vec::new();
+        let mut wanted = Vec::with_capacity(files.len());
+        for file in files {
+            match ignored.get(&file.path_norm) {
+                Some(None) => continue,
+                Some(Some(was))
+                    if *was == FileStamp::from(&file.fingerprint) =>
+                {
+                    continue;
+                }
+                Some(Some(_)) => changed.push(file.path_norm.clone()),
+                None => {}
+            }
+            wanted.push(file);
+        }
+        self.problems
+            .notice_again(context.library_id(), changed)
+            .await?;
+        Ok(wanted)
     }
 
     async fn reconcile_folder_delta(
@@ -1294,10 +1352,30 @@ where
                 HashSet::new()
             };
 
-            if listing_unchanged
+            let nothing_new = listing_unchanged
                 && !scan_series_children
-                && troubled.is_empty()
-            {
+                && troubled.is_empty();
+            let ignored = if nothing_new {
+                Ignored::new()
+            } else {
+                match self
+                    .problems
+                    .ignored_in_folder(
+                        context.library_id(),
+                        context.folder_path_norm(),
+                    )
+                    .await
+                {
+                    Ok(ignored) => ignored,
+                    Err(err) => return classify_media_error(err),
+                }
+            };
+            let unwanted = match self.is_unwanted(&context, &ignored).await {
+                Ok(unwanted) => unwanted,
+                Err(err) => return classify_media_error(err),
+            };
+
+            if nothing_new || unwanted {
                 debug!("listing hash unchanged, refreshing cursor + emitting completion");
 
                 // Even when we short-circuit, we still emit `FolderScanCompleted` so
@@ -1380,6 +1458,14 @@ where
             {
                 Ok(discovered) => discovered,
                 Err(status) => return status,
+            };
+
+            let discovered = match self
+                .leave_out_ignored(&context, discovered, &ignored)
+                .await
+            {
+                Ok(discovered) => discovered,
+                Err(err) => return classify_media_error(err),
             };
 
             let mut summary = match self.actors.folder.finalize(
@@ -1944,31 +2030,10 @@ where
         parent: FollowUpParent,
         job: &MetadataEnrichJob,
     ) -> DispatchStatus {
-        let analyzed = MediaAnalyzed {
-            library_id: job.library_id,
-            variant: job.variant,
-            media_id: job.media_id,
-            hierarchy: job.hierarchy.clone(),
-            node: job.node.clone(),
-            path_norm: job.path_norm.clone(),
-            fingerprint: job.fingerprint.clone(),
-            analyzed_at: Utc::now(),
-            analysis: AnalysisContext {
-                technical: None,
-                demo_note: None,
-                tmdb_id_hint: None,
-                probe_error: None,
-            },
-            thumbnails: vec![],
-        };
-
         let ready = match self
             .actors
             .metadata
-            .enrich(MetadataCommand {
-                job: job.clone(),
-                analyzed: analyzed.clone(),
-            })
+            .enrich(MetadataCommand::from(job.clone()))
             .await
         {
             Ok(result) => result,

@@ -6,9 +6,10 @@ use crate::{
         },
         repository_ports::media_references::{
             ARCHIVE_FORMAT_REVISION, ArchiveKey, ArchivePublication,
-            CatalogKey, MediaReferencesRepository, MovieBatchManifestRecord,
-            MovieBatchVersionRecord, PublishedArchive,
-            SeriesBundleVersionRecord, TvReferenceOrphanCleanup,
+            CatalogKey, FoundSeries, MediaReferencesRepository,
+            MovieBatchManifestRecord, MovieBatchVersionRecord,
+            PublishedArchive, SeriesBundleVersionRecord,
+            TvReferenceOrphanCleanup,
         },
     },
     error::{MediaError, Result},
@@ -979,6 +980,52 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
             .store_series_reference(series)
             .await?;
         Ok(MediaID::from(series_id))
+    }
+
+    async fn seasons_in_folder(
+        &self,
+        library_id: LibraryId,
+        folder: &str,
+    ) -> Result<Vec<u16>> {
+        let seasons = sqlx::query_scalar!(
+            r#"
+            WITH files AS (
+                SELECT id
+                FROM ferrex.media_files
+                WHERE library_id = $1 AND media_type = 'episode'
+                  AND starts_with(file_path, $2 || '/')
+            )
+            SELECT episode.season_number AS "season_number!"
+            FROM files
+            JOIN ferrex.episode_references episode
+              ON episode.file_id = files.id
+            UNION
+            SELECT episode.season_number
+            FROM files
+            JOIN ferrex.episode_file_memberships member
+              ON member.file_id = files.id
+            JOIN ferrex.episode_references episode
+              ON episode.id = member.episode_id
+            ORDER BY 1
+            "#,
+            library_id.to_uuid(),
+            folder,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(seasons
+            .into_iter()
+            .filter_map(|season| u16::try_from(season).ok())
+            .collect())
+    }
+
+    async fn retitle_series(
+        &self,
+        found: &FoundSeries<'_>,
+    ) -> Result<SeriesID> {
+        TmdbMetadataRepository::new(&self.pool)
+            .retitle_series(found)
+            .await
     }
 
     async fn store_season_reference(

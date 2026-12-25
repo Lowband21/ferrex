@@ -134,7 +134,7 @@ pub(crate) async fn global_item_on(
 }
 /// Rebuild only the affected canonical aggregate from non-undone contributions.
 /// This is compensation, so undoing A never overwrites a later B event.
-async fn project_on(
+pub(super) async fn project_on(
     tx: &mut Tx<'_>,
     owner: Uuid,
     key: CanonicalMediaKey,

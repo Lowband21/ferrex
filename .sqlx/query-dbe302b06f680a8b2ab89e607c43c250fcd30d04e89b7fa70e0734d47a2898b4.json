@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO ferrex.match_verdicts AS known (\n                library_id, place, path, verdict, tmdb_id, title, year, says,\n                was, before, decided_by, subject\n            )\n            VALUES (\n                $1, ferrex.place_in($1, $2), $2, $3, $4, $5, $6, $7, $8, $9,\n                $10, $11\n            )\n            ON CONFLICT (library_id, place) DO UPDATE\n            SET path = EXCLUDED.path, verdict = EXCLUDED.verdict,\n                subject = EXCLUDED.subject, tmdb_id = EXCLUDED.tmdb_id,\n                title = EXCLUDED.title,\n                year = EXCLUDED.year, says = EXCLUDED.says,\n                file_size = NULL, file_modified = NULL,\n                was = CASE WHEN known.verdict = 'choose' THEN known.was\n                      ELSE EXCLUDED.was END,\n                before = CASE WHEN known.verdict = 'choose'\n                         THEN known.before - 'goes_back'\n                         ELSE EXCLUDED.before END,\n                decided_by = EXCLUDED.decided_by, decided_at = now()\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int4",
+        "Text",
+        "Int8",
+        "Jsonb",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dbe302b06f680a8b2ab89e607c43c250fcd30d04e89b7fa70e0734d47a2898b4"
+}

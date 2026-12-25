@@ -3,12 +3,15 @@
 //! Every problem has a stable code. It tells programs what to offer, and it
 //! stands for one sentence that tells people what happened and what to do next.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::{job::JobKind, lease::JobLease};
+use super::{
+    job::{JobKind, MediaFingerprint},
+    lease::JobLease,
+};
 use crate::{
     api::types::MediaProblemKind, domain::scan::actors::ScanExclusion,
     error::Result, types::LibraryId,
@@ -442,6 +445,27 @@ fn is_sidecar_error(lower: &str) -> bool {
     .any(|word| lower.contains(word))
 }
 
+/// How a file was at some time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileStamp {
+    pub size: u64,
+    /// In milliseconds since 1970.
+    pub modified: i64,
+}
+
+impl From<&MediaFingerprint> for FileStamp {
+    fn from(file: &MediaFingerprint) -> Self {
+        Self {
+            size: file.size,
+            modified: file.mtime,
+        }
+    }
+}
+
+/// Files that nobody wants to hear of, as they were when somebody said so. It
+/// is not known of folders.
+pub type Ignored = HashMap<String, Option<FileStamp>>;
+
 /// Where the scan jobs keep the problems they meet. A failed job needs nothing
 /// from here: the queue records its problem together with its end.
 #[async_trait]
@@ -460,6 +484,21 @@ pub trait MediaProblemLog: Send + Sync {
         library_id: LibraryId,
         folder: &str,
     ) -> Result<HashSet<String>>;
+
+    /// What somebody ignored directly in this folder, and the folder itself.
+    async fn ignored_in_folder(
+        &self,
+        library_id: LibraryId,
+        folder: &str,
+    ) -> Result<Ignored>;
+
+    /// These files have changed since somebody ignored them, so they count
+    /// again.
+    async fn notice_again(
+        &self,
+        library_id: LibraryId,
+        paths: Vec<String>,
+    ) -> Result<()>;
 
     /// These paths are gone with everything below them, and their problems
     /// with them.
@@ -490,6 +529,22 @@ impl MediaProblemLog for NoopMediaProblemLog {
         _folder: &str,
     ) -> Result<HashSet<String>> {
         Ok(HashSet::new())
+    }
+
+    async fn ignored_in_folder(
+        &self,
+        _library_id: LibraryId,
+        _folder: &str,
+    ) -> Result<Ignored> {
+        Ok(Ignored::new())
+    }
+
+    async fn notice_again(
+        &self,
+        _library_id: LibraryId,
+        _paths: Vec<String>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     async fn forget_paths(

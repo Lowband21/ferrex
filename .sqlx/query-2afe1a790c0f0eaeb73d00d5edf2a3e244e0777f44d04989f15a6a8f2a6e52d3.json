@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.watch_events WHERE event_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2afe1a790c0f0eaeb73d00d5edf2a3e244e0777f44d04989f15a6a8f2a6e52d3"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.match_verdicts SET before = before - 'goes_back'\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5717637f3f94ea9f6e378ff29297bbe73ab2666cc602e05e3bb440f95b657ae9"
+}

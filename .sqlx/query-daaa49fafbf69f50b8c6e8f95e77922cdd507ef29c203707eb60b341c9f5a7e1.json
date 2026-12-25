@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE ferrex.match_verdicts\n            SET before = COALESCE(before, '{}') || '{\"goes_back\": true}'\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "daaa49fafbf69f50b8c6e8f95e77922cdd507ef29c203707eb60b341c9f5a7e1"
+}

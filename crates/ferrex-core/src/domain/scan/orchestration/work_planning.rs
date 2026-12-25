@@ -498,6 +498,43 @@ pub fn build_root_scan_context(
     }
 }
 
+/// The scan that looks once more at a file or a folder, because somebody wants
+/// that.
+pub fn plan_another_look(
+    library: &LibraryReference,
+    path: &Path,
+    now: DateTime<Utc>,
+) -> Result<EnqueueRequest> {
+    Ok(folder_scan_enqueue_request(
+        folder_around(library, path)?,
+        JobPriority::P0,
+        ScanReason::UserRequested,
+        None,
+        now,
+    ))
+}
+
+/// The folder whose scan finds a file or a folder. That is one directly in the
+/// folder of a library, or this one itself for a film beside others.
+pub fn folder_around(
+    library: &LibraryReference,
+    path: &Path,
+) -> Result<FolderScanContext> {
+    for root in &library.paths {
+        let root = normalize_path(root)?;
+        let is_dir = path.is_dir();
+        let inside = scan_target_under_root(Path::new(&root), path, is_dir);
+        if let Some(folder) = inside {
+            return build_root_scan_context(library, &root, folder);
+        }
+    }
+    Err(MediaError::NotFound(format!(
+        "{} is in no folder of {}",
+        path.display(),
+        library.name
+    )))
+}
+
 async fn enumerate_first_level_folders(
     roots: &[ScanPlanningRoot],
     max_root_entries: usize,

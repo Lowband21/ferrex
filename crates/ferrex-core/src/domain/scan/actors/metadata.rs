@@ -1,6 +1,7 @@
 use crate::domain::scan::orchestration::context::ScanNodeKind;
 use crate::domain::scan::{
     AnalyzeScanHierarchy, ImageFetchJob, MediaAnalyzed, MetadataEnrichJob,
+    actors::analyze::AnalysisContext,
 };
 use crate::error;
 use async_trait::async_trait;
@@ -12,6 +13,26 @@ use serde::{Deserialize, Serialize};
 pub struct MetadataCommand {
     pub job: MetadataEnrichJob,
     pub analyzed: MediaAnalyzed,
+}
+
+/// Nothing is known about the content of the file. The server looks into it
+/// once it is in the library.
+impl From<MetadataEnrichJob> for MetadataCommand {
+    fn from(job: MetadataEnrichJob) -> Self {
+        let analyzed = MediaAnalyzed {
+            library_id: job.library_id,
+            media_id: job.media_id,
+            variant: job.variant,
+            hierarchy: job.hierarchy.clone(),
+            node: job.node.clone(),
+            path_norm: job.path_norm.clone(),
+            fingerprint: job.fingerprint.clone(),
+            analyzed_at: Utc::now(),
+            analysis: AnalysisContext::default(),
+            thumbnails: Vec::new(),
+        };
+        Self { job, analyzed }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
