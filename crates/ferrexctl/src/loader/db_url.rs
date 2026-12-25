@@ -176,3 +176,57 @@ pub fn resolve_effective_database_url_with_source(
 pub fn resolve_effective_database_url(config: &Config) -> Option<String> {
     resolve_effective_database_url_with_source(config).map(|(url, _)| url)
 }
+
+const UNREADABLE: &str = "an address that cannot be read";
+
+/// The address without its password, for logs and error messages.
+///
+/// An address that cannot be parsed is not repeated at all: nothing tells
+/// which part of it is the secret.
+pub fn redact_database_url(url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(url) else {
+        return UNREADABLE.to_owned();
+    };
+    if parsed.password().is_some() && parsed.set_password(Some("***")).is_err()
+    {
+        return UNREADABLE.to_owned();
+    }
+    let secret = |name: &str| matches!(name, "password" | "sslpassword");
+    if parsed.query_pairs().any(|(name, _)| secret(&name)) {
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(name, value)| {
+                let value = if secret(&name) { "***".into() } else { value };
+                (name.into_owned(), value.into_owned())
+            })
+            .collect();
+        parsed.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    parsed.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_address_in_the_log_carries_no_password() {
+        for (address, shown) in [
+            (
+                "postgresql://ferrex:s3cret@db:5432/ferrex",
+                "postgresql://ferrex:***@db:5432/ferrex",
+            ),
+            (
+                "postgresql:///ferrex?host=/run/postgresql",
+                "postgresql:///ferrex?host=/run/postgresql",
+            ),
+            (
+                "postgresql://db/ferrex?user=ferrex&password=s3cret",
+                "postgresql://db/ferrex?user=ferrex&password=***",
+            ),
+            ("postgresql//ferrex:s3cret@db", UNREADABLE),
+        ] {
+            assert_eq!(redact_database_url(address), shown);
+        }
+    }
+}

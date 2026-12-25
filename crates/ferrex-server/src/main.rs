@@ -71,7 +71,8 @@ use ferrex_server::{
         config::{
             Config, ConfigLoad, ConfigLoader, RateLimitSource,
             loader::db_url::{
-                DatabaseUrlSource, resolve_effective_database_url_with_source,
+                DatabaseUrlSource, redact_database_url,
+                resolve_effective_database_url_with_source,
             },
         },
         orchestration::ScanOrchestrator,
@@ -420,7 +421,7 @@ async fn load_runtime_config(
         ));
     }
 
-    info!("Connecting to PostgreSQL at url: {}", database_url);
+    info!("Connecting to {}", redact_database_url(&database_url));
 
     config.database.primary_url = Some(database_url.clone());
 
@@ -464,7 +465,8 @@ async fn wire_app_resources(
         Err(connect_error) => {
             error!(
                 error = %connect_error,
-                "PostgreSQL connection failed. Connection URL: \n {}", database_url
+                "Could not connect to {}",
+                redact_database_url(database_url)
             );
             return Err(anyhow::anyhow!(
                 "Database connection failed: {}",
