@@ -10,6 +10,7 @@ use crate::application::auth::AuthApplicationFacade;
 use crate::infra::app_context::AppContext;
 use crate::infra::cache::{MovieBatchesCache, SeriesBundlesCache};
 use crate::infra::config::{Config, store::Store};
+use crate::infra::needs::Needs;
 use crate::infra::playback::{inspector::Inspector, service::Playbacks};
 use crate::infra::scan::scan_manager::ScanControlPlane;
 use crate::infra::setup_code::SetupCode;
@@ -50,6 +51,8 @@ pub struct AppState {
     setup_code: SetupCode,
     metadata_provider: Arc<TmdbApiProvider>,
     settings: Arc<Store>,
+    needs: Needs,
+    started_at: DateTime<Utc>,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
     pub series_bundles_cache: Arc<SeriesBundlesCache>,
@@ -119,6 +122,8 @@ impl AppState {
             setup_code: SetupCode::default(),
             metadata_provider,
             settings,
+            needs: Needs::default(),
+            started_at: Utc::now(),
             admin_sessions,
             series_bundles_cache,
             movie_batches_cache,
@@ -168,6 +173,15 @@ impl AppState {
     pub fn discovery_tmdb(&self) -> Option<Arc<TmdbApiProvider>> {
         let provider = &self.metadata_provider;
         provider.is_configured().then(|| Arc::clone(provider))
+    }
+
+    /// What the server needs from its operator.
+    pub fn needs(&self) -> &Needs {
+        &self.needs
+    }
+
+    pub fn started_at(&self) -> DateTime<Utc> {
+        self.started_at
     }
 
     /// The settings as they are now. Do not keep them: they can change.

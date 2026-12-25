@@ -219,7 +219,7 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
 
 /// The release version the landing queue assigned, set by the package wrapper; the crate
 /// version for builds outside the release tooling.
-fn release_version() -> String {
+pub fn release_version() -> String {
     std::env::var("FERREX_VERSION")
         .ok()
         .filter(|version| !version.is_empty() && version != "unversioned")

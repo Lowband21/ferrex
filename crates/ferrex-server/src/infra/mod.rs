@@ -34,6 +34,7 @@ pub mod lifecycle;
 pub mod log;
 /// HTTP middleware layers.
 pub mod middleware;
+pub mod needs;
 /// Durable scan-orchestrator server wiring.
 pub mod orchestration;
 pub mod playback;

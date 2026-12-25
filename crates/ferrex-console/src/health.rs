@@ -1,0 +1,143 @@
+//! Whether the server is well, and what it needs from its operator.
+
+use serde::{Deserialize, Serialize};
+
+/// Where the server says how it is.
+pub const HEALTH: &str = "/api/v1/admin/health";
+/// Where it is asked to look again right now.
+pub const LOOK_AGAIN: &str = "/api/v1/admin/health/look";
+
+/// How the server is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Health {
+    /// The version that runs.
+    pub version: String,
+    /// When it started, as in `2026-12-25T01:30:00Z`.
+    pub started_at: String,
+    /// What needs someone, the heaviest and oldest first.
+    pub needs: Vec<Need>,
+}
+
+/// Something that does not go away by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Need {
+    /// Stays the same as long as it is the same need.
+    pub key: String,
+    /// How much it matters.
+    pub weight: Weight,
+    /// Since when.
+    pub since: String,
+    /// What is wrong, in a sentence without a full stop.
+    pub title: String,
+    /// What that means for people, and what to do.
+    pub detail: String,
+    /// What the console can offer to do about it.
+    pub remedy: Option<Remedy>,
+}
+
+/// How much something matters.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Weight {
+    /// Good to know. Nothing suffers from it yet.
+    Notice,
+    /// Something does not work as it should.
+    Attention,
+    /// People notice it, or something may be lost.
+    Trouble,
+}
+
+/// What the console can offer to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Remedy {
+    /// Show a setting.
+    OpenSetting {
+        /// Its key.
+        key: String,
+    },
+    /// Show a library.
+    OpenLibrary {
+        /// Its number.
+        id: String,
+    },
+    /// Look again, once someone did something about it.
+    LookAgain,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Health {
+    /// The one sentence that stands above everything else.
+    pub fn summary(&self) -> String {
+        let count = |weight| {
+            self.needs
+                .iter()
+                .filter(|need| need.weight >= weight)
+                .count()
+        };
+        match (count(Weight::Attention), count(Weight::Notice)) {
+            (0, 0) => "Everything is well.".into(),
+            (0, _) => "Running.".into(),
+            (1, _) => "Running. One thing needs you.".into(),
+            (many, _) => format!("Running. {} things need you.", number(many)),
+        }
+    }
+}
+
+/// Small numbers read better as words.
+pub fn number(number: usize) -> String {
+    const WORDS: [&str; 10] = [
+        "No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+        "Nine",
+    ];
+    WORDS
+        .get(number)
+        .map_or_else(|| number.to_string(), |w| (*w).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn health(weights: &[Weight]) -> Health {
+        let needs = weights.iter().map(|weight| Need {
+            key: "key".into(),
+            weight: *weight,
+            since: "2026-12-25T01:30:00Z".into(),
+            title: "Title".into(),
+            detail: "Detail.".into(),
+            remedy: None,
+        });
+        Health {
+            version: "1".into(),
+            started_at: "2026-12-25T01:30:00Z".into(),
+            needs: needs.collect(),
+        }
+    }
+
+    #[test]
+    fn a_notice_does_not_call_for_anyone() {
+        use Weight::{Attention, Notice, Trouble};
+        let said = |weights: &[Weight]| health(weights).summary();
+        assert_eq!(said(&[]), "Everything is well.");
+        assert_eq!(said(&[Notice]), "Running.");
+        assert_eq!(said(&[Notice, Trouble]), "Running. One thing needs you.");
+        assert_eq!(
+            said(&[Attention, Trouble]),
+            "Running. Two things need you."
+        );
+    }
+
+    #[test]
+    fn a_remedy_of_a_newer_server_is_no_error() {
+        let remedy = r#"{"do":"order_a_disk","size":"14 TB"}"#;
+        assert_eq!(
+            serde_json::from_str::<Remedy>(remedy).unwrap(),
+            Remedy::Unknown
+        );
+    }
+}

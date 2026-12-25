@@ -1305,6 +1305,10 @@ where
         state.clone(),
         shutdown.child_token(),
     ));
+    tokio::spawn(ferrex_server::infra::needs::watch(
+        state.clone(),
+        shutdown.child_token(),
+    ));
     let hardware = ferrex_server::infra::playback::service::explore(
         Arc::clone(state.playbacks()),
         shutdown.child_token(),
