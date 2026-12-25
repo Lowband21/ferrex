@@ -3,7 +3,7 @@
 use ferrex_console::health::number;
 use ferrex_core::domain::scan::actors::provider::{
     decision::{Candidate, Decision, Reason},
-    evidence::{Fit, ProviderId, Source, Subject, Told},
+    evidence::{Fit, ProviderId, Said, Source, Subject, Told},
 };
 use ferrex_transcode::language;
 
@@ -36,6 +36,16 @@ fn fitting(decision: &Decision) -> usize {
     decision.candidates.iter().filter(fits).count().max(2)
 }
 
+/// The film that somebody had chosen for another file in its folder.
+fn earlier(decision: &Decision) -> Option<String> {
+    let mut ids = decision.said.ids.iter();
+    let id = ids.find(|id| id.from == Source::Somebody)?;
+    let number = decision.said.title_of(&id.value)?;
+    let mut candidates = decision.candidates.iter();
+    let known = candidates.find(|one| one.tmdb_id == number);
+    Some(known.map_or_else(|| "another film".into(), title))
+}
+
 /// Why something waits, in a few words.
 pub fn why(decision: &Decision) -> String {
     let Some(reason) = decision.reasons.first() else {
@@ -60,6 +70,9 @@ pub fn why(decision: &Decision) -> String {
         Reason::NameSaysNothing => "Not a film or episode",
         Reason::NoTitle => "No title in its name",
         Reason::UnknownId => "Its number does not exist",
+        Reason::IdsConflict if earlier(decision).is_some() => {
+            "Another film was chosen before"
+        }
         Reason::IdsConflict => "Its numbers disagree",
         Reason::TitleOnly => "Only the title fits",
         Reason::LengthDiffers => "The length does not fit",
@@ -71,14 +84,17 @@ pub fn why(decision: &Decision) -> String {
     words.into()
 }
 
-/// What happened, in one or two sentences.
-pub fn story(decision: &Decision) -> String {
+/// What happened, in one or two sentences. `program` is what people call the
+/// one that brought the file.
+pub fn story(decision: &Decision, program: Option<&str>) -> String {
+    let program = program.unwrap_or("A program");
     let sentences = decision.reasons.iter().take(2);
-    let sentences = sentences.map(|reason| sentence(decision, *reason));
+    let sentences =
+        sentences.map(|reason| sentence(decision, *reason, program));
     sentences.collect::<Vec<_>>().join(" ")
 }
 
-fn sentence(decision: &Decision, reason: Reason) -> String {
+fn sentence(decision: &Decision, reason: Reason, program: &str) -> String {
     let subject = decision.subject;
     let (one, many) = noun(subject);
     let said = decision.said.title().unwrap_or_default();
@@ -124,9 +140,19 @@ fn sentence(decision: &Decision, reason: Reason) -> String {
         Reason::UnknownId => {
             "The number given for it does not exist at TMDB.".into()
         }
-        Reason::IdsConflict => {
-            "The numbers given for it belong to different titles.".into()
-        }
+        Reason::IdsConflict => match earlier(decision) {
+            Some(earlier) => format!(
+                "{program} brought it as {listed}, but somebody had chosen \
+                 {earlier} for this folder."
+            ),
+            None if chosen.is_some() => format!(
+                "{program} brought it as {listed}, but another number given \
+                 for it belongs to a different title."
+            ),
+            None => {
+                "The numbers given for it belong to different titles.".into()
+            }
+        },
         Reason::TitleOnly => format!(
             "The name does not say the year, and other {many} can have the \
              same title."
@@ -261,20 +287,32 @@ pub fn best_name(decision: &Decision) -> Option<String> {
     best(decision).map(title)
 }
 
-/// `TMDB 14784 in the NFO file`.
-pub fn note(id: &Told<ProviderId>) -> String {
+/// `TMDB 14784 in the NFO file`. `program` is what people call the one that
+/// brought the file.
+pub fn note(
+    program: Option<&str>,
+    said: &Said,
+    id: &Told<ProviderId>,
+) -> String {
     let number = match &id.value {
         ProviderId::Tmdb(number) => format!("TMDB {number}"),
         ProviderId::Imdb(number) => format!("IMDb {number}"),
         ProviderId::Tvdb(number) => format!("TVDB {number}"),
     };
     let place = match id.from {
-        Source::Name => "in the name of the file",
-        Source::Folder => "in the name of the folder",
-        Source::Nfo => "in the NFO file",
-        Source::Plexmatch => "in .plexmatch",
+        Source::Name => "the name of the file",
+        Source::Folder => "the name of the folder",
+        Source::Nfo => "the NFO file",
+        Source::Plexmatch => ".plexmatch",
+        Source::Program => program.unwrap_or("the program that brought it"),
+        Source::Somebody => "an earlier choice",
     };
-    format!("{number} {place}")
+    let unknown = if said.is_unknown(&id.value) {
+        " (unknown to TMDB)"
+    } else {
+        ""
+    };
+    format!("{number} in {place}{unknown}")
 }
 
 /// A name that any disk can have, and that a scan reads as this title.
@@ -300,7 +338,6 @@ mod tests {
         domain::scan::actors::provider::{
             choice::How,
             decision::{Fits, Grade},
-            evidence::Said,
         },
         types::LibraryId,
     };
@@ -356,7 +393,7 @@ mod tests {
         let mut tie = decision(&[Reason::SeveralFit], films);
         assert_eq!(why(&tie), "Two films have this title");
         assert_eq!(
-            story(&tie),
+            story(&tie, None),
             "Both films fit the name equally well, so Ferrex asked instead \
              of guessing."
         );
@@ -388,7 +425,7 @@ mod tests {
         let mut tie = decision(&[Reason::NamesDiffer], unknown);
         assert_eq!(why(&tie), "File and folder disagree");
         assert_eq!(
-            story(&tie),
+            story(&tie, None),
             "The file is named after another film than its folder."
         );
         assert_eq!(best_name(&tie), None);
@@ -428,15 +465,64 @@ mod tests {
                 "The name does not say the year, and other films can have \
                  the same title.",
             ),
+            (
+                IdsConflict,
+                "Its numbers disagree",
+                "A program brought it as The Fall (2019), but another \
+                 number given for it belongs to a different title.",
+            ),
         ] {
             let mut doubt = decision(&[reason], short.clone());
             doubt.chosen = Some(621191);
             assert_eq!(
-                (why(&doubt).as_str(), story(&doubt)),
+                (why(&doubt).as_str(), story(&doubt, None)),
                 (few, sentence.to_owned())
             );
             assert_eq!(best(&doubt), None);
         }
+    }
+
+    #[test]
+    fn an_earlier_choice_has_a_name_once_somebody_has_asked_for_it() {
+        let brought = film(621191, 2019, 7, Fit::Unknown);
+        let mut doubt = decision(&[Reason::IdsConflict], vec![brought]);
+        doubt.chosen = Some(621191);
+        let (value, from) = (ProviderId::Tmdb(14784), Source::Somebody);
+        doubt.said.ids.push(Told { value, from });
+        assert_eq!(why(&doubt), "Another film was chosen before");
+        assert_eq!(
+            story(&doubt, Some("Film finder")),
+            "Film finder brought it as The Fall (2019), but somebody had \
+             chosen another film for this folder."
+        );
+        doubt.candidates.push(film(14784, 2006, 117, Fit::Unknown));
+        assert_eq!(
+            story(&doubt, Some("Film finder")),
+            "Film finder brought it as The Fall (2019), but somebody had \
+             chosen The Fall (2006) for this folder."
+        );
+    }
+
+    #[test]
+    fn a_number_is_noted_with_who_gave_it() {
+        let gone = ProviderId::Tmdb(5);
+        let mut said = Said::default();
+        said.add_hint(vec![gone.clone(), ProviderId::Tvdb(78107)]);
+        said.looked_up = vec![(gone, None)];
+        let by = Some("Series finder");
+        let notes = said.ids.iter().map(|id| note(by, &said, id));
+        assert_eq!(
+            notes.collect::<Vec<_>>(),
+            [
+                "TMDB 5 in Series finder (unknown to TMDB)",
+                "TVDB 78107 in Series finder"
+            ]
+        );
+        // Nobody knows any more which one it was.
+        assert_eq!(
+            note(None, &said, &said.ids[1]),
+            "TVDB 78107 in the program that brought it"
+        );
     }
 
     #[test]

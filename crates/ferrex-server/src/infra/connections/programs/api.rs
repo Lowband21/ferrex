@@ -111,6 +111,7 @@ pub(super) struct Title {
     tmdb_id: Option<i64>,
     tvdb_id: Option<i64>,
     imdb_id: Option<String>,
+    status: Option<String>,
     movie_file: Option<MovieFile>,
     statistics: Option<Statistics>,
 }
@@ -130,6 +131,11 @@ struct Statistics {
 
 impl Title {
     pub fn ids(&self) -> TitleIds {
+        // TMDB or TheTVDB has taken it out, so its numbers lead nowhere. Its
+        // name may still fit another one.
+        if self.status.as_deref() == Some("deleted") {
+            return TitleIds::default();
+        }
         ids(self.tmdb_id, self.tvdb_id, self.imdb_id.as_deref())
     }
 

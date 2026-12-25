@@ -7,6 +7,7 @@ mod words;
 
 use crate::infra::{
     app_state::AppState,
+    connections::Connections,
     corrections::{Corrections, Refusal, Turn},
 };
 use anyhow::Context;
@@ -23,6 +24,7 @@ use ferrex_core::{
     api::routes::v1::images,
     database::repositories::{
         match_decisions::MatchDecisions,
+        match_hints,
         match_verdicts::{
             self, ChosenTitle, KeptVerdict, MatchVerdicts, Place,
         },
@@ -33,7 +35,7 @@ use ferrex_core::{
             actors::provider::{
                 choice::Catalog,
                 decision::{Candidate, Decision},
-                evidence::{Fit, ProviderId, Said, Subject},
+                evidence::{Fit, Said, Subject},
             },
             orchestration::problem::ProblemCode,
         },
@@ -66,6 +68,7 @@ struct Desk {
     reviews: Reviews,
     decisions: MatchDecisions,
     verdicts: MatchVerdicts,
+    connections: Connections,
 }
 
 impl Desk {
@@ -75,6 +78,7 @@ impl Desk {
             reviews: Reviews::new(pool.clone()),
             decisions: MatchDecisions::new(pool.clone()),
             verdicts: MatchVerdicts::new(pool.clone()),
+            connections: state.connections().clone(),
             pool,
         }
     }
@@ -93,6 +97,18 @@ impl Desk {
         };
         let may_see = self.reviews.may_see(account, &place).await?;
         Ok(may_see.then_some(place))
+    }
+
+    /// What people call the program that brought something, if one did.
+    async fn brought_by(
+        &self,
+        place: &Place,
+    ) -> anyhow::Result<Option<String>> {
+        let path = Path::new(&place.path);
+        let hint = match_hints::hinted(&self.pool, path).await?;
+        let all = self.connections.now();
+        let program = hint.and_then(|hint| all.programs.get(&hint.program));
+        Ok(program.map(|program| program.name.clone()))
     }
 }
 
@@ -321,6 +337,8 @@ pub async fn case(
     let decision = desk.decisions.get(place.id).await?;
     let decision = decision.map(|kept| kept.decision);
     let posters = desk.posters(decision.iter()).await?;
+    let program = desk.brought_by(&place).await?;
+    let program = program.as_deref();
     let mut can = Vec::new();
     let (item, story) = match (&waiting, &verdict) {
         (Some(waiting), _) => {
@@ -334,7 +352,9 @@ pub async fn case(
                 Section::Unmatched | Section::Doubtful
             );
             let story = match (&decision, waiting.problem) {
-                (Some(decision), _) if is_about_title => words::story(decision),
+                (Some(decision), _) if is_about_title => {
+                    words::story(decision, program)
+                }
                 (_, Some(problem)) => problem.message().into(),
                 _ => ProblemCode::InternalError.message().into(),
             };
@@ -349,7 +369,7 @@ pub async fn case(
                 ..decided_item(said, decision.as_ref(), &posters, &names)
             };
             let before = said.decision_before(&place.path);
-            let story = before.map(|before| words::story(&before));
+            let story = before.map(|before| words::story(&before, program));
             let story = story.filter(|story| !story.is_empty());
             (item, story.unwrap_or_else(|| "Scans keep to that.".into()))
         }
@@ -390,7 +410,7 @@ pub async fn case(
     let candidates = candidates.collect();
     Ok(Some(Case {
         hint: decision.as_ref().and_then(words::hint),
-        file: desk.file(&place, &said).await?,
+        file: desk.file(&place, &said, program).await?,
         item,
         story,
         candidates,
@@ -400,7 +420,12 @@ pub async fn case(
 }
 
 impl Desk {
-    async fn file(&self, place: &Place, said: &Said) -> anyhow::Result<File> {
+    async fn file(
+        &self,
+        place: &Place,
+        said: &Said,
+        program: Option<&str>,
+    ) -> anyhow::Result<File> {
         let holds = if place.subject == Some(Subject::Series) {
             let holds = self.reviews.holds(place).await?;
             let episodes = many(holds.episodes, "episode", "episodes");
@@ -424,19 +449,20 @@ impl Desk {
             year: said.year().map(i32::from),
             minutes: said.minutes,
             spoken: words::languages(&said.spoken),
-            notes: said.ids.iter().map(words::note).collect(),
+            notes: said
+                .ids
+                .iter()
+                .map(|id| words::note(program, said, id))
+                .collect(),
         })
     }
 }
 
 fn candidate(one: &Candidate, said: &Said) -> wire::Candidate {
-    let numbers = said.ids.iter().filter_map(|id| match id.value {
-        ProviderId::Tmdb(number) => Some(number),
-        _ => None,
-    });
-    // Other providers have numbers of their own.
-    let notes = numbers.fold(Fit::Unknown, |fit, number| {
-        let is_same = number == one.tmdb_id;
+    // Other providers have numbers of their own, and not each was looked up.
+    let titles = said.ids.iter().filter_map(|id| said.title_of(&id.value));
+    let notes = titles.fold(Fit::Unknown, |fit, title| {
+        let is_same = title == one.tmdb_id;
         fit.or(if is_same { Fit::Same } else { Fit::Different })
     });
     let fits = [
@@ -544,7 +570,7 @@ pub async fn effect(
         joins: effect.joins.map(named),
         people: effect.people,
         folder: Some(folder).filter(|name| *name != own_folder(&place)),
-        program: None,
+        program: desk.brought_by(&place).await?,
     }))
 }
 
@@ -782,7 +808,7 @@ mod tests {
     #[test]
     fn notes_settle_it_only_for_the_title_that_they_name() {
         use ferrex_core::domain::scan::actors::provider::evidence::{
-            Source, Told,
+            ProviderId, Source, Told,
         };
         let from = Source::Nfo;
         let told = |value| Told { value, from };

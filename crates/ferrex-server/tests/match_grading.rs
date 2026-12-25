@@ -3,7 +3,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ferrex_core::{
-    database::repositories::match_decisions::{KeptDecision, MatchDecisions},
+    database::repositories::{
+        match_decisions::{KeptDecision, MatchDecisions},
+        match_hints::{MatchHints, TitleIds},
+        match_verdicts::{ChosenTitle, MatchVerdicts, Verdict},
+    },
     domain::scan::actors::provider::{
         choice::{Catalog, Found},
         decision::{Decision, Grade, MatchLog, Reason},
@@ -379,6 +383,75 @@ async fn names_that_downloads_have_raise_no_doubts(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(decided, 9);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_program_knows_which_film_it_brought(pool: PgPool) {
+    let home = Home::new(pool, "movies").await;
+    let program = MatchHints::new(home.pool.clone(), "film-finder");
+    for (folder, tmdb_id, title, date, brought) in [
+        ("Dune", 438631, "Dune", "2021-09-15", 438631),
+        ("Rocky", 1367, "Rocky II", "1979-06-15", 1366),
+        ("The Fall", 14784, "The Fall", "2006-10-27", 14784),
+    ] {
+        let file = format!("{folder}/film.mkv");
+        home.film(&file, tmdb_id, title, date, 120).await;
+        let ids = TitleIds {
+            tmdb: Some(brought),
+            ..TitleIds::default()
+        };
+        let folder = home.path(folder);
+        program.hint(Path::new(&folder), &ids).await.unwrap();
+    }
+    let nfo = "<movie><tmdbid>621191</tmdbid></movie>";
+    std::fs::write(home.path("The Fall/film.nfo"), nfo).unwrap();
+    assert_eq!(home.grader().round(false).await.unwrap(), 3);
+    // Its name does not say which of the two it is.
+    let dune = home.about("Dune/film.mkv").await;
+    assert_eq!(verdict(&dune), (Grade::Sure, &[][..]));
+    let rocky = home.about("Rocky/film.mkv").await.decision;
+    assert_eq!(rocky.grade, Grade::Doubtful);
+    assert_eq!(rocky.reasons[0], Reason::IdDiffers);
+    // The file beside this one gives another number.
+    let fall = home.about("The Fall/film.mkv").await;
+    let reasons = &[Reason::IdsConflict][..];
+    assert_eq!(verdict(&fall), (Grade::Doubtful, reasons));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_new_name_does_not_settle_which_film_it_is(pool: PgPool) {
+    let home = Home::new(pool, "movies").await;
+    let chosen = ChosenTitle {
+        tmdb_id: 438631,
+        name: "Dune".into(),
+        year: Some(2021),
+    };
+    let (old, nobody) = (home.path("Dune/old.mkv"), None::<Uuid>);
+    let (subject, choose) = (Subject::Film, Verdict::Choose);
+    MatchVerdicts::new(home.pool.clone())
+        .choose(home.library, subject, &old, choose, &chosen, nobody)
+        .await
+        .unwrap();
+    // A program brought the other one, and has renamed it since.
+    let ids = TitleIds {
+        tmdb: Some(841),
+        ..TitleIds::default()
+    };
+    MatchHints::new(home.pool.clone(), "film-finder")
+        .hint(Path::new(&home.path("Dune")), &ids)
+        .await
+        .unwrap();
+    let new = "Dune/new.mkv";
+    let (_, file) = home.film(new, 841, "Dune", "1984-12-14", 137).await;
+    home.inspected(file, 137.0, "eng").await;
+
+    assert_eq!(home.grader().round(true).await.unwrap(), 3);
+    let dune = home.about(new).await;
+    let reasons = &[Reason::IdsConflict][..];
+    assert_eq!(verdict(&dune), (Grade::Doubtful, reasons));
+    // People get both to choose from.
+    let candidates = dune.decision.candidates.iter().map(|one| one.tmdb_id);
+    assert_eq!(candidates.collect::<Vec<_>>(), [841, 438631]);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

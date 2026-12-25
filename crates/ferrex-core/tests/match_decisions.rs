@@ -3,7 +3,10 @@
 use chrono::{DateTime, Utc};
 use ferrex_core::{
     database::repositories::{
-        match_decisions::MatchDecisions, media_problems::MediaProblems,
+        match_decisions::MatchDecisions,
+        match_hints::{MatchHints, TitleIds},
+        match_verdicts::{ChosenTitle, MatchVerdicts, Verdict},
+        media_problems::MediaProblems,
     },
     domain::scan::{
         actors::provider::{
@@ -16,6 +19,7 @@ use ferrex_core::{
     types::LibraryId,
 };
 use sqlx::PgPool;
+use std::path::Path;
 use uuid::Uuid;
 
 const FILE: &str = "/synthetic/films/The Fall/film.mkv";
@@ -168,4 +172,47 @@ async fn a_decision_follows_its_file_and_goes_with_it(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(matches.about(library, moved).await.unwrap(), None);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_choice_is_recalled_in_the_folder_of_a_single_film(pool: PgPool) {
+    let library = library(&pool).await;
+    let films = Path::new("/synthetic/films");
+    let verdicts = MatchVerdicts::new(pool.clone());
+    for (file, tmdb_id) in [
+        ("The Fall/first.mkv", 621191),
+        ("The Fall/last.mkv", 14784),
+        ("Dune.mkv", 841),
+    ] {
+        let title = ChosenTitle {
+            tmdb_id,
+            name: String::new(),
+            year: None,
+        };
+        let path = films.join(file).display().to_string();
+        let (subject, choose) = (Subject::Film, Verdict::Choose);
+        verdicts
+            .choose(library, subject, &path, choose, &title, None::<Uuid>)
+            .await
+            .unwrap();
+    }
+    let program = MatchHints::new(pool.clone(), "film-finder");
+    for place in ["The Fall", "Rocky.mkv"] {
+        let ids = TitleIds {
+            tmdb: Some(1366),
+            ..TitleIds::default()
+        };
+        program.hint(&films.join(place), &ids).await.unwrap();
+    }
+    let matches = MatchDecisions::new(pool);
+    for (file, earlier) in [
+        ("The Fall/new.mkv", Some(14784)),
+        // It only lies beside another film.
+        ("Rocky.mkv", None),
+        ("Dune/new.mkv", None),
+    ] {
+        let path = films.join(file).display().to_string();
+        let found = matches.chosen_beside(library, &path).await.unwrap();
+        assert_eq!(found, earlier, "{file}");
+    }
 }

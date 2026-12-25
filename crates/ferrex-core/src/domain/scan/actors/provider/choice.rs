@@ -9,8 +9,8 @@ use tracing::debug;
 
 use super::{
     evidence::{
-        About, Fit, ProviderId, Reading, Said, Source, Subject, Title,
-        cut_short, says_nothing, title_fit, year_fit,
+        About, Fit, LookedUp, ProviderId, Reading, Said, Source, Subject,
+        Title, cut_short, says_nothing, title_fit, year_fit,
     },
     tmdb_match::{
         RankedTitle, YearRank, rank_titles, select_match, select_other_name,
@@ -70,7 +70,8 @@ pub struct Found {
 pub enum How {
     /// Somebody said so.
     Correction,
-    /// By a number in the name or in a file beside it.
+    /// By a number from the program that put it there, in the name or in a
+    /// file beside it.
     Id,
     /// The file had it already.
     Kept,
@@ -148,6 +149,8 @@ pub(super) struct Choice {
     pub outcome: std::result::Result<(u64, How), Refusal>,
     /// The one that was chosen first, then the likeliest.
     pub possible: Vec<Possible>,
+    /// The titles that its numbers lead to.
+    pub looked_up: LookedUp,
     /// The name that this comes from, as it was read.
     pub reading: Option<Reading>,
 }
@@ -171,6 +174,7 @@ impl Choice {
         Self {
             outcome,
             possible,
+            looked_up: Vec::new(),
             reading: None,
         }
     }
@@ -241,46 +245,96 @@ pub(super) async fn choose(
     kept: Option<u64>,
     region: Option<&str>,
 ) -> Result<Choice> {
-    if let Some(choice) = by_number(catalog, subject, said).await? {
-        return Ok(choice);
-    }
-    if let Some(tmdb_id) = kept {
-        return Ok(Choice::known(tmdb_id, How::Kept));
-    }
-    by_name(catalog, subject, said, region).await
+    let mut looked_up = LookedUp::new();
+    let settled = by_number(catalog, subject, said, &mut looked_up).await?;
+    let choice = match (settled, kept) {
+        (Some(choice), _) => choice,
+        (None, Some(tmdb_id)) => Choice::known(tmdb_id, How::Kept),
+        (None, None) => by_name(catalog, subject, said, region).await?,
+    };
+    Ok(Choice {
+        looked_up,
+        ..choice
+    })
 }
 
+/// What the numbers settle. Notes in `looked_up` where each of them leads to.
 async fn by_number(
     catalog: &dyn Catalog,
     subject: Subject,
     said: &Said,
+    looked_up: &mut LookedUp,
 ) -> Result<Option<Choice>> {
-    let mut numbers = Vec::new();
-    for id in &said.ids {
-        let number = match &id.value {
-            ProviderId::Tmdb(number) => Some(*number),
-            id => match catalog.number_of(subject, id).await {
-                Ok(number) => number,
-                Err(ProviderError::NotFound) => None,
-                Err(ProviderError::ParseError(reason)) => {
-                    return Err(MediaError::Conflict(reason));
-                }
-                Err(error) => {
-                    return Err(MediaError::Internal(format!(
-                        "TMDB external ID lookup failed: {error}"
-                    )));
-                }
-            },
-        };
-        let Some(number) = number else {
-            return Ok(Some(Choice::refused(Refusal::UnknownId)));
-        };
-        numbers.push(number);
+    let [hinted, written] = said.numbers();
+    // All numbers that a program gives are of the title that somebody chose in
+    // it, so the first one that leads anywhere is enough. Nobody can correct
+    // them here, so those that lead nowhere do not refuse the file.
+    let mut hint = None;
+    for id in hinted {
+        if hint.is_none() {
+            hint = look_up(catalog, subject, id, false).await?;
+        }
+        looked_up.push((id.clone(), hint));
     }
-    if numbers.windows(2).any(|pair| pair[0] != pair[1]) {
+    let mut titles = Vec::new();
+    for id in written {
+        let known = looked_up.iter().find(|(known, _)| known == id);
+        let title = match (known.map(|(_, title)| *title), id) {
+            (Some(title), _) => title,
+            // Whoever stores the title finds out if there is none.
+            (None, ProviderId::Tmdb(number))
+                if hint.is_none_or(|title| title == *number) =>
+            {
+                Some(*number)
+            }
+            (None, _) => {
+                let is_needed = hint.is_none();
+                let title = look_up(catalog, subject, id, is_needed).await?;
+                looked_up.push((id.clone(), title));
+                title
+            }
+        };
+        titles.push(title);
+    }
+    if let Some(title) = hint {
+        return Ok(Some(Choice::known(title, How::Id)));
+    }
+    if titles.contains(&None) {
+        return Ok(Some(Choice::refused(Refusal::UnknownId)));
+    }
+    if titles.windows(2).any(|pair| pair[0] != pair[1]) {
         return Ok(Some(Choice::refused(Refusal::IdsConflict)));
     }
-    Ok(numbers.first().map(|id| Choice::known(*id, How::Id)))
+    let title = titles.first().copied().flatten();
+    Ok(title.map(|title| Choice::known(title, How::Id)))
+}
+
+/// Asks the catalog which title a number leads to. Only one that is needed has
+/// to make sense.
+async fn look_up(
+    catalog: &dyn Catalog,
+    subject: Subject,
+    id: &ProviderId,
+    is_needed: bool,
+) -> Result<Option<u64>> {
+    let found = match id {
+        ProviderId::Tmdb(number) => {
+            let about = catalog.about(subject, *number).await;
+            about.map(|_| Some(*number))
+        }
+        id => catalog.number_of(subject, id).await,
+    };
+    match found {
+        Ok(title) => Ok(title),
+        Err(ProviderError::NotFound) => Ok(None),
+        Err(ProviderError::ParseError(reason)) if is_needed => {
+            Err(MediaError::Conflict(reason))
+        }
+        Err(ProviderError::ParseError(_)) => Ok(None),
+        Err(error) => Err(MediaError::Internal(format!(
+            "TMDB external ID lookup failed: {error}"
+        ))),
+    }
 }
 
 /// Looks for a title by the names of a file and of its folder. Parts of them
@@ -615,8 +669,12 @@ pub(super) mod tests {
         }
 
         pub fn get(&self, tmdb_id: u64) -> &About {
+            self.find(tmdb_id).unwrap()
+        }
+
+        fn find(&self, tmdb_id: u64) -> Option<&About> {
             let mut all = self.0.iter().map(|(_, about)| about);
-            all.find(|about| about.title.tmdb_id == tmdb_id).unwrap()
+            all.find(|about| about.title.tmdb_id == tmdb_id)
         }
     }
 
@@ -656,7 +714,7 @@ pub(super) mod tests {
             _subject: Subject,
             tmdb_id: u64,
         ) -> std::result::Result<About, ProviderError> {
-            Ok(self.get(tmdb_id).clone())
+            self.find(tmdb_id).cloned().ok_or(ProviderError::NotFound)
         }
 
         async fn number_of(
@@ -972,6 +1030,30 @@ pub(super) mod tests {
         let said = said("Dune", Some(2021));
         let kept = choose(&shelf, Subject::Film, &said, Some(1366), None).await;
         assert_eq!(kept.unwrap().outcome, Ok((1366, How::Kept)));
+    }
+
+    #[tokio::test]
+    async fn the_program_that_brought_a_film_knows_it_best() {
+        let shelf = Shelf::prepared();
+        let fall = ProviderId::Imdb("tt0460791".into());
+        for (hint, leads_to, expected) in [
+            (ProviderId::Tmdb(438631), Some(438631), 438631),
+            (fall, Some(14784), 14784),
+            // TMDB does not know these, so the number in the name counts.
+            (ProviderId::Tvdb(1), None, 841),
+            (ProviderId::Tmdb(5), None, 841),
+        ] {
+            let (value, from) = (ProviderId::Tmdb(841), Source::Name);
+            let mut said = Said {
+                ids: vec![Told { value, from }],
+                ..said("Dune", Some(1984))
+            };
+            said.add_hint(vec![hint.clone()]);
+            let choice = choose(&shelf, Subject::Film, &said, Some(1366), None);
+            let choice = choice.await.unwrap();
+            assert_eq!(choice.outcome, Ok((expected, How::Id)), "{hint:?}");
+            assert_eq!(choice.looked_up[0], (hint, leads_to));
+        }
     }
 
     #[tokio::test]

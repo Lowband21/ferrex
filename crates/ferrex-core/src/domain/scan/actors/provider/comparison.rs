@@ -50,6 +50,19 @@ pub async fn compare(
             return Ok(());
         }
     }
+    // Its numbers can lead to titles that a search for its name does not find.
+    let mut seen: Vec<u64> = decision.chosen.into_iter().collect();
+    let ids = decision.said.ids.iter().map(|id| id.value.clone());
+    for id in ids.collect::<Vec<_>>() {
+        let title = decision.said.title_of(&id);
+        let Some(title) = title.filter(|title| !seen.contains(title)) else {
+            continue;
+        };
+        seen.push(title);
+        if !ask(catalog, title, decision, household, pace).await? {
+            decision.said.looked_up.push((id, None));
+        }
+    }
     if let Some(name) = decision.said.title().map(str::to_owned) {
         let year = decision.said.year();
         let mut titles: Vec<Title> = Vec::new();
@@ -68,7 +81,7 @@ pub async fn compare(
         .candidates
         .iter()
         .map(|candidate| candidate.tmdb_id)
-        .filter(|id| Some(*id) != decision.chosen)
+        .filter(|id| !seen.contains(id))
         .collect();
     for tmdb_id in others {
         ask(catalog, tmdb_id, decision, household, pace).await?;
@@ -78,21 +91,24 @@ pub async fn compare(
     Ok(())
 }
 
+/// Takes in what the catalog says about a title, and returns whether it has
+/// one with this number.
 async fn ask(
     catalog: &dyn Catalog,
     tmdb_id: u64,
     decision: &mut Decision,
     household: &Household,
     pace: &mut Pace,
-) -> Result<(), ProviderError> {
+) -> Result<bool, ProviderError> {
     pace.wait().await;
     match catalog.about(decision.subject, tmdb_id).await {
         Ok(about) => decision.learn(&about, household),
-        // The catalog has no such title any more, or does not make sense.
-        Err(ProviderError::NotFound | ProviderError::ParseError(_)) => {}
+        Err(ProviderError::NotFound) => return Ok(false),
+        // The catalog does not make sense.
+        Err(ProviderError::ParseError(_)) => {}
         Err(error) => return Err(error),
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -104,7 +120,7 @@ mod tests {
                 tests::{Shelf, said},
             },
             decision::{Measured, Reason},
-            evidence::{Fit, Subject},
+            evidence::{Fit, ProviderId, Source, Subject, Told},
         },
         *,
     };
@@ -144,6 +160,47 @@ mod tests {
         };
         assert_eq!((now.tmdb_id, better.tmdb_id), (438631, 841));
         assert_eq!((better.fits.year, better.minutes), (Fit::Same, Some(137)));
+    }
+
+    #[tokio::test]
+    async fn the_titles_of_all_numbers_are_shown_beside_each_other() {
+        let (shelf, from) = (Shelf::prepared(), Source::Nfo);
+        for (written, grade, titles) in [
+            (841, Grade::Sure, vec![841]),
+            // TMDB has no such title.
+            (5, Grade::Sure, vec![841]),
+            (144, Grade::Doubtful, vec![841, 144, 438631]),
+        ] {
+            let mut said = said("Dune", None);
+            let value = ProviderId::Tmdb(written);
+            said.ids.push(Told { value, from });
+            said.add_hint(vec![ProviderId::Tmdb(841)]);
+            let choice = choose(&shelf, Subject::Film, &said, None, None).await;
+            let mut film = Decision::new(
+                LibraryId::new(),
+                Subject::Film,
+                "/film.mkv",
+                said,
+                &choice.unwrap(),
+            );
+            film.settle(Uuid::now_v7(), shelf.get(841));
+            compared(&mut film).await;
+            assert_eq!((film.grade, film.chosen), (grade, Some(841)));
+            let candidates = film.candidates.iter().map(|one| one.tmdb_id);
+            assert_eq!(candidates.collect::<Vec<_>>(), titles, "{written}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_number_that_leads_nowhere_is_no_reason_for_doubt() {
+        let mut film = about("Dune", Some(1984), 841);
+        let unknown = ProviderId::Tmdb(5);
+        film.said.add_hint(vec![unknown.clone()]);
+        film.judge();
+        assert_eq!(film.reasons, [Reason::IdDiffers]);
+        compared(&mut film).await;
+        assert_eq!(film.grade, Grade::Sure);
+        assert!(film.said.is_unknown(&unknown));
     }
 
     #[tokio::test]

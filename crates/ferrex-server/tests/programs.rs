@@ -22,6 +22,7 @@ use ferrex_core::{
 };
 use ferrex_server::infra::connections::programs::watch::look_after;
 use finder::{Finder, KEY, field};
+use scanned::{Scanned, film};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -44,6 +45,10 @@ mod common;
 mod console;
 #[path = "fixtures/finder.rs"]
 mod finder;
+#[path = "fixtures/scanned.rs"]
+mod scanned;
+#[path = "fixtures/tmdb.rs"]
+mod tmdb;
 
 impl Console {
     /// Where another program finds this server.
@@ -532,6 +537,58 @@ async fn a_download_is_looked_at_as_soon_as_it_is_there(
     let request = console.server.get(connections::CONNECTIONS);
     let answer = request.add_header("x-api-key", key).await;
     answer.assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_they_bring_has_the_title_that_somebody_chose_there(
+    pool: PgPool,
+) -> Result<()> {
+    let films: &[&str] = &["Rocky (1976)/film.mkv"];
+    let series: &[&str] =
+        &["Harbour Lights/Season 1/Harbour Lights S01E01.mkv"];
+    let libraries = [(Kind::Films, films), (Kind::Series, series)];
+    let home = Scanned::open(&pool, &libraries).await?;
+    home.rest().await?;
+    let films = Finder::films(&["/films"], json!([])).await;
+    let series = Finder::series(&["/series"], json!([])).await;
+    for program in [&films, &series] {
+        home.console.connect(program).await;
+    }
+
+    // There are two films and two series with these names.
+    let episode = "Season 1/The Office S01E01.mkv";
+    let dune = home.folder.join("Films/Dune/film.mkv");
+    let office = home.folder.join("Series/The Office").join(episode);
+    for path in [&dune, &office] {
+        fs::create_dir_all(path.parent().unwrap())?;
+        film(path, 1)?;
+    }
+    films
+        .tell(&json!({
+            "eventType": "Download",
+            "movie": {"folderPath": "/films/Dune", "tmdbId": 841},
+            "movieFile": {"relativePath": "film.mkv"},
+        }))
+        .await;
+    series
+        .tell(&json!({
+            "eventType": "Download",
+            "series": {"path": "/series/The Office", "tmdbId": 2996},
+            "episodeFile": {"relativePath": episode},
+        }))
+        .await;
+    for folder in ["Films/Dune", "Series/The Office"] {
+        soon(async || scans_of(&pool, folder).await > 0).await;
+    }
+    home.rest().await?;
+    let titles: Vec<i64> = sqlx::query_scalar(
+        "SELECT tmdb_id FROM movie_references
+         UNION ALL SELECT tmdb_id FROM series ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(titles, [841, 1366, 2996, 91974]);
     Ok(())
 }
 
@@ -1039,6 +1096,126 @@ async fn a_program_finds_ferrex_where_somebody_found_it(
     let there = format!("http://{here}/api/v1/connections/");
     assert!(enter.starts_with(&there), "{enter}");
     assert_eq!(done.connections.programs[0].reach, format!("http://{here}"));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_message_of_any_shape_brings_a_title_into_the_library(
+    pool: PgPool,
+) -> Result<()> {
+    let films: &[&str] = &["Rocky (1976)/film.mkv"];
+    let series: &[&str] =
+        &["Harbour Lights/Season 1/Harbour Lights S01E01.mkv"];
+    let libraries = [(Kind::Films, films), (Kind::Series, series)];
+    let home = Scanned::open(&pool, &libraries).await?;
+    home.rest().await?;
+    let (_, address) = home.console.connect_by_hand("Recorder").await;
+
+    // It calls the folders something else, and nobody has said so.
+    let film_there = json!({"v": 2, "what": "ready", "items": [{
+        "location": {"target": "/data/cinema/Dune/film.mkv"},
+        "refs": {"TMDB_ID": "841"},
+    }]});
+    let series_there = "text=New+episode&path=%2Fdata%2Fshows%2FThe+Office\
+                        &tmdb_id=2996";
+    let episode = "Series/The Office/Season 1/The Office S01E01.mkv";
+    for file in ["Films/Dune/film.mkv", episode] {
+        let file = home.folder.join(file);
+        fs::create_dir_all(file.parent().unwrap())?;
+        film(&file, 1)?;
+    }
+    for message in [film_there.to_string(), series_there.to_owned()] {
+        assert_eq!(send(&address, message).await, StatusCode::NO_CONTENT);
+    }
+    for folder in ["Films/Dune", "Series/The Office"] {
+        soon(async || scans_of(&pool, folder).await > 0).await;
+    }
+    home.rest().await?;
+    // There are two films and two series with these names.
+    let titles: Vec<i64> = sqlx::query_scalar(
+        "SELECT tmdb_id FROM movie_references
+         UNION ALL SELECT tmdb_id FROM series ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(titles, [841, 1366, 2996, 91974]);
+    let program = home.console.programs().await.remove(0);
+    let folder = |there: &str, library: &str| Folder {
+        there: there.into(),
+        here: Some(home.folder.join(library).display().to_string()),
+        library: Some(library.into()),
+    };
+    let found = [
+        folder("/data/cinema", "Films"),
+        folder("/data/shows", "Series"),
+    ];
+    assert_eq!(program.folders, found);
+    assert_eq!(program.brings, [Kind::Films, Kind::Series]);
+
+    // This one has no titles yet, so only the name of its folder tells which
+    // one it is. That somebody else brought a film there changes nothing.
+    let finder = Finder::films(&["/films"], json!([])).await;
+    let id = home.console.connect(&finder).await;
+    let mut all = home.console.programs().await.into_iter();
+    let program = all.find(|one| one.id == id).unwrap();
+    assert_eq!(program.folders, [folder("/films", "Films")]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_better_file_keeps_the_title_and_what_was_watched(
+    pool: PgPool,
+) -> Result<()> {
+    let films: &[&str] = &["Rocky (1976)/old.mkv"];
+    let home = Scanned::open(&pool, &[(Kind::Films, films)]).await?;
+    home.rest().await?;
+    sqlx::query(
+        "INSERT INTO user_global_watch_state
+             (owner_id, canonical_media_key, is_watched, completion_count)
+         SELECT id, 'v1:tmdb:movie:1366', true, 1 FROM users",
+    )
+    .execute(&pool)
+    .await?;
+    let title = "SELECT id, tmdb_id FROM movie_references";
+    let title = async || {
+        sqlx::query_as::<_, (Uuid, i64)>(title)
+            .fetch_all(&pool)
+            .await
+    };
+    let before = title().await?;
+    assert_eq!(before.len(), 1);
+
+    let (_, address) = home.console.connect_by_hand("Recorder").await;
+    let folder = home.folder.join("Films/Rocky (1976)");
+    fs::remove_file(folder.join("old.mkv"))?;
+    film(&folder.join("new.mkv"), 2)?;
+    // It says that one was deleted, but it names the other one as well.
+    let message = json!({
+        "event": "file deleted",
+        "deleted": folder.join("old.mkv"), "file": folder.join("new.mkv"),
+    });
+    assert_eq!(send(&address, message).await, StatusCode::NO_CONTENT);
+    let files = "SELECT filename, tombstoned_at IS NULL, media_id
+                 FROM media_files ORDER BY filename";
+    let files = async || {
+        let files = sqlx::query_as::<_, (String, bool, Uuid)>(files);
+        files.fetch_all(&pool).await
+    };
+    soon(async || files().await.unwrap().len() == 2).await;
+    home.rest().await?;
+    let film = before[0].0;
+    let expected = [("new.mkv", true, film), ("old.mkv", true, film)];
+    let expected =
+        expected.map(|(name, there, film)| (name.to_owned(), there, film));
+    assert_eq!(files().await?, expected, "it waits for a while");
+    assert_eq!(title().await?, before);
+    let watched: Vec<String> = sqlx::query_scalar(
+        "SELECT canonical_media_key FROM user_global_watch_state
+         WHERE is_watched",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(watched, ["v1:tmdb:movie:1366"]);
     Ok(())
 }
 

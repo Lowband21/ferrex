@@ -397,24 +397,18 @@ impl TmdbMetadataActor {
         hint: &SeriesHint,
     ) -> Result<Series> {
         let subject = Subject::Series;
-        let said = Said::of_series(Path::new(root.as_str()), hint).await;
         let chosen = self
             .matches
             .chosen(library_id, subject, root.as_str())
             .await?;
-        let (said, choice) = match chosen {
-            Some(tmdb_id) => {
-                let choice = Choice::known(tmdb_id, How::Correction);
-                (said.unwrap_or_default(), choice)
-            }
+        let said = self.said_of_series(root, hint, chosen.is_some()).await?;
+        let choice = match chosen {
+            Some(tmdb_id) => Choice::known(tmdb_id, How::Correction),
             None => {
-                let said = said?;
                 let kept =
                     self.matches.ignored(library_id, root.as_str()).await?;
                 let region = hint.region.as_deref();
-                let choice =
-                    choose(&*self.tmdb, subject, &said, kept, region).await?;
-                (said, choice)
+                choose(&*self.tmdb, subject, &said, kept, region).await?
             }
         };
         let mut decision =
@@ -447,6 +441,26 @@ impl TmdbMetadataActor {
         decision.settle(series_ref.id.to_uuid(), &about);
         self.keep(&decision).await;
         Ok(series_ref)
+    }
+
+    /// What the folder of a series says, and the program that filled it.
+    async fn said_of_series(
+        &self,
+        root: &SeriesRootPath,
+        hint: &SeriesHint,
+        is_chosen: bool,
+    ) -> Result<Said> {
+        let path = Path::new(root.as_str());
+        let numbers = self.matches.hinted(root.as_str()).await?;
+        let mut said = match Said::of_series(path, hint).await {
+            // It no longer matters if a file in it makes no sense.
+            Err(_) if is_chosen || !numbers.is_empty() => {
+                Said::of_series_name(path, hint).unwrap_or_default()
+            }
+            said => said?,
+        };
+        said.add_hint(numbers);
+        Ok(said)
     }
 
     /// Stores a film file without waiting for a scan, with the title that
@@ -534,7 +548,7 @@ impl TmdbMetadataActor {
         let id = self.media_refs.retitle_series(&found).await?;
         self.image_service
             .prewarm_card_backdrop(series.details.primary_backdrop_iid);
-        let said = Said::of_series(Path::new(folder), hint).await;
+        let said = self.said_of_series(root, hint, true).await;
         let choice = Choice::known(tmdb_id, How::Correction);
         let mut decision = Decision::new(
             library_id,
@@ -2216,31 +2230,31 @@ impl TmdbMetadataActor {
         let library_id = command.analyzed.library_id;
         let subject = Subject::Film;
         let path_norm = command.analyzed.path_norm.as_str();
-        let said = Said::of_film(&path, dedicated_folder).await;
         let chosen =
             self.matches.chosen(library_id, subject, path_norm).await?;
-        let (said, choice) = match chosen {
+        let numbers = self.matches.hinted(path_norm).await?;
+        let mut said = match Said::of_film(&path, dedicated_folder).await {
             // It no longer matters if a file beside the film makes no sense.
-            Some(tmdb_id) => {
-                let choice = Choice::known(tmdb_id, How::Correction);
-                let said = said
-                    .or_else(|_| Said::of_film_name(&path, dedicated_folder));
-                (said.unwrap_or_default(), choice)
+            Err(_) if chosen.is_some() || !numbers.is_empty() => {
+                Said::of_film_name(&path, dedicated_folder).unwrap_or_default()
             }
+            said => said?,
+        };
+        said.add_hint(numbers);
+        let choice = match chosen {
+            Some(tmdb_id) => Choice::known(tmdb_id, How::Correction),
             None => {
-                let said = said?;
                 // A file that already belongs to a movie (rewritten in place,
                 // or a replacement in the movie's folder) keeps that movie
-                // unless its own sidecar or name says otherwise.
+                // unless its own sidecar or name, or the program that brought
+                // it, says otherwise.
                 let mut known = self
                     .known_movie_tmdb_id(library_id, command.analyzed.media_id)
                     .await?;
                 if known.is_none() {
                     known = self.matches.ignored(library_id, path_norm).await?;
                 }
-                let choice =
-                    choose(&*self.tmdb, subject, &said, known, None).await?;
-                (said, choice)
+                choose(&*self.tmdb, subject, &said, known, None).await?
             }
         };
         let mut decision =
@@ -2252,6 +2266,7 @@ impl TmdbMetadataActor {
                 return Err(refusal.into());
             }
         };
+        decision.recall(&*self.matches).await?;
         let movie_ref = self
             .build_movie_reference(
                 library_id,

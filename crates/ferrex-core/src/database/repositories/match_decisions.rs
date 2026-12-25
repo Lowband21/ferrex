@@ -6,9 +6,13 @@ use ferrex_model::playback::facts::AudioTrack;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::PgPool;
+use std::path::Path;
 use uuid::Uuid;
 
-use super::match_verdicts::{chosen_on, found, ignored_title};
+use super::{
+    match_hints,
+    match_verdicts::{chosen_on, found, ignored_title},
+};
 use crate::{
     domain::scan::actors::provider::{
         decision::{Decision, MatchLog, Measured},
@@ -178,7 +182,7 @@ impl MatchDecisions {
                 media_id: row.media_id,
                 own_folder: row.own_folder,
                 about: About {
-                    numbers: numbers(row.tmdb_id, row.imdb_id, None),
+                    numbers: numbers(Some(row.tmdb_id), row.imdb_id, None),
                     title: Title {
                         tmdb_id: row.tmdb_id.unsigned_abs(),
                         name: row.title,
@@ -257,7 +261,11 @@ impl MatchDecisions {
                 media_id: row.media_id,
                 own_folder: true,
                 about: About {
-                    numbers: numbers(row.tmdb_id, row.imdb_id, row.tvdb_id),
+                    numbers: numbers(
+                        Some(row.tmdb_id),
+                        row.imdb_id,
+                        row.tvdb_id,
+                    ),
                     title: Title {
                         tmdb_id: row.tmdb_id.unsigned_abs(),
                         name: row.name,
@@ -565,6 +573,42 @@ impl MatchLog for MatchDecisions {
         ignored_title(&self.pool, library_id.to_uuid(), path).await
     }
 
+    async fn hinted(&self, path: &str) -> Result<Vec<ProviderId>> {
+        let hint = match_hints::hinted(&self.pool, Path::new(path)).await?;
+        let ids = hint.map(|hint| hint.ids).unwrap_or_default();
+        Ok(numbers(ids.tmdb, ids.imdb, ids.tvdb))
+    }
+
+    async fn chosen_beside(
+        &self,
+        library_id: LibraryId,
+        path: &str,
+    ) -> Result<Option<u64>> {
+        let chosen = sqlx::query_scalar!(
+            r#"
+            SELECT said.tmdb_id AS "tmdb_id!"
+            FROM (SELECT ferrex.place_in($1, $2) AS place) here
+            JOIN ferrex.match_verdicts said ON said.library_id = $1
+            WHERE said.subject = 'film'
+              AND regexp_replace(said.place, '[^/]*$', '')
+                  = regexp_replace(here.place, '[^/]*$', '')
+              -- Any other folder can have several films.
+              AND EXISTS (
+                  SELECT
+                  FROM ferrex.match_hints hint
+                  WHERE hint.path = regexp_replace($2, '/[^/]*$', '')
+              )
+            ORDER BY said.decided_at DESC
+            LIMIT 1
+            "#,
+            library_id.to_uuid(),
+            path,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(chosen.map(i64::unsigned_abs))
+    }
+
     async fn keep(&self, decision: &Decision) -> Result<()> {
         self.write(decision, true).await?;
         let mut connection = self.pool.acquire().await?;
@@ -676,11 +720,11 @@ fn number(tmdb_id: u64) -> Result<i64> {
 }
 
 fn numbers(
-    tmdb: i64,
+    tmdb: Option<i64>,
     imdb: Option<String>,
     tvdb: Option<i64>,
 ) -> Vec<ProviderId> {
-    let tmdb = Some(ProviderId::Tmdb(tmdb.unsigned_abs()));
+    let tmdb = tmdb.map(|id| ProviderId::Tmdb(id.unsigned_abs()));
     let imdb = imdb.map(ProviderId::Imdb);
     let tvdb = tvdb.map(|id| ProviderId::Tvdb(id.unsigned_abs()));
     [tmdb, imdb, tvdb].into_iter().flatten().collect()

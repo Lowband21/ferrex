@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::{
     choice::{Choice, How, MOST_CANDIDATES, Refusal},
     evidence::{
-        About, Fit, Household, ProviderId, Said, Subject, Title, length_fit,
-        spoken, spoken_fit, title_fit, year_fit,
+        About, Fit, Household, ProviderId, Said, Source, Subject, Title, Told,
+        length_fit, spoken, spoken_fit, title_fit, year_fit,
     },
 };
 use crate::{error::Result, types::LibraryId};
@@ -121,6 +121,8 @@ pub enum Reason {
     YearDiffers,
     LengthDiffers,
     SpokenDiffers,
+    /// Doubtful if a program chose one of the titles, or else unmatched.
+    IdsConflict,
     /// Unmatched.
     SeveralFit,
     NamesDiffer,
@@ -130,7 +132,6 @@ pub enum Reason {
     NameSaysNothing,
     NoTitle,
     UnknownId,
-    IdsConflict,
 }
 
 impl From<Refusal> for Reason {
@@ -187,9 +188,13 @@ impl Decision {
         library_id: LibraryId,
         subject: Subject,
         path: impl Into<String>,
-        mut said: Said,
+        said: Said,
         choice: &Choice,
     ) -> Self {
+        let mut said = Said {
+            looked_up: choice.looked_up.clone(),
+            ..said
+        };
         if let Some(name) = &choice.reading {
             said.read_as(name);
         }
@@ -248,12 +253,44 @@ impl Decision {
         decision
     }
 
-    /// Whether the file says the number of another title.
+    /// Whether the file has the number of another title. That of the program
+    /// that put it there counts more than those in names and files.
     fn has_another_number(&self) -> bool {
-        self.said.ids.iter().any(|id| match id.value {
-            ProviderId::Tmdb(number) => Some(number) != self.chosen,
-            _ => false,
-        })
+        let [hinted, written] = self.said.numbers();
+        let hinted = self.leads_elsewhere(&hinted);
+        hinted
+            .or_else(|| self.leads_elsewhere(&written))
+            .unwrap_or(false)
+    }
+
+    /// Whether one of these numbers is of another title. Nothing if nobody
+    /// knows where they lead.
+    fn leads_elsewhere(&self, ids: &[&ProviderId]) -> Option<bool> {
+        let titles = ids.iter().filter_map(|id| self.said.title_of(id));
+        let elsewhere = titles.map(|title| Some(title) != self.chosen);
+        elsewhere.reduce(|one, other| one || other)
+    }
+
+    /// Whether the program that put it there says this title.
+    fn is_brought(&self) -> bool {
+        let [hinted, _] = self.said.numbers();
+        self.how == How::Id && self.leads_elsewhere(&hinted) == Some(false)
+    }
+
+    /// Takes in which film somebody had chosen for another file in its folder.
+    /// If the program that put it there says another one, that can be a new
+    /// film or an old mistake of the program, so people have to tell.
+    pub async fn recall(&mut self, log: &dyn MatchLog) -> Result<()> {
+        if !self.is_brought() {
+            return Ok(());
+        }
+        let earlier = log.chosen_beside(self.library_id, &self.path).await?;
+        if let Some(earlier) = earlier.filter(|one| self.chosen != Some(*one)) {
+            let (value, from) = (ProviderId::Tmdb(earlier), Source::Somebody);
+            self.said.ids.push(Told { value, from });
+            self.judge();
+        }
+        Ok(())
     }
 
     /// The library has this title now, with everything about it.
@@ -350,7 +387,13 @@ impl Decision {
             };
             return;
         };
+        let [_, written] = self.said.numbers();
         (self.grade, self.reasons) = match self.how {
+            // A program chose this title, and a file beside it or somebody
+            // says another.
+            How::Id if self.leads_elsewhere(&written) == Some(true) => {
+                (Grade::Doubtful, vec![Reason::IdsConflict])
+            }
             How::Id | How::Correction => (Grade::Sure, Vec::new()),
             _ => judge(chosen.fits, self.has_another_number()),
         };
@@ -403,6 +446,18 @@ pub trait MatchLog: Send + Sync {
     /// The title that one of them had when somebody ignored it. It goes on to
     /// have that one, also after it was away.
     async fn ignored(
+        &self,
+        library_id: LibraryId,
+        path: &str,
+    ) -> Result<Option<u64>>;
+
+    /// The numbers that a program gave with a film file or the folder of a
+    /// series, if one put it there.
+    async fn hinted(&self, path: &str) -> Result<Vec<ProviderId>>;
+
+    /// The film that somebody chose last for a file in the folder of this one.
+    /// It has to be a folder that a program made for a single film.
+    async fn chosen_beside(
         &self,
         library_id: LibraryId,
         path: &str,

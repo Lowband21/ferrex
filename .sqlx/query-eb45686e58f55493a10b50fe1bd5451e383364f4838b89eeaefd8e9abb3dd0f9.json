@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT said.tmdb_id AS \"tmdb_id!\"\n            FROM (SELECT ferrex.place_in($1, $2) AS place) here\n            JOIN ferrex.match_verdicts said ON said.library_id = $1\n            WHERE said.subject = 'film'\n              AND regexp_replace(said.place, '[^/]*$', '')\n                  = regexp_replace(here.place, '[^/]*$', '')\n              -- Any other folder can have several films.\n              AND EXISTS (\n                  SELECT\n                  FROM ferrex.match_hints hint\n                  WHERE hint.path = regexp_replace($2, '/[^/]*$', '')\n              )\n            ORDER BY said.decided_at DESC\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tmdb_id!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "eb45686e58f55493a10b50fe1bd5451e383364f4838b89eeaefd8e9abb3dd0f9"
+}

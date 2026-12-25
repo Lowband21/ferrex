@@ -13,7 +13,9 @@ use ferrex_console::{
 };
 use ferrex_core::{
     database::repositories::{
-        media::PostgresMediaRepository, reviews::Reviews,
+        match_hints::{MatchHints, TitleIds},
+        media::PostgresMediaRepository,
+        reviews::Reviews,
     },
     domain::scan::orchestration::{
         MaintenanceLibrary, MaintenancePlanningLimits,
@@ -127,6 +129,30 @@ impl Scanned {
                 .fetch_all(&self.pool)
                 .await?,
         )
+    }
+
+    /// Connects a program that brings films.
+    fn connect(&self) -> Result<()> {
+        let all = self.console.state.connections();
+        let hash = format!("sha256:{}", "0".repeat(64));
+        let text = format!(
+            "[programs.finder]\nname = \"Film finder\"\nhash = \"{hash}\"\n"
+        );
+        fs::create_dir_all(all.path().parent().context("a folder")?)?;
+        fs::write(all.path(), text)?;
+        assert!(all.refresh(), "{:?}", all.problems());
+        Ok(())
+    }
+
+    /// It says which film lies in a folder.
+    async fn brought(&self, folder: &str, tmdb: i64) -> Result<()> {
+        let program = MatchHints::new(self.pool.clone(), "finder");
+        let ids = TitleIds {
+            tmdb: Some(tmdb),
+            ..TitleIds::default()
+        };
+        let folder = self.folder.join("Films").join(folder);
+        Ok(program.hint(&folder, &ids).await?)
     }
 
     fn searched(&self, name: &str) -> usize {
@@ -469,6 +495,109 @@ async fn a_doubtful_film_is_confirmed_or_gets_another_title(
     let decided: Decided = desk.post(DECIDE, json!(unknown)).await?;
     assert_eq!(decided.refused[0].why, "TMDB has no such title");
     assert_eq!(desk.numbers().await?, [1366]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_program_counts_more_than_a_file_and_less_than_somebody_here(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["Dune/Dune.mkv", "Rocky/Rocky.mkv", "The Fall/The Fall.mkv"];
+    let mut desk = Scanned::open(&pool, &[]).await?;
+    desk.connect()?;
+    // TMDB has no number 5.
+    for (folder, tmdb) in [("Dune", 841), ("Rocky", 5), ("The Fall", 14784)] {
+        desk.brought(folder, tmdb).await?;
+    }
+    let films = desk.folder.join("Films");
+    fs::create_dir_all(films.join("Dune"))?;
+    let nfo = r#"<movie><uniqueid type="tmdb">438631</uniqueid></movie>"#;
+    fs::write(films.join("Dune/Dune.nfo"), nfo)?;
+    desk.add(Kind::Films, &files).await?;
+
+    let items = desk.wait(Group::Doubtful, 2).await?;
+    desk.rest().await?;
+    assert_eq!(desk.numbers().await?, [841, 1366, 14784]);
+    let named = |name: &str| {
+        let mut all = items.iter();
+        all.find(|one| one.name == name).context("an item")
+    };
+    let (dune, rocky) = (named("Dune")?, named("Rocky")?);
+    assert_eq!(
+        (&*dune.why, &*rocky.why),
+        ("Its numbers disagree", "Only the title fits")
+    );
+    let notes = desk.case(dune).await.file.notes;
+    let expected = ["TMDB 841 in Film finder", "TMDB 438631 in the NFO file"];
+    assert_eq!(notes, expected);
+    let notes = desk.case(rocky).await.file.notes;
+    assert_eq!(notes, ["TMDB 5 in Film finder (unknown to TMDB)"]);
+    let program = desk.effect(dune, 438631).await.program;
+    assert_eq!(program.as_deref(), Some("Film finder"));
+
+    // Somebody decides about both. Then the program says something else.
+    desk.decide(slice::from_ref(rocky), Verdict::Confirm)
+        .await?;
+    let choose = Verdict::Choose { tmdb: 438631 };
+    desk.decide(slice::from_ref(dune), choose).await?;
+    for (folder, tmdb) in [("Rocky", 91961), ("The Fall", 621191)] {
+        desk.brought(folder, tmdb).await?;
+    }
+    for file in files {
+        film(&films.join(file), 3)?;
+    }
+    let asked = desk.searched("/movie/1366");
+    desk.scan().await?;
+    assert!(
+        desk.searched("/movie/1366") > asked,
+        "it was looked at again"
+    );
+    assert_eq!(desk.numbers().await?, [1366, 438631, 621191]);
+    desk.wait(Group::Doubtful, 0).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_program_brings_another_film_than_somebody_chose(
+    pool: PgPool,
+) -> Result<()> {
+    let old = "The Fall/The Fall.mkv";
+    let desk = Scanned::open(&pool, &[(Kind::Films, &[old])]).await?;
+    let items = desk.wait(Group::Unmatched, 1).await?;
+    desk.decide(&items, Verdict::Choose { tmdb: 14784 }).await?;
+    desk.wait(Group::Unmatched, 0).await?;
+
+    // It can be a new film, or the mistake that somebody had corrected.
+    desk.brought("The Fall", 621191).await?;
+    let films = desk.folder.join("Films");
+    let new = films.join("The Fall/The Fall (2019) Bluray-1080p.mkv");
+    fs::remove_file(films.join(old))?;
+    film(&new, 2)?;
+    desk.scan().await?;
+    let items = desk.wait(Group::Doubtful, 1).await?;
+    assert_eq!(items[0].why, "Another film was chosen before");
+    let case = desk.case(&items[0]).await;
+    assert_eq!(case.now, Some(621191));
+    assert_eq!(
+        case.file.notes,
+        [
+            "TMDB 621191 in the program that brought it",
+            "TMDB 14784 in an earlier choice"
+        ],
+        "it is not connected any more"
+    );
+
+    // It waits until somebody says which one it is.
+    film(&new, 3)?;
+    let asked = desk.searched("/movie/621191");
+    desk.scan().await?;
+    assert!(
+        desk.searched("/movie/621191") > asked,
+        "it was looked at again"
+    );
+    assert_eq!(desk.wait(Group::Doubtful, 1).await?, items);
+    desk.decide(&items, Verdict::Confirm).await?;
+    desk.wait(Group::Doubtful, 0).await?;
     Ok(())
 }
 

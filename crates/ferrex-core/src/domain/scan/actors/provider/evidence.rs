@@ -1,7 +1,7 @@
 //! What a film file or the folder of a series says about itself, and how that
 //! fits a title of the catalog.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, mem};
 
 use chrono::Datelike;
 use ferrex_transcode::language;
@@ -33,6 +33,10 @@ pub enum Source {
     Folder,
     Nfo,
     Plexmatch,
+    /// The program that put it there.
+    Program,
+    /// Somebody, about another file in the same folder.
+    Somebody,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -78,6 +82,10 @@ impl ProviderId {
     }
 }
 
+/// Numbers, each with the title at TMDB that it leads to. Nothing stands for
+/// one that TMDB does not know.
+pub type LookedUp = Vec<(ProviderId, Option<u64>)>;
+
 /// A title and a year, as a name can be read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Reading {
@@ -120,6 +128,9 @@ pub struct Said {
     pub shorter: [Vec<Reading>; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<Told<ProviderId>>,
+    /// Those of the numbers that somebody has looked up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looked_up: LookedUp,
     /// How long it is. Unknown until somebody has looked into the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
@@ -184,6 +195,39 @@ impl Said {
         self.otherwise.clear();
         self.also.clear();
         self.shorter = Default::default();
+    }
+
+    /// Takes in the numbers of the program that put it there. Somebody chose
+    /// the title in that program, so they come first.
+    pub fn add_hint(&mut self, ids: Vec<ProviderId>) {
+        let from = Source::Program;
+        let hint = ids.into_iter().map(|value| Told { value, from });
+        self.ids = hint.chain(mem::take(&mut self.ids)).collect();
+    }
+
+    /// The numbers of the program that put it there, and all others.
+    pub(super) fn numbers(&self) -> [Vec<&ProviderId>; 2] {
+        [true, false].map(|hinted| {
+            let ids = self.ids.iter();
+            let ids = ids.filter(|id| (id.from == Source::Program) == hinted);
+            ids.map(|id| &id.value).collect()
+        })
+    }
+
+    /// The title at TMDB that a number leads to, as far as anybody knows.
+    pub fn title_of(&self, id: &ProviderId) -> Option<u64> {
+        let mut asked = self.looked_up.iter();
+        match (asked.find(|(known, _)| known == id), id) {
+            (Some((_, title)), _) => *title,
+            (None, ProviderId::Tmdb(number)) => Some(*number),
+            (None, _) => None,
+        }
+    }
+
+    /// Whether somebody asked TMDB for a number, and there is no such title.
+    pub fn is_unknown(&self, id: &ProviderId) -> bool {
+        let mut asked = self.looked_up.iter();
+        asked.any(|(known, title)| known == id && title.is_none())
     }
 }
 

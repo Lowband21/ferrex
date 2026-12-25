@@ -20,7 +20,7 @@ use ferrex_core::{
         actors::provider::{
             choice::Catalog,
             comparison::{Pace, compare},
-            decision::{Decision, Measured},
+            decision::{Decision, MatchLog, Measured},
             evidence::{Household, Said, Subject, spoken},
         },
         orchestration::series::DefaultSeriesResolver,
@@ -161,7 +161,8 @@ impl Grader {
                 let started = Instant::now();
                 // Without its disk, nobody knows what is beside a file.
                 if matches!(fs::try_exists(&title.path).await, Ok(true)) {
-                    let said = what_is_said(subject, &title).await;
+                    let mut said = what_is_said(subject, &title).await;
+                    said.add_hint(self.matches.hinted(&title.path).await?);
                     let Undecided {
                         library_id,
                         path,
@@ -169,9 +170,10 @@ impl Grader {
                         about,
                         ..
                     } = title;
-                    let decision = Decision::of_known(
+                    let mut decision = Decision::of_known(
                         library_id, subject, path, media_id, said, &about,
                     );
+                    decision.recall(&self.matches).await?;
                     self.matches.add(&decision).await?;
                     graded += 1;
                 }
