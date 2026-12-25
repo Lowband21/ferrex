@@ -189,10 +189,8 @@ private struct ServerList: View {
                                      symbol: "safari")
                 }
                 .settingsRow()
-            } else if address != nil {
-                SettingsNote("This server has no console yet. Update it to look after settings, backups, people and logs "
-                             + "in the browser.")
-                    .settingsRow()
+            } else if let address {
+                SettingsNote(ServerWords.noConsole(at: address)).settingsRow()
             } else {
                 SettingsNote("Settings, backups, people and logs are in the server's console. This app reaches the server "
                              + "through a direct connection, which no browser can use. Open the console on a computer in its network.")

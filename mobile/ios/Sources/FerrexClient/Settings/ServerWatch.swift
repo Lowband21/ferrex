@@ -53,7 +53,7 @@ final class ServerWatch {
     private let jobsFeed: ServerFeed<ServerJobs>
     private let visit: @Sendable (URL) async -> Int?
 
-    /// An older server has nothing for browsers at its own address, where newer ones have the console.
+    /// Nothing is at the server's own address, where a browser would find the console.
     private(set) var hasNoConsole = false
     private(set) var notice: ServerNotice?
     /// Whom to stop, while that waits for a yes.

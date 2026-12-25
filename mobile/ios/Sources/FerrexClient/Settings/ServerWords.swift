@@ -89,6 +89,13 @@ enum ServerWords {
         let address = server.hasSuffix("/") ? server : server + "/"
         return URL(string: address + (page.map { "#" + $0 } ?? ""))
     }
+
+    /// An older server has none, but a proxy in front of a new one can say the same.
+    static func noConsole(at address: URL) -> String {
+        let place = address.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "The server shows no console at \(place), where settings, backups, people and logs would be. "
+            + "It may need an update, or a proxy in front of it may let only the apps through."
+    }
 }
 
 extension ServerHealth {

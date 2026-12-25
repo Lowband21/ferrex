@@ -90,6 +90,13 @@ final class ServerPageTests: XCTestCase {
         XCTAssertNil(ServerWords.console(nil))
     }
 
+    func testAMissingConsoleIsSaidInWordsThatHoldBehindAProxyToo() throws {
+        XCTAssertEqual(
+            ServerWords.noConsole(at: try XCTUnwrap(ServerWords.console("https://films.example"))),
+            "The server shows no console at https://films.example, where settings, backups, people and logs would be. "
+                + "It may need an update, or a proxy in front of it may let only the apps through.")
+    }
+
     /// Nothing is wider than the screen, also at the largest text size, and the rows ask for
     /// themselves once the page is there.
     @MainActor

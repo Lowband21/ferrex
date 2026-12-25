@@ -317,10 +317,11 @@ composition have no real phone grant, recorder or TV transport.
   on the Account icon counts what needs somebody. It is asked for when the
   app comes to the front and every 5 minutes after that. A 404 means an older
   server, and a 403 leaves that part out. The page also asks once at the
-  server's own address, without the login, what a browser would find there. A
-  404 means that the server has no console yet, so the page says that and has
-  no button that leads there. A direct connection has no address that a browser
-  could open, and the page says that instead.
+  server's own address, without the login, what a browser would find there. After
+  a 404 it has no button that leads there. It says that the server may need an
+  update, or that a proxy in front of it may let only the apps through. A direct
+  connection has no address that a browser could open, and the page says that
+  instead.
 - **Account → App & connection → Diagnostics** or **Export diagnostics** in
   connection recovery. The user can review counts, clear just diagnostics, or
   prepare a ZIP for the iOS share sheet. No automatic upload runs. The recorder
