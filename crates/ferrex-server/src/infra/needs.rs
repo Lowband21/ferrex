@@ -31,6 +31,7 @@ use ferrex_core::{
     types::{Library, LibraryId},
 };
 use ferrex_settings::{
+    Problem,
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
@@ -328,19 +329,24 @@ fn home(state: &AppState) -> Vec<Found> {
 
 fn settings(state: &AppState) -> Vec<Found> {
     let problems = state.settings_store().problems().into_iter();
-    problems
-        .map(|problem| Found {
-            key: format!("settings:{}", problem.place),
-            weight: Weight::Attention,
-            title: format!("A setting in {} cannot be used", problem.place),
-            detail: format!(
-                "It {}. The server goes on with the value it had.",
-                problem.message.trim_end_matches('.')
-            ),
-            remedy: None,
-            unnamed: None,
-        })
-        .collect()
+    problems.map(misread).collect()
+}
+
+/// A setting that cannot be used.
+fn misread(Problem { place, message }: Problem) -> Found {
+    // It stays the same one when somebody adds a line above it.
+    let file = place.split(", line ").next().unwrap_or_default();
+    Found {
+        key: format!("settings:{file}:{message}"),
+        weight: Weight::Attention,
+        title: format!("A setting in {place} cannot be used"),
+        detail: format!(
+            "It {}. The server goes on with the value it had.",
+            message.trim_end_matches('.')
+        ),
+        remedy: None,
+        unnamed: None,
+    }
 }
 
 fn backups(state: &AppState) -> Vec<Found> {
@@ -591,7 +597,7 @@ impl KeyCheck {
                     self.tried = Some(asked);
                     try_again(postgres.pool()).await;
                 }
-                self.last = Some((key, asked, answer));
+                self.last = Some((key.clone(), asked, answer));
                 self.lost = match answer {
                     Answer::Unknown => self.lost.saturating_add(1),
                     _ => 0,
@@ -599,8 +605,15 @@ impl KeyCheck {
                 answer
             }
         };
+        // While TMDB says nothing, a key that it refused stays refused.
+        let says = match answer {
+            Answer::Accepted => Some(false),
+            Answer::Refused => Some(true),
+            Answer::Unknown => None,
+        };
+        let refuses = state.connections().tmdb_refuses(&key, says);
         match answer {
-            Answer::Refused => vec![Found {
+            _ if refuses => vec![Found {
                 key: "metadata:refused".into(),
                 weight: Weight::Attention,
                 title: "TMDB does not accept the key".into(),
@@ -815,6 +828,35 @@ mod tests {
             remedy: None,
             unnamed: None,
         }
+    }
+
+    #[test]
+    fn a_wrong_setting_is_the_same_on_another_line() {
+        let read = |text: &str| {
+            let reading = ferrex_settings::file::read(text, "ferrex.toml");
+            let problems = reading.unwrap().problems.into_iter();
+            let found = problems.map(misread).map(|one| (one.key, one.title));
+            found.collect::<Vec<_>>()
+        };
+        let title = |line| {
+            format!("A setting in ferrex.toml, line {line} cannot be used")
+        };
+        let text = "[scanning.watch]\nevery = \"often\"\nslowest = \"never\"\n";
+        let first = read(text);
+        let below = read(&format!("# For the old disks.\n{text}"));
+        assert_eq!((first.len(), below.len()), (2, 2));
+        for (line, (one, same)) in (2..).zip(first.iter().zip(&below)) {
+            assert_eq!(one.0, same.0);
+            assert_eq!((&one.1, &same.1), (&title(line), &title(line + 1)));
+        }
+        assert_ne!(first[0].0, first[1].0);
+
+        // Two variables can be wrong in the same way.
+        let key = |place: &str| {
+            let (place, message) = (place.into(), "has to be on or off".into());
+            misread(Problem { place, message }).key
+        };
+        assert_ne!(key("FERREX__A"), key("FERREX__B"));
     }
 
     #[test]

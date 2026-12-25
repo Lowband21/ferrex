@@ -65,6 +65,30 @@ macro_rules! until {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn no_answer_changes_nothing_about_a_refused_key(
+    pool: PgPool,
+) -> Result<()> {
+    let scanned = Scanned::open(&pool, &[]).await?;
+    scanned.enter(tmdb::KEY).await?;
+    *scanned.tmdb.key.lock().unwrap() = ANOTHER_KEY;
+    let state = &scanned.console.state;
+    let stop = CancellationToken::new();
+    tokio::spawn(needs::watch(state.clone(), stop.child_token()));
+    let is_refused = async || {
+        state.needs().look_again().await;
+        scanned.needs().await.contains(&"metadata:refused".into())
+    };
+    assert!(is_refused().await);
+    // Nothing answers there.
+    state.metadata_provider().ask_at("http://127.0.0.1:1");
+    assert!(is_refused().await, "that is no answer");
+    scanned.enter("a-key-that-nobody-has-tried").await?;
+    assert!(!is_refused().await, "it may be the right one");
+    stop.cancel();
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn everything_goes_on_by_itself_once_the_key_is_right(
     pool: PgPool,
 ) -> Result<()> {

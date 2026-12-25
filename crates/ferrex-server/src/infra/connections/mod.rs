@@ -109,6 +109,9 @@ pub struct Seen {
     programs: BTreeMap<String, DateTime<Utc>>,
     /// How it goes with each of them.
     standing: BTreeMap<String, Standing>,
+    /// The key that TMDB refused last, as a hash. It lies beside what was
+    /// told, so that nobody hears that this is over because of a start.
+    refused_key: Option<String>,
 }
 
 /// Why nothing was changed.
@@ -305,6 +308,22 @@ impl Connections {
         let mut notes = lock(&self.0.seen);
         let new = how(&mut notes.seen);
         notes.new |= new;
+    }
+
+    /// Whether TMDB refuses this key, as far as anybody knows. `says` is what
+    /// it answers right now. Without an answer, what it said last still
+    /// counts, also after a start.
+    pub(crate) fn tmdb_refuses(&self, key: &str, says: Option<bool>) -> bool {
+        let key = keys::hash(key);
+        let mut refused = false;
+        self.note(|seen| {
+            refused = says.unwrap_or(seen.refused_key.as_ref() == Some(&key));
+            let now = refused.then_some(key);
+            let new = seen.refused_key != now;
+            seen.refused_key = now;
+            new
+        });
+        refused
     }
 
     /// Writes down what was noticed since the last time.
@@ -582,6 +601,27 @@ mod tests {
             last
         });
         assert_eq!(written(), last);
+    }
+
+    #[test]
+    fn a_refused_key_stays_refused_until_tmdb_says_otherwise() {
+        let home = tempfile::tempdir().unwrap();
+        let start = || Connections::open(home.path());
+        let (key, another) = ("the-first-key", "another-key");
+        let all = start();
+        assert!(!all.tmdb_refuses(key, None), "nobody has asked yet");
+        assert!(all.tmdb_refuses(key, Some(true)));
+        assert!(all.tmdb_refuses(key, None));
+        all.write_down();
+        let text = fs::read_to_string(home.path().join(SEEN)).unwrap();
+        assert!(!text.contains(key), "{text}");
+
+        let all = start();
+        assert!(all.tmdb_refuses(key, None), "a start is no answer");
+        assert!(!all.tmdb_refuses(another, None), "it may be the right one");
+        let all = start();
+        assert!(!all.tmdb_refuses(key, Some(false)));
+        assert!(!all.tmdb_refuses(key, None));
     }
 
     #[test]
