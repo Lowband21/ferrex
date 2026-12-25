@@ -533,9 +533,9 @@ persisted preferences. Members share display names, platform labels,
 room-local seat IDs, host status and readiness. Device names stay private
 to the account.
 
-Each screen needs `media:read`, `media:stream` and either `sync:create` as
-host or `sync:join` as viewer. The server resolves the exact typed item and
-file at admission, on reconnect, every minute and at each programme change.
+Each screen needs `media:stream` and either `sync:create` as host or
+`sync:join` as viewer. The server resolves the exact typed item and file at
+admission, on reconnect, every minute and at each programme change.
 Include disconnected seats within their grace period in the access check.
 An asynchronous selection must still match the audience when it commits.
 Each player obtains its own stream and records ordinary progress.

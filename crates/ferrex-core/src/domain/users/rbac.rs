@@ -208,11 +208,8 @@ pub mod permissions {
     pub const LIBRARIES_SCAN: &str = "libraries:scan";
 
     // Media Access
-    pub const MEDIA_READ: &str = "media:read";
     pub const MEDIA_STREAM: &str = "media:stream";
     pub const MEDIA_DOWNLOAD: &str = "media:download";
-    pub const MEDIA_UPDATE: &str = "media:update";
-    pub const MEDIA_DELETE: &str = "media:delete";
 
     // Server Management
     pub const SERVER_READ_SETTINGS: &str = "server:read_settings";
@@ -224,7 +221,6 @@ pub mod permissions {
     // Sync Sessions
     pub const SYNC_CREATE: &str = "sync:create";
     pub const SYNC_JOIN: &str = "sync:join";
-    pub const SYNC_MANAGE: &str = "sync:manage";
 }
 
 /// Well-known role names

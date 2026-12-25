@@ -39,7 +39,6 @@ async fn viewer(state: &AppState, account: Uuid) -> Option<Viewer> {
     let can_host = rights.has_permission(permissions::SYNC_CREATE);
     let can_join = rights.has_permission(permissions::SYNC_JOIN);
     if !rights.has_permission(permissions::MEDIA_STREAM)
-        || !rights.has_permission(permissions::MEDIA_READ)
         || !(can_host || can_join)
     {
         return None;

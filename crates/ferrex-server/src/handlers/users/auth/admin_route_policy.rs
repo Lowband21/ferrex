@@ -114,6 +114,8 @@ pub(super) fn needed(
 mod tests {
     use super::*;
     use crate::routes::v1::admin_routes;
+    use ferrex_console::page::RIGHTS;
+    use ferrex_core::application::rbac_bootstrap::is_offered;
     use std::collections::HashMap;
 
     /// By the number of each route, what stands between `before` and the next
@@ -148,5 +150,26 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "add them to the table: {missing:#?}");
+    }
+
+    #[test]
+    fn the_console_opens_for_whoever_may_look_at_a_part_of_it() {
+        for right in RIGHTS {
+            assert!(is_offered(right), "nobody can be given {right}");
+        }
+        for page in [
+            health::HEALTH,
+            jobs::JOBS,
+            log::LOG,
+            libraries::LIBRARIES,
+            people::PEOPLE,
+            settings::SETTINGS,
+            backup::BACKUPS,
+            viewing::HISTORY,
+        ] {
+            for right in needed(&Method::GET, page).unwrap() {
+                assert!(RIGHTS.contains(right), "{right} leads to {page}");
+            }
+        }
     }
 }

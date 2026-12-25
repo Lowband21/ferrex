@@ -9,6 +9,7 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    application::rbac_bootstrap::is_offered,
     database::{
         repositories::rbac::PostgresRbacRepository,
         repository_ports::rbac::RbacRepository,
@@ -41,7 +42,7 @@ pub struct RoleWithPermissions {
     pub permissions: Vec<String>,
 }
 
-/// Get all roles in the system
+/// Get all roles in the system, with the permissions that control something
 ///
 /// Requires: users:manage_roles permission
 pub async fn list_roles_handler(
@@ -55,10 +56,11 @@ pub async fn list_roles_handler(
     // For each role, get its permissions
     let mut roles_with_perms = Vec::with_capacity(roles.len());
     for role in roles {
-        let permissions: Vec<String> = sqlx::query_scalar!(
+        let mut permissions: Vec<String> = sqlx::query_scalar!(
             "SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = $1 ORDER BY p.name",
             role.id
         ).fetch_all(state.postgres().pool()).await?;
+        permissions.retain(|name| is_offered(name));
 
         roles_with_perms.push(RoleWithPermissions { role, permissions });
     }
@@ -68,7 +70,7 @@ pub async fn list_roles_handler(
     })))
 }
 
-/// Get all available permissions
+/// Get all permissions that people can be given
 ///
 /// Requires: users:manage_roles permission
 pub async fn list_permissions_handler(
@@ -76,7 +78,9 @@ pub async fn list_permissions_handler(
     Extension(user): Extension<User>,
 ) -> AppResult<Json<ApiResponse<Vec<Permission>>>> {
     require_permission(&state, user.id, "users:manage_roles").await?;
-    let permissions = state.unit_of_work().rbac.get_all_permissions().await?;
+    let mut permissions =
+        state.unit_of_work().rbac.get_all_permissions().await?;
+    permissions.retain(|permission| is_offered(&permission.name));
 
     Ok(Json(ApiResponse::success(permissions)))
 }

@@ -8,6 +8,121 @@ use crate::{
     error::Result,
 };
 
+struct PermissionSeed {
+    name: &'static str,
+    category: PermissionCategory,
+    description: &'static str,
+}
+
+/// Every permission that controls something, with what it allows.
+const OFFERED: [PermissionSeed; 18] = [
+    PermissionSeed {
+        name: rbac::permissions::USERS_SHARE_WITH,
+        category: PermissionCategory::Users,
+        description: "See account names and choose who can access your collections and channels",
+    },
+    PermissionSeed {
+        name: rbac::permissions::USERS_READ,
+        category: PermissionCategory::Users,
+        description: "See accounts, their sign-ins and which libraries they may see",
+    },
+    PermissionSeed {
+        name: rbac::permissions::USERS_CREATE,
+        category: PermissionCategory::Users,
+        description: "Create accounts",
+    },
+    PermissionSeed {
+        name: rbac::permissions::USERS_UPDATE,
+        category: PermissionCategory::Users,
+        description: "Change accounts and end their sign-ins",
+    },
+    PermissionSeed {
+        name: rbac::permissions::USERS_DELETE,
+        category: PermissionCategory::Users,
+        description: "Delete accounts",
+    },
+    PermissionSeed {
+        name: rbac::permissions::USERS_MANAGE_ROLES,
+        category: PermissionCategory::Users,
+        description: "Choose roles, permissions and library access for accounts",
+    },
+    PermissionSeed {
+        name: rbac::permissions::LIBRARIES_CREATE,
+        category: PermissionCategory::Libraries,
+        description: "Add libraries",
+    },
+    PermissionSeed {
+        name: rbac::permissions::LIBRARIES_UPDATE,
+        category: PermissionCategory::Libraries,
+        description: "Change libraries and their folders",
+    },
+    PermissionSeed {
+        name: rbac::permissions::LIBRARIES_DELETE,
+        category: PermissionCategory::Libraries,
+        description: "Remove libraries, or empty them and scan them anew",
+    },
+    PermissionSeed {
+        name: rbac::permissions::LIBRARIES_SCAN,
+        category: PermissionCategory::Libraries,
+        description: "Start and stop scans, and see how they go",
+    },
+    PermissionSeed {
+        name: rbac::permissions::MEDIA_STREAM,
+        category: PermissionCategory::Media,
+        description: "Play films, episodes and personal videos",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SERVER_READ_SETTINGS,
+        category: PermissionCategory::Server,
+        description: "See server settings, how the server is, and who watches what",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SERVER_UPDATE_SETTINGS,
+        category: PermissionCategory::Server,
+        description: "Change server settings",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SERVER_READ_LOGS,
+        category: PermissionCategory::Server,
+        description: "Read the server's log and the record of changes",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SERVER_MANAGE_TASKS,
+        category: PermissionCategory::Server,
+        description: "Make backups, run jobs and tests, and stop what somebody watches",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SERVER_RESET_DATABASE,
+        category: PermissionCategory::Server,
+        description: "Erase accounts, libraries and media",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SYNC_CREATE,
+        category: PermissionCategory::Sync,
+        description: "Host watch parties",
+    },
+    PermissionSeed {
+        name: rbac::permissions::SYNC_JOIN,
+        category: PermissionCategory::Sync,
+        description: "Join watch parties",
+    },
+];
+
+/// The phone apps look for it before they show libraries to administrators.
+/// The server never asks for it: what somebody may see is chosen for each
+/// library.
+const EXPECTED_BY_APPS: PermissionSeed = PermissionSeed {
+    name: rbac::permissions::LIBRARIES_READ,
+    category: PermissionCategory::Libraries,
+    description: "See libraries",
+};
+
+/// Whether people can be given this permission. Others from older servers
+/// stay valid where somebody has them, but control nothing.
+pub fn is_offered(name: &str) -> bool {
+    OFFERED.iter().any(|permission| permission.name == name)
+}
+
 pub struct RbacBootstrapService {
     repo: Arc<dyn RbacRepository>,
 }
@@ -57,142 +172,8 @@ impl RbacBootstrapService {
                 .await?;
         }
 
-        struct PermissionSeed {
-            name: &'static str,
-            category: PermissionCategory,
-            description: &'static str,
-        }
-
-        let default_permissions = [
-            PermissionSeed {
-                name: rbac::permissions::USERS_SHARE_WITH,
-                category: PermissionCategory::Users,
-                description: "See account names and choose who can access your collections and channels",
-            },
-            PermissionSeed {
-                name: rbac::permissions::USERS_READ,
-                category: PermissionCategory::Users,
-                description: "View user profiles and list users",
-            },
-            PermissionSeed {
-                name: rbac::permissions::USERS_CREATE,
-                category: PermissionCategory::Users,
-                description: "Create new user accounts",
-            },
-            PermissionSeed {
-                name: rbac::permissions::USERS_UPDATE,
-                category: PermissionCategory::Users,
-                description: "Modify user profiles and settings",
-            },
-            PermissionSeed {
-                name: rbac::permissions::USERS_DELETE,
-                category: PermissionCategory::Users,
-                description: "Delete user accounts",
-            },
-            PermissionSeed {
-                name: rbac::permissions::USERS_MANAGE_ROLES,
-                category: PermissionCategory::Users,
-                description: "Assign and remove user roles",
-            },
-            PermissionSeed {
-                name: rbac::permissions::LIBRARIES_READ,
-                category: PermissionCategory::Libraries,
-                description: "View library information",
-            },
-            PermissionSeed {
-                name: rbac::permissions::LIBRARIES_CREATE,
-                category: PermissionCategory::Libraries,
-                description: "Create new libraries",
-            },
-            PermissionSeed {
-                name: rbac::permissions::LIBRARIES_UPDATE,
-                category: PermissionCategory::Libraries,
-                description: "Modify library settings",
-            },
-            PermissionSeed {
-                name: rbac::permissions::LIBRARIES_DELETE,
-                category: PermissionCategory::Libraries,
-                description: "Delete libraries",
-            },
-            PermissionSeed {
-                name: rbac::permissions::LIBRARIES_SCAN,
-                category: PermissionCategory::Libraries,
-                description: "Trigger library scans",
-            },
-            PermissionSeed {
-                name: rbac::permissions::MEDIA_READ,
-                category: PermissionCategory::Media,
-                description: "View media information and browse",
-            },
-            PermissionSeed {
-                name: rbac::permissions::MEDIA_STREAM,
-                category: PermissionCategory::Media,
-                description: "Stream and playback media",
-            },
-            PermissionSeed {
-                name: rbac::permissions::MEDIA_DOWNLOAD,
-                category: PermissionCategory::Media,
-                description: "Download media files",
-            },
-            PermissionSeed {
-                name: rbac::permissions::MEDIA_UPDATE,
-                category: PermissionCategory::Media,
-                description: "Edit media metadata",
-            },
-            PermissionSeed {
-                name: rbac::permissions::MEDIA_DELETE,
-                category: PermissionCategory::Media,
-                description: "Delete media files",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SERVER_READ_SETTINGS,
-                category: PermissionCategory::Server,
-                description: "View server configuration",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SERVER_UPDATE_SETTINGS,
-                category: PermissionCategory::Server,
-                description: "Modify server configuration",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SERVER_READ_LOGS,
-                category: PermissionCategory::Server,
-                description: "View server logs",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SERVER_MANAGE_TASKS,
-                category: PermissionCategory::Server,
-                description: "Run maintenance tasks",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SYNC_CREATE,
-                category: PermissionCategory::Sync,
-                description: "Create synchronized playback sessions",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SYNC_JOIN,
-                category: PermissionCategory::Sync,
-                description: "Join synchronized playback sessions",
-            },
-            PermissionSeed {
-                name: rbac::permissions::SYNC_MANAGE,
-                category: PermissionCategory::Sync,
-                description: "Force-end any sync session",
-            },
-            PermissionSeed {
-                name: "server:reset_database",
-                category: PermissionCategory::Server,
-                description: "Reset the database during development",
-            },
-            PermissionSeed {
-                name: "server:seed_database",
-                category: PermissionCategory::Server,
-                description: "Seed the database with development fixtures",
-            },
-        ];
-
         let mut permission_ids = HashMap::new();
-        for perm in default_permissions.iter() {
+        for perm in OFFERED.iter().chain([&EXPECTED_BY_APPS]) {
             let id = self
                 .repo
                 .upsert_permission(perm.name, perm.category, perm.description)
@@ -208,7 +189,6 @@ impl RbacBootstrapService {
 
         let user_defaults = [
             rbac::permissions::LIBRARIES_READ,
-            rbac::permissions::MEDIA_READ,
             rbac::permissions::MEDIA_STREAM,
             rbac::permissions::SYNC_CREATE,
             rbac::permissions::SYNC_JOIN,
@@ -224,7 +204,6 @@ impl RbacBootstrapService {
 
         let guest_defaults = [
             rbac::permissions::LIBRARIES_READ,
-            rbac::permissions::MEDIA_READ,
             rbac::permissions::MEDIA_STREAM,
         ];
 

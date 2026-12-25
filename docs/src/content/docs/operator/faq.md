@@ -55,8 +55,7 @@ Open **Devices** and choose **Watch party**. Guests sign in to the same
 Ferrex server with their own accounts. A party can have up to ten screens.
 Each screen needs access to the same copy of the movie or episode. The
 **User** role includes the required permissions. For custom roles, grant
-`media:read` and `media:stream` with `sync:create` for hosts and `sync:join`
-for viewers.
+`media:stream` with `sync:create` for hosts and `sync:join` for viewers.
 
 1. Choose **Start a party** while browsing. To share something you’re already
    watching, choose **Start a party here** in the player. Playback pauses at

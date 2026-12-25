@@ -531,3 +531,73 @@ async fn restricted_library_access_does_not_block_administration(
     }
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn permissions_that_control_nothing_are_not_offered(
+    pool: PgPool,
+) -> Result<()> {
+    let ferrex = Fixture::new(pool, None).await?;
+    let admin = ferrex.admin("admin1").await?;
+    // As on a server that was set up when these were still offered.
+    let retired = ["media:read", "media:delete", "sync:manage"];
+    for name in retired {
+        sqlx::query(
+            "WITH permission AS ( \
+                 INSERT INTO permissions (name, category) \
+                 VALUES ($1, 'media') RETURNING id \
+             ) \
+             INSERT INTO role_permissions (role_id, permission_id) \
+             SELECT r.id, p.id FROM roles r, permission p",
+        )
+        .bind(name)
+        .execute(&ferrex.pool)
+        .await?;
+    }
+    let anna = ferrex.person("anna", &["media:delete"]).await?;
+
+    let list = ferrex.get(&admin, v1::roles::PERMISSIONS).await;
+    let list = list.json::<Value>()["data"].clone();
+    let names = list.as_array().unwrap().iter();
+    let mut names: Vec<_> =
+        names.map(|one| one["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "libraries:create",
+            "libraries:delete",
+            "libraries:scan",
+            "libraries:update",
+            "media:stream",
+            "server:manage_tasks",
+            "server:read_logs",
+            "server:read_settings",
+            "server:reset_database",
+            "server:update_settings",
+            "sync:create",
+            "sync:join",
+            "users:create",
+            "users:delete",
+            "users:manage_roles",
+            "users:read",
+            "users:share_with",
+            "users:update",
+        ]
+    );
+    let roles = ferrex.get(&admin, v1::roles::LIST).await;
+    let roles = roles.json::<Value>()["data"]["roles"].clone();
+    let user = roles.as_array().unwrap().iter();
+    let user = user.clone().find(|role| role["name"] == "user").unwrap();
+    assert_eq!(
+        user["permissions"],
+        json!(["media:stream", "sync:create", "sync:join"])
+    );
+
+    // Whoever has one keeps it, and the phone apps still find theirs.
+    let own = ferrex.get(&anna, v1::roles::MY_PERMISSIONS).await;
+    let own = own.json::<Value>()["data"]["permissions"].clone();
+    for name in retired.into_iter().chain(["libraries:read"]) {
+        assert_eq!(own[name], json!(true), "{name} in {own}");
+    }
+    Ok(())
+}

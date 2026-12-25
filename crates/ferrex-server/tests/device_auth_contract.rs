@@ -2046,7 +2046,7 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
         .update_policy(viewer, host, policy(2, libraries.movies))
         .await?;
     // An allowed library and a valid invitation cannot override a user-specific denial.
-    for permission in ["sync:join", "media:stream", "media:read"] {
+    for permission in ["sync:join", "media:stream"] {
         rbac.override_user_permission(viewer, permission, false, host, None)
             .await?;
         send(&mut third, PartyRequest::Join { code: code.clone() }).await?;
