@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT p.all_libraries, ARRAY(\n                SELECT l.id FROM libraries l\n                WHERE l.private_owner_id IS NULL\n                  AND ferrex.content_account_can_read_library($1, l.id)\n            ) AS \"libraries!\"\n            FROM account_content_policies p\n            WHERE p.account_id = $1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all_libraries",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "libraries!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "bdfaa04d31e5f3a24a415611a992dffbed66759050b9a86ad8857199eb7aff90"
+}

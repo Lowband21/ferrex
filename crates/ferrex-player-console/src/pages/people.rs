@@ -5,7 +5,7 @@ use crate::window::Window;
 use ferrex_console::{
     capital,
     desk::{Message, Subject},
-    people::{Account, Device, Draft, Edit, ORDINARY, People},
+    people::{Account, Device, Draft, Edit, People},
     question::Question,
     rights::{Held, Rights},
 };
@@ -343,7 +343,8 @@ fn form<'a>(
             .push(choose(kit, "Everything".into(), everything, true, turn))
             .extend(some);
     } else if new {
-        content = content.push(prose(kit, ORDINARY, Type::Small, Ink::Soft));
+        let words = all.ordinary();
+        content = content.push(prose(kit, words, Type::Small, Ink::Soft));
     }
     let may = decides || signs_in.is_some();
     content = content.push(may.then(|| title("They may"))).push(signs_in);

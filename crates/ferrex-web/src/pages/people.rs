@@ -13,7 +13,7 @@ use dioxus::prelude::*;
 use ferrex_console::{
     capital,
     desk::{Message, Subject},
-    people::{Account, Device, Draft, Edit, ORDINARY, People},
+    people::{Account, Device, Draft, Edit, People},
     question::Question,
     rights::{Held, Rights},
 };
@@ -324,7 +324,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
                 {everything}
                 {some}
             } else if new {
-                p { class: "dim", "{ORDINARY}" }
+                p { class: "dim", "{all.ordinary()}" }
             }
             if decides || active.is_some() {
                 h3 { "They may" }

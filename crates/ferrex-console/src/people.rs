@@ -19,10 +19,6 @@ pub const SIGN_OUT: &str = "/api/v1/admin/people/{id}/sign-out";
 /// One device of somebody. DELETE signs it out and forgets it.
 pub const DEVICE: &str = "/api/v1/admin/people/{id}/devices/{device}";
 
-/// What a new account is while somebody adds it who may not decide about it.
-pub const ORDINARY: &str =
-    "They start as somebody who only watches, and see every library.";
-
 /// Everybody, and what can be chosen for them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct People {
@@ -155,6 +151,17 @@ impl People {
             0 => all,
             1 => format!("{all}, one of them was here today"),
             some => format!("{all}, {some} of them were here today"),
+        }
+    }
+
+    /// What a new account is if somebody adds it who may not decide about it.
+    pub fn ordinary(&self) -> &'static str {
+        let you = self.accounts.iter().find(|one| one.you);
+        if you.is_some_and(|you| you.libraries.is_some()) {
+            "They start as somebody who only watches, and see the libraries \
+             that you see."
+        } else {
+            "They start as somebody who only watches, and see every library."
         }
     }
 
@@ -552,6 +559,8 @@ mod tests {
         let anna = &all.accounts[0];
         assert_eq!(anna.detail(&all), "Administrator. 0 devices");
         assert_eq!(all.sees(anna), "Series");
+        let ordinary = all.ordinary();
+        assert!(ordinary.ends_with("the libraries that you see."));
         let nobody = Account {
             libraries: Some(vec![]),
             ..anna.clone()

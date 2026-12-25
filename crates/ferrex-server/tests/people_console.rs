@@ -715,7 +715,20 @@ async fn a_part_of_an_account_needs_its_own_permission(
         assert_eq!((status, said), expected, "{wanted:?}");
     }
 
-    // Whoever may only add accounts adds people who watch.
+    // Whoever may only add accounts adds people who watch, and who see no
+    // more than they do.
+    library(&pool, "Family").await?;
+    let who = console.account("adder").await;
+    let restricted = Wanted {
+        username: None,
+        name: who.name,
+        password: None,
+        libraries: Some(vec![films]),
+        ..ben(&all)
+    };
+    let path = person(who.id);
+    let done = console.ask(M::PUT, &path, json!(restricted)).await;
+    assert_eq!(done, (200, String::new()));
     let eve = Wanted {
         username: Some("eve".into()),
         ..ben(&all)
@@ -753,6 +766,15 @@ async fn a_part_of_an_account_needs_its_own_permission(
         let (status, said) =
             console.send(adder, M::POST, PEOPLE, json!(wanted)).await;
         assert_eq!(status, expected, "{said}");
+    }
+    let old = json!({
+        "username": "ida", "display_name": "Ida", "password": PASSWORD,
+    });
+    let done = console.send(adder, M::POST, v1::admin::USERS, old).await;
+    assert_eq!(done, (200, String::new()));
+    for name in ["eve", "ida"] {
+        let sees = console.account(name).await.libraries;
+        assert_eq!(sees, Some(vec![films]), "{name}");
     }
 
     // Nobody locks themselves out, or lifts what was decided about them.

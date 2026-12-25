@@ -29,7 +29,7 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 - Other accounts can be given single permissions, and every administrative route asks for its own. Accounts need the `users:*` permissions, libraries and scans need `libraries:*`, and server settings need `server:read_settings` or `server:update_settings`. Jobs, tests and new backups need `server:manage_tasks`, which also shows them. The log and the record of changes need `server:read_logs`.
 - Only the admin role may download, upload, delete or restore a backup, because it holds everything. The same goes for [other programs](/operator/connections/), whose keys and passwords the server keeps.
 - `media:stream` decides who may play. Without it, an account can look through its libraries, but not open a film or video. The user and guest roles have it, and an account without any role does not.
-- Somebody who manages accounts can only pass on permissions that they have themselves.
+- Somebody who manages accounts can only pass on permissions that they have themselves. An account that they add without `users:manage_roles` sees no more libraries than they do.
 - Restricted library access does not get in the way of administration. Names, folders and files of libraries that the account may not see are left out.
 
 ## Record of changes

@@ -146,6 +146,33 @@ impl PostgresContentAccessRepository {
         Ok((policy, change.map(|change| change.naming(named))))
     }
 
+    /// What the accounts see that somebody adds who decides nothing else about
+    /// them: no more than that person.
+    pub(crate) async fn passed_on(
+        connection: &mut PgConnection,
+        account_id: Uuid,
+    ) -> Result<LibraryAccess> {
+        let own = sqlx::query!(
+            r#"
+            SELECT p.all_libraries, ARRAY(
+                SELECT l.id FROM libraries l
+                WHERE l.private_owner_id IS NULL
+                  AND ferrex.content_account_can_read_library($1, l.id)
+            ) AS "libraries!"
+            FROM account_content_policies p
+            WHERE p.account_id = $1
+            "#,
+            account_id
+        )
+        .fetch_one(connection)
+        .await?;
+        if own.all_libraries {
+            return Ok(LibraryAccess::Everything);
+        }
+        let some = own.libraries.into_iter().map(LibraryId);
+        Ok(LibraryAccess::Only(some.collect()))
+    }
+
     /// What an account may see, for somebody who may know it.
     async fn policy<'e>(
         store: impl PgExecutor<'e>,

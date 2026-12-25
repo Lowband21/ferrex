@@ -35,7 +35,8 @@ use crate::domain::users::auth::{
     domain::services::{AuthenticationError, AuthenticationService},
 };
 use crate::domain::users::rbac::{
-    PermissionException, Role, UserPermissions, roles,
+    PermissionException, Role, UserPermissions,
+    permissions::USERS_MANAGE_ROLES, roles,
 };
 use crate::domain::users::user::User;
 use crate::error::{MediaError, Result as CoreResult};
@@ -143,7 +144,8 @@ impl UserAdministrationService {
         self.create_account(command, AccountRights::default()).await
     }
 
-    /// Creates an account with rights of its own from the start.
+    /// Creates an account with rights of its own from the start. Whoever adds
+    /// it and may not decide about accounts passes on what they see.
     pub async fn create_account(
         &self,
         command: CreateUserCommand,
@@ -156,8 +158,19 @@ impl UserAdministrationService {
         let (user, mut after) =
             (&record.user, account(&record.user, &record.roles));
         let by = creator.unwrap_or(user.id);
+        let editor = match creator {
+            Some(id) => Some(service.rbac.get_user_permissions(id).await?),
+            None => None,
+        };
+        let decides = editor
+            .as_ref()
+            .is_none_or(|editor| editor.allows(USERS_MANAGE_ROLES));
+        let access = match decides {
+            true => rights.libraries,
+            false => Some(Self::passed_on(&tx, by).await?),
+        };
         let mut named = Vec::new();
-        if let Some(access @ LibraryAccess::Only(_)) = &rights.libraries {
+        if let Some(access @ LibraryAccess::Only(_)) = &access {
             let seen = Self::see(&tx, user.id, by, access).await?;
             if let Some(Change {
                 after: Some(seen),
@@ -187,8 +200,7 @@ impl UserAdministrationService {
         if let Some(exceptions) = rights.exceptions {
             service.set_exceptions(user.id, by, exceptions).await?;
         }
-        if let Some(creator) = creator {
-            let editor = service.rbac.get_user_permissions(creator).await?;
+        if let Some(editor) = editor {
             let is = service.rbac.get_user_permissions(user.id).await?;
             Self::check_rights(&editor, &was, &is)?;
         }
@@ -410,6 +422,17 @@ impl UserAdministrationService {
         )
         .await?;
         Ok(change)
+    }
+
+    /// What somebody who only adds accounts lets them see.
+    async fn passed_on(
+        tx: &AuthTransaction,
+        by: Uuid,
+    ) -> Result<LibraryAccess, UserAdminError> {
+        let mut guard = tx.lock().await;
+        let connection =
+            &mut **guard.as_mut().expect("active account transaction");
+        Ok(PostgresContentAccessRepository::passed_on(connection, by).await?)
     }
 
     /// Set only the auto-login preference. The row is re-read under the
