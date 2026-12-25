@@ -447,7 +447,7 @@ async fn jobs(state: &AppState) -> Option<Vec<Found>> {
             title: format!("{} failed", task.title),
             detail: format!(
                 "{}. The server tries again by itself.",
-                task.result.unwrap_or_default().trim_end_matches('.')
+                capital(task.result.unwrap_or_default().trim_end_matches('.'))
             ),
             remedy: Some(Remedy::OpenJobs),
             unnamed: None,
@@ -524,7 +524,7 @@ fn conversions(state: &AppState) -> Vec<Found> {
         ),
     };
     let advice = "If other films stop as well, test the hardware.";
-    let why = last.why.trim_end_matches('.');
+    let why = capital(last.why.trim_end_matches('.'));
     let found = Found {
         key: "conversion:broken".into(),
         weight: Weight::Attention,
