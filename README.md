@@ -57,7 +57,7 @@ docker compose up -d
 docker compose logs -f ferrex
 ```
 
-The log shows a setup code after a few seconds, and Ctrl+C leaves it. Open `http://localhost:3000` and create your account with it. Films and series belong into the folder `media`, or you name yours in the file.
+The first time, Docker gets about 1 GB and unpacks it, which takes a few minutes. The log then shows a setup code, and Ctrl+C leaves it. Open `http://localhost:3000` and create your account with it. Films and series belong into the folder `media`, or you name yours in the file.
 
 There is a short guide for [Unraid](https://ferrexmedia.org/install/unraid/), [TrueNAS](https://ferrexmedia.org/install/truenas/), [Synology](https://ferrexmedia.org/install/synology/), [Docker Compose](https://ferrexmedia.org/install/compose/) and [NixOS](https://ferrexmedia.org/install/nixos/). They also say how to update, what to back up, and how to use a PostgreSQL of your own.
 

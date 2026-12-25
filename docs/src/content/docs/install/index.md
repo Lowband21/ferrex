@@ -20,7 +20,7 @@ Choose your system: [Unraid](/install/unraid/), [TrueNAS](/install/truenas/), [S
 
 ## The first account
 
-Open `http://ADDRESS:3000` with the address of the machine. Ferrex asks for a setup code, which proves that the server is yours. It is in the container's log:
+Open `http://ADDRESS:3000` with the address of the machine. The first time, it takes a few minutes until this page appears, because the machine has to get the image, about 1 GB, and unpack it. Your guide says how to see that it is still working. Ferrex then asks for a setup code, which proves that the server is yours. It is in the container's log:
 
 ```text
 This server has no accounts. Its setup code is 7KQM-X2HD-9TRB. Enter it in Ferrex to create the first one.

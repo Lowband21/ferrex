@@ -33,11 +33,13 @@ Add Ferrex to the flake of the machine, which is called `server` here:
 }
 ```
 
-This starts the server and a database for it. The machine builds Ferrex from its source, which takes long the first time:
+This starts the server and a database for it. The machine builds Ferrex from its source, which can take more than an hour the first time:
 
 ```bash
 sudo nixos-rebuild switch
 ```
+
+The last line in the terminal says what it is building at the moment.
 
 The user `ferrex` has to be allowed to read `mediaRoot`.
 

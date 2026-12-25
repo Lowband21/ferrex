@@ -13,7 +13,7 @@ sidebar:
    ```
 
 2. On the **Docker** page choose **Add Container**, and then **ferrex** under **Template**.
-3. Under **Media**, choose the share with your films and series. Press **Apply**.
+3. Under **Media**, choose the share with your films and series. Press **Apply**. Unraid gets the image, about 1 GB, and unpacks it, which takes a few minutes. Leave the page open until it says **The command finished successfully!**, and press **Done**. Some versions show nothing before that.
 4. Click the icon of the container. **Logs** shows the setup code, and **WebUI** opens Ferrex, where you [create your account](/install/#the-first-account).
 
 Ferrex keeps everything in `/mnt/user/appdata/ferrex`. If your appdata share uses a cache pool, the database is on fast disks.

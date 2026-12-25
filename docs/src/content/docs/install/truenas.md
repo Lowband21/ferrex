@@ -29,9 +29,11 @@ This is for TrueNAS 24.10 and newer, where apps are Docker containers.
        stop_grace_period: 1m
    ```
 
-4. Once the app is running, its log under **Workloads** shows the setup code. Open `http://ADDRESS:3000` and [create your account](/install/#the-first-account).
+4. TrueNAS gets the image, about 1 GB, and unpacks it. That takes a few minutes, in which it says **pulling images** and can stay at 60%. Once the app is running, its log under **Workloads** shows the setup code. Open `http://ADDRESS:3000` and [create your account](/install/#the-first-account).
 
 `568` is the user `apps` of TrueNAS.
+
+TrueNAS gives up after 20 minutes and says **Failed 'up' action**. If your connection is too slow for that, run `sudo docker pull ghcr.io/lowband21/ferrex-server:latest` in its shell first.
 
 ## Update
 

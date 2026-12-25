@@ -19,6 +19,8 @@ sidebar:
    docker compose logs -f ferrex
    ```
 
+   The first time, Docker gets about 1 GB and unpacks it, which takes a few minutes. It shows how far it is. The setup code follows within a minute.
+
 4. Open `http://localhost:3000`, or the address of the machine, and [create your account](/install/#the-first-account).
 
 ## Update
@@ -78,7 +80,7 @@ docker rm ferrex
 
 ## Podman without root
 
-Add `userns_mode: keep-id` below `image`, or `--userns keep-id` to `podman run`. Ferrex then runs as you, owns its files as you, and ignores `PUID` and `PGID`. A firewall on the machine has to let port 3000 through. On systems with SELinux, such as Fedora, write `./config:/config:Z` and `./media:/media:ro,z`.
+Add `userns_mode: keep-id` below `image`, or `--userns keep-id` to `podman run`. Ferrex then runs as you, owns its files as you, and ignores `PUID` and `PGID`. For that, Podman copies the whole image once more. The first start with each new image therefore takes some minutes longer, and the command only ends after that. A firewall on the machine has to let port 3000 through. On systems with SELinux, such as Fedora, write `./config:/config:Z` and `./media:/media:ro,z`.
 
 `podman-compose` also needs this at the end of the file:
 

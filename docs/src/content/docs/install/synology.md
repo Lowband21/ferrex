@@ -30,7 +30,7 @@ You need a model with an Intel or AMD processor and DSM 7.2 or newer. Install **
        stop_grace_period: 1m
    ```
 
-4. Skip the web portal and finish. Under **Container**, open **ferrex** and then **Log** to see the setup code. Open `http://ADDRESS:3000` and [create your account](/install/#the-first-account).
+4. Skip the web portal and finish. A window shows how the NAS gets the image, about 1 GB, and unpacks it. That takes a few minutes, and is done when **Exit Code: 0** stands at the end. Under **Container**, open **ferrex** and then **Log** to see the setup code. Open `http://ADDRESS:3000` and [create your account](/install/#the-first-account).
 
 ## Update
 
