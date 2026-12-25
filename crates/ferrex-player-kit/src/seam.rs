@@ -697,6 +697,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Split<'_, Message> {
             let state = tree.state.downcast_mut::<State>();
             state.drag = None;
             state.hovered = false;
+            state.focus = Focus::None;
         }
     }
 

@@ -234,6 +234,26 @@ fn details_that_are_pushed_shut_close_and_keep_their_size() {
     assert_eq!(DETAILS.fit(panes.get(&DETAILS), 993.0, 1.0), (334.0, false));
 }
 
+#[test]
+fn a_seam_that_went_away_no_longer_has_the_keyboard() {
+    let mut stage = Stage::new(1000.0, 400.0);
+    let panes = Panes::default();
+    let view = |alone: bool| -> Element<'_, Change> {
+        split(&kit(), DETAILS, &panes, Space::new(), Space::new())
+            .second()
+            .on_change(|change| change)
+            .alone(alone)
+            .into()
+    };
+    let seam = Id::new("seam:details");
+    stage.operate(view(false), focus::on::<()>(seam));
+    let said = stage.key(view(false), Named::Enter, NONE);
+    assert!(matches!(said[..], [Change { shut: true, .. }]));
+    // The details closed. When the next ones open, the keyboard is elsewhere.
+    assert!(stage.key(view(true), Named::ArrowLeft, NONE).is_empty());
+    assert!(stage.key(view(false), Named::ArrowLeft, NONE).is_empty());
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Said {
     Row,
