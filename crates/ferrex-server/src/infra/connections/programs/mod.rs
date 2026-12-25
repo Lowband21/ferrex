@@ -6,54 +6,99 @@
 //! looks at the folder of that one title, long before it would come by
 //! itself.
 //!
-//! Somebody enters in the program where to send them, and the messages show
-//! what its folders are called here.
+//! Many programs share an interface through which others can have them send
+//! such messages. For those, an address and a key are enough. The server
+//! works out what their folders are called here, and sees to it that the
+//! messages go on. For all others, somebody enters by hand where to send
+//! them, and the messages show what the folders are called.
 
+mod api;
 mod arrivals;
 mod folders;
 mod message;
+pub mod watch;
 
 use super::{
     ChangeError, Connections,
     file::{Entries, Entry},
-    keys, reach,
+    keys, lock,
+    reach::{self, Failure},
 };
 use crate::infra::{
     app_state::AppState, errors::AppResult, folders::LibraryFolders,
+    needs::Found,
 };
+use api::{Api, HOOK, Lists, Title, Untold, goes_by};
 use arrivals::Arrivals;
 use axum::body::Bytes;
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
-    connections::{self as shared, EVENTS, Folder, Heard, WantedProgram},
+    connections::{
+        self as shared, EVENTS, Folder, Heard, Sight, WantedProgram,
+    },
+    health::Weight,
     libraries::Kind,
 };
 use ferrex_core::{
-    database::repositories::match_hints::MatchHints,
-    domain::content_access::AuthorizedCorpus,
-    types::{Library, LibraryId},
+    database::repositories::match_hints::{MatchHints, TitleIds},
+    domain::{
+        content_access::AuthorizedCorpus,
+        scan::orchestration::scan_cursor::{as_it_lies, normalize_path},
+    },
+    types::{Library, LibraryId, library::LibraryType},
 };
 use ferrex_settings::catalog::network;
-use folders::{Folders, Place, place};
+use folders::{Folders, Place, Shelves, place};
 use message::Message;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
 };
-use tokio::{net::UdpSocket, task::spawn_blocking};
+use tokio::{
+    net::UdpSocket, sync::Notify, task::spawn_blocking, time::timeout,
+};
 use tracing::warn;
 use url::{Host, Url};
 
+/// A program that is restarted or updated is back within this time.
+const PATIENCE: TimeDelta = TimeDelta::minutes(10);
+/// A disk that takes longer to say what lies on it does not help.
+const DISK: Duration = Duration::from_secs(8);
+/// Nobody waits longer than this for the titles of a large library. Its
+/// folders are found later then.
+const TITLES: Duration = Duration::from_secs(8);
+/// The same goes for all places together where a program looks for this
+/// server.
+const PLACES: Duration = Duration::from_secs(16);
+/// After this time, everything that a program knows is read again.
+const DAY: Duration = Duration::from_secs(24 * 3_600);
+const HOUR: Duration = Duration::from_secs(3_600);
 /// An address that belongs to no machine. The way there leads out of here.
 const ELSEWHERE: &str = "http://192.0.2.1";
+/// Somebody copied the address from a browser that runs beside the program.
+const AT_HOME: &str = "The program does not answer there. For Ferrex, \
+    localhost is only its own machine or container. If the program runs \
+    elsewhere, enter the address that other devices use, such as \
+    http://192.168.1.5:8080, or its container's name, as in \
+    http://film-finder:8080";
 
 /// One of the programs, as the file has it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Program {
     /// What people call it.
     pub name: String,
+    /// Where it is. If that is missing, somebody has it send messages here by
+    /// hand.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// The key that opens it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
     /// Where it finds this server. The server works it out if it is missing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reach: String,
@@ -73,18 +118,45 @@ impl fmt::Debug for Program {
     }
 }
 
+impl Program {
+    /// Whether somebody enters in the program itself where to send messages.
+    pub fn is_by_hand(&self) -> bool {
+        self.address.is_empty()
+    }
+
+    fn webhook(&self) -> Webhook {
+        Webhook {
+            reach: self.reach.clone(),
+            hash: self.hash.clone(),
+        }
+    }
+}
+
 impl Entry for Program {
     const GROUP: &'static str = "programs";
 
     fn check(&self) -> Result<(), String> {
         super::check_name(&self.name)?;
-        if self.hash.is_empty() {
-            return Err("It needs the `hash` of the key that it sends".into());
+        if !self.address.is_empty() || !self.key.is_empty() {
+            reach::web_address(&self.address)?;
+            if self.key.is_empty()
+                || !self.key.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return Err("Its key has to be letters and digits. It is in \
+                            the settings of the program, often under General"
+                    .into());
+            }
+        } else if self.hash.is_empty() {
+            return Err("It needs the `address` and the `key` of the \
+                        program, or the `hash` of the key that it sends"
+                .into());
         }
         if !self.reach.is_empty() {
             reach::web_address(&self.reach)?;
         }
-        keys::check_hash(&self.hash)?;
+        if !self.hash.is_empty() {
+            keys::check_hash(&self.hash)?;
+        }
         let wrong =
             |here: &str| !here.is_empty() && !Path::new(here).is_absolute();
         match self.folders.iter().find(|(_, here)| wrong(here)) {
@@ -100,24 +172,39 @@ impl Entry for Program {
 /// What the server knows about them while it runs.
 #[derive(Debug, Default)]
 pub(super) struct Live {
+    /// Keys that are being tried and are not in the file yet.
+    expected: Mutex<BTreeMap<String, Trial>>,
     arrivals: Arrivals,
-    /// Two at once could take the same id.
+    /// Two at once could make two webhooks for the same connection.
     turn: tokio::sync::Mutex<()>,
+    /// Something changed, so that it is worth a look.
+    pub changed: Notify,
 }
 
-/// What it has told so far.
+/// How it goes with one of them. What needs somebody outlives a restart, so
+/// that nobody hears that it is over before somebody had a look.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Standing {
+    version: Option<String>,
     /// Whether it brings films and series, as far as anybody knows.
     films: bool,
     series: bool,
-    /// Folders that nobody has found here.
+    #[serde(skip_serializing_if = "may_pass")]
+    trouble: Option<Trouble>,
+    /// What folders it had at the last look. If somebody set it up by hand,
+    /// these are the ones that nobody has found here.
     folders: Vec<String>,
     /// What the server found out itself about their names here. What somebody
     /// entered counts more, so it has to tell the two apart.
     learned: Folders,
     last: Option<Last>,
+    /// What its folders were called here when all of its titles were read.
+    #[serde(skip)]
+    read: Option<Checked<Folders>>,
+    /// The webhook that was seen to get through to this server.
+    #[serde(skip)]
+    tried: Option<Checked<Webhook>>,
 }
 
 impl Standing {
@@ -127,6 +214,51 @@ impl Standing {
         let series = self.series.then_some(Kind::Series);
         films.into_iter().chain(series).collect()
     }
+
+    /// What can be found in its folders.
+    fn titles(&self) -> &'static str {
+        match (self.films, self.series) {
+            (true, false) => "films",
+            (false, true) => "episodes",
+            _ => "titles",
+        }
+    }
+
+    /// What it can list, if anybody knows.
+    fn lists(&self) -> Option<Lists> {
+        let (films, series) = (self.films, self.series);
+        (films || series).then_some(Lists { films, series })
+    }
+
+    fn can_list(&mut self, lists: Lists) {
+        (self.films, self.series) = (lists.films, lists.series);
+    }
+}
+
+/// Something that was checked. That is worth nothing any more once it is
+/// different, or after some time.
+#[derive(Debug, Clone, PartialEq)]
+struct Checked<T> {
+    what: T,
+    until: Instant,
+}
+
+impl<T: PartialEq> Checked<T> {
+    fn now(what: T, lasts: Duration) -> Self {
+        let until = Instant::now() + lasts;
+        Self { what, until }
+    }
+
+    fn holds(&self, what: &T) -> bool {
+        self.what == *what && Instant::now() < self.until
+    }
+}
+
+/// How a program comes here.
+#[derive(Debug, Clone, PartialEq)]
+struct Webhook {
+    reach: String,
+    hash: String,
 }
 
 /// What a program told of last.
@@ -170,14 +302,99 @@ impl Last {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Trouble {
+    since: DateTime<Utc>,
+    why: String,
+    /// It does not pass by itself, or it has lasted too long for that.
+    needs_somebody: bool,
+}
+
+impl Trouble {
+    /// What there is after a failure, with what there was `before` it.
+    fn after(
+        failure: Failure,
+        before: Option<Self>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let since = before.as_ref().map_or(now, |one| one.since);
+        let known = before.is_some_and(|one| one.needs_somebody);
+        let lasts = !failure.passes || now - since >= PATIENCE;
+        Self {
+            since,
+            why: failure.why,
+            needs_somebody: known || lasts,
+        }
+    }
+}
+
+/// Such trouble begins anew with the server. Often both were off together,
+/// and that time does not count.
+fn may_pass(trouble: &Option<Trouble>) -> bool {
+    trouble.as_ref().is_none_or(|one| !one.needs_somebody)
+}
+
+#[derive(Debug)]
+struct Trial {
+    hash: String,
+    /// Whether somebody came with it.
+    came: bool,
+}
+
+/// Lets a new key in for as long as it is not in the file.
+struct Expected<'a> {
+    all: &'a Connections,
+    id: &'a str,
+    hash: String,
+}
+
+impl Expected<'_> {
+    fn came(&self) -> bool {
+        let expected = lock(&self.all.0.programs.expected);
+        expected.get(self.id).is_some_and(|trial| trial.came)
+    }
+}
+
+impl Drop for Expected<'_> {
+    fn drop(&mut self) {
+        lock(&self.all.0.programs.expected).remove(self.id);
+    }
+}
+
 impl Connections {
+    fn expect<'a>(&'a self, id: &'a str, key: &str) -> Expected<'a> {
+        let hash = keys::hash(key);
+        let trial = Trial {
+            hash: hash.clone(),
+            came: false,
+        };
+        lock(&self.0.programs.expected).insert(id.to_owned(), trial);
+        Expected {
+            all: self,
+            id,
+            hash,
+        }
+    }
+
     /// Whether a key belongs to the program of this connection.
     pub fn is_program(&self, id: &str, key: &str) -> bool {
         let hash = keys::hash(key);
-        self.now()
-            .programs
-            .get(id)
-            .is_some_and(|one| one.hash == hash)
+        let mut expected = lock(&self.0.programs.expected);
+        if let Some(trial) = expected.get_mut(id)
+            && trial.hash == hash
+        {
+            trial.came = true;
+            return true;
+        }
+        drop(expected);
+        let now = self.now();
+        let known = now.programs.get(id);
+        let is_right = known.is_some_and(|one| one.hash == hash);
+        if !is_right {
+            // Its webhook can be an older one, from a backup of the program.
+            self.stands(id, |standing| standing.tried = None);
+        }
+        is_right
     }
 
     fn standing(&self, id: &str) -> Standing {
@@ -225,15 +442,15 @@ impl Connections {
                 id: id.clone(),
                 name: program.name.clone(),
                 brings: standing.brings(),
-                version: None,
-                address: String::new(),
+                version: standing.version,
+                address: program.address.clone(),
                 reach: program.reach.clone(),
                 folders,
                 hidden,
                 heard_at: heard_at
                     .map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true)),
                 heard_of: standing.last.and_then(|last| last.told(reader)),
-                problem: None,
+                problem: standing.trouble.map(|trouble| trouble.why),
             });
         }
         all.sort_by_key(|program| program.name.to_lowercase());
@@ -314,12 +531,256 @@ fn library_at<'a>(libraries: &'a [Library], here: &Path) -> Option<&'a str> {
     all.next().map(|library| library.name.as_str())
 }
 
+/// Programs that somebody has to look at.
+pub(super) fn needs(all: &Connections) -> Vec<Found> {
+    let contents = all.now();
+    let found = contents.programs.iter().filter_map(|(id, program)| {
+        let standing = all.standing(id);
+        let (name, what) = (&program.name, standing.titles());
+        let trouble = standing.trouble.filter(|one| one.needs_somebody);
+        let (title, detail) = if let Some(trouble) = trouble {
+            let title = format!("The connection to {name} does not work");
+            let detail = format!(
+                "{}. New {what} still get into the library, but only with \
+                 the regular scans.",
+                trouble.why
+            );
+            (title, detail)
+        } else {
+            // Others may tell of things that were never meant for Ferrex.
+            let there = standing.folders.iter();
+            let mut there = there.filter(|_| !program.is_by_hand());
+            let there =
+                there.find(|there| is_unknown(&program.folders, there))?;
+            let title = format!("{name} has a folder that Ferrex cannot find");
+            let detail = format!(
+                "Nobody knows what {there} is called here. Enter it in the \
+                 connection. Until then, only the regular scans find new \
+                 {what} in there."
+            );
+            (title, detail)
+        };
+        Some(Found {
+            key: format!("connection:{id}"),
+            weight: Weight::Attention,
+            title,
+            detail,
+            remedy: None,
+            unnamed: None,
+        })
+    });
+    found.collect()
+}
+
+/// What a look at a program finds.
+struct Look {
+    api: Api,
+    version: String,
+    lists: Lists,
+    /// Its folders, as it calls them.
+    there: Vec<String>,
+    folders: Folders,
+}
+
+/// Looks at the program that somebody wants to connect. `before` is what the
+/// connection is now, if there is one.
+async fn look(
+    state: &AppState,
+    before: Option<&Program>,
+    wanted: &WantedProgram,
+    reader: &Reader,
+) -> Result<Look, ChangeError> {
+    let by_hand = before.filter(|before| before.is_by_hand());
+    let before = before.filter(|before| !before.is_by_hand());
+    let key = key_for(before, wanted)?;
+    let refused = |why: Failure| ChangeError::Refused(why.told());
+    let found = Api::find(&wanted.address, &key).await;
+    let at_home = reach::web_address(&wanted.address)
+        .is_ok_and(|address| means_itself(&address));
+    let found = found.map_err(|why| match before {
+        // One that is there already worked at its address.
+        None if at_home && why.passes => Failure::passing(AT_HOME),
+        _ => why,
+    });
+    let (api, version) = found.map_err(refused)?;
+    let lists = api.lists().await.map_err(refused)?;
+    let there = api.folders().await.map_err(refused)?;
+    api.can_tell().await.map_err(refused)?;
+    // At another address may be another program with the same folders.
+    let same = before.filter(|before| before.address == api.address);
+    let same = same.or(by_hand);
+    let mut folders = same.map(|b| b.folders.clone()).unwrap_or_default();
+    folders.retain(|name, _| there.contains(name));
+    let corrected = wanted.folders.iter();
+    let corrected =
+        corrected.map(|(there, here)| (there.clone(), here.trim().to_owned()));
+    folders.extend(corrected);
+    // Whoever had a look before sends along what it found, but not what they
+    // were not told of.
+    let known = there.iter().all(|name| folders.contains_key(name));
+    let had_a_look = !wanted.folders.is_empty() && reader.theirs.is_empty();
+    if !known
+        && !had_a_look
+        && let Ok(titles) = timeout(TITLES, api.titles(lists)).await
+    {
+        let has = Has {
+            lists,
+            folders: &there,
+            titles: &titles.map_err(refused)?,
+        };
+        find_folders(state, before, &api, has, &mut folders).await;
+    }
+    Ok(Look {
+        api,
+        version,
+        lists,
+        there,
+        folders,
+    })
+}
+
+/// The key that opens the program. The one that is known already is only
+/// sent to where it was sent before.
+fn key_for(
+    before: Option<&Program>,
+    wanted: &WantedProgram,
+) -> Result<String, ChangeError> {
+    let typed = wanted.key.as_deref().map(str::trim).unwrap_or_default();
+    if !typed.is_empty() {
+        return Ok(typed.to_owned());
+    }
+    let Some(before) = before else {
+        return Err(ChangeError::refused(
+            "It needs the key of the program. It is in its settings, often \
+             under General",
+        ));
+    };
+    let address = reach::web_address(&wanted.address);
+    let address = address.map_err(ChangeError::Refused)?;
+    let same = reach::web_address(&before.address)
+        .is_ok_and(|known| reach::same_place(&known, &address));
+    if !same {
+        return Err(ChangeError::refused(
+            "Enter the key again, because it would go to another address now",
+        ));
+    }
+    Ok(before.key.clone())
+}
+
+/// What a program has.
+#[derive(Clone, Copy)]
+struct Has<'a> {
+    lists: Lists,
+    folders: &'a [String],
+    titles: &'a [Title],
+}
+
+/// Works out what those folders are called here that nobody told us about.
+/// `own` is the connection of the program, if there is one already.
+async fn find_folders(
+    state: &AppState,
+    own: Option<&Program>,
+    api: &Api,
+    Has {
+        lists,
+        folders: there,
+        titles,
+    }: Has<'_>,
+    known: &mut Folders,
+) {
+    let new = there.iter().filter(|name| !known.contains_key(*name));
+    let new: Vec<String> = new.cloned().collect();
+    if new.is_empty() {
+        return;
+    }
+    let libraries = libraries(state).await.into_iter();
+    let libraries = libraries.filter(|library| match library.library_type {
+        LibraryType::Movies => lists.films,
+        LibraryType::Series => lists.series,
+    });
+    let libraries: Vec<_> = libraries.flat_map(|one| one.paths).collect();
+    let taken = taken(&state.connections().now().programs, own);
+    let alone = there.len() == 1;
+    let search = async move {
+        let mut inside = Vec::new();
+        for there in new {
+            // If it does not tell, the names have to do.
+            let files = api.files_in(&there, titles).await;
+            inside.push((there, files.unwrap_or_default()));
+        }
+        let search = spawn_blocking(move || {
+            let found = inside.into_iter().filter_map(|(there, files)| {
+                let here =
+                    folders::guess(&there, alone, &files, &libraries, &taken)?;
+                Some((there, here.to_str()?.to_owned()))
+            });
+            found.collect::<Vec<_>>()
+        });
+        search.await
+    };
+    if let Ok(Ok(found)) = timeout(DISK, search).await {
+        known.extend(found);
+    }
+}
+
+/// The places here that other programs than `own` fill. A script that
+/// somebody runs can bring something to every place, so it fills none.
+fn taken(all: &Entries<Program>, own: Option<&Program>) -> Vec<PathBuf> {
+    let others = all.values().filter(|one| {
+        !one.is_by_hand() && own.is_none_or(|own| own.address != one.address)
+    });
+    let places = others.flat_map(|one| one.folders.values());
+    places.map(PathBuf::from).collect()
+}
+
 /// The libraries that may be scanned. Somebody else tells of a database that
 /// does not answer.
 async fn libraries(state: &AppState) -> Vec<Library> {
     let all = state.unit_of_work().libraries.list_libraries().await;
     let all = all.unwrap_or_default().into_iter();
     all.filter(|library| library.enabled).collect()
+}
+
+/// Looks at a program for somebody who is about to connect it. `found_at` is
+/// where they found this server themselves. Without an address, it only tells
+/// where a program may find this server.
+pub async fn look_at(
+    state: &AppState,
+    id: Option<&str>,
+    wanted: &WantedProgram,
+    found_at: Option<String>,
+    reader: &Reader,
+) -> Result<Sight, ChangeError> {
+    let before = known(state.connections(), id)?;
+    if wanted.address.trim().is_empty() {
+        let known = [before.map(|before| before.reach), found_at];
+        let places = places(state, None, known).await;
+        return Ok(Sight {
+            reach: places.into_iter().next().unwrap_or_default(),
+            ..Sight::default()
+        });
+    }
+    let look = look(state, before.as_ref(), wanted, reader).await?;
+    let reach = match entered(wanted) {
+        Some(entered) => entered,
+        None => {
+            let known = [before.map(|before| before.reach), found_at];
+            let places = places(state, Some(&look.api), known).await;
+            places.into_iter().next().unwrap_or_default()
+        }
+    };
+    let (folders, hidden) = shown(&look.folders, &look.there, reader).await;
+    let mut standing = Standing::default();
+    standing.can_list(look.lists);
+    Ok(Sight {
+        brings: standing.brings(),
+        name: look.api.name,
+        version: look.version,
+        address: look.api.address,
+        reach,
+        folders,
+        hidden,
+    })
 }
 
 fn known(
@@ -337,10 +798,16 @@ fn entered(wanted: &WantedProgram) -> Option<String> {
     (!entered.is_empty()).then(|| entered.to_owned())
 }
 
-/// Where the program may find this server, the most likely first.
-async fn places(state: &AppState, known: [Option<String>; 2]) -> Vec<String> {
+/// Where the program may find this server, the most likely first. If nobody
+/// knows where the program is, somebody chooses one of them.
+async fn places(
+    state: &AppState,
+    api: Option<&Api>,
+    known: [Option<String>; 2],
+) -> Vec<String> {
     let mut places: Vec<String> = Vec::new();
-    let way = way_to(state, ELSEWHERE).await;
+    let there = api.map_or(ELSEWHERE, |api| &api.address);
+    let way = way_to(state, there).await;
     for place in known.into_iter().chain([way]).flatten() {
         if !place.is_empty() && !places.contains(&place) {
             places.push(place);
@@ -426,6 +893,116 @@ impl Connected {
     }
 }
 
+/// Connects a program, or changes the connection with this id. A program that
+/// can be set up from here is only told where this server is after it has got
+/// through to it once.
+pub async fn connect(
+    state: &AppState,
+    id: Option<&str>,
+    wanted: &WantedProgram,
+    found_at: Option<String>,
+    reader: &Reader,
+) -> Result<Connected, ChangeError> {
+    let all = state.connections();
+    let turn = all.0.programs.turn.lock().await;
+    let before = known(all, id)?;
+    if wanted.address.trim().is_empty()
+        && before.as_ref().is_none_or(Program::is_by_hand)
+    {
+        return by_hand(state, id, before, wanted, found_at).await;
+    }
+    let look = look(state, before.as_ref(), wanted, reader).await?;
+    let (name, address) = (wanted.name.trim(), look.api.address.clone());
+    let mut program = Program {
+        name: match (name, &before) {
+            ("", Some(before)) => before.name.clone(),
+            ("", None) => free_name(&all.now().programs, id, &look.api.name),
+            (name, _) => name.to_owned(),
+        },
+        address,
+        key: key_for(before.as_ref(), wanted)?,
+        reach: String::new(),
+        hash: String::new(),
+        folders: look.folders.clone(),
+    };
+    program.check().map_err(ChangeError::Refused)?;
+    unique(&all.now().programs, id, &program)?;
+    let id = id_for(all, id, &program);
+    // As long as something is wrong, a webhook has to show that it works.
+    let kept = match all.standing(&id).trouble {
+        Some(_) => None,
+        None => stays(&id, &look.api, before.as_ref(), wanted).await,
+    };
+    let expected = if let Some(before) = kept {
+        program.reach.clone_from(&before.reach);
+        program.hash.clone_from(&before.hash);
+        None
+    } else {
+        let places = match entered(wanted) {
+            Some(entered) => vec![entered],
+            None => {
+                let before = before.as_ref().map(|b| b.reach.clone());
+                places(state, Some(&look.api), [before, found_at]).await
+            }
+        };
+        let (reach, expected) = register(all, &look.api, &id, &places)
+            .await
+            .map_err(|no| ChangeError::Refused(no.told()))?;
+        program.reach = reach;
+        program.hash.clone_from(&expected.hash);
+        Some(expected)
+    };
+    let saved = all.change(|all| {
+        unique(&all.programs, Some(&id), &program)?;
+        all.programs.insert(id.clone(), program.clone());
+        Ok(())
+    });
+    // From now on, the file says whose key it is.
+    let has_new_key = expected.is_some();
+    drop(expected);
+    if let Err(why) = saved {
+        // Nobody would let it in with that key.
+        let _ = look.api.stop_telling(&id).await;
+        return Err(why);
+    }
+    all.stands(&id, |standing| {
+        let learned = learned(before.as_ref(), standing, &program, wanted);
+        let tried = if has_new_key {
+            Some(Checked::now(program.webhook(), DAY))
+        } else {
+            standing.tried.take()
+        };
+        *standing = Standing {
+            version: Some(look.version.clone()),
+            folders: look.there.clone(),
+            learned,
+            tried,
+            ..Standing::default()
+        };
+        standing.can_list(look.lists);
+    });
+    // It reads which title lies in which folder. Nobody has to wait for it.
+    all.0.programs.changed.notify_one();
+    let moved = before.as_ref().filter(|b| b.address != program.address);
+    if let Some(before) = moved {
+        let left = part(&id, before).await;
+        if let Err(why) = left {
+            warn!(name = before.name, "its old webhook is left: {}", why.why);
+        }
+        // The same program may answer at both addresses. Then that was the
+        // new webhook, and it needs another one.
+        drop(turn);
+        if let Err(why) = watch::listen(state, &id, &look.api).await {
+            warn!(name = program.name, "it has no webhook yet: {}", why.why);
+        }
+    }
+    Ok(Connected {
+        id,
+        enter: None,
+        before,
+    })
+}
+
 fn id_for(all: &Connections, id: Option<&str>, program: &Program) -> String {
     let taken = |id: &str| all.now().programs.contains_key(id);
     let new = || super::new_id(&program.name, taken);
@@ -450,22 +1027,21 @@ fn learned(
 }
 
 /// Connects a program that somebody has send its messages here, or changes
-/// such a connection. `found_at` is where they found this server themselves.
-pub async fn connect(
+/// such a connection.
+async fn by_hand(
     state: &AppState,
     id: Option<&str>,
+    before: Option<Program>,
     wanted: &WantedProgram,
     found_at: Option<String>,
 ) -> Result<Connected, ChangeError> {
     let all = state.connections();
-    let _turn = all.0.programs.turn.lock().await;
-    let before = known(all, id)?;
     let known = before.as_ref();
     let reach = match entered(wanted) {
         Some(entered) => entered,
         None => {
             let known = [known.map(|known| known.reach.clone()), found_at];
-            let places = places(state, known).await;
+            let places = places(state, None, known).await;
             places.into_iter().next().ok_or_else(|| {
                 ChangeError::refused(
                     "Enter where the program finds Ferrex, such as \
@@ -488,6 +1064,8 @@ pub async fn connect(
     };
     let program = Program {
         name,
+        address: String::new(),
+        key: String::new(),
         reach,
         hash: hash
             .or_else(|| known.map(|known| known.hash.clone()))
@@ -520,6 +1098,166 @@ pub async fn connect(
     Ok(Connected { id, enter, before })
 }
 
+/// The connection as it was, if its webhook can go on as it is.
+async fn stays<'a>(
+    id: &str,
+    api: &Api,
+    before: Option<&'a Program>,
+    wanted: &WantedProgram,
+) -> Option<&'a Program> {
+    let same = before.filter(|before| {
+        before.address == api.address
+            && !before.hash.is_empty()
+            && entered(wanted).is_none_or(|reach| reach == before.reach)
+    })?;
+    let hooks = api.hooks(id).await.ok()?;
+    let mut hooks = hooks.iter();
+    hooks.any(|hook| goes_by(hook, &same.reach)).then_some(same)
+}
+
+/// Why a program does not tell this server what it does.
+struct Unheard {
+    why: Failure,
+    /// The places that it did not get through to.
+    tried: Vec<String>,
+}
+
+impl Unheard {
+    /// Everything about it, for whoever is connecting the program.
+    fn told(&self) -> String {
+        if self.tried.is_empty() {
+            return self.why.told();
+        }
+        let tried = self.tried.join(" or ");
+        let why = format!(
+            "{} at {tried}. Enter where it finds Ferrex, such as \
+             http://192.168.1.5:3000, or http://ferrex:3000 between \
+             containers",
+            self.why.why
+        );
+        Failure {
+            why,
+            ..self.why.clone()
+        }
+        .told()
+    }
+}
+
+/// Has the program tell this server what it does, with a key of its own.
+/// Returns the first of the places at which it gets through.
+async fn register<'a>(
+    all: &'a Connections,
+    api: &Api,
+    id: &'a str,
+    places: &[String],
+) -> Result<(String, Expected<'a>), Unheard> {
+    let key = keys::make_up();
+    // The program tries the key at once, before it can be in the file.
+    let expected = all.expect(id, &key);
+    let (mut last, mut tried) = (None, Vec::new());
+    let patience = PLACES / places.len().max(2) as u32;
+    for place in places {
+        if let Err(why) = reach::web_address(place) {
+            return Err(Unheard {
+                why: Failure::lasting(why),
+                tried,
+            });
+        }
+        let why = match api.tell(id, place, &key, patience).await {
+            Ok(()) if expected.came() => {
+                return Ok((place.clone(), expected));
+            }
+            Ok(()) => {
+                // Another program was glad to hear of it.
+                let _ = api.stop_telling(id).await;
+                api.no_way("")
+            }
+            Err(Untold::NoWay(why)) => why,
+            Err(Untold::Other(why)) => {
+                return Err(Unheard {
+                    why,
+                    tried: Vec::new(),
+                });
+            }
+        };
+        tried.push(place.clone());
+        last = Some(why);
+    }
+    let nowhere = || Failure::lasting("Ferrex does not know its own address");
+    Err(Unheard {
+        why: last.unwrap_or_else(nowhere),
+        tried,
+    })
+}
+
+/// Keeps which title lies in which folder here, and says how long that will
+/// do.
+async fn remember_titles(
+    state: &AppState,
+    id: &str,
+    folders: &Folders,
+    titles: &[Title],
+) -> Duration {
+    let titles = titles.iter().map(|one| (one.path.clone(), one.ids()));
+    let titles: Vec<(String, TitleIds)> = titles.collect();
+    let (folders, libraries) = (folders.clone(), libraries(state).await);
+    let find = spawn_blocking(move || {
+        let shelves = Shelves::of(&libraries);
+        let here = titles.into_iter().filter_map(|(there, ids)| {
+            let Place::Here(path) = folders::place(&folders, &there) else {
+                return None;
+            };
+            // Two libraries can share a folder, and then it is the same one.
+            let stored = shelves.find(&path).pop().map(|spot| spot.stored);
+            let stored = stored.or_else(|| to_come(&folders, &shelves, &path));
+            Some((stored?, ids))
+        });
+        here.collect::<Vec<_>>()
+    });
+    // Nobody waits for this, and it can be thousands of titles.
+    let Ok(Ok(here)) = timeout(8 * DISK, find).await else {
+        warn!("cannot look where the titles of a program are here");
+        // Each time, a thread waits until the disk answers.
+        return HOUR;
+    };
+    let hints = MatchHints::new(state.postgres().pool().clone(), id);
+    if let Err(error) = hints.hint_all(&here).await {
+        warn!(%error, "cannot keep what a program knows about its titles");
+        return Duration::ZERO;
+    }
+    DAY
+}
+
+/// A title that is in no library yet, as the scanner will write it down. If
+/// somebody adds one for it, the first scan starts at once.
+fn to_come(
+    folders: &Folders,
+    shelves: &Shelves,
+    path: &Path,
+) -> Option<PathBuf> {
+    // What is known about a path counts for everything in there, so it must
+    // not be a whole folder of titles.
+    let mut own = folders.values().map(Path::new);
+    if shelves.is_whole(path) || own.any(|folder| folder.starts_with(path)) {
+        return None;
+    }
+    let path = as_it_lies(Path::new("/"), path);
+    Some(normalize_path(&path).ok()?.into())
+}
+
+/// What it calls itself, or that with a number if the name is taken.
+fn free_name(all: &Entries<Program>, id: Option<&str>, name: &str) -> String {
+    let taken = |name: &str| {
+        let mut others = all.iter().filter(|(one, _)| Some(one.as_str()) != id);
+        others.any(|(_, one)| super::same(&one.name, name))
+    };
+    let numbered = (2..).map(|number| format!("{name} {number}"));
+    let mut names = std::iter::once(name.to_owned()).chain(numbered);
+    names
+        .find(|name| !taken(name))
+        .expect("there is always a next number")
+}
+
 fn unique(
     all: &Entries<Program>,
     id: Option<&str>,
@@ -530,8 +1268,43 @@ fn unique(
             let why = format!("There is one called {} already", new.name);
             return Err(ChangeError::Refused(why));
         }
+        if !new.is_by_hand() && one.address == new.address {
+            let why = format!("{} is at this address already", one.name);
+            return Err(ChangeError::Refused(why));
+        }
     }
     Ok(())
+}
+
+/// Takes the webhook away that leads here. If somebody has made it by hand,
+/// nobody else can.
+async fn part(id: &str, program: &Program) -> Result<(), Failure> {
+    if program.is_by_hand() {
+        return Ok(());
+    }
+    let Program {
+        name, address, key, ..
+    } = program;
+    Api::known(name, address, key).stop_telling(id).await
+}
+
+/// Finds out whether a connection works, and puts right what it can.
+pub async fn try_out(state: &AppState, id: &str) -> Result<(), ChangeError> {
+    let all = state.connections();
+    if let Some(program) = known(all, Some(id))?.filter(Program::is_by_hand) {
+        return Err(ChangeError::Refused(format!(
+            "Ferrex cannot ask {} for a message. Have it send one from \
+             there. Here you see when it came",
+            program.name
+        )));
+    }
+    // Whoever asks wants to know whether it still gets through.
+    all.stands(id, |standing| standing.tried = None);
+    watch::look_after(state, id, false).await;
+    match all.standing(id).trouble {
+        Some(trouble) => Err(ChangeError::Refused(trouble.why)),
+        None => Ok(()),
+    }
 }
 
 /// Ends a connection. The answer says what somebody has to do in the program,
@@ -543,14 +1316,24 @@ pub async fn disconnect(
     let all = state.connections();
     let _turn = all.0.programs.turn.lock().await;
     let program = known(all, Some(id))?.ok_or(ChangeError::Gone)?;
+    let left = part(id, &program).await.err();
     all.change(|all| all.programs.remove(id).ok_or(ChangeError::Gone))?;
     forget(state, id).await;
-    let left = format!(
-        "{} does not know that yet. Delete the address of this server there \
-         as well. It leads nowhere now",
-        program.name
-    );
-    Ok((program, Some(left)))
+    let name = &program.name;
+    let left = match left {
+        Some(why) => Some(format!(
+            "{name} still has a webhook to this server, because it could not \
+             be told. {}. Delete the webhook in the settings of {name}. It is \
+             called {HOOK} there, or {HOOK} 2 if something else had that name",
+            why.why
+        )),
+        None if program.is_by_hand() => Some(format!(
+            "{name} does not know that yet. Delete the address of this \
+             server there as well. It leads nowhere now"
+        )),
+        None => None,
+    };
+    Ok((program, left))
 }
 
 async fn forget(state: &AppState, id: &str) {
@@ -565,6 +1348,7 @@ async fn forget(state: &AppState, id: &str) {
 /// message. Whoever sends it does not wait until that is done.
 pub fn hear(state: &AppState, id: &str, address: Option<&str>, body: Bytes) {
     let all = state.connections();
+    // One that is just being connected only tries whether it gets through.
     if !all.now().programs.contains_key(id) {
         return;
     }
@@ -602,6 +1386,73 @@ mod tests {
         Connections::open(home)
     }
 
+    fn connected(home: &Path, folders: &str) -> Connections {
+        let lines = format!(
+            "address = \"http://nas:8080\"\nkey = \"abc\"\n\
+             folders = {folders}\n"
+        );
+        written(home, &lines)
+    }
+
+    #[test]
+    fn only_what_needs_somebody_outlives_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let start = Utc::now();
+        let fails = |all: &Connections, minutes| {
+            let now = start + TimeDelta::minutes(minutes);
+            all.stands("films", |standing| {
+                let before = standing.trouble.take();
+                let trouble = Trouble::after(Failure::silent(), before, now);
+                standing.trouble = Some(trouble);
+            });
+            needs(all).len()
+        };
+        let restart = |all: Connections| {
+            all.write_down();
+            Connections::open(home.path())
+        };
+        let all = connected(home.path(), "{ \"/movies\" = \"/mnt/films\" }");
+        assert_eq!((fails(&all, 0), fails(&all, 9)), (0, 0));
+        // Both were off for a night, and the program takes longer to start.
+        let all = restart(all);
+        assert_eq!((fails(&all, 600), fails(&all, 609)), (0, 0));
+        assert_eq!(fails(&all, 610), 1);
+
+        // Now somebody was told, so it is over when it answers and not before.
+        let all = restart(all);
+        let title = |all: &Connections| needs(all)[0].title.clone();
+        let broken = "The connection to Film finder does not work";
+        assert_eq!(title(&all), broken);
+        assert_eq!((fails(&all, 700), title(&all)), (1, broken.into()));
+        all.stands("films", |standing| standing.trouble = None);
+        assert_eq!(needs(&all).len(), 0);
+
+        let there = || ["/kids", "/movies"].map(str::to_owned).into();
+        all.stands("films", |standing| standing.folders = there());
+        let unknown = "Film finder has a folder that Ferrex cannot find";
+        assert_eq!(title(&restart(all)), unknown);
+
+        // Somebody has it send messages by hand. Some may be about folders
+        // that are none of Ferrex's business.
+        let all = written(home.path(), &format!("hash = \"{HASH}\"\n"));
+        all.stands("films", |standing| standing.folders = there());
+        assert_eq!(needs(&all).len(), 0);
+    }
+
+    #[test]
+    fn a_script_takes_no_folder_from_a_program() {
+        let home = tempfile::tempdir().unwrap();
+        let films = [PathBuf::from("/mnt/films")];
+        let folders = "{ \"/movies\" = \"/mnt/films\" }";
+        let all = connected(home.path(), folders).now();
+        assert_eq!(taken(&all.programs, None), films);
+        assert!(taken(&all.programs, all.programs.get("films")).is_empty());
+        let lines = format!("hash = \"{HASH}\"\nfolders = {folders}\n");
+        let all = written(home.path(), &lines).now();
+        assert_eq!(all.programs.len(), 1);
+        assert!(taken(&all.programs, None).is_empty());
+    }
+
     #[test]
     fn a_folder_that_is_wrong_is_named_and_not_repeated() {
         let home = tempfile::tempdir().unwrap();
@@ -617,11 +1468,31 @@ mod tests {
             ),
             ("\"/mnt/films\"", "`folders` has to be a table"),
         ] {
-            let lines = format!("hash = \"{HASH}\"\nfolders = {folders}\n");
-            let all = written(home.path(), &lines);
+            let all = connected(home.path(), folders);
             let problems = all.problems().into_iter().map(|one| one.message);
             let wanted = format!("`programs.films`: {what}");
             assert_eq!(problems.collect::<Vec<_>>(), [wanted]);
+        }
+    }
+
+    #[test]
+    fn an_address_with_a_key_is_enough_and_so_is_a_hash() {
+        let home = tempfile::tempdir().unwrap();
+        let hash = format!("hash = \"{HASH}\"\n");
+        let whole = "address = \"http://nas:8080\"\nkey = \"abc\"\n";
+        for (lines, by_hand) in [(whole, false), (&hash, true)] {
+            let all = written(home.path(), lines);
+            assert_eq!(all.problems(), [], "{lines}");
+            assert_eq!(all.now().programs["films"].is_by_hand(), by_hand);
+        }
+        for (lines, why) in [
+            ("", "or the `hash`"),
+            ("address = \"http://nas:8080\"\n", "Its key"),
+            ("key = \"abc\"\n", "It needs an address"),
+            ("hash = \"abc\"\n", "`hash` has to be"),
+        ] {
+            let problem = written(home.path(), lines).problems().remove(0);
+            assert!(problem.message.contains(why), "{}", problem.message);
         }
     }
 
@@ -633,6 +1504,8 @@ mod tests {
         };
         let program = |all: &[(&str, &str)]| Program {
             name: "Film finder".into(),
+            address: String::new(),
+            key: String::new(),
             reach: String::new(),
             hash: String::new(),
             folders: folders(all),

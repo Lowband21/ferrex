@@ -712,8 +712,11 @@ pub(super) async fn take_in(state: &AppState, id: &str, message: Message) {
     }
 
     let doubtful = sought.doubtful;
-    // Nobody else can say what it brings.
-    let holds = |kind| sought.here.iter().any(|one| one.spot.holds == kind);
+    // Nobody else can say what one brings that was set up by hand.
+    let holds = |kind| {
+        let mut all = sought.here.iter().filter(|_| program.is_by_hand());
+        all.any(|one| one.spot.holds == kind)
+    };
     let films = holds(LibraryType::Movies);
     let series = holds(LibraryType::Series);
     // If another place has it, nobody misses it here.
@@ -889,7 +892,9 @@ fn nowhere(
             ..Last::only(title)
         });
         let folders = &mut standing.folders;
-        if !deleted
+        // Others are asked for their folders anyway.
+        if program.is_by_hand()
+            && !deleted
             && !folder.is_empty()
             && nearest(&program.folders, folder).is_none()
             && !folders.iter().any(|known| known == folder)

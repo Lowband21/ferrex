@@ -1418,6 +1418,10 @@ where
         state.clone(),
         shutdown.child_token(),
     ));
+    tokio::spawn(ferrex_server::infra::connections::programs::watch::watch(
+        state.clone(),
+        shutdown.child_token(),
+    ));
     tokio::spawn(ferrex_server::infra::needs::watch(
         state.clone(),
         shutdown.child_token(),

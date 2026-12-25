@@ -20,8 +20,8 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::connections::{
-    Connected, Connections, Key, Parted, Target, Trial, Used, WantedKey,
-    WantedProgram, WantedTarget,
+    Connected, Connections, Key, Parted, Sight, Target, Trial, Used, Visit,
+    WantedKey, WantedProgram, WantedTarget,
 };
 use ferrex_core::{
     api::types::ApiResponse,
@@ -275,6 +275,20 @@ fn found_at(state: &AppState, asked: &Parts) -> Option<String> {
     Some(format!("{scheme}://{host}"))
 }
 
+/// Looks at a program without connecting it.
+pub async fn visit(
+    State(state): State<AppState>,
+    Extension(reader): Extension<AuthorizedCorpus>,
+    FoundAt(here): FoundAt,
+    Json(visit): Json<Visit>,
+) -> Answer<Sight> {
+    let Visit { id, program } = visit;
+    let reader = Reader::of(&state, &reader).await?;
+    let id = id.as_deref();
+    let sight = programs::look_at(&state, id, &program, here, &reader).await?;
+    Ok(Json(ApiResponse::success(sight)))
+}
+
 /// Does something to its end, also if whoever asked goes away. Half a
 /// connection would be worse than none.
 async fn to_the_end<T: Send + 'static>(
@@ -335,9 +349,9 @@ pub async fn connect(
     FoundAt(here): FoundAt,
     Json(wanted): Json<WantedProgram>,
 ) -> Answer<Connected> {
-    let all = state.clone();
+    let (all, sees) = (state.clone(), Reader::of(&state, &reader).await?);
     let done = to_the_end(async move {
-        let done = programs::connect(&all, None, &wanted, here).await?;
+        let done = programs::connect(&all, None, &wanted, here, &sees).await?;
         let did = ("connection.create", "Connected");
         record_connected(&all, &author, did, done).await
     });
@@ -356,10 +370,10 @@ pub async fn change_program(
     FoundAt(here): FoundAt,
     Json(wanted): Json<WantedProgram>,
 ) -> Answer<Connected> {
-    let all = state.clone();
+    let (all, sees) = (state.clone(), Reader::of(&state, &reader).await?);
     let done = to_the_end(async move {
         let id = Some(&*id);
-        let done = programs::connect(&all, id, &wanted, here).await?;
+        let done = programs::connect(&all, id, &wanted, here, &sees).await?;
         let did = ("connection.update", "Changed the connection to");
         record_connected(&all, &author, did, done).await
     });
@@ -380,6 +394,16 @@ async fn connected(
     let connections = everything(state, reader).await?;
     let done = Connected { connections, enter };
     Ok(Json(ApiResponse::success(done)))
+}
+
+/// Finds out whether such a connection works, and puts right what it can.
+pub async fn try_program(
+    State(state): State<AppState>,
+    reader: Extension<AuthorizedCorpus>,
+    Path(id): Path<String>,
+) -> Answer {
+    programs::try_out(&state, &id).await?;
+    read(State(state), reader).await
 }
 
 /// Ends such a connection.

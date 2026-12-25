@@ -243,8 +243,9 @@ impl Connections {
                 state.problems = problems;
                 let changed = new != *state.now;
                 state.now = Arc::new(new);
+                let keys = state.now.programs.values().map(|one| &*one.key);
                 let secrets = state.now.targets.values();
-                let secrets = secrets.flat_map(Target::secrets);
+                let secrets = secrets.flat_map(Target::secrets).chain(keys);
                 log::remember("connections", secrets.map(str::to_owned));
                 changed
             }
@@ -307,6 +308,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         }
         if all.refresh() {
             info!("{FILE} was edited");
+            all.0.programs.changed.notify_one();
         }
         if look % LOOKS == 0 {
             all.write_down();
@@ -334,6 +336,7 @@ pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
         .collect();
     found.extend(keys::needs(state).await);
     found.extend(notify::post::needs(state.connections()));
+    found.extend(programs::needs(state.connections()));
     found
 }
 

@@ -1,9 +1,73 @@
 ---
 title: "Other programs"
-description: "Keys for programs that use a Ferrex server, and messages to a phone, a Discord channel, an email address or a webhook when something happens on it."
+description: "Programs that bring films and series, keys for other programs that use a Ferrex server, and messages to a phone, a Discord channel, an email address or a webhook when something happens on it."
 sidebar:
   order: 5
 ---
+
+## Programs that bring films and series
+
+If another program downloads films or series for you, records them or copies them from discs, connect it under **Connections**. What it brings is then in the library within seconds instead of with the next scan. It does not matter which program it is. It only has to say which file or folder is new. Many programs can do that with a webhook, which is a message that they send to an address of your choice when something happens. There are two ways to set that up.
+
+### By Ferrex
+
+Many programs that fetch films or series let others set them up. Enter the [address](#which-address) of the program and its API key, which is often in its settings under **General**. Ferrex does the rest:
+
+- It works out what the folders of the program are called here. In a container, the same folder often has another name. Ferrex looks where a few files lie, shows what it found, and you can correct it. If it does not find a folder or cannot tell two apart, enter the path that the folder has in its library, such as `/media/films`.
+- It adds a webhook to the program, which is called Ferrex there and has a key that opens nothing else. The program then tells Ferrex about every file that it brings, replaces, renames or deletes, and Ferrex looks only at the folder of that title.
+- It remembers which title lies in which folder. Somebody chose the title there, so Ferrex need not guess it from a name.
+
+Ferrex looks after the connection. If the program loses the webhook, it gets a new one. If the program does not answer for ten minutes, or does not accept the key any more, the console says so, and the regular scans go on without it. **Disconnect** takes the webhook away again. If the program cannot be told, the console says what to delete there.
+
+If Ferrex cannot set a program up, **Look** says so. Connect it by hand then.
+
+### By hand
+
+This works with every program that can send a webhook, and with your own scripts. Choose **By hand** and give the program a name. You get an address with a key in it that opens nothing else. Enter it in the settings of the program, often under **Webhook** or **Notifications**, and choose **POST** if it asks for a method. If it can send a test, do that: the details of the connection say when the last message came and what it was about. If none comes, the program does not find Ferrex [at that address](#which-address).
+
+You see the address only once. If you lose it, **New address** makes another one, and the old one stops working.
+
+A message has to name the new file or its folder with the whole path. If it does not, the details say so. Everything else about it is up to the program. JSON of any shape will do:
+
+```json
+{
+  "event": "finished",
+  "file": "/media/films/Heat (1995)/Heat.mkv",
+  "movie": { "title": "Heat", "tmdb": 949 }
+}
+```
+
+So will a form, lines of text with a path in each, or `path=` in the address. A script needs only this, with the address in `$FERREX`:
+
+```bash
+curl --data-urlencode "path=/media/films/Heat (1995)" "$FERREX"
+```
+
+Ferrex takes no message at its word. It looks at the disk, and only at the folders that belong to a library:
+
+- **New files.** Ferrex looks at the folder of that title. If the file is not there yet, because a share is slow, it waits for it for up to a minute.
+- **Other names for folders.** If the program calls a folder by another name, Ferrex looks for the end of the path in your libraries. If only one place fits, it remembers the name, and you see it in the details. If several fit, it looks at all of them and remembers nothing. If nothing fits, the details list the folder. Enter there what it is called here, or an empty name to leave it out. What you enter counts more than what Ferrex found out.
+- **The right title.** `tmdb`, `tvdb` or `imdb` beside the path say which title it is, also as `tmdbId` or `tmdb_id`. Numbers of episodes, seasons and collections are ignored, and so are those of a series that only stand beside one of its files. Ferrex cannot ask such a program for a list of its titles, so it only knows the numbers that came in messages.
+- **Deleted files.** If a message says that a file was deleted and nothing took its place, the title goes at once. Everything else that is missing stays for the [usual time](/operator/settings/#scanningmissingkeep), in case it comes back.
+- **Tests, and downloads that have only begun,** change nothing.
+
+Ferrex cannot repair such a connection. After **Disconnect**, delete the address in the program as well.
+
+### Folders that are in no library
+
+A folder that is meant to stay out of Ferrex gets an empty name.
+
+### Which address
+
+The address of a program is mostly the one at which you open it in your browser. Ferrex sometimes needs another one, because it looks for the program from its own machine or container:
+
+- `localhost` is only that machine or container itself. Enter the address that other devices use, such as `http://192.168.1.5:8080`.
+- A name that your browser knows may be unknown there. Enter the IP address instead or, between two containers in the same network, the name of the container, as in `http://film-finder:8080`.
+- A proxy with a sign-in of its own lets only people through. Enter the address of the program behind it.
+
+The program has to find Ferrex as well. Ferrex tries the address at which you opened the console, unless that is `localhost`, and the one that its own machine or container has on the way to the program. If neither works, enter another one under **It finds Ferrex at**, such as `http://192.168.1.5:3000`, or `http://ferrex:3000` between two containers. If that is right and it still does not work, look for a firewall in between.
+
+By hand, Ferrex cannot try them. It proposes one, and the address that you get begins with it. If no message comes, choose **New address** and enter another one there.
 
 ## Keys
 
@@ -95,7 +159,7 @@ Ferrex trusts the usual certificate authorities and those that its machine knows
 
 ## The file
 
-Keys and places for messages lie in `connections.toml` in the server's own folder, not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds. Remove a table to revoke its key.
+Keys, places for messages and connected programs lie in `connections.toml` in the server's own folder, not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds. Remove a table to revoke its key.
 
 ```toml
 [keys.homepage-k3f9]
@@ -108,6 +172,16 @@ name = "Phone"
 by = "ntfy" # or "discord", "email", "webhook"
 address = "https://ntfy.sh/a-topic-that-nobody-guesses"
 wants = ["needs", "well", "device"] # also "backup" and "titles"
+
+[programs.film-finder-5ij2] # by Ferrex
+name = "Film finder"
+address = "http://nas:8080"
+key = "0123456789abcdef0123456789abcdef"
+folders = { "/movies" = "/media/films" } # its name for it, and the one here
+
+[programs.tv-recorder-k2fe] # by hand
+name = "TV recorder"
+hash = "sha256:52c7…"
 ```
 
-Notifications can also have `user` and `password`, and emails `from` and `to`. To add a key of your own, write its hash there: `printf %s "$KEY" | sha256sum`. Use a long random one. If an entry has a mistake, the console says which line, and the server goes on with what it had.
+Notifications can also have `user` and `password`, and emails `from` and `to`. For a program, `name`, `address` and `key` are enough, or `name` and `hash` for one that you connect by hand. Ferrex adds the rest. To add a key of your own, write its hash there: `printf %s "$KEY" | sha256sum`. Use a long random one. If an entry has a mistake, the console says which line, and the server goes on with what it had.

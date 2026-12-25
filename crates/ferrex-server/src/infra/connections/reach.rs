@@ -119,7 +119,10 @@ impl Failure {
                  program is running",
             ),
             HostUnreachable | NetworkUnreachable | NotConnected => {
-                Self::passing("This server has no way to that machine")
+                Self::passing(
+                    "This server has no way to that machine. Check the \
+                     address, and that the machine is on",
+                )
             }
             TimedOut => Self::silent(),
             _ => return None,
@@ -155,11 +158,18 @@ impl Failure {
     }
 
     pub fn silent() -> Self {
-        Self::passing("It does not answer")
+        Self::passing(
+            "It does not answer. Check the address, and that no firewall is \
+             in between",
+        )
     }
 
+    /// Names that a browser knows are often unknown in a container.
     pub fn unknown_name() -> Self {
-        Self::passing("There is no machine with this name")
+        Self::passing(
+            "This server finds no machine with this name. Check it, or enter \
+             the IP address of the machine, such as 192.168.1.5",
+        )
     }
 }
 
@@ -189,29 +199,7 @@ impl Answer {
     /// Why an answer that nobody expects is of no use.
     pub fn unexpected(&self) -> Failure {
         let status = self.status;
-        let failure = match status.as_u16() {
-            300..=399 => Failure::lasting(
-                "It sends us on to another address. Enter that one instead",
-            ),
-            401 | 403 => Failure::lasting(format!(
-                "It does not let Ferrex in (error {})",
-                status.as_u16()
-            )),
-            404 => {
-                Failure::lasting("There is nothing at this address (error 404)")
-            }
-            408 | 425 | 429 => Failure::passing(format!(
-                "It wants to be left alone for a while (error {})",
-                status.as_u16()
-            )),
-            500..=599 => Failure::passing(format!(
-                "It has a problem of its own (error {})",
-                status.as_u16()
-            )),
-            status => Failure::lasting(format!(
-                "It refuses what Ferrex sends (error {status})"
-            )),
-        };
+        let failure = unexpected(status);
         let origin = self.elsewhere.as_ref().map(|url| {
             let origin = url.origin().ascii_serialization();
             format!("go to {origin}{}", url.path())
@@ -225,6 +213,43 @@ impl Answer {
             None => failure,
         }
     }
+}
+
+/// Why an answer that nobody expects is of no use.
+pub fn unexpected(status: StatusCode) -> Failure {
+    match status.as_u16() {
+        300..=399 => Failure::lasting(
+            "It sends us on to another address. Enter that one instead",
+        ),
+        status @ (401 | 403) => Failure::lasting(format!(
+            "It does not let Ferrex in (error {status})"
+        )),
+        404 => Failure::lasting("There is nothing at this address (error 404)"),
+        status @ (408 | 425 | 429) => Failure::passing(format!(
+            "It wants to be left alone for a while (error {status})"
+        )),
+        status @ 500..=599 => Failure::passing(format!(
+            "It has a problem of its own (error {status})"
+        )),
+        status => Failure::lasting(format!(
+            "It refuses what Ferrex sends (error {status})"
+        )),
+    }
+}
+
+/// Sends a request and reads only how the answer begins.
+pub async fn peek(
+    request: RequestBuilder,
+) -> Result<(StatusCode, Option<u8>), Failure> {
+    let failed = |error: reqwest::Error| explain(&error);
+    let mut answer = request.send().await.map_err(failed)?;
+    while let Some(piece) = answer.chunk().await.map_err(failed)? {
+        let mut bytes = piece.iter().copied();
+        if let Some(first) = bytes.find(|byte| !byte.is_ascii_whitespace()) {
+            return Ok((answer.status(), Some(first)));
+        }
+    }
+    Ok((answer.status(), None))
 }
 
 /// Sends a request and reads at most so many bytes of the answer.
@@ -379,7 +404,7 @@ mod tests {
         // Too long for a name, so that nobody is asked for it.
         let name = "a".repeat(64);
         let nobody = why(format!("http://{name}.invalid/")).await;
-        assert_eq!(nobody, "There is no machine with this name");
+        assert!(nobody.contains("no machine with this name"), "{nobody}");
         let port = answering(b"SSH-2.0-OpenSSH_9.6\r\n").await;
         let other = why(format!("http://127.0.0.1:{port}/")).await;
         assert!(other.contains("does not speak HTTP"), "{other}");

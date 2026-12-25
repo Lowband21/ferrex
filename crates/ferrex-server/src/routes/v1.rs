@@ -921,6 +921,11 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             put(admin_connections::change_program)
                 .delete(admin_connections::disconnect),
         )
+        .route(connections::VISIT, post(admin_connections::visit))
+        .route(
+            connections::TRY_PROGRAM,
+            post(admin_connections::try_program),
+        )
         .route(wire::CHECK, post(admin_settings::check))
         .route(wire::HISTORY, get(admin_settings::history))
         .route(wire::UNDO, post(admin_settings::undo))

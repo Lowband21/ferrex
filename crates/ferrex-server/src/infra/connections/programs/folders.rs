@@ -1,8 +1,8 @@
 //! What the folders of another program are called here.
 //!
 //! Such a program often runs in a container, or on another machine, and
-//! calls the same folder something else. The end of a path is the same here,
-//! and tells which folder is which.
+//! calls the same folder something else. Where a few of its files lie here
+//! tells which folder is which.
 
 use ferrex_core::{
     domain::{
@@ -14,17 +14,30 @@ use ferrex_core::{
     },
     types::{Library, LibraryId, library::LibraryType},
 };
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
+/// So many files are looked for in every place that comes into question.
+const SAMPLES: usize = 12;
+/// How many of the last folders of a path may be the same here as there.
+const DEEPEST: usize = 3;
 /// So much of the end of a path is looked for in the libraries.
 const LONGEST_END: usize = 8;
 
 /// What each folder of a program is called here. An empty name keeps the
 /// folder out of Ferrex.
 pub(super) type Folders = BTreeMap<String, String>;
+
+/// A file of the program.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct OnDisk {
+    pub path: String,
+    /// How long it is. Two versions of a title can have the same name.
+    pub size: Option<i64>,
+}
 
 /// What stands between two folders on the machine that a path is from.
 fn between(path: &str) -> impl Fn(char) -> bool + Copy + use<> {
@@ -141,6 +154,107 @@ pub(super) fn place(folders: &Folders, path: &str) -> Place {
     }
     let rest = below(path, there).unwrap_or_default();
     Place::Here(join(Path::new(here), &rest))
+}
+
+/// Finds out what a folder there is called here. `files` are some that lie in
+/// it, and `libraries` the folders of the libraries here. `alone` says that
+/// the program has no other folder, and `taken` are the places that other
+/// programs fill.
+///
+/// If the files fit two places as well, the names decide. If they do not
+/// either, it gives none, and somebody is asked. It looks for every file on
+/// the disk, so it can take a while.
+pub(super) fn guess(
+    there: &str,
+    alone: bool,
+    files: &[OnDisk],
+    libraries: &[PathBuf],
+    taken: &[PathBuf],
+) -> Option<PathBuf> {
+    let files = files.iter();
+    let files = files.filter_map(|one| Some((below(&one.path, there)?, one)));
+    let files: Vec<_> = files.filter(|(rest, _)| !rest.is_empty()).collect();
+    if files.is_empty() {
+        return by_name(there, alone, libraries, taken);
+    }
+    // Some from everywhere in the list, since the newest may not be here.
+    let step = files.len().div_ceil(SAMPLES);
+    let samples: Vec<_> = files.iter().step_by(step).collect();
+    // How many are the very same, and how many have at least the same name.
+    let hits = |place: &Path| {
+        let here = samples.iter().filter_map(|(rest, file)| {
+            let here = join(place, rest).metadata().ok()?;
+            Some(i64::try_from(here.len()).ok() == file.size)
+        });
+        let here: Vec<bool> = here.collect();
+        (here.iter().filter(|same| **same).count(), here.len())
+    };
+    let places = places(there, libraries).into_iter();
+    let found = places.map(|place| (hits(&place), place));
+    let found: Vec<_> = found.filter(|((_, any), _)| *any > 0).collect();
+    let most = found.iter().map(|(hits, _)| *hits).max()?;
+    let best = found.into_iter().filter(|(hits, _)| *hits == most);
+    let best: Vec<_> = best.map(|(_, place)| place).collect();
+    match &best[..] {
+        [only] => Some(only.clone()),
+        several => by_name(there, false, several, taken),
+    }
+}
+
+/// The places that a folder there can be, each of them once, however many
+/// links lead to it.
+fn places(there: &str, libraries: &[PathBuf]) -> Vec<PathBuf> {
+    let mut places = libraries.to_vec();
+    let ends = parts(there);
+    for library in libraries {
+        // It may have one folder for films and series together.
+        let above = library.ancestors().skip(1);
+        let above = above.filter(|one| one.parent().is_some());
+        places.extend(above.map(Path::to_path_buf));
+        // Or it only fills a part of a library.
+        for depth in 1..=ends.len().min(DEEPEST) {
+            places.push(join(library, &ends[ends.len() - depth..]));
+        }
+    }
+    // Both may be on the same machine.
+    if there.starts_with('/') {
+        places.push(PathBuf::from(there));
+    }
+    let mut known = Vec::new();
+    places.retain(|place| {
+        let Ok(real) = place.canonicalize() else {
+            return false;
+        };
+        let new = !known.contains(&real);
+        if new {
+            known.push(real);
+        }
+        new
+    });
+    places
+}
+
+/// Without files that tell, only names are left. Two programs may call their
+/// folders the same, each in a container of its own, so a place that another
+/// one fills is no answer.
+fn by_name(
+    there: &str,
+    alone: bool,
+    places: &[PathBuf],
+    taken: &[PathBuf],
+) -> Option<PathBuf> {
+    let last = parts(there).last()?.to_lowercase();
+    let mut same = places.iter().filter(|place| {
+        let name = place.file_name().unwrap_or_default();
+        name.to_string_lossy().to_lowercase() == last
+    });
+    let exact = places.iter().find(|place| *place == Path::new(there));
+    let found = match (exact, same.next(), same.next(), places) {
+        (Some(only), ..) | (_, Some(only), None, _) => only,
+        (_, None, _, [only]) if alone => only,
+        _ => return None,
+    };
+    (!taken.contains(found)).then(|| found.clone())
 }
 
 /// Where a path ends here in the same way as there.
@@ -304,6 +418,11 @@ mod tests {
         all.collect()
     }
 
+    fn lies(there: &str, file: &str, size: Option<i64>) -> OnDisk {
+        let path = format!("{there}/{file}");
+        OnDisk { path, size }
+    }
+
     #[test]
     fn a_path_there_is_found_here() {
         let known = folders(&[
@@ -406,6 +525,85 @@ mod tests {
         assert_eq!((found.spots.len(), found.names.is_some()), (2, true));
     }
 
+    #[test]
+    fn titles_tell_which_folder_is_which() {
+        let disk = tempfile::tempdir().unwrap();
+        let films = disk.path().join("media/films");
+        let uhd = disk.path().join("media/uhd");
+        let make = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"").unwrap();
+        };
+        for name in ["Heat", "Ronin", "Alien"] {
+            make(films.join(name).join("hd.mkv"));
+        }
+        // Whoever has a film in 4K often has it in both.
+        make(uhd.join("Heat/uhd.mkv"));
+        make(films.join("Heat/extra.mkv"));
+        make(films.join("kids/Up/up.mkv"));
+        let libraries = [films.clone(), uhd.clone()];
+        let find = |there: &str, files: &[&str]| {
+            let files: Vec<_> =
+                files.iter().map(|file| lies(there, file, None)).collect();
+            guess(there, false, &files, &libraries, &[])
+        };
+
+        let hd = ["Heat/hd.mkv", "Gone/hd.mkv", "Alien/hd.mkv"];
+        assert_eq!(find("/movies", &hd), Some(films.clone()));
+        assert_eq!(find("/movies", &["Heat/uhd.mkv"]), Some(uhd));
+        let both = ["films/Heat/hd.mkv", "uhd/Heat/uhd.mkv"];
+        let media = disk.path().join("media");
+        assert_eq!(find("/data", &both), Some(media));
+        let part = find("/data/kids", &["Up/up.mkv"]);
+        assert_eq!(part, Some(films.join("kids")));
+        assert_eq!(find("/movies", &["Other/other.mkv"]), None);
+        // Both on the same machine.
+        let same = films.to_str().unwrap();
+        assert_eq!(find(same, &["Ronin/hd.mkv"]), Some(films.clone()));
+
+        // Nothing is there yet, so that only the names are left.
+        assert_eq!(find("/data/Films", &[]), Some(films.clone()));
+        assert_eq!(find("/data/other", &[]), None);
+        let only = guess("/data/other", true, &[], &libraries[..1], &[]);
+        assert_eq!(only, Some(films));
+    }
+
+    #[test]
+    fn two_places_with_the_same_titles_are_not_mixed_up() {
+        let disk = tempfile::tempdir().unwrap();
+        let make = |name: &str, episode: &str| {
+            let folder = disk.path().join(name);
+            fs::create_dir_all(folder.join("Dark")).unwrap();
+            fs::write(folder.join("Dark/e1.mkv"), episode).unwrap();
+            folder
+        };
+        let (hd, uhd) = (make("tv", "1080p"), make("tv 4k", "2160p HDR"));
+        fs::write(hd.join("Dark/e2.mkv"), "1080p").unwrap();
+        let both = [hd.clone(), uhd.clone()];
+        let find = |there: &str, size, taken: &[PathBuf]| {
+            let files = [lies(there, "Dark/e1.mkv", size)];
+            guess(there, false, &files, &both, taken)
+        };
+        // The files count more than what the folders are called.
+        assert_eq!(find("/tv", Some(9), &[]), Some(uhd.clone()));
+        assert_eq!(find("/tv 4k", Some(5), &[]), Some(hd.clone()));
+        let two = [("Dark/e1.mkv", 9), ("Dark/e2.mkv", 9)];
+        let two = two.map(|(file, size)| lies("/tv", file, Some(size)));
+        assert_eq!(guess("/tv", false, &two, &both, &[]), Some(uhd.clone()));
+
+        // Nobody knows how long it is, so that only the names are left.
+        assert_eq!(find("/data/TV 4K", None, &[]), Some(uhd));
+        assert_eq!(find("/tv", None, &[]), Some(hd.clone()));
+        assert_eq!(find("/shows", None, &[]), None);
+        // Another one has a container of its own, and calls its folder /tv.
+        let taken = [hd.clone()];
+        assert_eq!(find("/tv", None, &taken), None);
+        assert_eq!(guess("/tv", true, &[], &taken, &taken), None);
+        let same = [hd, make("old/tv", "1080p")];
+        let files = [lies("/tv", "Dark/e1.mkv", Some(5))];
+        assert_eq!(guess("/tv", false, &files, &same, &[]), None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_place_in_a_library_is_found_through_links() {
@@ -415,6 +613,10 @@ mod tests {
         let link = disk.path().join("films");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let folders = vec![link.clone()];
+        let there = real.to_str().unwrap();
+        let files = [lies(there, "Heat", None)];
+        let found = guess(there, false, &files, &folders, &[]);
+        assert_eq!(found.as_ref(), Some(&link), "it is one place");
         let mut library =
             Library::new("Films".into(), LibraryType::Movies, folders);
         let find = |library: &Library, path: &Path| {
