@@ -165,12 +165,18 @@ impl Server {
 /// The picture is numbered and the sound is Dolby Digital 5.1. The same words
 /// are in the film and in a file beside it.
 fn film(path: &Path) {
+    film_of(path, 20);
+}
+
+fn film_of(path: &Path, seconds: u32) {
+    let picture = format!("testsrc2=s=640x360:r=24:d={seconds}");
+    let sound = format!("sine=f=440:b=4:r=48000:d={seconds}");
     let words = path.with_extension("en & more.srt");
     std::fs::write(&words, WORDS).unwrap();
     let made = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi"])
-        .args(["-i", "testsrc2=s=640x360:r=24:d=20", "-f", "lavfi"])
-        .args(["-i", "sine=f=440:b=4:r=48000:d=20", "-i"])
+        .args(["-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", &picture])
+        .args(["-f", "lavfi", "-i", &sound, "-i"])
         .arg(&words)
         .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264"])
         .args(["-preset", "veryfast", "-g", "48", "-c:a", "ac3", "-ac", "6"])
@@ -736,28 +742,33 @@ async fn a_film_that_breaks_is_told_until_it_works_again(
 ) -> Result<()> {
     let films = tempfile::tempdir()?;
     let path = films.path().join("film.mkv");
-    film(&path);
+    // The server makes the beginning as soon as a film is opened. The end of
+    // one this long waits until somebody asks for it.
+    film_of(&path, 120);
     let media = add_film(&pool, &path).await;
     let server = server(&pool).await?;
     let viewer = server.login("viewer").await?;
     let request = television("aac", true);
-    let heads = async |playback: Playback| {
-        let main = playback.stream.unwrap();
-        let playlist = server.get(&viewer, media, &main).await;
+    let picture = async |main: &str| {
+        let playlist = server.get(&viewer, media, main).await;
         playlist.assert_status_ok();
         let track = addresses(&playlist.text()).remove(1);
         let parts = server.get(&viewer, media, &track).await;
         parts.assert_status_ok();
-        let head = addresses(&parts.text()).remove(0);
-        server.get(&viewer, media, &head).await
+        addresses(&parts.text())
     };
 
-    // The share with the film goes while somebody is about to watch it.
+    // The share with the film goes while somebody watches it. Their player
+    // gets nothing of the end, and opens the stream once more.
     let playback = opened(&server.open(&viewer, media, &request).await);
+    let main = playback.stream.unwrap();
+    let end = picture(&main).await.pop().unwrap();
     let away = films.path().join("away.mkv");
     std::fs::rename(&path, &away)?;
-    let failed = heads(playback).await;
-    assert!(failed.status_code().is_server_error(), "{}", failed.text());
+    for address in [&end, &main] {
+        let failed = server.get(&viewer, media, address).await;
+        assert!(failed.status_code().is_server_error(), "{}", failed.text());
+    }
     let broken = server.state.playbacks().broken();
     let [one] = broken.as_slice() else {
         panic!("{broken:?}")
@@ -767,7 +778,8 @@ async fn a_film_that_breaks_is_told_until_it_works_again(
 
     std::fs::rename(&away, &path)?;
     let playback = opened(&server.open(&viewer, media, &request).await);
-    heads(playback).await.assert_status_ok();
+    let head = picture(&playback.stream.unwrap()).await.remove(0);
+    server.get(&viewer, media, &head).await.assert_status_ok();
     assert!(server.state.playbacks().broken().is_empty());
     Ok(())
 }
