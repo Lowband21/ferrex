@@ -144,6 +144,7 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
     let app = Router::new()
         .route("/ping", get(ping_handler))
         .route("/health", get(health_handler))
+        .merge(crate::infra::web::routes())
         // Add versioned API routes
         .merge(versioned_api)
         // Add middleware layers in correct order (outer to inner):
