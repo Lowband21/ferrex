@@ -84,6 +84,7 @@ enum ServerRemedy: Equatable, Sendable {
         case "open_library": self = .console(page: "libraries", word: "Open library", rights: AccountPermissions.libraries)
         case "open_playback": self = .console(page: "playback", word: "Open playback", rights: ["server:read_settings"])
         case "open_jobs": self = .console(page: "jobs", word: "Open jobs", rights: AccountPermissions.work)
+        case "open_backups": self = .console(page: "backups", word: "Open backups", rights: AccountPermissions.work)
         case "open_review":
             self = .console(page: "review", word: "Look at them", rights: ["libraries:scan", "libraries:update"])
         case "open_connections": self = .console(page: "connections", word: "Open connections", rights: [])

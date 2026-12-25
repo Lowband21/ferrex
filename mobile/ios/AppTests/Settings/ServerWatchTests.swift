@@ -37,12 +37,13 @@ final class ServerWatchTests: XCTestCase {
         XCTAssertEqual(health.needs.map(\.calls), [true, false], "A weight that nobody knows is no reason to stay quiet")
         XCTAssertEqual(health.needs.map(\.remedy), [nil, .lookAgain])
         let remedies: [ServerToken] = try [#"{"do":"open_library","id":""}"#, #"{"do":"open_library","id":"7"}"#,
-                                           #"{"do":"open_jobs"}"#, #"{"do":"open_review"}"#,
+                                           #"{"do":"open_jobs"}"#, #"{"do":"open_backups"}"#, #"{"do":"open_review"}"#,
                                            #"{"do":"open_connections","one":["program","7"]}"#].map { try ServerSample.read($0) }
         XCTAssertEqual(remedies.map { ServerRemedy($0) },
                        [.console(page: "libraries", word: "Add a library", rights: ["libraries:create"]),
                         .console(page: "libraries", word: "Open library", rights: AccountPermissions.libraries),
                         .console(page: "jobs", word: "Open jobs", rights: AccountPermissions.work),
+                        .console(page: "backups", word: "Open backups", rights: AccountPermissions.work),
                         .console(page: "review", word: "Look at them", rights: ["libraries:scan", "libraries:update"]),
                         .console(page: "connections", word: "Open connections", rights: [])])
         let libraries: ServerLibraries = try ServerSample.read(ServerSample.libraries(ServerSample.scan("stopping")))
