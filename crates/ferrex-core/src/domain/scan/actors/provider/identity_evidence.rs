@@ -1,17 +1,22 @@
 //! What names, NFO files and `.plexmatch` say about a film or a series.
 
-use std::{path::Path, sync::LazyLock};
+use std::{borrow::Cow, path::Path, sync::LazyLock};
 
 use regex::Regex;
 use tokio::io::AsyncReadExt;
 
 use super::{
-    evidence::{ProviderId, Said, Source, Told},
+    evidence::{
+        Name, ProviderId, Reading, Said, Source, Told, is_no_name, is_of_extra,
+    },
     local_nfo::{add_nfo, single_movie_in_directory},
 };
 use crate::{
-    domain::scan::orchestration::{
-        context::SeriesHint, series::clean_series_title,
+    domain::{
+        media::tv_parser::TvParser,
+        scan::orchestration::{
+            context::SeriesHint, series::clean_series_title,
+        },
     },
     error::{MediaError, Result},
     infra::media::metadata::FilenameParser,
@@ -22,20 +27,25 @@ static PATH_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)([\[({])(tmdb|imdb|tvdb)(?:id)?[-=]([^\])}]*)([\])}])")
         .expect("provider tag pattern")
 });
-static FOLDER_YEAR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+?)\s*\((\d{4})\)(?:\s.+)?\s*$")
+static TITLE_AND_YEAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(.+?)\s*\(((?:18|19|20)\d{2})\)\s*$")
         .expect("film folder pattern")
 });
-static FILE_YEAR_IN_PARENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+?)\s*\((\d{4})\)").expect("film file pattern")
+/// The years of several films, as in `Rocky 1976-1990`.
+static YEARS: LazyLock<Regex> = LazyLock::new(|| {
+    let year = r"((?:19|20)\d{2})";
+    let years = format!(r"(?:^|\D){year}(?:\s*[-–]\s*{year})+(?:\D|$)");
+    Regex::new(&years).expect("years of films pattern")
 });
-static FILE_YEAR_IN_DOTS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+?)[\.\s]+(\d{4})[\.\s]").expect("film file pattern")
+/// What a folder has besides the film, as in `Dune (1984) + Extras`.
+static WITH_EXTRAS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:[+&]|\b(?:incl|plus|with))[\s._]*(?:bonus|extras?)\b")
+        .expect("film with extras pattern")
 });
+const BRACKETS: [char; 4] = ['(', ')', '[', ']'];
 
 impl Said {
     /// What a film file says by its name, its folder and the files beside it.
-    /// The folder counts more than the file if the film has one of its own.
     pub async fn of_film(path: &Path, own_folder: bool) -> Result<Self> {
         let mut said = Self::of_film_name(path, own_folder)?;
         let named_sidecar = read_sidecar(&path.with_extension("nfo")).await?;
@@ -61,19 +71,17 @@ impl Said {
         for (name, from) in [(file, Source::Name), (folder, Source::Folder)] {
             said.add_ids(name.unwrap_or_default(), from)?;
         }
-        let ((title, year), from) = match (folder, file) {
-            (Some(name), _) if !name.trim().is_empty() => {
-                (parse_folder_name(name), Source::Folder)
-            }
-            (_, Some(name)) if own_folder => {
-                (parse_file_name(name), Source::Name)
-            }
-            (_, name) => (
-                parse_loose_file_name(name.unwrap_or_default()),
-                Source::Name,
-            ),
+        let file = file.unwrap_or_default();
+        let (names, also) = match folder {
+            Some(folder) => names_of_film(path, file, folder),
+            None => (readings(file, Source::Name), Vec::new()),
         };
-        said.add_name(&title, year, from);
+        let mut names = names.into_iter();
+        if let Some(likeliest) = names.next() {
+            said.read_as(&likeliest);
+        }
+        said.otherwise = names.collect();
+        said.also = also;
         Ok(said)
     }
 
@@ -185,35 +193,162 @@ pub(crate) fn name_says(path: &Path) -> String {
     }
 }
 
-/// The title and the year in one of the names below.
-type Parsed = (String, Option<u16>);
+/// What a film is called by its file or by the folder that it has for itself,
+/// and what the other one of them says if that is something else. There can be
+/// more films in such a folder, so it only counts if it is sure to mean one
+/// film, or if the file says less.
+fn names_of_film(
+    path: &Path,
+    file: &str,
+    folder: &str,
+) -> (Vec<Reading>, Vec<Reading>) {
+    let is_title = TITLE_AND_YEAR.is_match(&without_ids(folder));
+    let of_many = if is_title { None } else { name_of_many(folder) };
+    let means_one = of_many.is_none() && means_one_film(folder);
+    let by_file = readings(file, Source::Name);
+    let by_folder =
+        readings(of_many.as_deref().unwrap_or(folder), Source::Folder);
+    let (file, folder) = (&by_file[0], &by_folder[0]);
+    let same = by_file.iter().find(|name| name.agrees_with(folder));
+    let none = Vec::new();
+    if folder.title.is_empty() {
+        return (by_file, none);
+    }
+    if is_title {
+        let disagrees = file.year.is_some() && same.is_none();
+        return (by_folder, if disagrees { by_file } else { none });
+    }
+    if file.title.is_empty() || file.year.is_none() && is_no_name(&file.title) {
+        return (by_folder, none);
+    }
+    // Something like `Movies 2020 1080p` has many of them.
+    let means_one = means_one && !is_no_name(&folder.title);
+    let says_less = file.year.is_none() && means_one && file.is_part_of(folder);
+    // If the folder leads nowhere, the file still can.
+    if says_less || same.is_some_and(|name| name.year.is_none()) {
+        return (joined(by_folder, by_file), none);
+    }
+    if same.is_some() {
+        return (joined(by_file, by_folder), none);
+    }
+    // An extra in the folder of a film is not that film.
+    if is_of_extra(&file.title, &folder.title) {
+        return (by_file, none);
+    }
+    if means_one {
+        return if file.year.is_some() {
+            (by_file, by_folder)
+        } else {
+            (by_folder, by_file)
+        };
+    }
+    // The folder of `Das Boot part 1` can be called like the whole film.
+    let is_part = TvParser::parse_episode_info(path).is_some();
+    if is_part && !is_of_year(folder, file) {
+        return (joined(by_file, by_folder), none);
+    }
+    (by_file, none)
+}
 
-fn parse_folder_name(name: &str) -> Parsed {
-    match FOLDER_YEAR.captures(name) {
-        Some(found) => (found[1].trim().to_owned(), found[2].parse().ok()),
-        None => (name.trim().to_owned(), None),
+/// The name of a folder that says that it has more than one film, without the
+/// words that say so.
+fn name_of_many(folder: &str) -> Option<String> {
+    let folder = without_ids(folder);
+    let mut name = WITH_EXTRAS.replace(&folder, " ").into_owned();
+    let years = YEARS.captures(&name).and_then(|years| {
+        let (first, last) = (years.get(1)?, years.get(2)?);
+        // A film about some years has its own year after them.
+        let later = FilenameParser::new().find_year(&name[last.end()..]);
+        (first.as_str() < last.as_str() && later.is_none())
+            .then_some(first.start()..last.end())
+    });
+    if let Some(years) = years {
+        name.replace_range(years, " ");
+    }
+    (name != folder).then_some(name)
+}
+
+/// Whether a folder like `2010` has the films of that year. There is a film
+/// called `2012`, too, but its file says little more, as in `2012 part 1`.
+fn is_of_year(folder: &Reading, file: &Reading) -> bool {
+    let year = folder.title.parse::<u16>();
+    let rest = file.title.strip_prefix(&folder.title);
+    let rest = rest.unwrap_or(&file.title).split_whitespace();
+    year.is_ok_and(|year| (1900..2100).contains(&year)) && rest.count() > 2
+}
+
+/// Whether a folder has the name of one film, though not only that.
+fn means_one_film(folder: &str) -> bool {
+    let folder = without_ids(folder);
+    let parser = FilenameParser::new();
+    parser.find_year(&folder).is_some_and(|year| {
+        folder[..year.start].ends_with(['(', '['])
+            || parser.extract_resolution(&folder).is_some()
+            || parser.extract_source(&folder).is_some()
+    })
+}
+
+/// How the name of a film can be read, the likeliest way first.
+fn readings(name: &str, from: Source) -> Vec<Reading> {
+    let name = without_ids(name);
+    let mut all = Vec::new();
+    let mut add = |title: &str, year| {
+        let title = clean_series_title(title);
+        add_reading(&mut all, Reading { title, year, from });
+    };
+    if let Some(found) = TITLE_AND_YEAR.captures(&name) {
+        add(&found[1], found[2].parse().ok());
+    }
+    let (title, year) = parse_loose_file_name(&name);
+    add(&title, year);
+
+    let parser = FilenameParser::new();
+    let clean = |part: &str| parser.clean_movie_title(part, None);
+    let at = parser.find_year(&name).unwrap_or(name.len()..name.len());
+    let before = name[..at.start].trim_end_matches(BRACKETS);
+    let (title, after) = (clean(before), clean(&name[at.end..]));
+    // What follows the year is often about the release, as in `Rocky 1976
+    // Remastered`. But an extra of a film is not the film.
+    if !is_of_extra(&after, &title) {
+        add(&title, year);
+        // Brackets can belong to the title, as in `(500) Days of Summer`.
+        add(&clean(&before.replace(BRACKETS, " ")), year);
+    }
+    // The year can, too, as in `Wonder Woman 1984`.
+    let whole = clean(&name);
+    if whole.contains(&name[at]) {
+        add(&whole, None);
+    }
+    if all.is_empty() {
+        let title = String::new();
+        all.push(Reading { title, year, from });
+    }
+    all
+}
+
+/// Adds another way to read a name, if it says anything new.
+fn add_reading(all: &mut Vec<Reading>, new: Reading) {
+    let says = |one: &Reading| (Name::new(&one.title).plain, one.year);
+    let what = says(&new);
+    if !what.0.is_empty() && all.iter().all(|one| says(one) != what) {
+        all.push(new);
     }
 }
 
-/// A file in a folder that says nothing.
-fn parse_file_name(name: &str) -> Parsed {
-    let found = FILE_YEAR_IN_PARENS
-        .captures(name)
-        .or_else(|| FILE_YEAR_IN_DOTS.captures(name));
-    match found {
-        Some(found) => {
-            let title = found[1].replace(['.', '_'], " ");
-            (title.trim().to_owned(), found[2].parse().ok())
-        }
-        None => {
-            let title = name.split(['[', '(', '{']).next().unwrap_or(name);
-            (title.replace(['.', '_', '-'], " ").trim().to_owned(), None)
-        }
+/// The ways to read two names, those of the first one first.
+fn joined(mut first: Vec<Reading>, then: Vec<Reading>) -> Vec<Reading> {
+    for name in then {
+        add_reading(&mut first, name);
     }
+    first
 }
 
-/// A file beside other films.
-fn parse_loose_file_name(name: &str) -> Parsed {
+fn without_ids(name: &str) -> Cow<'_, str> {
+    PATH_ID.replace_all(name, " ")
+}
+
+/// The title and the year in the name of a film's file.
+fn parse_loose_file_name(name: &str) -> (String, Option<u16>) {
     match FilenameParser::new().parse_movie_basename(name) {
         Some(ParsedMediaInfo::Movie(film)) => (film.title, film.year),
         _ => (name.to_owned(), None),
@@ -282,43 +417,227 @@ mod tests {
 
     #[test]
     fn a_film_is_called_like_its_own_folder_or_like_the_file() {
-        for (path, own_folder, title, year, from) in [
+        use Source::*;
+        for (path, title, year, from) in [
+            ("The Fall (2006)/x.mkv", "The Fall", Some(2006), Folder),
             (
-                "/f/The Fall (2006) Remux/x.mkv",
-                true,
+                "The Fall (2006) Remux/x.mkv",
                 "The Fall",
                 Some(2006),
-                Source::Folder,
+                Folder,
             ),
             (
-                "/f/The.Fall.1080p/x.mkv",
-                true,
-                "The Fall 1080p",
-                None,
-                Source::Folder,
-            ),
-            (
-                "/f/The Fall {tmdb-14784}/x.mkv",
-                true,
-                "The Fall",
-                None,
-                Source::Folder,
-            ),
-            (
-                "/f/The.Fall.2006.1080p.mkv",
-                false,
+                "The.Fall.2006.1080p.WEB-DL-GRP/grp-tf.mkv",
                 "The Fall",
                 Some(2006),
-                Source::Name,
+                Folder,
+            ),
+            ("The Fall 2006/The Fall.mkv", "The Fall", Some(2006), Folder),
+            ("The Fall/The.Fall.2006.mkv", "The Fall", Some(2006), Name),
+            ("The Fall {tmdb-1984}/film.mkv", "The Fall", None, Folder),
+            ("The Fall/cd1.mkv", "The Fall", None, Folder),
+            // There can be other films in a folder.
+            ("Rocky/Rocky II (1979).mkv", "Rocky II", Some(1979), Name),
+            (
+                "Rocky.1976-2006.1080p/Rocky.II.1979.mkv",
+                "Rocky II",
+                Some(1979),
+                Name,
+            ),
+            ("Rocky/Movie 43.mkv", "Movie 43", None, Name),
+            ("Rocky/Extras disc 3.mkv", "Extras disc 3", None, Name),
+            ("Rocky (1976-1990) 1080p/film.mkv", "Rocky", None, Folder),
+            // Or something else that belongs to it.
+            (
+                "Rocky (1976) + Extras (1080p x265)/Rocky.mkv",
+                "Rocky",
+                Some(1976),
+                Folder,
+            ),
+            (
+                "Rocky (1976) + Extras (1080p x265)/Stunts.mkv",
+                "Stunts",
+                None,
+                Name,
+            ),
+            // This one is about some years.
+            (
+                "Stalingrad.1942-1943.1993.1080p/film.mkv",
+                "Stalingrad 1942 1943",
+                Some(1993),
+                Folder,
             ),
         ] {
-            let said = Said::of_film_name(Path::new(path), own_folder).unwrap();
+            let said = Said::of_film_name(Path::new(path), true).unwrap();
             assert_eq!(
                 (said.title(), said.year()),
                 (Some(title), year),
                 "{path}"
             );
             assert_eq!(said.title.unwrap().from, from, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_leads_nowhere_can_be_read_in_another_way() {
+        for (path, own_folder, expected) in [
+            ("The Fall (2006).mkv", false, vec![("The Fall", Some(2006))]),
+            (
+                "Rocky.1976.Remastered.1080p.mkv",
+                false,
+                vec![
+                    ("Rocky Remastered", Some(1976)),
+                    ("Rocky", Some(1976)),
+                    ("Rocky 1976 Remastered", None),
+                ],
+            ),
+            (
+                "Wonder Woman 1984.mkv",
+                false,
+                vec![("Wonder Woman", Some(1984)), ("Wonder Woman 1984", None)],
+            ),
+            (
+                "(500) Days of Summer (2009).mkv",
+                false,
+                vec![
+                    ("(500) Days of Summer", Some(2009)),
+                    ("Days of Summer", Some(2009)),
+                ],
+            ),
+            (
+                "(500) Days of Summer.mkv",
+                false,
+                vec![("Days of Summer", None), ("500 Days of Summer", None)],
+            ),
+            (
+                "[REC].2007.1080p.mkv",
+                false,
+                vec![("REC", Some(2007)), ("2007", None)],
+            ),
+            // This is not the film.
+            (
+                "The Fall (2006) Making Of.mkv",
+                false,
+                vec![("The Fall Making Of", Some(2006))],
+            ),
+            // The folder can have the name of the whole film.
+            (
+                "Das Boot/Das Boot part 1.mkv",
+                true,
+                vec![("Das Boot part 1", None), ("Das Boot", None)],
+            ),
+            (
+                "Blade Runner 2049/Blade Runner 2049 part 1.mkv",
+                true,
+                vec![
+                    ("Blade Runner part 1", Some(2049)),
+                    ("Blade Runner", Some(2049)),
+                    ("Blade Runner 2049 part 1", None),
+                    ("Blade Runner 2049", None),
+                ],
+            ),
+            ("Dune/Rocky II.mkv", true, vec![("Rocky II", None)]),
+            // The year of the folder can be wrong.
+            (
+                "Rocky (1990) [1080p]/Rocky.mkv",
+                true,
+                vec![("Rocky", Some(1990)), ("Rocky", None)],
+            ),
+            (
+                "Rocky Set 1990 1080p/Rocky.mkv",
+                true,
+                vec![
+                    ("Rocky Set", Some(1990)),
+                    ("Rocky Set 1990", None),
+                    ("Rocky", None),
+                ],
+            ),
+            // This folder has the films of a year, or the one called so.
+            ("2012/Rocky part 1.mkv", true, vec![("Rocky part 1", None)]),
+            (
+                "2012/2012 part 1.mkv",
+                true,
+                vec![("2012 part 1", None), ("2012", None)],
+            ),
+        ] {
+            let path = Path::new(path);
+            let said = Said::of_film_name(path, own_folder).unwrap();
+            let names = said.readings();
+            let names = names.iter();
+            let names = names.map(|name| (name.title.as_str(), name.year));
+            assert_eq!(names.collect::<Vec<_>>(), expected, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_film_can_have_another_name_in_a_folder_that_means_one() {
+        for (path, name, also) in [
+            (
+                "Dune (1984)/Dune.2021.mkv",
+                ("Dune", Some(1984)),
+                Some(("Dune", Some(2021))),
+            ),
+            (
+                "The.Fall.2006.1080p-GRP/rocky.mkv",
+                ("The Fall", Some(2006)),
+                Some(("rocky", None)),
+            ),
+            (
+                "The.Fall.2006.1080p-GRP/Rocky.1976.mkv",
+                ("Rocky", Some(1976)),
+                Some(("The Fall", Some(2006))),
+            ),
+            // The same film, though one of them says less.
+            (
+                "The.Fall.2006.1080p-GRP/fall.mkv",
+                ("The Fall", Some(2006)),
+                None,
+            ),
+            (
+                "Alien (1979)/Alien.1979.Remastered.mkv",
+                ("Alien", Some(1979)),
+                None,
+            ),
+            (
+                "Blade Runner 2049 (2017)/Blade.Runner.2049.mkv",
+                ("Blade Runner 2049", Some(2017)),
+                None,
+            ),
+            // This is not that film.
+            (
+                "The.Fall.2006.1080p-GRP/the.fall.making.of.mkv",
+                ("the fall making of", None),
+                None,
+            ),
+            // But this can be the one that the folder says.
+            (
+                "The.Interview.2014.1080p-GRP/The Interview part 1.mkv",
+                ("The Interview", Some(2014)),
+                Some(("The Interview part 1", None)),
+            ),
+            // These folders are for many films.
+            ("Kids/Rocky.1976.mkv", ("Rocky", Some(1976)), None),
+            (
+                "The Fall (2006-2019) 1080p/The.Fall.2006.mkv",
+                ("The Fall", Some(2006)),
+                None,
+            ),
+            (
+                "Rocky.1976-1990.1080p-GRP/Rocky II.mkv",
+                ("Rocky II", None),
+                None,
+            ),
+            (
+                "Movies 2020 1080p/Dune.2021.mkv",
+                ("Dune", Some(2021)),
+                None,
+            ),
+        ] {
+            let said = Said::of_film_name(Path::new(path), true).unwrap();
+            let other = said.also.first();
+            let other = other.map(|name| (name.title.as_str(), name.year));
+            assert_eq!(said.title(), Some(name.0), "{path}");
+            assert_eq!((said.year(), other), (name.1, also), "{path}");
         }
     }
 

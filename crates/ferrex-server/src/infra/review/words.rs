@@ -53,6 +53,7 @@ pub fn why(decision: &Decision) -> String {
             }
             "Listed as something else"
         }
+        Reason::NamesDiffer => "File and folder disagree",
         Reason::NothingFound => "Nothing found",
         Reason::NothingFits => "Nothing fits",
         Reason::NameCutShort => "Name was cut short",
@@ -93,6 +94,9 @@ fn sentence(decision: &Decision, reason: Reason) -> String {
                 "{all} the name equally well, so Ferrex asked instead of \
                  guessing."
             )
+        }
+        Reason::NamesDiffer => {
+            format!("The file is named after another {one} than its folder.")
         }
         Reason::NothingFound => {
             format!("TMDB has no {one} with a name like this.")
@@ -234,14 +238,18 @@ pub fn hint(decision: &Decision) -> Option<String> {
 
 /// The title that can be taken without a closer look, if there is one.
 pub fn best(decision: &Decision) -> Option<&Candidate> {
+    // If two names disagree, each title fits one of them, and only the length
+    // can tell which one is right.
+    let disagree = decision.reasons.contains(&Reason::NamesDiffer);
     let mut all = decision.candidates.iter().filter(|one| {
         let fits = one.fits;
+        let year = if disagree { Fit::Unknown } else { fits.year };
         let may_be = matches!(fits.title, Fit::Same | Fit::Close)
-            && [fits.year, fits.length, fits.spoken]
+            && [year, fits.length, fits.spoken]
                 .iter()
                 .all(|fit| *fit != Fit::Different);
         let is_told_apart = fits.length == Fit::Same
-            || fits.title == Fit::Same && fits.year == Fit::Same;
+            || fits.title == Fit::Same && year == Fit::Same;
         may_be && is_told_apart
     });
     let first = all.next()?;
@@ -362,6 +370,35 @@ mod tests {
         assert_eq!((hint(&tie), best_name(&tie)), (None, None));
         tie.candidates.push(film(3, 1999, 90, Fit::Different));
         assert_eq!(why(&tie), "Three films have this title");
+    }
+
+    #[test]
+    fn the_length_tells_which_of_two_names_is_right() {
+        // The folder says 2006 and the file 2019.
+        let films = |older, newer| {
+            let mut films = vec![
+                film(14784, 2006, 117, older),
+                film(621191, 2019, 7, newer),
+            ];
+            films[0].fits.year = Fit::Same;
+            films[1].fits.year = Fit::Different;
+            films
+        };
+        let unknown = films(Fit::Unknown, Fit::Unknown);
+        let mut tie = decision(&[Reason::NamesDiffer], unknown);
+        assert_eq!(why(&tie), "File and folder disagree");
+        assert_eq!(
+            story(&tie),
+            "The file is named after another film than its folder."
+        );
+        assert_eq!(best_name(&tie), None);
+        for (older, newer, expected) in [
+            (Fit::Same, Fit::Different, "The Fall (2006)"),
+            (Fit::Different, Fit::Same, "The Fall (2019)"),
+        ] {
+            tie.candidates = films(older, newer);
+            assert_eq!(best_name(&tie).as_deref(), Some(expected));
+        }
     }
 
     #[test]

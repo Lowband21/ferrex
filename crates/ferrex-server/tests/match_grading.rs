@@ -318,6 +318,70 @@ async fn what_the_library_has_is_graded_once_and_stays_as_it_is(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn names_that_downloads_have_raise_no_doubts(pool: PgPool) {
+    let home = Home::new(pool, "movies").await;
+    let release = "Night.Train.Home.1961.1080p.BluRay.x264-GRP";
+    let release = format!("{release}/{release}.mkv");
+    for (name, tmdb_id, title, date) in [
+        (release.as_str(), 91961, "Night Train Home", "1961-02-03"),
+        (
+            "The.Fall.2006.720p.WEB-DL-GRP/grp-tf720.mkv",
+            14784,
+            "The Fall",
+            "2006-10-27",
+        ),
+        (
+            "The Fall/The Fall (2019).mkv",
+            621191,
+            "The Fall",
+            "2019-10-20",
+        ),
+        // Several films in one folder.
+        ("Rocky Films/Rocky (1976).mkv", 1366, "Rocky", "1976-11-21"),
+        (
+            "Rocky Films/Rocky II (1979).mkv",
+            1367,
+            "Rocky II",
+            "1979-06-15",
+        ),
+        (
+            "Runner.1982-2017.1080p-GRP/Blade.Runner.2049.2017.mkv",
+            335984,
+            "Blade Runner 2049",
+            "2017-10-04",
+        ),
+        // What follows the year is about the release.
+        (
+            "Alien (1979)/Alien.1979.Remastered.mkv",
+            348,
+            "Alien",
+            "1979-05-25",
+        ),
+        ("Heat.1995.Remastered.1080p.mkv", 949, "Heat", "1995-12-15"),
+        // Nothing says the year, but the length is right.
+        ("For Kids/Cars.mkv", 920, "Cars", "2006-06-08"),
+    ] {
+        let (_, file) = home.film(name, tmdb_id, title, date, 100).await;
+        home.inspected(file, 100.0, "eng").await;
+    }
+    assert!(home.grader().round(false).await.unwrap() >= 9);
+    let doubts: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT path, reasons FROM match_decisions
+         WHERE waits_since IS NOT NULL",
+    )
+    .fetch_all(&home.pool)
+    .await
+    .unwrap();
+    assert_eq!(doubts, []);
+    let decided: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM match_decisions")
+            .fetch_one(&home.pool)
+            .await
+            .unwrap();
+    assert_eq!(decided, 9);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_series_is_known_by_its_name_in_another_country(pool: PgPool) {
     let home = Home::new(pool, "tvshows").await;
     let folder = "Haus des Geldes (2017)";

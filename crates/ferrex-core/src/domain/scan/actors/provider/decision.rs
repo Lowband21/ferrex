@@ -123,6 +123,7 @@ pub enum Reason {
     SpokenDiffers,
     /// Unmatched.
     SeveralFit,
+    NamesDiffer,
     NothingFound,
     NothingFits,
     NameCutShort,
@@ -136,6 +137,7 @@ impl From<Refusal> for Reason {
     fn from(refusal: Refusal) -> Self {
         match refusal {
             Refusal::Tie => Self::SeveralFit,
+            Refusal::NamesDiffer => Self::NamesDiffer,
             Refusal::NothingFound => Self::NothingFound,
             Refusal::NothingFits => Self::NothingFits,
             Refusal::CutShort => Self::NameCutShort,
@@ -185,9 +187,12 @@ impl Decision {
         library_id: LibraryId,
         subject: Subject,
         path: impl Into<String>,
-        said: Said,
+        mut said: Said,
         choice: &Choice,
     ) -> Self {
+        if let Some(name) = &choice.reading {
+            said.read_as(name);
+        }
         let household = Household::new();
         let candidates = choice.possible.iter().map(|possible| {
             let about = About {
@@ -254,6 +259,7 @@ impl Decision {
     /// The library has this title now, with everything about it.
     pub(super) fn settle(&mut self, media_id: Uuid, about: &About) {
         self.media_id = Some(media_id);
+        self.said.read_like(about);
         self.learn(about, &Household::new());
         self.judge();
     }
@@ -407,6 +413,7 @@ mod tests {
         },
         *,
     };
+    use std::path::Path;
 
     /// What becomes of a name that is found, or of a film that is kept.
     async fn decided(name: &str, year: Option<u16>, kept: u64) -> Decision {
@@ -523,6 +530,39 @@ mod tests {
                 (grade, reasons.as_slice()),
                 "{name} {year:?} {minutes}"
             );
+        }
+    }
+
+    #[test]
+    fn a_film_in_the_library_is_right_if_either_name_fits() {
+        let shelf = Shelf::prepared();
+        for (path, known, reasons) in [
+            ("The.Fall.2006.1080p-GRP/grp-tf.mkv", 14784, vec![]),
+            ("Rocky.1976-2006.1080p/Rocky.II.1979.mkv", 1367, vec![]),
+            ("Rocky.1976.Remastered.1080p/rocky.mkv", 1366, vec![]),
+            ("Dune (1984)/Dune.2021.mkv", 841, vec![]),
+            ("Dune (1984)/Dune.2021.mkv", 438631, vec![]),
+            (
+                "Dune (1984)/Dune.2021.mkv",
+                1366,
+                vec![Reason::TitleDiffers, Reason::YearDiffers],
+            ),
+            // The file does not say that the year of the folder is wrong.
+            (
+                "Rocky (1990) [1080p]/Rocky.mkv",
+                1366,
+                vec![Reason::YearDiffers],
+            ),
+        ] {
+            let decision = Decision::of_known(
+                LibraryId::new(),
+                Subject::Film,
+                path,
+                Uuid::now_v7(),
+                Said::of_film_name(Path::new(path), true).unwrap(),
+                shelf.get(known),
+            );
+            assert_eq!(decision.reasons, reasons, "{path} {known}");
         }
     }
 

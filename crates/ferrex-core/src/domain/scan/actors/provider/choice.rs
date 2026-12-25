@@ -9,8 +9,8 @@ use tracing::debug;
 
 use super::{
     evidence::{
-        About, Fit, ProviderId, Said, Subject, Title, cut_short, says_nothing,
-        title_fit, year_fit,
+        About, Fit, ProviderId, Reading, Said, Source, Subject, Title,
+        cut_short, says_nothing, title_fit, year_fit,
     },
     tmdb_match::{
         RankedTitle, YearRank, rank_titles, select_match, select_other_name,
@@ -92,6 +92,8 @@ pub enum How {
 pub(super) enum Refusal {
     /// Several titles fit equally well.
     Tie,
+    /// The file and its folder have the names of different titles.
+    NamesDiffer,
     NothingFound,
     /// Something was found, but not this.
     NothingFits,
@@ -111,7 +113,9 @@ impl From<Refusal> for MediaError {
     /// These words are how the rest of the scan tells them apart.
     fn from(refusal: Refusal) -> Self {
         match refusal {
-            Refusal::Tie => Self::Conflict("media_match_ambiguous".into()),
+            Refusal::Tie | Refusal::NamesDiffer => {
+                Self::Conflict("media_match_ambiguous".into())
+            }
             Refusal::NothingFound
             | Refusal::NothingFits
             | Refusal::CutShort
@@ -142,30 +146,72 @@ pub(super) struct Possible {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Choice {
     pub outcome: std::result::Result<(u64, How), Refusal>,
-    /// What was found, the likeliest first.
+    /// The one that was chosen first, then the likeliest.
     pub possible: Vec<Possible>,
+    /// The name that this comes from, as it was read.
+    pub reading: Option<Reading>,
 }
 
 impl Choice {
     pub fn known(tmdb_id: u64, how: How) -> Self {
-        Self {
-            outcome: Ok((tmdb_id, how)),
-            possible: Vec::new(),
-        }
+        Self::of(Ok((tmdb_id, how)), Vec::new())
     }
 
     fn refused(refusal: Refusal) -> Self {
+        Self::of(Err(refusal), Vec::new())
+    }
+
+    fn of(outcome: Outcome, mut possible: Vec<Possible>) -> Self {
+        let chosen = outcome.ok().map(|(tmdb_id, _)| tmdb_id);
+        let is_it = |one: &Possible| Some(one.title.tmdb_id) == chosen;
+        if let Some(at) = possible.iter().position(is_it) {
+            possible[..=at].rotate_right(1);
+        }
+        possible.truncate(MOST_CANDIDATES);
         Self {
-            outcome: Err(refusal),
-            possible: Vec::new(),
+            outcome,
+            possible,
+            reading: None,
         }
     }
 
     pub fn how(&self) -> How {
         match self.outcome {
             Ok((_, how)) => how,
-            Err(Refusal::Tie) => How::Tie,
+            Err(Refusal::Tie | Refusal::NamesDiffer) => How::Tie,
             Err(_) => How::None,
+        }
+    }
+
+    /// The titles that its name leads to: the one that was found, or all that
+    /// fit equally well.
+    fn meant(&self) -> Vec<Possible> {
+        let meant = self.possible.iter().filter(|one| match self.outcome {
+            Ok((tmdb_id, _)) => one.title.tmdb_id == tmdb_id,
+            Err(refusal) => refusal == Refusal::Tie,
+        });
+        meant.cloned().collect()
+    }
+
+    /// Whether the folder has led to a film from the year that the file says
+    /// too. Then the file probably has its name in another language.
+    fn makes_up_for(&self, file: &[Reading]) -> bool {
+        let from = self.reading.as_ref().map(|name| name.from);
+        let said = file.first().and_then(|name| name.year);
+        let is_from_then = |one: &Possible| {
+            let year = year_fit(said, one.title.year);
+            matches!(year, Fit::Same | Fit::Close)
+        };
+        from == Some(Source::Folder) && self.meant().iter().any(is_from_then)
+    }
+
+    /// The better one of two that led nowhere. What was found at all helps
+    /// people to choose.
+    fn or(self, other: Self) -> Self {
+        if self.possible.is_empty() && !other.possible.is_empty() {
+            other
+        } else {
+            self
         }
     }
 }
@@ -185,12 +231,7 @@ pub(super) async fn choose(
     if let Some(tmdb_id) = kept {
         return Ok(Choice::known(tmdb_id, How::Kept));
     }
-    match said.title().filter(|name| !is_no_title(subject, name)) {
-        Some(name) => {
-            look_for(catalog, subject, name, said.year(), region).await
-        }
-        None => Ok(Choice::refused(Refusal::NoTitle)),
-    }
+    by_name(catalog, subject, said, region).await
 }
 
 async fn by_number(
@@ -224,6 +265,72 @@ async fn by_number(
         return Ok(Some(Choice::refused(Refusal::IdsConflict)));
     }
     Ok(numbers.first().map(|id| Choice::known(*id, How::Id)))
+}
+
+/// Looks for a title by the names of a file and of its folder. If they lead to
+/// different titles, people have to tell.
+async fn by_name(
+    catalog: &dyn Catalog,
+    subject: Subject,
+    said: &Said,
+    region: Option<&str>,
+) -> Result<Choice> {
+    let names = said.readings();
+    let choice = by_one_name(catalog, subject, &names, region).await?;
+    if choice.how() == How::Tie || choice.makes_up_for(&said.also) {
+        return Ok(choice);
+    }
+    let other = by_one_name(catalog, subject, &said.also, region).await?;
+    let (mut mine, theirs) = (choice.meant(), other.meant());
+    if theirs.is_empty() {
+        return Ok(choice.or(other));
+    }
+    if mine.is_empty() {
+        return Ok(other);
+    }
+    let is_meant = |one: &Possible| {
+        let id = one.title.tmdb_id;
+        theirs.iter().any(|other| other.title.tmdb_id == id)
+    };
+    if mine.iter().any(is_meant) {
+        return Ok(choice);
+    }
+    mine.extend(theirs);
+    Ok(Choice {
+        reading: choice.reading,
+        ..Choice::of(Err(Refusal::NamesDiffer), mine)
+    })
+}
+
+/// Looks for a title by one name. If that leads nowhere, the name is read in
+/// another way.
+async fn by_one_name(
+    catalog: &dyn Catalog,
+    subject: Subject,
+    readings: &[Reading],
+    region: Option<&str>,
+) -> Result<Choice> {
+    let mut refused = Choice::refused(Refusal::NoTitle);
+    for reading in readings {
+        let Reading { title, year, .. } = reading;
+        if is_no_title(subject, title) {
+            continue;
+        }
+        let choice = look_for(catalog, subject, title, *year, region).await?;
+        let choice = Choice {
+            reading: Some(reading.clone()),
+            ..choice
+        };
+        if !choice.meant().is_empty() {
+            return Ok(choice);
+        }
+        refused = if refused.reading.is_none() {
+            choice
+        } else {
+            refused.or(choice)
+        };
+    }
+    Ok(refused)
 }
 
 /// Folders of a series can be named after a part of it.
@@ -278,10 +385,7 @@ async fn look_for(
             Ok(None) => None,
         };
         if let Some(outcome) = outcome {
-            return Ok(Choice {
-                outcome,
-                possible: possible(&ranked),
-            });
+            return Ok(Choice::of(outcome, possible(&ranked)));
         }
     }
 
@@ -307,14 +411,12 @@ async fn look_for(
     } else if possible.is_empty() {
         Refusal::NothingFound
     } else if possible.iter().any(|one| cut_short(name, &one.title)) {
+        possible.sort_by_key(|one| !cut_short(name, &one.title));
         Refusal::CutShort
     } else {
         Refusal::NothingFits
     };
-    Ok(Choice {
-        outcome: outcome.unwrap_or(Err(refusal)),
-        possible,
-    })
+    Ok(Choice::of(outcome.unwrap_or(Err(refusal)), possible))
 }
 
 type Outcome = std::result::Result<(u64, How), Refusal>;
@@ -368,7 +470,6 @@ fn how_by(year: Fit) -> How {
 fn possible(ranked: &[RankedTitle<'_>]) -> Vec<Possible> {
     ranked
         .iter()
-        .take(MOST_CANDIDATES)
         .map(|entry| Possible {
             title: entry.title.clone(),
             name: entry.title_fit(),
@@ -379,7 +480,8 @@ fn possible(ranked: &[RankedTitle<'_>]) -> Vec<Possible> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::{super::evidence::Told, *};
-    use crate::domain::scan::actors::provider::evidence::{Name, Source};
+    use crate::domain::scan::actors::provider::evidence::Name;
+    use std::path::Path;
 
     /// A few titles that are easily taken for each other.
     #[derive(Default)]
@@ -458,6 +560,22 @@ pub(super) mod tests {
                 shelf.0.push((subject, about));
             }
             shelf
+        }
+
+        fn add(&mut self, tmdb_id: u64, name: &str, year: u16, other: &str) {
+            let title = Title {
+                tmdb_id,
+                name: name.into(),
+                original_name: name.into(),
+                year: Some(year),
+                ..Title::default()
+            };
+            let about = About {
+                title,
+                other_names: vec![other.into()],
+                ..About::default()
+            };
+            self.0.push((Subject::Film, about));
         }
 
         pub fn get(&self, tmdb_id: u64) -> &About {
@@ -587,6 +705,134 @@ pub(super) mod tests {
             let said = said(name, year);
             let choice = choose(&shelf, subject, &said, None, None).await;
             assert_eq!(choice.unwrap().outcome, expected, "{name} {year:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_likeliest_title_comes_first_among_many() {
+        let mut shelf = Shelf::default();
+        shelf.add(1, "Last Night Train", 1970, "Night Train Again");
+        shelf.add(2, "Night Train Home", 1961, "");
+        for year in 1950..1960 {
+            shelf.add(year.into(), "Home", year, "");
+        }
+        shelf.add(3, "Our Planet", 2009, "Home");
+        for (said, outcome, first) in [
+            (said("Night Train", None), Err(Refusal::CutShort), 2),
+            (said("Home", Some(2009)), Ok((3, How::OtherTitle)), 3),
+        ] {
+            let choice = choose(&shelf, Subject::Film, &said, None, None).await;
+            let choice = choice.unwrap();
+            assert_eq!(choice.outcome, outcome);
+            assert_eq!(choice.possible[0].title.tmdb_id, first);
+            assert!(choice.possible.len() <= MOST_CANDIDATES);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_folder_and_the_file_have_to_mean_the_same_film() {
+        let shelf = Shelf::prepared();
+        for (path, expected, title) in [
+            // The file does not say what it is.
+            (
+                "The.Fall.2006.1080p-GRP/grp-tf.mkv",
+                Ok((14784, How::TitleAndYear)),
+                "The Fall",
+            ),
+            // The folder does not, or it is wrong.
+            (
+                "Rocky.1976-2006.1080p/Rocky.II.1979.mkv",
+                Ok((1367, How::TitleAndYear)),
+                "Rocky II",
+            ),
+            (
+                "Rocky (1990)/Rocky.1976.mkv",
+                Ok((1366, How::TitleAndYear)),
+                "Rocky",
+            ),
+            (
+                "Rocky/Rocky part 1.mkv",
+                Ok((1366, How::TitleOnly)),
+                "Rocky",
+            ),
+            // They call it differently.
+            (
+                "Ziemlich.beste.Freunde.2011.1080p-GRP/intouchables.mkv",
+                Ok((77338, How::OtherTitle)),
+                "Ziemlich beste Freunde",
+            ),
+            (
+                "Rocky.1976.Remastered.1080p.mkv",
+                Ok((1366, How::TitleAndYear)),
+                "Rocky",
+            ),
+            // They mean different films.
+            (
+                "Dune (1984)/Dune.2021.mkv",
+                Err(Refusal::NamesDiffer),
+                "Dune",
+            ),
+            (
+                "The.Fall.2006.1080p-GRP/rocky.mkv",
+                Err(Refusal::NamesDiffer),
+                "The Fall",
+            ),
+            // Nothing is called like either of them.
+            (
+                "Some.Thing.2006.1080p-GRP/grp-st.mkv",
+                Err(Refusal::NothingFound),
+                "Some Thing",
+            ),
+        ] {
+            let own_folder = path.contains('/');
+            let path = Path::new(path);
+            let said = Said::of_film_name(path, own_folder).unwrap();
+            let film = Subject::Film;
+            let choice = choose(&shelf, film, &said, None, None).await.unwrap();
+            assert_eq!(choice.outcome, expected, "{path:?}");
+            let reading = choice.reading.clone().unwrap();
+            assert_eq!(reading.title, title, "{path:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn people_choose_between_the_films_that_two_names_mean() {
+        let shelf = Shelf::prepared();
+        for (folder, file, refusal, expected) in [
+            (
+                ("Dune", Some(1984)),
+                ("Dune", Some(2021)),
+                Refusal::NamesDiffer,
+                vec![841, 438631],
+            ),
+            // One name can also mean several films.
+            (
+                ("Rocky", Some(1976)),
+                ("The Fall", None),
+                Refusal::NamesDiffer,
+                vec![1366, 14784, 621191],
+            ),
+            (
+                ("The Fall", None),
+                ("Rocky", Some(1976)),
+                Refusal::Tie,
+                vec![14784, 621191],
+            ),
+        ] {
+            let mut said = said(folder.0, folder.1);
+            said.also.push(Reading {
+                title: file.0.into(),
+                year: file.1,
+                from: Source::Name,
+            });
+            let choice = choose(&shelf, Subject::Film, &said, None, None).await;
+            let choice = choice.unwrap();
+            assert_eq!(choice.outcome, Err(refusal), "{folder:?} {file:?}");
+            assert_eq!(choice.how(), How::Tie);
+            let possible = choice.possible.iter().map(|one| one.title.tmdb_id);
+            let mut possible: Vec<_> = possible.collect();
+            possible.sort_unstable();
+            assert_eq!(possible, expected, "{folder:?} {file:?}");
         }
     }
 

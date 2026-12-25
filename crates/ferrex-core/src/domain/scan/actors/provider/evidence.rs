@@ -78,6 +78,29 @@ impl ProviderId {
     }
 }
 
+/// A title and a year, as a name can be read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Reading {
+    pub title: String,
+    pub year: Option<u16>,
+    pub from: Source,
+}
+
+impl Reading {
+    /// Whether another name can mean the same film.
+    pub(super) fn agrees_with(&self, other: &Self) -> bool {
+        Name::new(&self.title).sounds_like(&Name::new(&other.title))
+            && year_fit(self.year, other.year) != Fit::Different
+    }
+
+    /// Whether its title has no other words than another one.
+    pub(super) fn is_part_of(&self, other: &Self) -> bool {
+        let words = Name::new(&other.title).words;
+        let mut mine = Name::new(&self.title).words.into_iter();
+        mine.all(|word| words.contains(&word))
+    }
+}
+
 /// What a film file or the folder of a series says about itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Said {
@@ -85,6 +108,12 @@ pub struct Said {
     pub title: Option<Told<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<Told<u16>>,
+    /// How else its name can be read, the likeliest first.
+    #[serde(skip)]
+    pub otherwise: Vec<Reading>,
+    /// What else it is called, as a file and its folder can disagree.
+    #[serde(skip)]
+    pub also: Vec<Reading>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<Told<ProviderId>>,
     /// How long it is. Unknown until somebody has looked into the file.
@@ -102,6 +131,53 @@ impl Said {
 
     pub fn year(&self) -> Option<u16> {
         self.year.as_ref().map(|year| year.value)
+    }
+
+    /// Every way to read its name, the likeliest first.
+    pub(super) fn readings(&self) -> Vec<Reading> {
+        let first = self.title.clone().map(|title| Reading {
+            title: title.value,
+            year: self.year(),
+            from: title.from,
+        });
+        let otherwise = self.otherwise.iter().cloned();
+        first.into_iter().chain(otherwise).collect()
+    }
+
+    /// Takes the title and the year from one of its names.
+    pub(super) fn read_as(&mut self, name: &Reading) {
+        let title = Some(name.title.as_str());
+        // It may say so already, and know the year from somewhere else.
+        if self.title() == title && self.year() == name.year {
+            return;
+        }
+        let known = Name::new(self.title().unwrap_or_default());
+        let (value, from) = (name.title.clone(), name.from);
+        self.year = match name.year {
+            // The same title without a year takes back no other year.
+            None if known.sounds_like(&Name::new(&value)) => self.year.take(),
+            year => year.map(|value| Told { value, from }),
+        };
+        self.title = (!value.is_empty()).then_some(Told { value, from });
+    }
+
+    /// Reads its names as the title that it has, if one of them can be.
+    pub(super) fn read_like(&mut self, about: &About) {
+        let names = [self.readings(), self.also.clone()].concat();
+        let fitting = names.iter().find(|name| {
+            let title = title_fit(Some(&name.title), about);
+            matches!(title, Fit::Same | Fit::Close)
+                && year_fit(name.year, about.title.year) != Fit::Different
+        });
+        if let Some(name) = fitting {
+            self.read_as(name);
+        }
+    }
+
+    /// Something better says the title or the year.
+    pub(super) fn forget_other_names(&mut self) {
+        self.otherwise.clear();
+        self.also.clear();
     }
 }
 
@@ -358,39 +434,58 @@ pub(super) fn cut_short(said: &str, title: &Title) -> bool {
         .any(|name| said.is_beginning_of(&Name::new(name)))
 }
 
+/// Words for a file that has a film in it, or a part of one.
+const PARTS: [&str; 15] = [
+    "cd", "disc", "disk", "dvd", "file", "film", "films", "movie", "movies",
+    "of", "part", "untitled", "video", "videos", "volume",
+];
+
+/// Words for what comes with a film.
+const EXTRAS: [&str; 14] = [
+    "bonus",
+    "clip",
+    "deleted",
+    "extra",
+    "extras",
+    "featurette",
+    "featurettes",
+    "interview",
+    "interviews",
+    "making",
+    "sample",
+    "scenes",
+    "trailer",
+    "trailers",
+];
+
 /// Whether a name says no more than that something belongs to a film.
 pub(super) fn says_nothing(name: &str) -> bool {
-    const EMPTY: [&str; 24] = [
-        "bonus",
-        "cd",
-        "clip",
-        "deleted",
-        "disc",
-        "disk",
-        "dvd",
-        "extra",
-        "extras",
-        "featurette",
-        "featurettes",
-        "file",
-        "interview",
-        "interviews",
-        "making",
-        "movie",
-        "of",
-        "sample",
-        "scenes",
-        "trailer",
-        "trailers",
-        "untitled",
-        "video",
-        "volume",
-    ];
+    has_only(name, |word| PARTS.contains(&word) || EXTRAS.contains(&word))
+}
+
+/// Whether a name does not even say that, such as `film` or `disc 2`.
+pub(super) fn is_no_name(name: &str) -> bool {
+    let number = &name[name.trim_end_matches(char::is_numeric).len()..];
+    // There is a film called `Movie 43`.
+    number.parse().unwrap_or(0) < 20
+        && has_only(name, |word| PARTS.contains(&word))
+}
+
+/// Whether a name speaks of an extra, such as `Making Of`. Films can have such
+/// words in their name too, like `The Interview`.
+pub(super) fn is_of_extra(name: &str, film: &str) -> bool {
+    let film = Name::new(film).words;
+    let mut words = Name::new(name).words.into_iter();
+    words.any(|word| EXTRAS.contains(&word.as_str()) && !film.contains(&word))
+}
+
+/// Whether a name has only such words, with numbers after them as in `cd1`.
+fn has_only(name: &str, is_such: impl Fn(&str) -> bool) -> bool {
     let name = Name::new(name);
-    let mut words = name.plain.split(' ').peekable();
-    let is_number = |word: &str| word.bytes().all(|b| b.is_ascii_digit());
-    words.peek().is_some_and(|first| !is_number(first))
-        && words.all(|word| EMPTY.contains(&word) || is_number(word))
+    let words = name.plain.split(' ');
+    let mut words = words.map(|word| word.trim_end_matches(char::is_numeric));
+    words.next().is_some_and(&is_such)
+        && words.all(|word| word.is_empty() || is_such(word))
 }
 
 pub(super) fn title_fit(said: Option<&str>, about: &About) -> Fit {

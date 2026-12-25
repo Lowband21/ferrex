@@ -270,7 +270,11 @@ impl FilenameParser {
     }
 
     /// Clean movie title more aggressively for TMDB search
-    fn clean_movie_title(&self, title: &str, year: Option<u16>) -> String {
+    pub(crate) fn clean_movie_title(
+        &self,
+        title: &str,
+        year: Option<u16>,
+    ) -> String {
         let mut cleaned = title.to_string();
 
         // Remove file extensions first (case-insensitive)
@@ -334,6 +338,14 @@ impl FilenameParser {
     /// last one is. A later year after other words, as in
     /// "Back.to.the.Future.1985.Remastered.2020", is not taken.
     pub fn extract_year(&self, filename: &str) -> Option<u16> {
+        filename[self.find_year(filename)?].parse().ok()
+    }
+
+    /// Where the same year stands in the name.
+    pub(crate) fn find_year(
+        &self,
+        filename: &str,
+    ) -> Option<std::ops::Range<usize>> {
         let bytes = filename.as_bytes();
         // A year stands alone: no digit before it and no letter or digit
         // after it, so "1920x1080" is not a year.
@@ -357,7 +369,7 @@ impl FilenameParser {
             year = next;
         }
 
-        year.as_str().parse().ok()
+        Some(year.range())
     }
 
     /// Extract resolution (e.g., 1080p, 720p, 4K)

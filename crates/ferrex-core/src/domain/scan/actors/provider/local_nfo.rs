@@ -62,6 +62,7 @@ pub(super) fn add_nfo(
             "title" => {
                 let value = value.to_owned();
                 said.title = Some(Told { value, from });
+                said.forget_other_names();
             }
             "year" => {
                 let year = value.parse().ok();
@@ -69,6 +70,7 @@ pub(super) fn add_nfo(
                     year.filter(|year| (1800..=2200).contains(year))
                 {
                     said.year = Some(Told { value, from });
+                    said.forget_other_names();
                 }
             }
             _ => {}
