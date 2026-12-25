@@ -5,7 +5,11 @@ import com.ferrex.android.core.detail.DetailPageActionKind
 import com.ferrex.android.core.tvfocus.TvDetailFocusPolicy
 import com.ferrex.android.ui.detail.DetailStagePresentation
 
-/** Back remains a safe target when a retained action, recovery block or media rail disappears. */
+/**
+ * Back remains a safe target when a retained action, recovery block or media rail disappears. Every
+ * row that takes focus is listed: a row missing here reads as gone, and landing on it would send the
+ * remote back to Play.
+ */
 internal fun tvDetailPreferredSurface(page: DetailPageModel?, presentation: DetailStagePresentation?,
     last: String?, connectionEnabled: Boolean): String {
     val available = buildSet {
@@ -18,6 +22,8 @@ internal fun tvDetailPreferredSurface(page: DetailPageModel?, presentation: Deta
                     action.kind != DetailPageActionKind.Back && rendered.enabled } == true)
                 add(TvDetailFocusPolicy.recoverySurface(slab.testTag))
         }
+        if (page?.seasonSelector?.actions?.any { it.enabled } == true) add(TvDetailFocusPolicy.SURFACE_SEASON_ACTIONS)
+        if (page?.parentLinks?.isNotEmpty() == true) add(TvDetailFocusPolicy.SURFACE_PARENTS)
         page?.rails?.filter { it.items.isNotEmpty() }?.forEach { add(TvDetailFocusPolicy.railSurface(it.stableKey)) }
     }
     return last?.takeIf { it in available } ?: TvDetailFocusPolicy.SURFACE_ACTIONS.takeIf { it in available } ?: TvDetailFocusPolicy.SURFACE_BACK

@@ -518,7 +518,7 @@ private fun TvDetailPageContent(
                         com.ferrex.android.core.detail.DetailRailState.Available, com.ferrex.android.core.detail.DetailRailCardKind.Text,
                         DetailRailActivationPolicy.Navigate, emptyList()),
                         DetailRailItem("parent-$index", link.label, null, null, null, page.hero.background, link.route))
-                }) }, "detail-parents", focusRestorer, false)
+                }) }, TvDetailFocusPolicy.SURFACE_PARENTS, focusRestorer, preferredSurface == TvDetailFocusPolicy.SURFACE_PARENTS)
         }
         page.rails.zip(presentation.rails).forEach { (rail, railPresentation) ->
             if (rail.kind == com.ferrex.android.core.detail.DetailRailKind.Seasons && page.seasonSelector != null) {
@@ -532,7 +532,7 @@ private fun TvDetailPageContent(
                     TvDetailButton("season-${action.kind}-${action.targetId}", action.label, action.role, action.enabled,
                         "detail-season-action-${action.kind}", action.label, disabledReason = action.disabledReason,
                         onSelect = { onAction(action) })
-                }, "detail-season-actions", focusRestorer, false)
+                }, TvDetailFocusPolicy.SURFACE_SEASON_ACTIONS, focusRestorer, preferredSurface == TvDetailFocusPolicy.SURFACE_SEASON_ACTIONS)
                 return@forEach
             }
             val surfaceKey = TvDetailFocusPolicy.railSurface(rail.stableKey)
