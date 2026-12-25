@@ -55,7 +55,7 @@ pub async fn picture(cache: &Path, size: &str, name: &str) -> Option<Bytes> {
     if !matches!(size, POSTER | WIDE) || !is_picture(name) {
         return None;
     }
-    let folder = cache.join("review").join(size);
+    let folder = cache.join(size);
     let path = folder.join(name);
     if let Ok(known) = fs::read(&path).await {
         return Some(known.into());
@@ -147,7 +147,7 @@ mod tests {
         }
 
         let cache = tempfile::tempdir().unwrap();
-        let folder = cache.path().join("review/w342");
+        let folder = cache.path().join("w342");
         keep(&folder, folder.join(name), b"picture").await.unwrap();
         let known = picture(cache.path(), POSTER, name).await;
         assert_eq!(known.as_deref(), Some(b"picture".as_slice()));

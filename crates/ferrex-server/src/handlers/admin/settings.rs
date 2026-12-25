@@ -59,6 +59,7 @@ fn view(state: &AppState) -> SettingsView {
         if let Some((_, says)) = says {
             one.default_says = Some(says.clone());
         }
+        one.instead = settings::instead(state, &one.key);
     }
     view
 }

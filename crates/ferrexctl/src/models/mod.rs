@@ -7,11 +7,12 @@ pub mod scanner;
 /// Value-source metadata for configuration diagnostics.
 pub mod sources;
 
-use crate::loader::db_url::redact_database_url;
+use crate::{loader::db_url::redact_database_url, util::in_a_container};
 
 use scanner::{ScannerConfig, ScannerConfigSource};
 
-use ferrex_settings::Settings;
+use anyhow::Context;
+use ferrex_settings::{Setting, Settings};
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -97,14 +98,27 @@ pub struct CacheConfig {
     pub images: PathBuf,
     pub transcode: PathBuf,
     pub thumbnails: PathBuf,
+    /// The folders that somebody chose for these and that do not work.
+    pub replaced: Vec<Replaced>,
 }
 
 impl CacheConfig {
+    /// Pictures of titles that somebody may choose.
+    pub fn review(&self) -> PathBuf {
+        self.root.join("review")
+    }
+
     fn ensure_directories(&self) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&self.root)?;
-        std::fs::create_dir_all(&self.images)?;
-        std::fs::create_dir_all(&self.transcode)?;
-        std::fs::create_dir_all(&self.thumbnails)?;
+        for folder in [
+            &self.root,
+            &self.images,
+            &self.transcode,
+            &self.thumbnails,
+            &self.review(),
+        ] {
+            std::fs::create_dir_all(folder)
+                .with_context(|| format!("cannot make {}", folder.display()))?;
+        }
         Ok(())
     }
 
@@ -114,6 +128,52 @@ impl CacheConfig {
         self.transcode = std::fs::canonicalize(&self.transcode)?;
         self.thumbnails = std::fs::canonicalize(&self.thumbnails)?;
         Ok(())
+    }
+
+    /// What is used instead of a folder that was chosen, if that one does not
+    /// work.
+    pub fn instead_of(&self, chosen: &Path) -> Option<PathBuf> {
+        self.replaced.iter().find_map(|one| {
+            let below = chosen.strip_prefix(&one.chosen).ok()?;
+            // This also takes away the slash after nothing.
+            Some(one.used.join(below).components().collect())
+        })
+    }
+}
+
+/// A folder that somebody chose and that does not work. The usual one takes
+/// its place until the next start.
+#[derive(Debug, Clone)]
+pub struct Replaced {
+    /// The setting that they chose it with, if it was one.
+    pub setting: Option<&'static Setting>,
+    /// What they chose.
+    pub chosen: PathBuf,
+    /// What is used instead.
+    pub used: PathBuf,
+    /// What is wrong, in a sentence without its full stop.
+    pub why: String,
+}
+
+impl Replaced {
+    /// What is wrong, and what happens instead.
+    pub fn told(&self) -> String {
+        let used = self.used.display();
+        format!("{}. Ferrex uses {used} until the next start", self.why)
+    }
+
+    /// What helps.
+    pub fn advice(&self) -> String {
+        // A container does not see a disk that was connected after its start.
+        let whole = if in_a_container() {
+            "container"
+        } else {
+            "server"
+        };
+        format!(
+            "Connect the disk or let Ferrex write there, and restart the \
+             {whole}. Or choose another folder"
+        )
     }
 }
 

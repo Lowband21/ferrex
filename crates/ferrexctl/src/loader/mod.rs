@@ -10,13 +10,14 @@ pub mod db_url;
 pub mod error;
 
 use crate::{
+    folders::{trouble, trouble_with},
     loader::db_url::database_url_from_parts,
     models::{
         CacheConfig, Config, ConfigMetadata, CorsConfig, DatabaseConfig,
         FfmpegConfig, HstsSettings, IntelligenceDiscoveryConfig,
         IntelligenceProviderConfig, IntelligenceRetryConfig,
         IntelligenceRuntimeConfig, IntelligenceRuntimeLimits, MediaConfig,
-        SecurityConfig, ServerConfig, direct::DirectConfig,
+        Replaced, SecurityConfig, ServerConfig, direct::DirectConfig,
         scanner::ScannerConfig, sources::EnvConfig,
     },
     older,
@@ -29,6 +30,7 @@ use ferrex_settings::{
     catalog::{conversion, database, discovery, folders, network},
 };
 use std::{
+    mem,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -140,6 +142,8 @@ fn compose(
         scanner_source,
     };
 
+    let mut cache = cache(env, &settings, home);
+    replace_broken(&mut cache, home);
     let mut config = Config {
         server: ServerConfig {
             host: settings.get(&network::LISTEN),
@@ -152,7 +156,7 @@ fn compose(
             root: settings.get(&folders::MEDIA),
             catalog_rehearsal: false,
         },
-        cache: cache(env, &settings, home),
+        cache,
         ffmpeg: FfmpegConfig {
             ffmpeg_path: settings.get(&conversion::FFMPEG),
             ffprobe_path: settings.get(&conversion::FFPROBE),
@@ -174,11 +178,14 @@ fn compose(
     let files = |source| ConfigLoadError::Filesystem { source };
     config.ensure_directories().map_err(files)?;
     config.normalize_paths().map_err(files)?;
-    let warnings = validation::apply_guard_rails(&config)?;
+    let mut warnings = validation::apply_guard_rails(&config)?;
+    for one in &config.cache.replaced {
+        warnings.push_with_hint(one.told(), one.advice());
+    }
     Ok((config, warnings))
 }
 
-/// The folders for everything that Ferrex can make again.
+/// The folders for everything that Ferrex can make again, as people want them.
 pub(crate) fn cache(
     env: &EnvConfig,
     settings: &Settings,
@@ -195,6 +202,64 @@ pub(crate) fn cache(
         transcode: below(settings.get(&folders::CONVERTED), "transcode"),
         thumbnails: below(env.cache_thumbnails.clone(), "thumbnails"),
         root,
+        replaced: Vec::new(),
+    }
+}
+
+/// Puts the usual folders in the place of those that do not work.
+///
+/// People choose folders on other disks. If one is missing, a server that does
+/// not start helps nobody, and everything in here can be made again.
+fn replace_broken(cache: &mut CacheConfig, home: &Path) {
+    let usual = home.join("cache");
+    let settings = [&folders::IMAGES, &folders::CONVERTED];
+    let [images, converted] = settings.map(|one| Some(one.setting()));
+    let review = cache.review();
+    let root = &mut cache.root;
+    let mut parts = [
+        (images, &mut cache.images, "images"),
+        (converted, &mut cache.transcode, "transcode"),
+        (None, &mut cache.thumbnails, "thumbnails"),
+    ];
+    if *root != usual {
+        // Ferrex only writes into its own folders in there. This one may well
+        // belong to somebody else.
+        let inside = parts.iter().map(|(_, part, _)| part.to_path_buf());
+        let inside = inside.filter(|part| part.starts_with(&*root));
+        let inside = inside.chain([review]).collect();
+        if let Some(why) = trouble_with(root, inside) {
+            let chosen = mem::replace(root, usual.clone());
+            for (_, part, _) in &mut parts {
+                if let Ok(name) = part.strip_prefix(&chosen) {
+                    **part = usual.join(name);
+                }
+            }
+            cache.replaced.push(Replaced {
+                setting: Some(folders::CACHE.setting()),
+                chosen,
+                used: usual.clone(),
+                why,
+            });
+        }
+    }
+    for (setting, part, name) in parts {
+        if part.starts_with(&*root) {
+            continue;
+        }
+        let Some(why) = trouble(part) else {
+            continue;
+        };
+        let mut used = root.join(name);
+        if trouble(&used).is_some() {
+            used = usual.join(name);
+        }
+        let chosen = mem::replace(part, used.clone());
+        cache.replaced.push(Replaced {
+            setting,
+            chosen,
+            used,
+            why,
+        });
     }
 }
 
@@ -252,7 +317,13 @@ mod tests {
     use ferrex_settings::{Declared, Layer, Value};
 
     fn composed(set: &[(&str, Value)]) -> Config {
-        let home = tempfile::tempdir().unwrap();
+        composed_in(tempfile::tempdir().unwrap().path(), set).0
+    }
+
+    fn composed_in(
+        home: &Path,
+        set: &[(&str, Value)],
+    ) -> (Config, ConfigWarnings) {
         let mut layer = Layer::default();
         for (key, value) in set {
             let setting = ferrex_settings::catalog::find(key).unwrap();
@@ -264,9 +335,66 @@ mod tests {
             ..EnvConfig::default()
         };
         let settings = Settings::new(Declared::default(), layer);
-        compose(&env, Arc::new(settings), home.path(), false)
-            .unwrap()
-            .0
+        compose(&env, Arc::new(settings), home, false).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_starts_without_the_disk_that_somebody_chose() {
+        use crate::folders::tests::{close, open};
+        let all = tempfile::tempdir().unwrap();
+        let all = all.path().canonicalize().unwrap();
+        let (disk, usual) = (all.join("disk"), all.join("home/cache"));
+        std::fs::create_dir(&disk).unwrap();
+        let (chosen, art) = (disk.join("ferrex/cache"), disk.join("art"));
+        let load = || {
+            let text = |path: &Path| Value::Text(path.display().to_string());
+            let set = [
+                ("folders.cache", text(&chosen)),
+                ("folders.images", text(&art)),
+            ];
+            let (config, warnings) = composed_in(&all.join("home"), &set);
+            let told = warnings.items.into_iter().map(|one| one.message);
+            let told = told.filter(|one| one.contains("Ferrex uses"));
+            (config.cache, told.collect::<Vec<_>>())
+        };
+        let said = |broken: &Path, used: &Path| {
+            format!(
+                "{} cannot be written to: Permission denied (os error 13). \
+                 Ferrex uses {} until the next start",
+                broken.display(),
+                used.display()
+            )
+        };
+
+        if !close(&disk) {
+            return open(&disk);
+        }
+        let (cache, told) = load();
+        let images = usual.join("images");
+        assert_eq!((&cache.root, &cache.images), (&usual, &images));
+        assert_eq!(told, [said(&chosen, &usual), said(&art, &images)]);
+        let instead = cache.instead_of(&chosen.join("transcode"));
+        assert_eq!(instead, Some(usual.join("transcode")));
+
+        open(&disk);
+        let (cache, told) = load();
+        assert_eq!((&cache.root, &cache.images), (&chosen, &art), "it is back");
+        assert!(told.is_empty(), "{told:?}");
+
+        close(&art);
+        let (cache, told) = load();
+        let images = chosen.join("images");
+        assert_eq!((&cache.root, &cache.images), (&chosen, &images));
+        assert_eq!(told, [said(&art, &images)]);
+
+        open(&art);
+        let review = cache.review();
+        close(&review);
+        let (cache, told) = load();
+        assert_eq!((&cache.root, &cache.images), (&usual, &art));
+        assert_eq!(told, [said(&review, &usual)]);
+        open(&review);
     }
 
     #[test]

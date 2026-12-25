@@ -8,6 +8,7 @@
 //! user, but leaves the folders as they are.
 
 use crate::{
+    folders::patiently,
     loader,
     models::sources::EnvConfig,
     store::{self, Store},
@@ -16,7 +17,7 @@ use crate::{
 use anyhow::{Context, bail, ensure};
 use ferrex_settings::catalog::backup;
 use rustix::{
-    fs::{Access, Mode, access},
+    fs::Mode,
     process::{Gid, Uid, geteuid, getgroups, umask},
     thread::{set_thread_gid, set_thread_groups, set_thread_uid},
 };
@@ -59,11 +60,9 @@ pub fn enter(is_server: bool) -> anyhow::Result<()> {
     let group = number("PGID", 10)?.unwrap_or(user);
 
     let home = store::home();
-    let chosen = if is_server {
-        make_ready(&home, user, group)
-    } else {
-        Vec::new()
-    };
+    if is_server {
+        make_ready(&home, user, group);
+    }
     become_user(user, group).with_context(|| {
         format!(
             "cannot go on as user {user} and group {group}. Start the \
@@ -71,16 +70,6 @@ pub fn enter(is_server: bool) -> anyhow::Result<()> {
              SETGID"
         )
     })?;
-    for folder in chosen {
-        if let Err(error) = try_out(&folder) {
-            eprintln!(
-                "warning: user {user} and group {group} cannot write to {}: \
-                 {error}. Ferrex does not change the owner of what was there \
-                 before, so do that yourself or choose another folder",
-                folder.display()
-            );
-        }
-    }
     let mut words = env::args_os();
     let mut again = Command::new(env::current_exe()?);
     if let Some(name) = words.next() {
@@ -139,8 +128,8 @@ fn groups_of_graphics() -> impl Iterator<Item = u32> {
 }
 
 /// Hands the server's own folder over, and makes those that somebody chose
-/// elsewhere. These are returned.
-fn make_ready(home: &Path, user: u32, group: u32) -> Vec<PathBuf> {
+/// elsewhere.
+fn make_ready(home: &Path, user: u32, group: u32) {
     let settings = Store::open(home.to_owned()).settings();
     // A share can refuse this and still be writable for the user.
     if let Err(error) = hand_over(home, user, group) {
@@ -151,21 +140,26 @@ fn make_ready(home: &Path, user: u32, group: u32) -> Vec<PathBuf> {
         );
     }
     let cache = loader::cache(&EnvConfig::gather(), &settings, home);
-    let mut used = vec![
+    let review = cache.review();
+    let mut wanted = vec![
+        cache.root,
         cache.images,
         cache.transcode,
         cache.thumbnails,
-        cache.root.join("review"),
+        review,
     ];
-    used.extend(settings.get(&backup::FOLDER));
-    used.retain(|folder| folder.is_absolute() && !folder.starts_with(home));
+    wanted.extend(settings.get(&backup::FOLDER));
+    wanted.retain(|folder| folder.is_absolute() && !folder.starts_with(home));
 
     let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    for folder in used.iter().chain([&cache.root]) {
-        // Whether the user can work with it now is tried out afterwards.
-        make(folder, &mounts, |new| chown(new, Some(user), Some(group))).ok();
-    }
-    used
+    // The user tries out afterwards what works. A share that never answers
+    // must not keep the server from starting.
+    patiently(move || {
+        for folder in wanted {
+            make(&folder, &mounts, |new| chown(new, Some(user), Some(group)))
+                .ok();
+        }
+    });
 }
 
 /// Makes a folder that somebody chose, and gives away what is new.
@@ -218,12 +212,6 @@ fn make(
     Ok(())
 }
 
-/// Whether this user can put something into a folder.
-fn try_out(folder: &Path) -> io::Result<()> {
-    fs::create_dir_all(folder)?;
-    Ok(access(folder, Access::WRITE_OK | Access::EXEC_OK)?)
-}
-
 /// Gives a folder to a user, with everything in it that is not theirs yet.
 fn hand_over(folder: &Path, user: u32, group: u32) -> io::Result<()> {
     let theirs = |about: &Metadata| (about.uid(), about.gid()) == (user, group);
@@ -256,10 +244,7 @@ fn give(path: &Path, user: u32, group: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs::Permissions,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::os::unix::fs::symlink;
 
     /// What the user gets when somebody chooses a folder. Only `disk` comes
     /// from outside of the container.
@@ -305,20 +290,6 @@ mod tests {
             given(&disk, &disk.join(way)).unwrap_err();
         }
         assert!(fs::read_dir(&image).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn a_folder_that_does_not_work_is_noticed() {
-        let all = tempfile::tempdir().unwrap();
-        try_out(&all.path().join("cache/images")).unwrap();
-        let closed = all.path().join("closed");
-        fs::create_dir(&closed).unwrap();
-        fs::set_permissions(&closed, Permissions::from_mode(0o500)).unwrap();
-        // Nothing is closed to root.
-        if !geteuid().is_root() {
-            try_out(&closed).unwrap_err();
-            try_out(&closed.join("images")).unwrap_err();
-        }
     }
 
     #[test]

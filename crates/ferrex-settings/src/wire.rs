@@ -126,6 +126,9 @@ pub struct SettingView {
     pub origin: Origin,
     /// The value in use. Always missing for a secret.
     pub value: Option<Value>,
+    /// What the server uses in its place until the next start, because a
+    /// folder does not work.
+    pub instead: Option<Value>,
     /// What was set in the console or the file.
     pub set: Option<Value>,
     /// What the system declares.
@@ -300,6 +303,7 @@ impl SettingView {
             locked: settings.is_locked(setting),
             origin: settings.origin(setting),
             value: shown(Some(settings.value(setting))),
+            instead: None,
             set: shown(settings.set().get(key).cloned()),
             declared: shown(settings.declared().layer.get(key).cloned()),
             default: shown(Some(setting.fallback())),

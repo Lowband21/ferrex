@@ -145,6 +145,17 @@ pub fn unfilled(state: &AppState) -> Vec<(&'static str, String)> {
     all
 }
 
+/// The folder that is in use until the next start in the place of a chosen one
+/// that did not work.
+pub fn instead(state: &AppState, key: &str) -> Option<Value> {
+    let config = state.config();
+    let all = [&folders::CACHE, &folders::IMAGES, &folders::CONVERTED];
+    let folder = all.into_iter().find(|one| one.name() == key)?;
+    let chosen = config.settings.get(folder)?;
+    let used = config.cache.instead_of(&chosen)?;
+    Some(Value::Text(used.display().to_string()))
+}
+
 /// The settings that choose this model, or none.
 pub fn discovery_changes(
     wanted: Option<&DiscoveryModelOverride>,

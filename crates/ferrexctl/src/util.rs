@@ -3,7 +3,10 @@
 //! Utilities in this module normalize paths and parse compact configuration
 //! strings into strongly typed Ferrex config values.
 
-use std::path::{Path, PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 /// Parse a boolean value from a raw string, accepting common env-style forms.
 ///
@@ -18,7 +21,12 @@ pub fn parse_bool(raw: &str) -> Option<bool> {
 }
 
 pub fn parse_bool_var(name: &str) -> Option<bool> {
-    std::env::var(name).ok().and_then(|raw| parse_bool(&raw))
+    env::var(name).ok().and_then(|raw| parse_bool(&raw))
+}
+
+/// Whether this runs in a container. Only the settings of one have a `PUID`.
+pub fn in_a_container() -> bool {
+    env::var_os("PUID").is_some()
 }
 
 /// Whether a folder, or one above it, comes from outside of this container.

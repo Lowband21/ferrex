@@ -125,8 +125,8 @@ pub async fn picture(
     State(state): State<AppState>,
     Path((size, name)): Path<(String, String)>,
 ) -> AppResult<Response> {
-    let cache = state.config().cache_root();
-    let picture = art::picture(cache, &size, &name).await;
+    let cache = state.config().cache.review();
+    let picture = art::picture(&cache, &size, &name).await;
     let picture = picture
         .ok_or_else(|| AppError::not_found("There is no such picture"))?;
     // Another picture has another name.

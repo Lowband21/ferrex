@@ -9,6 +9,7 @@ use crate::infra::keep::Trouble;
 use crate::infra::{
     app_state::AppState,
     backup::Places,
+    config::models::Replaced,
     connections,
     folders::{MISSING, PATIENCE, Wrong},
     machine,
@@ -31,7 +32,7 @@ use ferrex_core::{
     types::{Library, LibraryId},
 };
 use ferrex_settings::{
-    Problem,
+    Problem, Setting,
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
@@ -754,7 +755,38 @@ async fn room(state: &AppState) -> Vec<Found> {
     ];
     let said = all.iter().map(|one| state.folders().disk(&one.path));
     let said = join_all(said).await;
-    lacking(all.into_iter().zip(said))
+    let mut found = lacking(all.into_iter().zip(said));
+    let now = state.settings();
+    let replaced = config.cache.replaced.iter();
+    found.extend(replaced.filter_map(|one| {
+        let setting = one.setting?;
+        let is_chosen = now.value(setting) == config.settings.value(setting);
+        Some(unusable_since_start(one, setting, is_chosen))
+    }));
+    found
+}
+
+/// A folder that somebody chose and that did not work at the start.
+fn unusable_since_start(
+    one: &Replaced,
+    setting: &Setting,
+    is_chosen: bool,
+) -> Found {
+    let help = if is_chosen {
+        one.advice()
+    } else {
+        "Restart the server to use the folder that was chosen since".into()
+    };
+    Found {
+        key: format!("room:{}:replaced", setting.key),
+        weight: Weight::Attention,
+        title: format!("The {} cannot be used", setting.title.to_lowercase()),
+        detail: format!("{}. {help}.", one.told()),
+        remedy: Some(Remedy::OpenSetting {
+            key: setting.key.into(),
+        }),
+        unnamed: None,
+    }
 }
 
 /// The places that cannot be used, and those whose disk is full, or nearly.
@@ -930,6 +962,39 @@ mod tests {
                 .to_owned(),
         );
         assert_eq!(look(Err("does not answer")), [full, closed]);
+    }
+
+    #[test]
+    fn a_chosen_folder_that_does_not_work_says_what_helps() {
+        let replaced = Replaced {
+            setting: None,
+            chosen: "/ssd/cache".into(),
+            used: "/config/cache".into(),
+            why: "/ssd/cache cannot be written to: Permission denied".into(),
+        };
+        let cache = folders::CACHE.setting();
+        let found = |is_chosen| {
+            let one = unusable_since_start(&replaced, cache, is_chosen);
+            assert_eq!(one.key, "room:folders.cache:replaced");
+            assert_eq!(one.title, "The cache folder cannot be used");
+            one.detail
+        };
+        let now = "/ssd/cache cannot be written to: Permission denied. Ferrex \
+                   uses /config/cache until the next start.";
+        assert_eq!(
+            found(true),
+            format!(
+                "{now} Connect the disk or let Ferrex write there, and \
+                 restart the server. Or choose another folder."
+            )
+        );
+        assert_eq!(
+            found(false),
+            format!(
+                "{now} Restart the server to use the folder that was chosen \
+                 since."
+            )
+        );
     }
 
     #[tokio::test]

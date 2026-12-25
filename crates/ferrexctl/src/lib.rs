@@ -14,6 +14,8 @@ pub mod constants;
 pub mod container;
 /// `.env` merge/write utilities that preserve unmanaged user values.
 pub mod env_writer;
+/// Whether the server can work in the folders that people choose.
+pub mod folders;
 /// Configuration loading, source tracking, and validation entry points.
 pub mod loader;
 /// Runtime configuration model types.

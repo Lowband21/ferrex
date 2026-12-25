@@ -82,6 +82,8 @@ A change waits at the bottom of the page until you press **Apply**, so you can m
 
 Choose the name of a setting to see every value that could count, who changed it before, and how to write the same into a flake or a container. **Undo** takes back the latest change. **Return to** goes back to what the system or Ferrex would use.
 
+A folder stays chosen even if the server cannot use it when it starts, for example because its disk is gone. **Used for now** then names the folder in its place.
+
 The files behind it are described in [Settings](/operator/settings/).
 
 ## When something needs you

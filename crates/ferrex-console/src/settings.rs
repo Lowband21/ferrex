@@ -409,6 +409,8 @@ impl SettingsDesk {
             _ => None,
         };
         add(Mark::Draft, "This change".into(), drafted);
+        let instead = setting.instead.as_ref();
+        add(Mark::Default, "Used for now".into(), instead);
         let set = setting.set.as_ref().filter(|_| draft != Some(&To::Unset));
         let set = set.filter(|_| !setting.locked);
         add(Mark::Set, "Set here".into(), set);
@@ -936,6 +938,30 @@ mod tests {
         assert_eq!(desk.layers(cache)[0].value, "/var/cache/ferrex");
         assert_eq!(desk.unfilled("metadata.region"), "Nothing");
         assert_eq!(desk.layers("metadata.region")[0].value, "Nothing");
+    }
+
+    #[test]
+    fn a_folder_that_does_not_work_is_shown_with_the_one_in_use() {
+        let cache = "folders.cache";
+        let mut view = view(&[(cache, "/ssd/cache".into())], 1);
+        let mut all =
+            view.sections.iter_mut().flat_map(|one| &mut one.settings);
+        let one = all.find(|one| one.key == cache).unwrap();
+        one.instead = text("/config/cache");
+        let mut desk = SettingsDesk::default();
+        desk.show(view);
+        assert_eq!(desk.text(cache), "/ssd/cache", "it stays chosen");
+        let layers = desk.layers(cache).into_iter();
+        let said = layers.map(|one| (one.name, one.value, one.counts));
+        let said = said.take(2).collect::<Vec<_>>();
+        let expected = [
+            ("Used for now", "/config/cache", true),
+            ("Set here", "/ssd/cache", false),
+        ];
+        let expected = expected.map(|(name, value, counts)| {
+            (name.to_owned(), value.to_owned(), counts)
+        });
+        assert_eq!(said, expected);
     }
 
     #[test]
