@@ -19,17 +19,22 @@ use ferrex_console::{
 use ferrex_core::{
     api::types::ApiResponse,
     domain::{
+        content_access::AuthorizedCorpus,
         server_changes::{Author, Change, Target},
         users::user::User,
     },
+    types::LibraryId,
 };
 use tracing::info;
 
 type Answer = AppResult<Json<ApiResponse<Jobs>>>;
 
 /// Everything that is going on.
-pub async fn read(State(state): State<AppState>) -> Answer {
-    let jobs = jobs::read(&state).await.map_err(|error| {
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Answer {
+    let jobs = jobs::read(&state, user.id).await.map_err(|error| {
         AppError::internal_logged("The jobs cannot be read", error)
     })?;
     Ok(Json(ApiResponse::success(jobs)))
@@ -51,9 +56,11 @@ pub async fn try_again(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(which): Json<Which>,
 ) -> Answer {
-    deal_with(state, user, author, which, Then::TryAgain).await
+    let then = Then::TryAgain;
+    deal_with(state, user, author, corpus, which, then).await
 }
 
 /// Forgets a group of failed work.
@@ -61,32 +68,39 @@ pub async fn forget(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(which): Json<Which>,
 ) -> Answer {
-    deal_with(state, user, author, which, Then::Forget).await
+    deal_with(state, user, author, corpus, which, Then::Forget).await
 }
 
 async fn deal_with(
     state: AppState,
     user: User,
     author: Author,
+    corpus: AuthorizedCorpus,
     which: Which,
     then: Then,
 ) -> Answer {
+    let gone = || AppError::not_found("None of them is there any more");
+    let library = which.library.parse().map_err(|_| gone())?;
+    if !corpus.permits_library(LibraryId(library)) {
+        return Err(gone());
+    }
     let postgres = state.postgres();
     let count = jobs::deal_with(postgres.pool(), &which, then, &author).await;
     let count = count.map_err(|error| {
         AppError::internal_logged("The jobs cannot be changed", error)
     })?;
     if count == 0 {
-        return Err(AppError::not_found("None of them is there any more"));
+        return Err(gone());
     }
-    let (what, by) = (jobs::say(&which), user.display_name);
+    let (what, by) = (jobs::say(&which), &user.display_name);
     match then {
         Then::TryAgain => info!(count, by, "trying again. {what}"),
         Then::Forget => info!(count, by, "forgot failed work. {what}"),
     }
-    read(State(state)).await
+    read(State(state), Extension(user)).await
 }
 
 /// Does one of the regular tasks now.
@@ -107,5 +121,5 @@ pub async fn run(
     });
     run.await??;
     info!(?task, by = user.display_name, "doing a regular task now");
-    read(State(state)).await
+    read(State(state), Extension(user)).await
 }

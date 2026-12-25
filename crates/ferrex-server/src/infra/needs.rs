@@ -10,6 +10,7 @@ use ferrex_console::health::{Need, Remedy, Weight};
 use ferrex_core::{
     database::repositories::library_facts,
     infra::media::providers::tmdb_api_provider::ProviderError,
+    types::LibraryId,
 };
 use ferrex_settings::{
     catalog::{self, folders, metadata::TMDB_KEY},
@@ -46,6 +47,18 @@ struct Found {
     title: String,
     detail: String,
     remedy: Option<Remedy>,
+    /// The library that this names, and what to tell somebody who may not see
+    /// that one.
+    unnamed: Option<(LibraryId, Box<Found>)>,
+}
+
+impl Found {
+    fn or(self, library: LibraryId, unnamed: Self) -> Self {
+        Self {
+            unnamed: Some((library, Box::new(unnamed))),
+            ..self
+        }
+    }
 }
 
 /// What the server needs from its operator.
@@ -60,21 +73,28 @@ struct Inner {
 }
 
 impl Needs {
-    /// The heaviest first, and the oldest first among equals.
-    pub fn list(&self) -> Vec<Need> {
+    /// The heaviest first, and the oldest first among equals. Only a library
+    /// that the reader `sees` is named.
+    pub fn list(&self, sees: impl Fn(LibraryId) -> bool) -> Vec<Need> {
         let all = lock(&self.0.all);
         let mut all: Vec<_> = all.values().cloned().collect();
         all.sort_by_key(|(found, since)| {
             (std::cmp::Reverse(found.weight), *since)
         });
         all.into_iter()
-            .map(|(found, since)| Need {
-                key: found.key,
-                weight: found.weight,
-                since: since.to_rfc3339_opts(SecondsFormat::Secs, true),
-                title: found.title,
-                detail: found.detail,
-                remedy: found.remedy,
+            .map(|(found, since)| {
+                let found = match found.unnamed {
+                    Some((library, unnamed)) if !sees(library) => *unnamed,
+                    _ => found,
+                };
+                Need {
+                    key: found.key,
+                    weight: found.weight,
+                    since: since.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    title: found.title,
+                    detail: found.detail,
+                    remedy: found.remedy,
+                }
             })
             .collect()
     }
@@ -150,6 +170,7 @@ fn settings(state: &AppState) -> Vec<Found> {
                 problem.message.trim_end_matches('.')
             ),
             remedy: None,
+            unnamed: None,
         })
         .collect()
 }
@@ -163,6 +184,7 @@ fn backups(state: &AppState) -> Vec<Found> {
         remedy: Some(Remedy::OpenSetting {
             key: catalog::backup::FOLDER.name().into(),
         }),
+        unnamed: None,
     });
     failed.into_iter().collect()
 }
@@ -184,13 +206,14 @@ async fn jobs(state: &AppState) -> Vec<Found> {
                 task.result.unwrap_or_default().trim_end_matches('.')
             ),
             remedy: Some(Remedy::OpenJobs),
+            unnamed: None,
         })
         .collect();
     let postgres = state.postgres();
     let crash = library_facts::crashes(postgres.pool()).await;
     // A database that does not answer is told already.
     if let Ok(Some(crash)) = crash {
-        found.push(Found {
+        let crashed = Found {
             key: "jobs:crashed".into(),
             weight: Weight::Attention,
             title: match crash.count {
@@ -202,7 +225,15 @@ async fn jobs(state: &AppState) -> Vec<Found> {
                 crash.path, crash.message
             ),
             remedy: Some(Remedy::OpenJobs),
-        });
+            unnamed: None,
+        };
+        let unnamed = Found {
+            detail: "The latest was about a file in a library that you may \
+                     not see."
+                .into(),
+            ..crashed.clone()
+        };
+        found.push(crashed.or(LibraryId(crash.library), unnamed));
     }
     found
 }
@@ -215,30 +246,33 @@ fn conversions(state: &AppState) -> Vec<Found> {
     let Some(last) = broken.pop() else {
         return Vec::new();
     };
-    let title = match count {
-        1 => "A film could not be converted".into(),
-        _ => format!("{count} films could not be converted"),
+    let (title, last_one) = match count {
+        1 => ("A film could not be converted".to_owned(), "It"),
+        _ => (
+            format!("{count} films could not be converted"),
+            "The last one",
+        ),
     };
-    let film = if last.title.is_empty() {
-        "It"
-    } else {
-        &last.title
-    };
-    let who = match last.user.as_str() {
-        "" => String::new(),
-        user => format!(" for {user}"),
-    };
-    vec![Found {
+    let advice = "If other films stop as well, test the hardware.";
+    let why = last.why.trim_end_matches('.');
+    let found = Found {
         key: "conversion:broken".into(),
         weight: Weight::Attention,
         title,
         detail: format!(
-            "{film} stopped{who}. {}. If other films stop as well, test the \
-             hardware.",
-            last.why.trim_end_matches('.')
+            "{} stopped for {}. {why}. {advice}",
+            last.title, last.user
         ),
         remedy: Some(Remedy::OpenPlayback),
-    }]
+        unnamed: None,
+    };
+    let unnamed = Found {
+        detail: format!(
+            "{last_one} is in a library that you may not see. {advice}"
+        ),
+        ..found.clone()
+    };
+    vec![found.or(last.library, unnamed)]
 }
 
 /// What the metadata provider said about the key, and when.
@@ -294,6 +328,7 @@ impl KeyCheck {
                          cast until you add a TMDB key. It is free."
                     .into(),
                 remedy,
+                unnamed: None,
             }];
         };
         let postgres = state.postgres();
@@ -326,6 +361,7 @@ impl KeyCheck {
                          cast. Copy the API key from your TMDB account again."
                     .into(),
                 remedy,
+                unnamed: None,
             }],
             Answer::Unknown if self.lost >= 3 => vec![Found {
                 key: "metadata:unreachable".into(),
@@ -335,6 +371,7 @@ impl KeyCheck {
                          Everything in the library keeps working."
                     .into(),
                 remedy: Some(Remedy::LookAgain),
+                unnamed: None,
             }],
             _ => Vec::new(),
         }
@@ -352,6 +389,7 @@ async fn library_folders(state: &AppState) -> Vec<Found> {
                 title: "The database does not answer".into(),
                 detail: format!("Nobody can browse or sign in. {error}"),
                 remedy: Some(Remedy::LookAgain),
+                unnamed: None,
             }];
         }
     };
@@ -364,27 +402,33 @@ async fn library_folders(state: &AppState) -> Vec<Found> {
                      something to watch."
                 .into(),
             remedy: Some(Remedy::OpenLibrary { id: String::new() }),
+            unnamed: None,
         }];
     }
     let mut found = Vec::new();
     for library in libraries.iter().filter(|library| library.enabled) {
-        for path in &library.paths {
+        for (at, path) in library.paths.iter().enumerate() {
             let Some(why) = state.folders().ask(path).await.wrong else {
                 continue;
             };
-            let path = path.display();
-            found.push(Found {
-                key: format!("folder:{path}"),
+            let id = library.id;
+            let of = |library: &str, folder: &str| Found {
+                key: format!("folder:{id}:{at}"),
                 weight: Weight::Attention,
-                title: format!("A folder of {} {why}", library.name),
+                title: format!("A folder of {library} {why}"),
                 detail: format!(
-                    "{path} cannot be scanned. Its titles stay in the library \
-                     for now, but they do not play."
+                    "{folder} cannot be scanned. Its titles stay in the \
+                     library for now, but they do not play."
                 ),
-                remedy: Some(Remedy::OpenLibrary {
-                    id: library.id.to_string(),
-                }),
-            });
+                remedy: None,
+                unnamed: None,
+            };
+            let unnamed = of("a library that you may not see", "It");
+            let named = Found {
+                remedy: Some(Remedy::OpenLibrary { id: id.to_string() }),
+                ..of(&library.name, &path.display().to_string())
+            };
+            found.push(named.or(id, unnamed));
         }
     }
     found
@@ -439,6 +483,7 @@ fn full(
                 write_size(free >> 20 << 20)
             ),
             remedy: Some(remedy),
+            unnamed: None,
         });
     }
     found
@@ -465,6 +510,7 @@ mod tests {
             title: key.into(),
             detail: String::new(),
             remedy: None,
+            unnamed: None,
         }
     }
 
@@ -507,7 +553,7 @@ mod tests {
     fn a_need_keeps_its_beginning_until_it_is_over() {
         let needs = Needs::default();
         let keys = |needs: &Needs| {
-            let all = needs.list().into_iter();
+            let all = needs.list(|_| true).into_iter();
             all.map(|need| need.key).collect::<Vec<_>>()
         };
         needs.report("folder", vec![found("folder:/a", Weight::Attention)]);

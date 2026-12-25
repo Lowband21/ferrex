@@ -45,7 +45,7 @@ pub async fn write(state: &AppState) -> String {
     let _ = writeln!(out, "Database  {database}");
 
     heading(&mut out, "Needs attention");
-    let needs = state.needs().list();
+    let needs = state.needs().list(|_| true);
     if needs.is_empty() {
         out.push_str("Nothing\n");
     }

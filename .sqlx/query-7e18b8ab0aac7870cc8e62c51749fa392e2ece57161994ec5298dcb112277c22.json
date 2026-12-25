@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind, dedupe_key FROM orchestrator_jobs\n         WHERE state = 'leased' ORDER BY available_at LIMIT 60",
+  "query": "SELECT kind, dedupe_key FROM orchestrator_jobs\n         WHERE state = 'leased'\n           AND ferrex.content_account_can_read_library($1, library_id)\n         ORDER BY available_at LIMIT 60",
   "describe": {
     "columns": [
       {
@@ -15,12 +15,14 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "d400008666332ae11dccfdf3b08e59779aa0dd16ae1f75ae48e996175643b037"
+  "hash": "7e18b8ab0aac7870cc8e62c51749fa392e2ece57161994ec5298dcb112277c22"
 }

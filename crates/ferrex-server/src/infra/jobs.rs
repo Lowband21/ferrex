@@ -55,18 +55,19 @@ fn said(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// Everything that is going on.
-pub async fn read(state: &AppState) -> anyhow::Result<Jobs> {
+/// Everything that is going on. What it is about is only told of libraries that
+/// `reader` may see.
+pub async fn read(state: &AppState, reader: Uuid) -> anyhow::Result<Jobs> {
     let postgres = state.postgres();
     let pool = postgres.pool();
     Ok(Jobs {
-        work: work(pool).await?,
-        failed: failed(pool).await?,
+        work: work(pool, reader).await?,
+        failed: failed(pool, reader).await?,
         regular: state.regular().list(),
     })
 }
 
-async fn work(pool: &PgPool) -> anyhow::Result<Vec<Work>> {
+async fn work(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Work>> {
     let counts = sqlx::query!(
         r#"SELECT kind,
                   count(*) FILTER (WHERE state = 'leased') AS "running!",
@@ -91,7 +92,10 @@ async fn work(pool: &PgPool) -> anyhow::Result<Vec<Work>> {
     .await?;
     let running = sqlx::query!(
         "SELECT kind, dedupe_key FROM orchestrator_jobs
-         WHERE state = 'leased' ORDER BY available_at LIMIT 60"
+         WHERE state = 'leased'
+           AND ferrex.content_account_can_read_library($1, library_id)
+         ORDER BY available_at LIMIT 60",
+        reader
     )
     .fetch_all(pool)
     .await?;
@@ -120,7 +124,7 @@ async fn work(pool: &PgPool) -> anyhow::Result<Vec<Work>> {
     Ok(work.collect())
 }
 
-async fn failed(pool: &PgPool) -> anyhow::Result<Vec<Failure>> {
+async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
     let rows = sqlx::query!(
         r#"SELECT j.kind, j.library_id, l.name AS library,
                   COALESCE(j.last_error, '') AS "reason!",
@@ -130,10 +134,12 @@ async fn failed(pool: &PgPool) -> anyhow::Result<Vec<Failure>> {
            FROM orchestrator_jobs j
            JOIN libraries l ON l.id = j.library_id
            WHERE j.state IN ('failed', 'dead_letter')
+             AND ferrex.content_account_can_read_library($2, l.id)
            GROUP BY 1, 2, 3, 4
            ORDER BY max(j.updated_at) DESC
            LIMIT $1"#,
-        FAILURES
+        FAILURES,
+        reader
     )
     .fetch_all(pool)
     .await?;

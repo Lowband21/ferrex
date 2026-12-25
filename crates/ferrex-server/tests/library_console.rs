@@ -5,14 +5,21 @@ use axum::http::{Method, StatusCode};
 use console::{Console, data};
 use ferrex_console::{
     day::{DAY, Day, Kind as Work},
+    health::{HEALTH, Health, LOOK_AGAIN},
+    jobs::{JOBS, Jobs, TRY_AGAIN},
     libraries::{
-        FOLDERS, How, Kind, LIBRARIES, LIBRARY, Libraries, Order, Place, SCAN,
-        State, Wanted,
+        FOLDERS, How, Kind, LIBRARIES, LIBRARY, Libraries, Order, Place, RESET,
+        SCAN, State, Wanted,
     },
+    people::PEOPLE,
+    viewing::{HISTORY, STATISTICS},
 };
+use ferrex_core::api::routes::v1::admin::CHANGES;
+use ferrex_server::infra::needs;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{fs, path::Path};
+use tokio_util::sync::CancellationToken;
 
 mod common;
 #[path = "fixtures/console.rs"]
@@ -216,5 +223,160 @@ async fn a_folder_is_chosen_from_those_that_are_there(
     let request = console.server.get(&climbs);
     let answer = request.add_header("authorization", &console.bearer).await;
     assert_eq!(answer.status_code(), StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_library_that_an_administrator_may_not_see_is_never_named(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let media = tempfile::tempdir()?;
+    let media = media.path().canonicalize()?;
+    let (films, private) = (media.join("films"), media.join("private"));
+    let family = private.join("family");
+    let wedding = family.join("Wedding");
+    fs::create_dir(&films)?;
+    fs::create_dir_all(&wedding)?;
+    for (name, folder) in [("Films", &films), ("Family", &family)] {
+        let new = json!(wanted(name, &[folder]));
+        let (status, body) = console.send(Method::POST, LIBRARIES, new).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let all = console.libraries().await.all;
+    let [hidden, seen] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    for library in [hidden, seen] {
+        sqlx::query(
+            "INSERT INTO orchestrator_jobs (library_id, kind, payload, \
+                 priority, state, dedupe_key, last_error) \
+             SELECT $1, 3, '{}', 1, state, 'metadata:l:' || $2, 'no answer' \
+             FROM unnest(ARRAY['leased', 'dead_letter']) AS state",
+        )
+        .bind(library.id)
+        .bind(library.folders[0].path.as_str())
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO media_problems \
+             (library_id, path, code, kind, message, source, finding) \
+         VALUES ($1, $2, 'panic', 'internal', 'It broke', 'scan', false)",
+    )
+    .bind(hidden.id)
+    .bind(wedding.to_str())
+    .execute(&pool)
+    .await?;
+    let failed = console.get::<Jobs>(JOBS).await.failed;
+    let theirs = failed.iter().find(|one| one.library == "Family").unwrap();
+    sqlx::query(
+        "WITH policy AS ( \
+             UPDATE account_content_policies SET all_libraries = false \
+         ) \
+         INSERT INTO account_library_grants (account_id, library_id) \
+         SELECT id, $1 FROM users",
+    )
+    .bind(seen.id)
+    .execute(&pool)
+    .await?;
+
+    let id = hidden.id.to_string();
+    let gone = "There is no such library";
+    for (method, path, body, words) in [
+        (
+            Method::PUT,
+            LIBRARY,
+            json!(wanted("Films 2", &[&family])),
+            gone,
+        ),
+        (Method::DELETE, LIBRARY, Value::Null, gone),
+        (Method::POST, RESET, Value::Null, gone),
+        (Method::POST, SCAN, json!(Order::Start), gone),
+        (
+            Method::POST,
+            TRY_AGAIN,
+            json!(theirs.which),
+            "None of them is there any more",
+        ),
+    ] {
+        let path = path.replace("{id}", &id);
+        let (status, body) = console.send(method, &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        assert_eq!(said(&body), words, "{path}");
+    }
+
+    // Whether a folder is there is not told either.
+    let taken = |folder: &Path| {
+        format!("Files in {} belong to another library", folder.display())
+    };
+    let guess = family.join("Funeral");
+    for (name, folder, words) in [
+        (
+            "family",
+            &films,
+            "There is a library called family already".into(),
+        ),
+        ("New", &wedding, taken(&wedding)),
+        ("New", &guess, taken(&guess)),
+        ("New", &private, taken(&private)),
+    ] {
+        let new = json!(wanted(name, &[folder]));
+        let (status, body) = console.send(Method::POST, LIBRARIES, new).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(said(&body), words);
+    }
+    let folders = |of: &Path| format!("{FOLDERS}?in={}", of.display());
+    let place: Place = console.get(&folders(&private)).await;
+    assert_eq!(place.folders, Vec::<String>::new());
+    let (status, body) = console
+        .send(Method::GET, &folders(&family), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(said(&body).ends_with("is missing"), "{body}");
+
+    // What is wrong there is told all the same.
+    fs::remove_dir_all(&family)?;
+    let stop = CancellationToken::new();
+    tokio::spawn(needs::watch(console.state.clone(), stop.clone()));
+    let (_, body) = console.send(Method::POST, LOOK_AGAIN, Value::Null).await;
+    let needs = data::<Health>(body).needs;
+    let mut told: Vec<_> = needs
+        .iter()
+        .filter(|need| need.key.starts_with("folder:"))
+        .map(|need| (need.title.as_str(), need.remedy.is_some()))
+        .collect();
+    told.sort();
+    let unnamed = "A folder of a library that you may not see is missing";
+    let empty = "A folder of Films is empty";
+    assert_eq!(told, [(empty, true), (unnamed, false)]);
+    let crash = needs.iter().find(|need| need.key == "jobs:crashed");
+    assert_eq!(crash.unwrap().title, "The server could not finish a job");
+    let jobs: Jobs = console.get(JOBS).await;
+    let work = jobs.work.iter().find(|one| one.kind == "metadata").unwrap();
+    let numbers = (work.running, work.failed, work.now.len());
+    assert_eq!(numbers, (2, 2, 1), "nothing is missing from the numbers");
+
+    let in_private = folders(&private);
+    for path in [
+        LIBRARIES,
+        PEOPLE,
+        JOBS,
+        DAY,
+        HEALTH,
+        CHANGES,
+        HISTORY,
+        STATISTICS,
+        &in_private,
+    ] {
+        let request = console.server.get(path);
+        let answer = request.add_header("authorization", &console.bearer).await;
+        answer.assert_status_ok();
+        let text = answer.text();
+        for name in ["Family", "family", "Wedding"] {
+            assert!(!text.contains(name), "{path} says {name}: {text}");
+        }
+    }
+    stop.cancel();
     Ok(())
 }

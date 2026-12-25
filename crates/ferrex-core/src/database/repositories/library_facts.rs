@@ -63,7 +63,8 @@ pub struct ScanSince {
 pub struct Crash {
     /// How many files or folders it happened to.
     pub count: i64,
-    /// The latest of them.
+    /// Where the latest of them is.
+    pub library: Uuid,
     pub path: String,
     /// What happened there, in a sentence for people.
     pub message: String,
@@ -216,7 +217,8 @@ pub async fn crashes(pool: &PgPool) -> Result<Option<Crash>> {
     let crash = sqlx::query_as!(
         Crash,
         r#"
-        SELECT count(*) OVER () AS "count!", path, message
+        SELECT count(*) OVER () AS "count!", library_id AS library, path,
+               message
         FROM media_problems
         WHERE resolved_at IS NULL AND kind = 'internal'
         ORDER BY last_seen DESC, id DESC

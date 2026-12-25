@@ -99,17 +99,19 @@ pub async fn roles(pool: &PgPool) -> Result<Vec<Named>> {
     Ok(roles)
 }
 
-/// Libraries that an administrator can let people see. A private one belongs
-/// to its owner, who invites people to it.
-pub async fn libraries(pool: &PgPool) -> Result<Vec<Named>> {
+/// Libraries that an administrator can let people see, as far as `reader` may
+/// see them. A private one belongs to its owner, who invites people to it.
+pub async fn libraries(pool: &PgPool, reader: Uuid) -> Result<Vec<Named>> {
     let libraries = sqlx::query_as!(
         Named,
         r#"
         SELECT id, name, NULL::text AS help
         FROM libraries
         WHERE private_owner_id IS NULL
+          AND ferrex.content_account_can_read_library($1, id)
         ORDER BY lower(name)
-        "#
+        "#,
+        reader
     )
     .fetch_all(pool)
     .await?;

@@ -21,6 +21,7 @@ use ferrex_core::{
         viewings::{Seen, Viewings},
     },
     error::MediaError,
+    types::LibraryId,
 };
 use ferrex_model::playback::{
     defaults::PlaybackDefaults,
@@ -102,6 +103,7 @@ pub struct Broken {
     playback: Uuid,
     at: DateTime<Utc>,
     pub file: Uuid,
+    pub library: LibraryId,
     pub title: String,
     /// Who watched it.
     pub user: String,
@@ -546,14 +548,15 @@ impl Playbacks {
         tracing::warn!(playback = %id, %error, "a film cannot be converted");
         let watched = self.store.watched(&[(viewer, Some(id))], None).await;
         let watched = watched.ok().and_then(|mut all| all.pop());
-        let (title, user) = watched
-            .map_or_else(Default::default, |(_, one)| (one.title, one.user));
+        // A film that nobody can name any more needs nobody either.
+        let Some((_, watched)) = watched else { return };
         let broken = Broken {
             playback: id,
             at: Utc::now(),
             file,
-            title,
-            user,
+            library: watched.library,
+            title: watched.title,
+            user: watched.user,
             why: error.to_string(),
         };
         lock(&self.broken).insert(file, broken);

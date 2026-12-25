@@ -13,7 +13,7 @@ use crate::{
         author::unrecorded,
         demo_mode,
         errors::{AppError, AppResult},
-        folders::{self, Closed},
+        folders::{self, Closed, LibraryFolders},
         libraries,
         scan::scan_manager::ScanControlError,
     },
@@ -27,7 +27,10 @@ use chrono::Utc;
 use ferrex_console::libraries::{Kind, Libraries, Order, Place, Wanted};
 use ferrex_core::{
     api::types::{ApiResponse, ScanRunMode, ScanStartDisposition},
-    domain::{server_changes::Author, users::user::User},
+    domain::{
+        content_access::AuthorizedCorpus, server_changes::Author,
+        users::user::User,
+    },
     infra::media::catalog_file::resolve_configured_root,
     types::{Library, LibraryId, LibraryType, ids::MovieReferenceBatchSize},
 };
@@ -59,12 +62,13 @@ pub async fn add(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
     if demo_mode::is_demo_mode(&state) {
         return Err(AppError::conflict("The demo has its own libraries"));
     }
-    let paths = checked(&state, &wanted, None).await?;
+    let paths = checked(&state, &corpus, &wanted, None).await?;
     let now = Utc::now();
     let library = Library {
         id: LibraryId::new(),
@@ -101,11 +105,12 @@ pub async fn change(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
-    let was = known(&state, id).await?;
-    let paths = checked(&state, &wanted, Some(&was)).await?;
+    let was = known(&state, &corpus, id).await?;
+    let paths = checked(&state, &corpus, &wanted, Some(&was)).await?;
     let library = Library {
         name: wanted.name.trim().to_owned(),
         paths,
@@ -136,9 +141,10 @@ pub async fn remove(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
 ) -> Answer {
-    let library = known(&state, id).await?;
+    let library = known(&state, &corpus, id).await?;
     info!(
         name = library.name,
         by = user.display_name,
@@ -158,9 +164,10 @@ pub async fn reset(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
 ) -> Answer {
-    let library = known(&state, id).await?;
+    let library = known(&state, &corpus, id).await?;
     let by = user.display_name.as_str();
     info!(name = library.name, by, "scanning a library from the start");
     let once = Uuid::now_v7();
@@ -177,10 +184,11 @@ pub async fn scan(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
     Json(wanted): Json<Order>,
 ) -> Answer {
-    let library = known(&state, id).await?;
+    let library = known(&state, &corpus, id).await?;
     let by = user.display_name.as_str();
     info!(name = library.name, by, order = ?wanted, "scanning on request");
     order(&state, &author, library.id, wanted).await?;
@@ -259,6 +267,7 @@ pub struct Where {
 /// The folders in a folder of the server, to choose one for a library.
 pub async fn folders(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(Where { folder }): Query<Where>,
 ) -> AppResult<Json<ApiResponse<Place>>> {
     // Whoever named a folder for media meant that all of it is in there.
@@ -273,8 +282,14 @@ pub async fn folders(
     });
     let root = root.unwrap_or_else(|| PathBuf::from("/"));
     let name = folder.display().to_string();
-    let place = folders::inside(root.clone(), folder).await;
-    let place = place.map_err(|closed| match closed {
+    let others = LibraryFolders::load(state.postgres().pool(), &corpus).await?;
+    // Nothing tells such a folder from one that is not there.
+    let place = if folder != root && others.hide(&folder).await {
+        Err(Closed::Said(folders::MISSING))
+    } else {
+        folders::inside(root.clone(), folder.clone()).await
+    };
+    let mut place = place.map_err(|closed| match closed {
         Closed::Outside => AppError::forbidden(format!(
             "Only folders in {} can be looked at",
             root.display()
@@ -284,13 +299,24 @@ pub async fn folders(
             format!("The folder {name} {why}"),
         ),
     })?;
+    let mut shown = Vec::with_capacity(place.folders.len());
+    for name in place.folders {
+        if !others.hide(&folder.join(&name)).await {
+            shown.push(name);
+        }
+    }
+    place.folders = shown;
     Ok(Json(ApiResponse::success(place)))
 }
 
-async fn known(state: &AppState, id: Uuid) -> AppResult<Library> {
+async fn known(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    id: Uuid,
+) -> AppResult<Library> {
     let id = LibraryId(id);
-    let hidden =
-        demo_mode::is_demo_mode(state) && !demo_mode::is_demo_library(&id);
+    let hidden = !corpus.permits_library(id)
+        || demo_mode::is_demo_mode(state) && !demo_mode::is_demo_library(&id);
     let library = state.unit_of_work().libraries.get_library(id).await?;
     library
         .filter(|_| !hidden)
@@ -300,6 +326,7 @@ async fn known(state: &AppState, id: Uuid) -> AppResult<Library> {
 /// Whether a library can be like that. Returns where its folders really are.
 async fn checked(
     state: &AppState,
+    corpus: &AuthorizedCorpus,
     wanted: &Wanted,
     was: Option<&Library>,
 ) -> AppResult<Vec<PathBuf>> {
@@ -320,9 +347,16 @@ async fn checked(
     let others = || all.iter().filter(other);
     let taken = |one: &&Library| one.name.to_lowercase() == name.to_lowercase();
     if let Some(other) = others().find(taken) {
-        let words = format!("There is a library called {} already", other.name);
+        let seen = corpus.permits_library(other.id);
+        let name = if seen { &other.name } else { name };
+        let words = format!("There is a library called {name} already");
         return Err(AppError::conflict(words));
     }
+    let hidden = LibraryFolders::load(state.postgres().pool(), corpus).await?;
+    let in_another = |folder: &str| {
+        let words = format!("Files in {folder} belong to another library");
+        AppError::conflict(words)
+    };
     let mut paths: Vec<PathBuf> = Vec::new();
     for folder in &wanted.folders {
         let path = PathBuf::from(folder);
@@ -334,6 +368,10 @@ async fn checked(
         if !path.is_absolute() {
             let words = "A folder of the server begins with /";
             return Err(refuse(words.into()));
+        }
+        // Whether such a folder is there is not told.
+        if hidden.hide(&path).await {
+            return Err(in_another(folder));
         }
         // An empty folder can still be filled.
         let said = state.folders().ask(&path).await;
@@ -349,12 +387,17 @@ async fn checked(
     }
     // A file can only be in one library.
     for other in others() {
-        let shared = other.paths.iter().find(|theirs| {
+        let shared = other.paths.iter().find_map(|theirs| {
             let mut mine = paths.iter();
-            mine.any(|one| one.starts_with(theirs) || theirs.starts_with(one))
+            let one = mine
+                .find(|one| one.starts_with(theirs) || theirs.starts_with(one));
+            Some((theirs, one?))
         });
-        if let Some(shared) = shared {
-            let place = shared.display();
+        if let Some((theirs, mine)) = shared {
+            if !corpus.permits_library(other.id) {
+                return Err(in_another(&mine.display().to_string()));
+            }
+            let place = theirs.display();
             let words =
                 format!("{} has the folder {place} already", other.name);
             return Err(AppError::conflict(words));

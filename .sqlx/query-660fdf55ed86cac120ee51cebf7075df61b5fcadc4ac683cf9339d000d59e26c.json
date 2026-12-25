@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, name, NULL::text AS help\n        FROM libraries\n        WHERE private_owner_id IS NULL\n        ORDER BY lower(name)\n        ",
+  "query": "\n        SELECT id, name, NULL::text AS help\n        FROM libraries\n        WHERE private_owner_id IS NULL\n          AND ferrex.content_account_can_read_library($1, id)\n        ORDER BY lower(name)\n        ",
   "describe": {
     "columns": [
       {
@@ -20,7 +20,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
@@ -28,5 +30,5 @@
       null
     ]
   },
-  "hash": "827b111b76d186e575fa7772ae4e9ba0c81d56fc3602254d12c12e5b256e2965"
+  "hash": "660fdf55ed86cac120ee51cebf7075df61b5fcadc4ac683cf9339d000d59e26c"
 }

@@ -45,7 +45,7 @@ pub async fn everybody(
         name: one.name,
         help: one.help,
     });
-    let libraries = stored::libraries(&pool).await?;
+    let libraries = stored::libraries(&pool, user.id).await?;
     let libraries = libraries.into_iter().map(|one| Library {
         id: one.id,
         name: one.name,

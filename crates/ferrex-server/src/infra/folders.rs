@@ -7,7 +7,9 @@
 use ferrex_console::libraries::{Disk, Place};
 use ferrex_core::{
     database::repositories::library_facts::{self, FolderSize},
+    domain::content_access::AuthorizedCorpus,
     error::Result,
+    types::LibraryId,
 };
 use sqlx::PgPool;
 use std::{
@@ -40,6 +42,8 @@ const NOT_FOR_PEOPLE: [&str; 5] = [
 
 /// What a folder says that has nothing in it.
 pub const EMPTY: &str = "is empty";
+/// What is said of a folder that is not there.
+pub const MISSING: &str = "is missing";
 const SILENT: &str = "does not answer";
 
 /// What the folders of libraries said the last time.
@@ -130,7 +134,7 @@ fn look(path: &Path) -> Said {
 
 fn why(error: &io::Error) -> &'static str {
     match error.kind() {
-        io::ErrorKind::NotFound => "is missing",
+        io::ErrorKind::NotFound => MISSING,
         io::ErrorKind::PermissionDenied => "may not be read",
         io::ErrorKind::NotADirectory => "is not a folder",
         _ => SILENT,
@@ -163,6 +167,62 @@ fn mount_of(path: &Path, mounts: &str) -> Option<PathBuf> {
     points
         .filter(|point| path.starts_with(point))
         .max_by_key(|point| point.as_os_str().len())
+}
+
+/// Where libraries have their files, to keep back what belongs to one that a
+/// reader may not see. Nothing is in here if they may see all of them.
+#[derive(Debug, Clone, Default)]
+pub struct LibraryFolders(Vec<(PathBuf, bool)>);
+
+impl LibraryFolders {
+    pub async fn load(
+        pool: &PgPool,
+        reader: &AuthorizedCorpus,
+    ) -> Result<Self> {
+        let libraries = sqlx::query!("SELECT id, paths FROM libraries")
+            .fetch_all(pool)
+            .await?;
+        let sees = |id| reader.permits_library(LibraryId(id));
+        if libraries.iter().all(|library| sees(library.id)) {
+            return Ok(Self::default());
+        }
+        let mut folders = Vec::new();
+        for library in libraries {
+            for path in library.paths {
+                let path = really(Path::new(&path)).await;
+                folders.push((path, sees(library.id)));
+            }
+        }
+        Ok(Self(folders))
+    }
+
+    /// Whether a place belongs to a library that the reader may not see. A
+    /// link does not hide where it leads.
+    pub async fn hide(&self, path: &Path) -> bool {
+        !self.0.is_empty() && self.hide_real(&really(path).await)
+    }
+
+    /// The innermost library around `path` decides. A folder on the way to
+    /// one that may be seen stays, so that it can be reached.
+    fn hide_real(&self, path: &Path) -> bool {
+        let around = self.0.iter().filter(|(root, _)| path.starts_with(root));
+        let innermost =
+            around.max_by_key(|(root, _)| root.components().count());
+        innermost.is_some_and(|(_, seen)| !seen)
+            && !self
+                .0
+                .iter()
+                .any(|(root, seen)| *seen && root.starts_with(path))
+    }
+}
+
+/// Where a path leads, or the path itself if nobody can tell.
+async fn really(path: &Path) -> PathBuf {
+    let real = timeout(PATIENCE, tokio::fs::canonicalize(path)).await;
+    match real {
+        Ok(Ok(real)) => real,
+        Ok(Err(_)) | Err(_) => path.to_owned(),
+    }
 }
 
 /// Why nobody can look into a folder.
@@ -250,6 +310,29 @@ mod tests {
         assert_eq!(mount("/home/anna"), Path::new("/"));
         let share = Path::new("/mnt/media/old films");
         assert_eq!(mount("/mnt/media/old films/a"), share);
+    }
+
+    #[test]
+    fn only_what_belongs_to_a_hidden_library_is_kept_back() {
+        let folders = LibraryFolders(vec![
+            ("/media/films".into(), true),
+            ("/media/family".into(), false),
+            ("/media/all".into(), false),
+            ("/media/all/series".into(), true),
+        ]);
+        for (path, hidden) in [
+            ("/media", false),
+            ("/media/new", false),
+            ("/media/films/a", false),
+            ("/media/family", true),
+            ("/media/family/videos/a.mkv", true),
+            ("/media/familiar", false),
+            ("/media/all", false),
+            ("/media/all/series/one", false),
+            ("/media/all/other", true),
+        ] {
+            assert_eq!(folders.hide_real(Path::new(path)), hidden, "{path}");
+        }
     }
 
     #[tokio::test]
