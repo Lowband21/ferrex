@@ -4,6 +4,7 @@ import com.ferrex.android.core.api.FerrexApiClient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // What the server tells about itself (crates/ferrex-console). A newer server may say more, so a
 // choice stays the word it came as until somebody has to read it, and what is not said takes a
@@ -15,6 +16,8 @@ internal val ServerJson = Json(FerrexApiClient.DefaultJson) { coerceInputValues 
 internal data class ServerHealth(
     val version: String = "",
     val started_at: String = "",
+    /** Where browsers reach the server from other devices, if somebody has set it. */
+    val address: String? = null,
     val needs: List<ServerNeed>,
 )
 
@@ -57,11 +60,10 @@ internal sealed interface ServerRemedy {
 
 /**
  * Where the browser finds a page of the console. Nothing for a direct connection, which only this
- * app can use.
+ * app can use, and for whatever else is no web address.
  */
 internal fun consoleAddress(serverUrl: String, page: String? = null): String? =
-    serverUrl.trimEnd('/').takeIf { it.startsWith("http://") || it.startsWith("https://") }
-        ?.let { address -> "$address/" + page?.let { "#$it" }.orEmpty() }
+    "${serverUrl.trimEnd('/')}/".toHttpUrlOrNull()?.newBuilder()?.fragment(page)?.build()?.toString()
 
 @Serializable
 internal data class ServerPlayback(val watching: List<ServerViewer>)

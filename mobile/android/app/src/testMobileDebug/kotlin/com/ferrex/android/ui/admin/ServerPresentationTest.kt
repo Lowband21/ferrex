@@ -1,5 +1,6 @@
 package com.ferrex.android.ui.admin
 
+import com.ferrex.android.core.admin.AdminPermissions
 import com.ferrex.android.core.admin.ServerHealth
 import com.ferrex.android.core.admin.ServerJobs
 import com.ferrex.android.core.admin.ServerJson
@@ -90,7 +91,18 @@ class ServerPresentationTest {
     @Test fun onlyAnAddressThatABrowserUnderstandsIsOffered() {
         assertEquals("https://films.example/", consoleAddress("https://films.example/"))
         assertEquals("http://nas:3000/#settings", consoleAddress("http://nas:3000", "settings"))
-        assertNull(consoleAddress("ferrex://server/abc"))
+        for (other in listOf("ferrex://server/abc", "ftp://films.example", "films.example", "https://", "https://no host", ""))
+            assertNull(other, consoleAddress(other))
+    }
+
+    @Test fun onlyWhoeverMaySetAnAddressIsToldTo() {
+        fun help(vararg rights: String) = AdminPermissions("self", permissions = rights.associateWith { true }).noWebAddress()
+        assertEquals("This app reaches the server through a direct connection, which no browser can use. " +
+            "Open the console on a computer in its network and set the server's web address under Network. Then it opens from " +
+            "here too.",
+            help("server:read_settings", "server:update_settings"))
+        assertEquals("This app reaches the server through a direct connection, which no browser can use. " +
+            "Open the console on a computer in its network.", help("server:read_settings"))
     }
 
     @Test fun aMissingConsoleIsSaidInWordsThatHoldBehindAProxyToo() = assertEquals(

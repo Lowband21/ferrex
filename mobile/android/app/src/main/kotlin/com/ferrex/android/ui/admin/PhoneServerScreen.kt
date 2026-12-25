@@ -75,7 +75,6 @@ import com.ferrex.android.core.admin.ServerRemedy
 import com.ferrex.android.core.admin.ServerScan
 import com.ferrex.android.core.admin.ServerViewer
 import com.ferrex.android.core.admin.ServerWatch
-import com.ferrex.android.core.admin.consoleAddress
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -146,11 +145,11 @@ internal fun ServerIconSign(calls: Int, modifier: Modifier = Modifier) =
 
 /** Opens a page of the console in the browser. */
 @Composable
-internal fun rememberConsoleOpener(serverUrl: String, watch: ServerWatch): (page: String?) -> Unit {
+internal fun rememberConsoleOpener(watch: ServerWatch): (page: String?) -> Unit {
     val browser = LocalUriHandler.current
-    return remember(browser, serverUrl, watch) {
+    return remember(browser, watch) {
         { page ->
-            val address = consoleAddress(serverUrl, page)
+            val address = watch.console(page)
             if (address != null && runCatching { browser.openUri(address) }.isFailure) {
                 watch.tell("No app on this device opens web pages.")
             }
@@ -205,11 +204,11 @@ internal fun rememberServerClock(watch: ServerWatch): ServerClock {
 
 /**
  * How the server is, who is watching, and what it does. A part that this account may not see is
- * left out, and [rights] tell which buttons it gets. [address] is where the browser finds the
- * console, and [roomy] tells whether pictures fit beside the words.
+ * left out, and [rights] tell which buttons it gets. [roomy] tells whether pictures fit beside the
+ * words.
  */
-internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions, address: String?,
-    roomy: Boolean, open: (page: String?) -> Unit) {
+internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions, roomy: Boolean,
+    open: (page: String?) -> Unit) {
     watch.loss?.let { loss ->
         item("server:loss") {
             Band(Calls, "warning", Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Words(loss.said(clock)) }
@@ -219,15 +218,18 @@ internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, r
     if (null !in refused) item("server:denied") {
         Words(refused.firstNotNullOfOrNull { it?.ifBlank { null } } ?: "Your account may not do this")
     }
+    val address = watch.console()
     healthItems(watch, clock, rights, address != null && !watch.hasNoConsole, open)
     viewerItems(watch, rights, roomy)
     workItems(watch, clock, rights)
+    // On a direct connection the health answer tells where a browser can go. Until then nobody knows.
+    val health = watch.health
+    if (address == null && health.known == null && !health.over && rights.hasAny(AdminRights.WORK)) return
     item("server:console") {
         val more = if (rights.admin) "Settings, backups, people and logs are" else "What else this account may do is"
         Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (address == null) {
-                Quiet("$more in the server's console. This app reaches the server through a direct connection, which no " +
-                    "browser can use. Open the console on a computer in its network.")
+                Quiet("$more in the server's console. ${rights.noWebAddress()}")
             } else if (watch.hasNoConsole) {
                 Quiet(noConsole(address))
             } else {

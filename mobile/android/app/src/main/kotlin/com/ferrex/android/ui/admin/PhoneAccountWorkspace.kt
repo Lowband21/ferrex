@@ -181,7 +181,7 @@ internal fun PhoneAccountWorkspace(
                     val rights = model.permissions
                     val serverPage = model.route == "server" && model.seesServer
                     val serverClock = if (serverPage) rememberServerClock(server) else null
-                    val openConsole = rememberConsoleOpener(state.serverUrl, server)
+                    val openConsole = rememberConsoleOpener(server)
                     val roomy = (if (expanded) policy.width - 264.dp else policy.width) >= (340 * policy.fontScale).dp
                     CompositionLocalProvider(LocalAccountInputFocus provides inputFocus) {
                     ServerFrame(server.takeIf { serverPage }) {
@@ -242,7 +242,7 @@ internal fun PhoneAccountWorkspace(
                                 item { OutlinedButton(onClick = { ask("Sign out all sessions?", "This account will be signed out on all devices.") { model.signOutAll(onSignOut) } }, modifier = Modifier.fillMaxWidth()) { Text("Sign out all sessions") } }
                             }
                             model.route == "server" -> if (serverClock != null && rights != null)
-                                serverItems(server, serverClock, rights, consoleAddress(state.serverUrl), roomy, openConsole)
+                                serverItems(server, serverClock, rights, roomy, openConsole)
                             model.route == "profile" -> item {
                                 val d = model.draft()
                                 FormColumn {

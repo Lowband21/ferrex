@@ -4,12 +4,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,7 +58,6 @@ internal class ServerWatch(
     private val librariesFeed = Feed("/admin/libraries", 5_000, ServerLibraries.serializer())
     private val jobsFeed = Feed("/admin/jobs", 5_000, ServerJobs.serializer())
     private val feeds = listOf(healthFeed, playbackFeed, librariesFeed, jobsFeed)
-    private val console = consoleAddress(identity.origin)
 
     val health: ServerPart<ServerHealth> get() = healthFeed.part
     val playback: ServerPart<ServerPlayback> get() = playbackFeed.part
@@ -70,9 +71,16 @@ internal class ServerWatch(
         private set
     private var answeredAt: Long? = null
 
-    /** Nothing is at the server's own address, where a browser would find the console. */
-    var hasNoConsole by mutableStateOf(false)
-        private set
+    /**
+     * Where the browser finds a page of the console: at the address that this app uses too. No
+     * browser can use a direct connection, and then the server may name an address that it can.
+     */
+    fun console(page: String? = null): String? =
+        consoleAddress(identity.origin, page) ?: health.known?.address?.let { consoleAddress(it, page) }
+
+    /** Somebody answers there, but not with a console. */
+    val hasNoConsole: Boolean get() = deserted != null && deserted == console()
+    private var deserted by mutableStateOf<String?>(null)
 
     var refreshing by mutableStateOf(false)
         private set
@@ -92,8 +100,8 @@ internal class ServerWatch(
         // How something ended while nobody looked is on the screen anyway.
         notice = null
         feeds.forEach { feed -> launch { feed.follow() } }
-        // One answer is enough while the screen is open.
-        launch { while (!findConsole()) delay(SLOWEST) }
+        // One answer is enough for an address while the screen is open.
+        launch { snapshotFlow { console() }.collectLatest { while (!findConsole()) delay(SLOWEST) } }
     }
 
     /** Asks for the sign: once when the app comes to the front, and then every few minutes. */
@@ -123,8 +131,9 @@ internal class ServerWatch(
 
     /** False if nobody answered. Then nothing is known, and it stays as it was. */
     private suspend fun findConsole(): Boolean {
-        val status = transport.visit(console ?: return true) ?: return false
-        hasNoConsole = status == 404
+        val address = console() ?: return true
+        val status = transport.visit(address) ?: return false
+        deserted = address.takeIf { status == 404 }
         return true
     }
 

@@ -1,5 +1,6 @@
 package com.ferrex.android.core.admin
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.ViewModelStore
 import com.ferrex.android.core.admin.ServerSample.answer
 import com.ferrex.android.core.admin.ServerSample.playback
@@ -56,12 +57,19 @@ class ServerWatchTest {
     private fun watch(server: SampleServer) =
         ServerWatch(server.transport(), server.identity) { ServerSample.NOW + time.currentTime }.also { owners.put("server", it) }
 
+    /** Whoever waits for a state hears that it changed, which is the frame's part in the app. */
+    private fun goOn() {
+        time.runCurrent()
+        Snapshot.sendApplyNotifications()
+        time.runCurrent()
+    }
+
     /** Waits for something, while [step] milliseconds go by at each look. */
     private fun until(what: String, step: Long = 0, condition: () -> Boolean) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
         while (true) {
             if (step > 0) time.advanceTimeBy(step)
-            time.runCurrent()
+            goOn()
             if (condition()) return
             check(System.nanoTime() < end) { "It never came to this: $what" }
             Thread.sleep(2)
@@ -69,7 +77,7 @@ class ServerWatchTest {
     }
 
     /** Long enough for a request that should not be there. */
-    private fun settle() = repeat(30) { time.runCurrent(); Thread.sleep(2) }
+    private fun settle() = repeat(30) { goOn(); Thread.sleep(2) }
 
     @Test fun whatOnlyANewerServerKnowsCostsNothingElse() {
         val health = ServerJson.decodeFromString<ServerHealth>("""{"version":null,"mood":"fine","needs":[
@@ -158,6 +166,38 @@ class ServerWatchTest {
         val visits = server.visits()
         assertEquals("nobody follows it", listOf("/", "/", "/"), visits.map { it.path })
         assertTrue("a browser is not signed in either", visits.all { it.method == "HEAD" && it.getHeader("Authorization") == null })
+    }
+
+    @Test fun aDirectConnectionHasTheConsoleWhereTheServerSays() = directConnection().use { direct ->
+        SampleServer(*everything, direct = direct).use { server ->
+            val watch = watch(server)
+            scope.launch { watch.follow() }
+            until("an answer without an address") { watch.health.known != null }
+            settle()
+            assertNull(watch.console())
+            assertEquals("there is nowhere to look", 0, server.visits().size)
+            // Somebody sets it while the screen is open.
+            server.console = { MockResponse().setResponseCode(404) }
+            server.answers["/admin/health"] = { answer(ServerSample.healthAt(server.address)) }
+            until("somebody looks there too", step = 1_000) { watch.hasNoConsole }
+            assertEquals("${server.address}/#settings", watch.console("settings"))
+            server.console = { MockResponse() }
+            watch.refresh()
+            until("there is something to open") { !watch.hasNoConsole }
+            server.answers["/admin/health"] = { answer(ServerSample.healthAt("ftp://films.example.org")) }
+            until("what is no web address does not count", step = 1_000) { watch.console() == null }
+        }
+    }
+
+    @Test fun whoeverIsConnectedByAWebAddressKeepsIt() = SampleServer(*everything).use { server ->
+        server.answers["/admin/health"] = { answer(ServerSample.healthAt("https://films.example.org")) }
+        val watch = watch(server)
+        scope.launch { watch.follow() }
+        until("both answers") { watch.health.known != null && server.visits().size == 1 }
+        assertEquals("https://films.example.org", watch.health.known!!.address)
+        settle()
+        assertEquals("${server.address}/#jobs", watch.console("jobs"))
+        assertEquals("nobody looks elsewhere", 1, server.visits().size)
     }
 
     @Test fun whatAnAccountMayNotSeeIsNotAskedForAgain() = SampleServer(*everything).use { server ->

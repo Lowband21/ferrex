@@ -7,9 +7,9 @@ import com.ferrex.android.core.admin.SampleServer
 import com.ferrex.android.core.admin.ServerSample
 import com.ferrex.android.core.admin.ServerSample.answer
 import com.ferrex.android.core.admin.ServerSample.playback
+import com.ferrex.android.core.admin.directConnection
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.browse.PhoneShellDestination
-import java.util.Base64
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -167,20 +167,29 @@ class PhoneServerScreenTest {
         }
     }
 
-    @Test fun aDirectConnectionLeavesTheConsoleToAComputer() = ServerConfig().use { direct ->
-        val link = """{"version":1,"server_id":"11111111-2222-4333-8444-555555555555",""" +
-            """"endpoint_key":"${"11".repeat(32)}","addresses":["127.0.0.1:9"]}"""
-        direct.setUrl("ferrex://connect/v1/" + Base64.getUrlEncoder().withoutPadding().encodeToString(link.toByteArray()))
+    @Test fun aDirectConnectionOpensTheConsoleWhereTheServerSays() = directConnection().use { direct ->
         troubled(direct).use { server ->
+            val late = CountDownLatch(1)
+            server.answers["/admin/health"] = { late.await(25, TimeUnit.SECONDS); answer(ServerSample.health) }
+            val help = "Settings, backups, people and logs are in the server's console. This app reaches the server through a " +
+                "direct connection, which no browser can use. Open the console on a computer in its network and set the server's " +
+                "web address under Network. Then it opens from here too."
             PhoneScreen(server).use { screen ->
                 screen.tap("Server")
-                for (words in listOf("Settings, backups, people and logs are in the server's console. This app reaches the server " +
-                    "through a direct connection, which no browser can use. Open the console on a computer in its network.",
-                    "The last backup could not be made", "Check again")) screen.until(words)
+                screen.until("3 people are watching")
+                assertFalse("nobody knows yet whether it has one", screen.displays(help))
+                late.countDown()
+                for (words in listOf(help, "The last backup could not be made", "Check again")) screen.until(words)
                 assertFalse(screen.displays("Open setting"))
                 assertFalse(screen.displays("Open the whole console"))
-                assertEquals("nobody looks for a console", 0, server.visits().size)
                 screen.capture("server-direct")
+
+                server.answers["/admin/health"] = { answer(ServerSample.healthAt(server.address)) }
+                screen.until("Open the whole console", step = 1_000)
+                screen.until("Settings, backups, people and logs are there. It opens in the browser at ${server.address}/")
+                screen.capture("server-direct-address")
+                screen.tap("Open setting")
+                assertEquals("${server.address}/#settings", screen.opened()?.dataString)
             }
         }
     }

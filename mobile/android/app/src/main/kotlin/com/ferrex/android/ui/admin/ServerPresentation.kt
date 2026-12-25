@@ -223,6 +223,14 @@ internal fun noConsole(address: String): String =
     "The server shows no console at ${address.trimEnd('/')}, where settings, backups, people and logs would be. " +
         "It may need an update, or a proxy in front of it may let only the apps through."
 
+/** Why there is no way to the console from here. Whoever can change that is told how. */
+internal fun AdminPermissions.noWebAddress(): String {
+    val way = "This app reaches the server through a direct connection, which no browser can use. " +
+        "Open the console on a computer in its network"
+    return if (has("server:update_settings")) "$way and set the server's web address under Network. Then it opens from here too."
+        else "$way."
+}
+
 internal fun ServerLoss.said(clock: ServerClock): String =
     if (since == null) "The server does not answer. This fills in as soon as it is back."
     else "The server does not answer ${clock.since(since)}. This is how it was then."

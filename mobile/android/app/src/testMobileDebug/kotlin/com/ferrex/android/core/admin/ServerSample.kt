@@ -3,6 +3,7 @@ package com.ferrex.android.core.admin
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.ServerConfig
 import java.time.Instant
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -25,6 +26,8 @@ internal object ServerSample {
          "detail":"The disk is full. The server tries again in an hour.",
          "remedy":{"do":"open_setting","key":"backup.folder"}}]}"""
     val well = """{"version":"0.208.0","started_at":"2026-12-21T09:00:00Z","needs":[]}"""
+    /** The same, once somebody has set where browsers reach the server. */
+    fun healthAt(address: String) = health.replaceFirst("{", """{"address":"$address",""")
 
     fun id(number: Int) = "00000000-0000-0000-0000-" + number.toString().padStart(12, '0')
     fun key(number: Int) = """{"user":"${id(number)}","device":"${id(number)}","file":"${id(number)}"}"""
@@ -68,6 +71,13 @@ internal object ServerSample {
     fun answer(data: String) = MockResponse().setBody("""{"status":"success","data":$data}""")
     fun refusal(status: Int, message: String) = MockResponse().setResponseCode(status)
         .setBody("""{"error":{"message":"$message","status":$status}}""")
+}
+
+/** A connection that only the app can use, to nobody. */
+internal fun directConnection() = ServerConfig().apply {
+    val link = """{"version":1,"server_id":"11111111-2222-4333-8444-555555555555",""" +
+        """"endpoint_key":"${"11".repeat(32)}","addresses":["127.0.0.1:9"]}"""
+    setUrl("ferrex://connect/v1/" + Base64.getUrlEncoder().withoutPadding().encodeToString(link.toByteArray()))
 }
 
 /** A server that answers by path and writes down what it was asked. The app may know it by a [direct] connection only. */
