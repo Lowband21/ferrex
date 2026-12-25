@@ -51,6 +51,7 @@ internal sealed interface ServerRemedy {
                 else Console("libraries", "Open library", AdminRights.LIBRARIES)
             "open_playback" -> Console("playback", "Open playback", listOf("server:read_settings"))
             "open_jobs" -> Console("jobs", "Open jobs", AdminRights.WORK)
+            "open_backups" -> Console("backups", "Open backups", AdminRights.WORK)
             "open_review" -> Console("review", "Look at them", listOf("libraries:scan", "libraries:update"))
             "open_connections" -> Console("connections", "Open connections", emptyList())
             else -> null

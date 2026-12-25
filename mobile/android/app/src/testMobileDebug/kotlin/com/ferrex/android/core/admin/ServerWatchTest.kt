@@ -89,6 +89,7 @@ class ServerWatchTest {
             """{"do":"open_library","id":""}""" to ServerRemedy.Console("libraries", "Add a library", listOf("libraries:create")),
             """{"do":"open_library","id":"7"}""" to ServerRemedy.Console("libraries", "Open library", AdminRights.LIBRARIES),
             """{"do":"open_jobs"}""" to ServerRemedy.Console("jobs", "Open jobs", AdminRights.WORK),
+            """{"do":"open_backups"}""" to ServerRemedy.Console("backups", "Open backups", AdminRights.WORK),
             """{"do":"open_review"}""" to ServerRemedy.Console("review", "Look at them", listOf("libraries:scan", "libraries:update")),
             """{"do":"open_connections","one":["program","7"]}""" to ServerRemedy.Console("connections", "Open connections", emptyList()),
         )) assertEquals(page, ServerRemedy.of(ServerJson.decodeFromString(remedy)))
