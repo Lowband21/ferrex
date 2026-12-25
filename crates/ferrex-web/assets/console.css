@@ -488,7 +488,9 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .device b { font-size: 13px; font-weight: 500; }
 .device p { margin: 0; }
 .device .action { font-size: 13px; }
-.form { padding: 14px var(--edge) 24px; }
+.form { padding: 14px var(--edge) 24px; transition: opacity .2s; }
+/* It takes nothing while it is being saved. Mostly that is over at once. */
+.form[aria-busy="true"] { opacity: .6; transition-delay: .3s; }
 .form label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--dim); }
 .form h3 { font-size: 13px; margin: 20px 0 4px; }
 .choose { display: flex; align-items: center; justify-content: space-between; }

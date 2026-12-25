@@ -304,7 +304,9 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
     ];
     rsx! {
         {bar(&head, "", vec![])}
-        div { class: "scroll form",
+        div {
+            class: "scroll form",
+            "aria-busy": "{draft.sending}",
             if let Some(name) = name {
                 label { r#for: "account-name", "Name" }
                 {name}

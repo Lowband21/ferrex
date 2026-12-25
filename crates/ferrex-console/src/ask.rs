@@ -106,7 +106,7 @@ pub enum Ask {
 pub struct Trouble {
     /// The status that the server gave, unless it did not answer at all.
     pub status: Option<u16>,
-    /// What to tell people.
+    /// What to tell people, without the last full stop.
     pub message: String,
     /// The answer as it came, since some refusals explain themselves.
     pub body: String,
@@ -158,9 +158,10 @@ struct Envelope<T> {
 pub fn read<T: DeserializeOwned>(answer: Answer) -> Result<T, Trouble> {
     let (status, body) = answer?;
     if !(200..300).contains(&status) {
+        let sentence = |said: &str| said.trim_end_matches('.').to_owned();
         let message = match serde_json::from_str(&body) {
-            Ok(Failure::Detailed { error }) => error.message,
-            Ok(Failure::Short { error }) => error,
+            Ok(Failure::Detailed { error }) => sentence(&error.message),
+            Ok(Failure::Short { error }) => sentence(&error),
             Err(_) if status == 403 => "Your account may not do this".into(),
             Err(_) if status == 404 => "This server cannot do that yet".into(),
             Err(_) => format!("The server answered with error {status}"),
@@ -203,8 +204,8 @@ mod tests {
         let said = |status, body| read(status, body).unwrap_err().message;
         let detailed = r#"{"error":{"message":"Not now","status":409}}"#;
         assert_eq!(said(409, detailed), "Not now");
-        let short = r#"{"status":"error","error":"Not here"}"#;
-        assert_eq!(said(400, short), "Not here");
+        let short = r#"{"status":"error","error":"Not here. Look there."}"#;
+        assert_eq!(said(400, short), "Not here. Look there");
         assert_eq!(said(502, "<html>"), "The server answered with error 502");
         assert!(said(200, "<html>").contains("Update the older one"));
     }

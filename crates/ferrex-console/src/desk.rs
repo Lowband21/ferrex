@@ -1711,6 +1711,64 @@ mod tests {
     }
 
     #[test]
+    fn a_form_takes_nothing_while_it_is_being_saved() {
+        let name = |desk: &Desk| {
+            let account = desk.account.as_ref().map(|one| one.name.clone());
+            let library = desk.library.as_ref().map(|one| one.name.clone());
+            let place = desk.connection.as_ref();
+            let place = place.map(|one| one.text(Blank::Name).to_owned());
+            account.or(library).or(place).unwrap()
+        };
+        let names = ["Kids", "Children", "Children"];
+        let password = people::Edit::Password("secret words".into());
+        let folder = libraries::Edit::Take("/media/kids".into());
+        let mut desk = with_people();
+        for (begin, edits, save) in [
+            (
+                vec![
+                    Message::WriteAccount(None),
+                    Message::EditAccount(password),
+                ],
+                names.map(|name| {
+                    Message::EditAccount(people::Edit::Name(name.into()))
+                }),
+                Message::SaveAccount,
+            ),
+            (
+                vec![
+                    Message::Open(Page::Libraries),
+                    Message::WriteLibrary(None),
+                    Message::EditLibrary(folder),
+                ],
+                names.map(|name| {
+                    Message::EditLibrary(libraries::Edit::Name(name.into()))
+                }),
+                Message::SaveLibrary,
+            ),
+            (
+                vec![
+                    Message::Open(Page::Connections),
+                    Message::Connect(Part::Target),
+                    typed(Blank::Address, "https://ntfy.sh/attic"),
+                ],
+                names.map(|name| typed(Blank::Name, name)),
+                Message::SaveConnection,
+            ),
+        ] {
+            let [first, meanwhile, later] = edits;
+            for message in begin.into_iter().chain([first]) {
+                desk.update(message);
+            }
+            let sent = form(&desk.update(save));
+            desk.update(meanwhile);
+            assert_eq!(name(&desk), "Kids", "that is on its way");
+            desk.update(Message::Answered(sent, refused()));
+            desk.update(later);
+            assert_eq!(name(&desk), "Children");
+        }
+    }
+
+    #[test]
     fn a_program_is_explained_once_it_is_connected() {
         let mut desk = desk();
         let effects = desk.update(Message::Open(Page::Connections));

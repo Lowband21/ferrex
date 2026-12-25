@@ -306,7 +306,9 @@ fn form(bench: Bench, draft: &Draft) -> Element {
     ];
     rsx! {
         {bar(&head, "", vec![])}
-        div { class: "scroll form",
+        div {
+            class: "scroll form",
+            "aria-busy": "{draft.sending}",
             if new {
                 h3 { "It has" }
                 {kinds}

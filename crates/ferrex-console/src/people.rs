@@ -409,8 +409,12 @@ impl Draft {
         }
     }
 
-    /// Takes in what somebody typed or chose.
+    /// Takes in what somebody typed or chose. While it is being saved it takes
+    /// nothing, because the form closes after that.
     pub fn edit(&mut self, edit: Edit) {
+        if self.sending {
+            return;
+        }
         let put = |set: &mut BTreeSet<Uuid>, id, on| {
             if on {
                 set.insert(id)

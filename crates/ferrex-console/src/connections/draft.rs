@@ -596,8 +596,12 @@ impl Draft {
     }
 
     /// Takes in what somebody typed or chose. The libraries tell where a
-    /// folder belongs.
+    /// folder belongs. While it is being saved it takes nothing, because the
+    /// form closes after that.
     pub fn edit(&mut self, edit: Edit, libraries: Option<&Libraries>) {
+        if self.sending {
+            return;
+        }
         self.wrong = None;
         self.arrived = false;
         // Whatever is on its way was about something else, unless it only

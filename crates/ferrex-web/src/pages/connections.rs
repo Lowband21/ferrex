@@ -240,7 +240,9 @@ fn form(bench: Bench, draft: &Draft) -> Element {
         wrong.map(|(title, why)| attention(title, &format!("{why}."), None));
     rsx! {
         {bar(&draft.title(), "", vec![])}
-        div { class: "scroll form",
+        div {
+            class: "scroll form",
+            "aria-busy": "{draft.sending}",
             {ways}
             {asks}
             {level}

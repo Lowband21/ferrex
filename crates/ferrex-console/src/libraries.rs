@@ -802,8 +802,12 @@ impl Draft {
         follow(&mut self.name, &was.name, now.name);
     }
 
-    /// Takes in what somebody typed or chose.
+    /// Takes in what somebody typed or chose. While it is being saved it takes
+    /// nothing, because the form closes after that.
     pub fn edit(&mut self, edit: Edit) {
+        if self.sending {
+            return;
+        }
         self.wrong = None;
         match edit {
             Edit::Name(name) => {
