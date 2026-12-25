@@ -35,7 +35,7 @@ use ferrex_settings::{
     change::{Change, Checked, check},
 };
 use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, task::spawn_blocking};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -288,7 +288,10 @@ pub fn apply(state: &AppState, changed: &[&'static Setting]) {
 async fn take_edits(state: &AppState) {
     let store = state.settings_store();
     let before = store.settings();
-    let changed = store.refresh();
+    let files = Arc::clone(store);
+    // A disk that does not answer must not hold up anything else.
+    let changed = spawn_blocking(move || files.refresh()).await;
+    let changed = changed.unwrap_or_default();
     if changed.is_empty() {
         return;
     }

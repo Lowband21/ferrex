@@ -71,7 +71,7 @@ struct Inner {
     programs: Live,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct State {
     now: Arc<Contents>,
     problems: Vec<Problem>,
@@ -223,9 +223,23 @@ impl Connections {
     /// Notices when someone edited the file, and says whether that changed
     /// anything.
     pub fn refresh(&self) -> bool {
-        self.take_edits(&mut self.state())
+        // A disk can take minutes to answer. So the file is read into a copy,
+        // and nobody who needs a connection waits for it.
+        let mut copy = self.state().clone();
+        let before = Arc::clone(&copy.now);
+        let edited = self.take_edits(&mut copy);
+        let mut state = self.state();
+        if Arc::ptr_eq(&state.now, &before) {
+            *state = copy;
+            return edited;
+        }
+        // What was changed meanwhile is newer than the copy, and the log has
+        // to learn its keys and passwords once more.
+        state.touched = None;
+        self.take_edits(&mut state)
     }
 
+    /// Reads the file if somebody edited it, and remembers what that changed.
     fn take_edits(&self, state: &mut State) -> bool {
         let before = Arc::clone(&state.now);
         let edited = self.read(state);
@@ -500,6 +514,35 @@ mod tests {
         assert!(all.refresh() && all.find_key(&made.key).is_none());
         let gone = all.revoke_key(&made.id);
         assert!(matches!(gone, Err(ChangeError::Gone)));
+    }
+
+    /// A pipe says nothing until somebody writes into it, like a disk that
+    /// hangs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_stays_revoked_however_long_the_disk_takes() {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        use std::io::Write;
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        let path = all.path();
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        mkfifoat(CWD, &path, Mode::RWXU).unwrap();
+        std::thread::scope(|threads| {
+            let looks = threads.spawn(|| all.refresh());
+            // Goes on once the other one waits for what is in the file.
+            let mut pipe = fs::File::options().write(true).open(&path).unwrap();
+            assert!(all.0.state.try_lock().is_ok(), "everybody has to wait");
+            fs::remove_file(&path).unwrap();
+            edit(&all, &text);
+            all.revoke_key(&made.id).unwrap();
+            pipe.write_all(text.as_bytes()).unwrap();
+            drop(pipe);
+            assert!(!looks.join().unwrap());
+        });
+        assert!(all.find_key(&made.key).is_none());
     }
 
     #[test]

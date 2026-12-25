@@ -132,7 +132,7 @@ pub struct Store {
     state: Mutex<State>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct State {
     settings: Arc<Settings>,
     problems: Vec<Problem>,
@@ -353,7 +353,6 @@ impl Store {
         let concerns = |entry: &Entry| {
             key.is_none_or(|key| entry.steps.iter().any(|step| step.key == key))
         };
-        let _state = self.state();
         let entries = read_history(&self.home).into_iter();
         let mut entries: Vec<_> = entries.filter(concerns).collect();
         entries.reverse();
@@ -363,10 +362,20 @@ impl Store {
     /// Notices when someone edited the files, and returns the settings that
     /// changed by it. Call it every few seconds.
     pub fn refresh(&self) -> Vec<&'static Setting> {
+        // A disk can take minutes to answer. So the files are read into a
+        // copy, and nobody who needs a setting waits for them.
+        let before = self.state().clone();
+        let mut after = before.clone();
+        self.read_files(&mut after);
         let mut state = self.state();
-        let before = Arc::clone(&state.settings);
-        self.read_files(&mut state);
-        before.differences(&state.settings)
+        // What was changed meanwhile is newer than the copy. If the files say
+        // yet something else, the next look finds it.
+        if !Arc::ptr_eq(&state.settings, &before.settings) {
+            return Vec::new();
+        }
+        let changed = before.settings.differences(&after.settings);
+        *state = after;
+        changed
     }
 
     /// Reads the files if they are not the ones it knows.
@@ -661,6 +670,36 @@ mod tests {
         let mode = [change(WATCH_MODE.name(), "timer")];
         store.change(None, &mode, &anna()).unwrap();
         assert!(store.problems().is_empty());
+    }
+
+    /// A pipe says nothing until somebody writes into it, like a disk that
+    /// hangs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_hangs_holds_up_nobody_and_undoes_nothing() {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        let home = TempDir::new().unwrap();
+        let store = store(&home);
+        let path = home.path().join(SETTINGS);
+        mkfifoat(CWD, &path, Mode::RWXU).unwrap();
+        std::thread::scope(|threads| {
+            let looks = threads.spawn(|| store.refresh());
+            // Goes on once the other one waits for what is in the file.
+            let mut pipe = fs::File::options().write(true).open(&path).unwrap();
+            assert!(store.state.try_lock().is_ok(), "everybody has to wait");
+            fs::remove_file(&path).unwrap();
+            let five = [change(WATCH_EVERY.name(), "5m")];
+            store.change(None, &five, &anna()).unwrap();
+            pipe.write_all(b"scanning.watch.every = \"7m\"").unwrap();
+            drop(pipe);
+            assert!(looks.join().unwrap().is_empty());
+        });
+        let every = || store.settings().get(&WATCH_EVERY);
+        assert_eq!(every(), Duration::from_secs(300));
+
+        edit(&home, SETTINGS, "scanning.watch.every = \"6m\"");
+        assert_eq!(store.refresh().len(), 1);
+        assert_eq!(every(), Duration::from_secs(360));
     }
 
     #[test]
