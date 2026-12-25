@@ -13,6 +13,7 @@ use ferrex_core::{
     error::Result,
     types::LibraryId,
 };
+use rustix::fs::{Access, access};
 use sqlx::PgPool;
 use std::{
     collections::HashMap,
@@ -72,6 +73,9 @@ pub struct Said {
     pub wrong: Option<Wrong>,
     /// The disk it is on, with the number that the computer gives it.
     pub disk: Option<(u64, Disk)>,
+    /// Why the server cannot keep anything in it. Libraries need no such
+    /// right.
+    pub shut: Option<Wrong>,
 }
 
 impl Folders {
@@ -87,16 +91,18 @@ impl Folders {
         said
     }
 
-    /// The disk of a folder that the server writes to, or why nobody can use
-    /// that folder. It may well be empty.
+    /// The disk of a folder that the server writes to, or why it cannot do
+    /// so. The folder may well be empty. One that is only missing is made when
+    /// there is something to put into it.
     pub async fn disk(
         &self,
         path: &Path,
     ) -> std::result::Result<(u64, Disk), Wrong> {
         let said = self.answer(path).await;
-        match said.wrong.filter(|why| *why != EMPTY) {
-            Some(why) => Err(why),
-            None => said.disk.ok_or(SILENT),
+        match (said.wrong, said.shut) {
+            (None | Some(EMPTY | MISSING), Some(why)) => Err(why),
+            (None | Some(EMPTY), None) => said.disk.ok_or(SILENT),
+            (Some(why), _) => Err(why),
         }
     }
 
@@ -109,7 +115,7 @@ impl Folders {
         };
         said.unwrap_or(Said {
             wrong: Some(SILENT),
-            disk: None,
+            ..Said::default()
         })
     }
 
@@ -169,7 +175,19 @@ fn look(path: &Path) -> Said {
     Said {
         wrong,
         disk: disk(path).ok(),
+        shut: shut(path),
     }
+}
+
+/// Only asks for the right to write. A disk may sleep on.
+fn shut(path: &Path) -> Option<Wrong> {
+    let there = path.ancestors().find(|one| one.exists())?;
+    access(there, Access::WRITE_OK | Access::EXEC_OK).err()?;
+    Some(if there == path {
+        "cannot be written to"
+    } else {
+        "is missing and cannot be made"
+    })
 }
 
 fn why(error: &io::Error) -> Wrong {
@@ -472,6 +490,28 @@ mod tests {
         assert!(own.unwrap().1.free > 0);
         let gone = folders.disk(&home.path().join("films")).await;
         assert_eq!(gone.unwrap_err(), MISSING);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_only_lets_the_server_read_is_no_place_for_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let allow = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(home.path(), mode).unwrap();
+        };
+        allow(0o500);
+        // Nothing is closed to root.
+        if access(home.path(), Access::WRITE_OK).is_err() {
+            let folders = Folders::default();
+            let read = folders.ask(home.path()).await;
+            assert_eq!(read.wrong, Some(EMPTY), "a library may be in there");
+            let kept = folders.disk(home.path()).await;
+            assert_eq!(kept.unwrap_err(), "cannot be written to");
+            let kept = folders.disk(&home.path().join("a/b")).await;
+            assert_eq!(kept.unwrap_err(), "is missing and cannot be made");
+        }
+        allow(0o700);
     }
 
     #[tokio::test]

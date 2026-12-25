@@ -17,7 +17,7 @@ Ferrex backs up by itself. A backup holds the whole database and the files in th
 | Before starting from nothing | So that this can be undone | All, until you delete them |
 | By hand | In the console under **Backups**, or with `ferrex-server backup make` | All, until you delete them |
 
-[Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later.
+[Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later. While the disk with the folder is missing, no backup goes anywhere else.
 
 Ferrex makes no backup when it could fill the disk, because a full disk stops the database as well.
 

@@ -706,6 +706,9 @@ fn unusable(library: &Library, at: usize, why: Wrong) -> Found {
 struct Own {
     name: &'static str,
     path: PathBuf,
+    /// The folder in there that has to be the server's, if somebody else may
+    /// own the one around it.
+    inside: Option<PathBuf>,
     /// What the server keeps there.
     keeps: &'static str,
     remedy: Remedy,
@@ -718,6 +721,7 @@ async fn room(state: &AppState) -> Vec<Found> {
     let own = |name, path: &Path, keeps, remedy| Own {
         name,
         path: path.to_owned(),
+        inside: None,
         keeps,
         remedy,
     };
@@ -728,12 +732,15 @@ async fn room(state: &AppState) -> Vec<Found> {
             "settings, history and artwork",
             Remedy::LookAgain,
         ),
-        own(
-            "the cache folder",
-            config.cache_root(),
-            "artwork and converted films",
-            setting(folders::CACHE.name()),
-        ),
+        Own {
+            inside: Some(config.cache.review()),
+            ..own(
+                "the cache folder",
+                config.cache_root(),
+                "artwork and converted films",
+                setting(folders::CACHE.name()),
+            )
+        },
         own(
             "the artwork folder",
             config.image_cache_dir(),
@@ -753,7 +760,10 @@ async fn room(state: &AppState) -> Vec<Found> {
             setting(catalog::backup::FOLDER.name()),
         ),
     ];
-    let said = all.iter().map(|one| state.folders().disk(&one.path));
+    let said = all.iter().map(|one| {
+        let path = one.inside.as_ref().unwrap_or(&one.path);
+        state.folders().disk(path)
+    });
     let said = join_all(said).await;
     let mut found = lacking(all.into_iter().zip(said));
     let now = state.settings();
@@ -790,26 +800,33 @@ fn unusable_since_start(
 }
 
 /// The places that cannot be used, and those whose disk is full, or nearly.
-/// Often they are all on one disk, which is told once.
+/// Often they are all on one disk, or in one folder, which is told once.
 fn lacking(
     places: impl Iterator<Item = (Own, Result<(u64, Disk), Wrong>)>,
 ) -> Vec<Found> {
     let (mut disks, mut found) = (Vec::new(), Vec::new());
+    let mut closed: Vec<PathBuf> = Vec::new();
     for (own, said) in places {
         let (name, path) = (own.name, own.path.display());
         let (key, weight, title, detail) = match said {
             // The server makes one when it has something to put there.
             Err(MISSING) => continue,
-            Err(why) => (
-                format!("room:{path}:closed"),
-                Weight::Trouble,
-                format!("{} {why}", capital(name)),
-                format!(
-                    "Ferrex keeps {} in {path}. Check the disk or the share \
-                     that it is on, and who may use it.",
-                    own.keeps
-                ),
-            ),
+            Err(_) if closed.iter().any(|one| own.path.starts_with(one)) => {
+                continue;
+            }
+            Err(why) => {
+                closed.push(own.path.clone());
+                (
+                    format!("room:{path}:closed"),
+                    Weight::Trouble,
+                    format!("{} {why}", capital(name)),
+                    format!(
+                        "Ferrex keeps {} in {path}. Check the disk or the \
+                         share that it is on, and who may use it.",
+                        own.keeps
+                    ),
+                )
+            }
             Ok((disk, _)) if disks.contains(&disk) => continue,
             Ok((disk, Disk { free, .. })) => {
                 disks.push(disk);
@@ -934,6 +951,7 @@ mod tests {
             let own = |(name, path, keeps): (_, &str, _)| Own {
                 name,
                 path: path.into(),
+                inside: None,
                 keeps,
                 remedy: Remedy::LookAgain,
             };
@@ -995,6 +1013,24 @@ mod tests {
                  since."
             )
         );
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_told_without_those_in_it() {
+        let gone = |path: &str| {
+            let own = Own {
+                name: "the folder",
+                path: path.into(),
+                inside: None,
+                keeps: "artwork",
+                remedy: Remedy::LookAgain,
+            };
+            (own, Err("does not answer"))
+        };
+        let all = ["/cache", "/cache/images", "/cache/transcode", "/art"];
+        let found = lacking(all.into_iter().map(gone)).into_iter();
+        let keys = found.map(|one| one.key).collect::<Vec<_>>();
+        assert_eq!(keys, ["room:/cache:closed", "room:/art:closed"]);
     }
 
     #[tokio::test]

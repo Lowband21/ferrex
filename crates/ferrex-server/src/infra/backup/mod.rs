@@ -31,6 +31,7 @@ use chrono::{
 use ferrex_console::backup::{self as wire, Holds, Why};
 use ferrex_core::domain::server_changes::{self, Change, Target};
 use ferrex_settings::{catalog::backup as settings, write_size};
+use ferrexctl::folders::{patiently, trouble};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::PgPool;
 use std::{
@@ -39,6 +40,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
+use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
@@ -184,16 +186,8 @@ impl Backups {
         let chosen = chosen.clone();
         let made = make(pool, places, chosen, why, keep, progress).await;
         *lock(&self.0.busy) = None;
-        let failed = made.as_ref().err().map(|error| Failed {
-            at: Utc::now(),
-            why,
-            error: format!("{error:#}"),
-        });
-        if let Some(failed) = &failed
-            && let Err(error) = write_json(&store.home().join(FAILED), failed)
-        {
-            warn!(%error, "cannot write down that a backup failed");
-        }
+        let failed = made.as_ref().err();
+        let failed = failed.map(|error| note_failed(store.home(), why, error));
         *lock(&self.0.failed) = failed;
         made
     }
@@ -220,10 +214,10 @@ async fn make(
     // Compressing keeps a thread busy, so it does not take one of those that
     // answer people.
     let runtime = tokio::runtime::Handle::current();
-    let made = tokio::task::spawn_blocking(move || {
-        fs::create_dir_all(&places.folder).with_context(|| {
-            format!("cannot create {}", places.folder.display())
-        })?;
+    let made = spawn_blocking(move || {
+        if let Some(why) = trouble(&places.folder) {
+            bail!(why);
+        }
         runtime.block_on(ensure_room(&pool, &places.folder))?;
         let name = name(Utc::now(), why);
         let file = places.folder.join(&name);
@@ -258,6 +252,16 @@ async fn make(
     let seconds = started.elapsed().as_secs();
     info!(name = made.name, bytes, seconds, "made a backup");
     Ok(made)
+}
+
+/// Keeps in mind that one could not be made, also after a start.
+fn note_failed(home: &Path, why: Why, error: &anyhow::Error) -> Failed {
+    let (at, error) = (Utc::now(), format!("{error:#}"));
+    let failed = Failed { at, why, error };
+    if let Err(error) = write_json(&home.join(FAILED), &failed) {
+        warn!(%error, "cannot write down that a backup failed");
+    }
+    failed
 }
 
 /// Whatever failed before, there is a backup now.
@@ -520,7 +524,14 @@ pub async fn before_start(
 ) -> anyhow::Result<News> {
     let mut news = News::new();
     let places = Places::of(store);
-    clean(&places.folder);
+    let folder = places.folder.clone();
+    // A share that is gone never answers, and the server starts without it.
+    let cleaned = spawn_blocking(|| patiently(move || clean(&folder)));
+    let answers = cleaned.await?.is_some();
+    let silent = format!("{} does not answer", places.folder.display());
+    if !answers {
+        warn!("{silent}, so the server knows of no backup");
+    }
     let keep = store.settings().get(&settings::KEEP);
     let next = places.home.join(NEXT);
     copy::settle(pool, &places.home).await?;
@@ -537,6 +548,7 @@ pub async fn before_start(
                 tries <= TRIES,
                 "the server ended in the middle of it {TRIES} times"
             );
+            ensure!(answers, silent);
             let file = places.folder.join(&name);
             if let Some(why) = objection(&places.home, chosen, &file)? {
                 bail!(why);
@@ -559,6 +571,7 @@ pub async fn before_start(
             .with_context(|| format!("cannot remove {}", next.display()))?;
         remember(&places.home, &name, done);
     } else if version.is_none()
+        && answers
         && let Some(name) = latest_usable(&places, chosen)?
     {
         // Not even its tables are there. Somebody who wants to begin anew
@@ -583,6 +596,7 @@ pub async fn before_start(
         if let Err(error) = made {
             // Without the update there would be no server at all.
             error!("no backup before the update: {error:#}");
+            note_failed(store.home(), Why::Update, &error);
         }
     }
     Ok(news)
@@ -625,7 +639,7 @@ async fn bring_back(
     let runtime = tokio::runtime::Handle::current();
     let (pool, places) = (pool.clone(), places.clone());
     let file = places.folder.join(name);
-    let done = tokio::task::spawn_blocking(move || {
+    let done = spawn_blocking(move || {
         runtime.block_on(archive::restore(&pool, &places.home, &file, files))
     });
     let about = done.await??;

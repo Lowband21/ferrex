@@ -720,9 +720,17 @@ async fn an_older_backup_goes_through_the_updates_since(
     let pool = as_of(83, &pool).await?;
     fill(&pool).await?;
 
-    // The update makes a backup first.
-    let (_home, store) = home_with(EVERY_5)?;
+    // The update makes a backup first, but does not fail without one.
+    let (home, store) = home_with(EVERY_5)?;
+    let failed = || Backups::open(home.path()).failed();
+    let folder = home.path().join("backups");
+    fs::write(&folder, "in the place of the folder")?;
     before_start(&pool, &store).await?;
+    let told = failed().unwrap().told();
+    assert!(told.contains("backups cannot be written to: "), "{told}");
+    fs::remove_file(&folder)?;
+    before_start(&pool, &store).await?;
+    assert_eq!(failed(), None);
     let made = backups(&store);
     let [backup] = made.as_slice() else {
         panic!("{made:?}")

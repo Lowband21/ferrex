@@ -41,7 +41,7 @@ If your films are in several places, map each one below `/media`, such as `/medi
 
 Artwork and backups can go to another disk. Map a folder for them first, such as `/backups`, and choose it in the console. Ferrex writes there as the same user. It takes over an empty folder, but never changes the owner of what is already in one. So if you change `PUID` later, you have to do that yourself.
 
-If the folder for artwork cannot be used when the server starts, for example because its disk is missing, Ferrex uses `/config/cache` until the next start. The console tells you.
+If the folder for artwork cannot be used when the server starts, for example because its disk is missing, Ferrex uses `/config/cache` until the next start. Backups go nowhere else in such a case. The console tells you about both.
 
 ## Update
 

@@ -184,8 +184,8 @@ mod tests {
                 free: 5,
             };
             let said = Said {
-                wrong: None,
                 disk: Some((number, disk)),
+                ..Said::default()
             };
             folder("/a".into(), 1, said, &mut disks).disk
         };

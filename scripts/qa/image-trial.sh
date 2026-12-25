@@ -105,7 +105,13 @@ answers() {
 ask() {
 	local more=()
 	if (($# > 2)); then more=(--json "$3"); fi
-	curl -gfsS -X "$1" -b "$WORK/cookies" -c "$WORK/cookies" -H 'x-ferrex-console: 1' "${more[@]}" "$ADDRESS/api/v1$2"
+	curl -gsS --fail-with-body -X "$1" -b "$WORK/cookies" -c "$WORK/cookies" -H 'x-ferrex-console: 1' \
+		"${more[@]}" "$ADDRESS/api/v1$2"
+}
+
+# choose SETTING FOLDER: what the console says when somebody does so.
+choose() {
+	ask PUT /admin/settings "{\"changes\": [{\"key\": \"$1\", \"value\": \"$2\"}]}" 2>/dev/null || true
 }
 
 # word NAME: the first text of this name in an answer.
@@ -269,17 +275,45 @@ say "A folder that is not only for Ferrex"
 mkdir -p "$WORK/data/images"
 echo "not a poster" >"$WORK/data/images/anna.jpg"
 "$RUNTIME" run --rm --entrypoint /bin/chown -v "$WORK/data:/data" "$IMAGE" -R 1234:1234 /data
-start one -e PUID=1700 -e PGID=1700 -v "$WORK/data:/data"
-wait_until_well
-ask PUT /admin/settings '{"changes": [{"key": "folders.cache", "value": "/data"}]}' >/dev/null
-inside ferrex-server health
-expect "asking for its health changes no owner" "$(owners data)" 1234:1234
-"$RUNTIME" restart "$NAME" >/dev/null
+start one -e PUID=1700 -e PGID=1700 -e CACHE_DIR=/data -v "$WORK/data:/data"
 wait_until_well
 expect "what was in there keeps its owner" "$(owners data/images)" 1234:1234
-expect "the log says that Ferrex cannot use it" "$(logs)" '*cannot write to /data/images: *'
 expect "the rest is made for Ferrex" "$(owners data/transcode)" 1700:1700
-ask PUT /admin/settings '{"changes": [{"key": "folders.cache"}]}' >/dev/null
+expect "the log says why Ferrex does not use it" "$(logs)" \
+	'*/data/images cannot be written to: *Ferrex uses /config/cache until the next start*'
+expect "the console refuses it as well" "$(choose backup.folder /data)" '*"cannot be written to: Permission denied*'
+expect "and a folder inside the container" "$(choose backup.folder /backups)" '*"is inside the container*'
+
+say "A disk that is gone for a while"
+if [[ "$RUNTIME" != docker ]]; then mkdir "$WORK/disk"; fi
+start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk"
+wait_until_well
+expect "a new folder can be chosen" "$(choose folders.cache /disk/cache)" '*"value":"/disk/cache"*'
+expect "for backups as well" "$(choose backup.folder /disk/backups)" '*"value":"/disk/backups"*'
+inside ferrex-server health
+expect "asking for its health makes no folder" "$(ls "$WORK/disk")" ''
+"$RUNTIME" restart "$NAME" >/dev/null
+wait_until_well
+expect "it is in use" "$(ls -m "$WORK/disk")" 'backups, cache'
+expect "and belongs to the chosen user" "$(owners disk)" 1700:1700
+start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk:ro"
+wait_until_well
+expect "the usual folder is in use meanwhile" "$(ask GET /admin/settings)" \
+	'*"value":"/disk/cache","instead":"/config/cache"*'
+ask POST /admin/backups >/dev/null
+for _ in $(seq 40); do
+	[[ "$(ask GET /admin/backups)" != *'"failed":"'* ]] || break
+	sleep 0.5
+done
+needs="$(ask POST /admin/health/look)"
+for need in "The cache folder cannot be used" "The backup folder cannot be written to" \
+	"The last backup could not be made"; do
+	expect "the Overview says: $need" "$needs" "*$need*"
+done
+start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk"
+wait_until_well
+expect "it is in use again" "$(ask GET /admin/settings)" '*"value":"/disk/cache","instead":null*'
+ask PUT /admin/settings '{"changes": [{"key": "folders.cache"}, {"key": "backup.folder"}]}' >/dev/null
 
 say "Started as a user that has no name"
 mkdir "$WORK/two"
