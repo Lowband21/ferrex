@@ -33,7 +33,9 @@ let
       };
       # Large, and nothing here uses them.
       buildFfplay = false;
+      withFlite = false;
       withFrei0r = false;
+      withOpenal = false;
       withRav1e = false;
       withSamba = false;
       withSdl2 = false;
