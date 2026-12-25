@@ -36,7 +36,7 @@ As long as there is no library, the Overview leads through the first steps:
 
 1. **An account.** You have created it when you see the console.
 2. **Titles and artwork.** Films and series get their titles, artwork and cast from [The Movie Database](https://www.themoviedb.org). Create a free account there, copy the API key from its settings, and add it here. The server tries it at once and says if it is refused.
-3. **Films and series.** Choose the folders they are in. Folders are chosen among those that the server can see, so one that is missing in the list is not mounted or may not be read by the server. Ferrex only reads the files.
+3. **Films and series.** Choose the folders they are in. Folders are chosen among those that the server can see, so one that is missing in the list is not mounted or may not be read by the server. Ferrex only reads the files. If another program brings them, [connect it](/operator/connections/#programs-that-bring-films-and-series), and new ones are there within seconds.
 
 Give films and series a library each. The names of folders and files decide how well titles are found: `Dune (2021)/Dune (2021).mkv`, and `Dark (2017)/Season 1/Dark S01E01.mkv`.
 

@@ -5,9 +5,11 @@ sidebar:
   order: 5
 ---
 
+Everything here is on the page **Connections** of the [console](/operator/console/). Only administrators see it.
+
 ## Programs that bring films and series
 
-If another program downloads films or series for you, records them or copies them from discs, connect it on the page **Connections** under **Programs**. What it brings is then in the library within seconds instead of with the next scan. It does not matter which program it is. It only has to say which file or folder is new. Many programs can do that with a webhook, which is a message that they send to an address of your choice when something happens. There are two ways to set that up.
+If another program downloads films or series for you, records them or copies them from discs, connect it under **Programs**. What it brings is then in the library within seconds instead of with the next scan. It does not matter which program it is. It only has to say which file or folder is new. Many programs can do that with a webhook, which is a message that they send to an address of your choice when something happens. There are two ways to set that up.
 
 ### By Ferrex
 
@@ -67,17 +69,19 @@ The address of a program is mostly the one at which you open it in your browser.
 
 The program has to find Ferrex as well. Ferrex tries the address at which you opened the console, unless that is `localhost`, and the one that its own machine or container has on the way to the program. If neither works, enter another one under **It finds Ferrex at**, such as `http://192.168.1.5:3000`, or `http://ferrex:3000` between two containers. If that is right and it still does not work, look for a firewall in between.
 
-By hand, Ferrex cannot try them. It proposes one, and the address that you get begins with it. If no message comes, choose **New address** and enter another one there.
+By hand, Ferrex cannot try any of them. It proposes one, and the address that you get begins with it. If no message comes, choose **New address** and enter another one there.
 
 ## Keys
 
-A dashboard, a script or any other program uses Ferrex with a key instead of an account. Make one for each program on the page **Connections** under **Keys**, so that you can revoke one without touching the others. Ferrex shows a key once and keeps only its hash.
+A dashboard, a script or any other program uses Ferrex with a key instead of an account. Make one for each program under **Keys**, so that you can revoke one without touching the others. Programs that bring films and series get theirs when you connect them. Ferrex shows a key once and keeps only its hash.
 
 | The key opens | What a program can do with it |
 | --- | --- |
 | Look | See whether the server is well, who is watching, what it works on and which libraries it has |
 | Look and scan | The same, and have libraries scanned |
-| Everything | What an administrator may do, except change accounts and how people sign in, make keys, restore a backup and erase the server |
+| Everything | What an administrator may do, except change accounts and how people sign in, make keys, restore a backup and erase the server. It can download backups, which have passwords and keys in them |
+
+A key is not an account, so nobody can watch anything with it.
 
 The program sends the key in the header `X-Api-Key`:
 
@@ -89,7 +93,7 @@ If it can only change the address, `?apikey=` works as well. Ferrex never writes
 
 ### What to ask
 
-Each answer is JSON with what you asked for in `data`, or why it was refused in `error.message`.
+Each answer is JSON with what you asked for in `data`, or why it was refused in `error.message`. If a scan cannot be started, `error` itself says why.
 
 | Address | What it says | Key |
 | --- | --- | --- |
@@ -102,6 +106,13 @@ Each answer is JSON with what you asked for in `data`, or why it was refused in 
 | `GET /api/v1/scan/active` | Scans that are going on | Look |
 | `POST /api/v1/libraries/{id}/scans:start` with `{}` | Has a library scanned | Look and scan |
 
+To start a scan, the program also has to say that it sends JSON:
+
+```bash
+curl -H "X-Api-Key: $KEY" -H "Content-Type: application/json" -d '{}' \
+  http://ferrex.local:3000/api/v1/libraries/$ID/scans:start
+```
+
 ### Who stands behind a key
 
 A key belongs to the administrator who made it. The program sees what they may see, and the key stops working when they are no administrator any more. The console says so, and which program needs a new one.
@@ -112,7 +123,7 @@ Whoever tries many wrong keys has to wait before the next one. A program that go
 
 ## Notifications
 
-Ferrex can tell you what happens while nobody looks at the console. Add a place on the page **Connections** under **Messages** and choose what it hears of:
+Ferrex can tell you what happens while nobody looks at the console. Add a place under **Messages** and choose what it hears of:
 
 | Choice | When a message comes |
 | --- | --- |
@@ -122,7 +133,7 @@ Ferrex can tell you what happens while nobody looks at the console. Add a place 
 | Sign-in on a new device | Somebody signs in on a device, or in a browser, that the server does not know |
 | New titles | New films and episodes, as one message when a scan is done. Private libraries are left out |
 
-**Send a test** says at once why if it does not work. Later on, a message that cannot be delivered is tried again for a day, and the console says that somebody should look at it. Ferrex follows no redirects, so enter the address that the program really has.
+**Send a test** says at once why if it does not work. Later on, a message that cannot be delivered is tried again for a day, and the console says that somebody should look at it. Ferrex follows no redirects, so enter the address that the place really has. In your own network, the same counts as for [the address of a program](#which-address).
 
 ### ntfy
 
@@ -159,7 +170,7 @@ Ferrex trusts the usual certificate authorities and those that its machine knows
 
 ## The file
 
-Keys, places for messages and connected programs lie in `connections.toml` in the server's own folder, not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds, and records what is different. Remove a table to revoke its key.
+Keys, places for messages and connected programs lie in `connections.toml` in the [server's own folder](/operator/server-folder/), not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds, and records what is different. Remove a table to revoke the key, end the messages or disconnect the program that it is about. If the server is off at that moment or cannot reach the program, the program keeps the webhook until you delete it in its settings.
 
 ```toml
 [keys.homepage-k3f9]
@@ -184,4 +195,33 @@ name = "TV recorder"
 hash = "sha256:52c7…"
 ```
 
-Notifications can also have `user` and `password`, and emails `from` and `to`. For a program, `name`, `address` and `key` are enough, or `name` and `hash` for one that you connect by hand. Ferrex adds the rest. To add a key of your own, write its hash there: `printf %s "$KEY" | sha256sum`. Use a long random one. If an entry has a mistake, the console says which line, and the server goes on with what it had.
+Every field here has to be there, except `folders`. There are a few more:
+
+- **Messages** can have `user` and `password`. An email needs `from`, and `to` with a list such as `["anna@example.org"]`.
+- **Programs** can have `folders` and `reach`, which is where they find Ferrex. Ferrex works both out and writes them down, like the `hash` of the key that it gave to a program. An empty name leaves a folder out, as in `"/movies-4k" = ""`.
+- **Keys** from the console have `made_at` and `made_by`. Whoever is in `made_by` [stands behind the key](#who-stands-behind-a-key).
+
+### A key of your own
+
+You can also make up a key yourself, for example if a script sets up both sides. Its `hash` is `sha256:` and the 64 digits that this prints:
+
+```bash
+KEY="ferrex_$(openssl rand -hex 20)"
+printf %s "$KEY" | sha256sum
+```
+
+The administrator who was there first stands behind it. A program that sends it as a password needs one that begins with `ferrex_`.
+
+The `hash` of a program that you connect by hand is made in the same way. The program then sends its messages to this address, with the name of its table from the file and the key:
+
+```
+http://ferrex.local:3000/api/v1/connections/tv-recorder-k2fe/events?apikey=ferrex_…
+```
+
+### If an entry has a mistake
+
+The console says in which line it is, and the other entries go on. Until the mistake is corrected, the server goes on with the entry as it was before, also after a restart. So to be rid of an entry, remove all of it. What you wrote stays as it is, unless somebody changes the same entry in the console.
+
+If the file as a whole cannot be read, everything goes on as before, even what you removed from it. Nothing in it can be changed in the console until it is corrected.
+
+For that, the server keeps what it uses in `.connections-in-use.toml` beside the file. Do not edit that one, since the server writes over it.

@@ -62,7 +62,7 @@ This deletes every account and library, and everything that anybody did: what th
 3. The database is emptied in one step, which either works or changes nothing. The [files with accounts and libraries](/operator/server-folder/) follow.
 4. The server starts again and asks for its first administrator. That takes the new [setup code](/operator/auth-security/#the-first-account) from its log, or the setup token that you chose.
 
-The settings stay, because they belong to the machine. So does the record of changes, which tells who did this. The server also keeps its identity, so paired devices still find it, but everybody signs in anew.
+The settings stay, because they belong to the machine. So does the record of changes, which tells who did this. [Programs that bring films and series, and places for messages](/operator/connections/), stay connected, but keys for other programs stop working, because whoever made them is gone. Only a key that you [added to `connections.toml` yourself](/operator/connections/#a-key-of-your-own) works again once there is a new administrator, so remove it there if nobody should use it. The server also keeps its identity, so paired devices still find it, but everybody signs in anew.
 
 To get everything back, restore the backup from step 1. If nobody should be able to do that, delete the backups as well. They still hold everything, and a server that loses its database restores the latest one by itself.
 

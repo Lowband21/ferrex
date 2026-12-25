@@ -26,8 +26,11 @@ Every server needs a folder of its own, and must be able to write there. If it c
 | `matches.json` | Titles that somebody chose or confirmed for files, and files that somebody ignored |
 | `keys.toml` | What the server made up when it first started, so that nobody can guess passwords from a stolen database. Passwords and PINs only work with it |
 | `remote.json` | The key for [direct remote access](/operator/direct-remote-access/), once that is turned on |
+| `ferrex.toml` | [Settings](/operator/settings/) that somebody changed |
+| `secrets.toml` | Settings that are secret, such as the key for The Movie Database |
+| `connections.toml` | [Other programs](/operator/connections/), places that messages go to, and keys |
 
-The first four follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. Only the account that the server runs as can read the files.
+The first four follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. The last three are yours to edit. Files that begin with a dot are only for the server itself. Only the account that the server runs as can read the files.
 
 When accounts, libraries or decisions about titles are deleted, the file from before stays beside the new one, such as `people.previous.json`. If several are deleted within an hour, it is the file from before the first of them.
 
@@ -63,11 +66,11 @@ Direct remote access stays off in the meantime, because its key belongs to the i
 
 ### After starting from nothing
 
-[Starting from nothing](/operator/backups/#start-from-nothing) empties these files as well, so nothing of what was deleted comes back with the next start. `server.json` stays. If it was a mistake, restore the backup that the server made before.
+[Starting from nothing](/operator/backups/#start-from-nothing) empties the files with libraries, accounts and decisions as well, so nothing of what was deleted comes back with the next start. The others stay. If it was a mistake, restore the backup that the server made before.
 
 ## Back up
 
-- **The server's folder.** It holds password hashes, so protect the backup like a password.
+- **The server's folder.** It holds password hashes, and passwords and keys of other programs, so protect the backup like a password.
 - **`AUTH_PASSWORD_PEPPER`, if you chose one.** It takes the place of the one in `keys.toml`. Passwords and PINs only work with the value they were set with. With another one all accounts are there, but nobody can sign in until the old value is back. On NixOS it is in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`.
 - **The key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes)**, if `FERREX_DIRECT_KEY_FILE` names a place outside this folder.
 - **The database**, for watch history, collections and channels.
