@@ -698,7 +698,7 @@ fn with_the_keyboard_alone(text: f32) {
                 wrong: Vec::new(),
             };
             walk.through(&mut drawn);
-            // Whatever lies over the page goes away again.
+            // Escape shuts what lies over the page, but drops no form there.
             let sheet = walk.all(|one| match one {
                 Candidate::Text { content, .. } => {
                     (content == "Details").then_some(())
@@ -710,7 +710,7 @@ fn with_the_keyboard_alone(text: f32) {
             let (_, said) = walk.press(escape, Modifiers::empty());
             let closes = said
                 .iter()
-                .any(|one| matches!(one, Message::Desk(Do::Close | Do::No)));
+                .any(|one| matches!(one, Message::Desk(Do::Shut | Do::No)));
             if closes != covered {
                 walk.wrong.push(format!("Escape says {said:?}"));
             }
@@ -1120,6 +1120,30 @@ fn an_explanation_nobody_asked_for_does_not_cover_the_setting() {
     assert!(!explains(&desk, LARGE), "it lies over the field there");
     act(&mut desk, Do::Look(Subject::Setting(key.into())));
     assert!(explains(&desk, LARGE), "somebody wants to see it");
+}
+
+#[test]
+fn escape_shuts_details_over_the_work_but_drops_no_form() {
+    let mut stage = Stage::new(900.0, 640.0);
+    let mut desk = desk();
+    let escape = |stage: &mut Stage, desk: &mut Window| {
+        let view = desk.view(&Kit::new(USUAL));
+        let said = stage.key(view, Named::Escape, Modifiers::empty());
+        for message in said {
+            desk.update(message);
+        }
+    };
+    act(&mut desk, Do::Look(Subject::Library(libraries().all[1].id)));
+    escape(&mut stage, &mut desk);
+    assert_eq!(desk.subject, None);
+
+    act(&mut desk, Do::Open(Page::People));
+    act(&mut desk, Do::WriteAccount(None));
+    act(&mut desk, Do::EditAccount(Edit::Name("Dora".into())));
+    escape(&mut stage, &mut desk);
+    assert!(desk.account.is_some(), "somebody was typing");
+    press(&mut stage, &mut desk, "Close");
+    assert!(desk.account.is_none(), "the button drops it");
 }
 
 #[test]

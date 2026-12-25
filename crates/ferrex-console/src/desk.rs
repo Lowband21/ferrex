@@ -156,7 +156,8 @@ pub enum Message {
     Look(Subject),
     /// Closes the details on the right.
     Close,
-    /// Somebody pushed the pane with the details shut.
+    /// Somebody pushed the pane with the details shut or pressed Escape. What
+    /// they are writing there stays.
     Shut,
     /// Something was typed into the field of a setting.
     Type(String, String),

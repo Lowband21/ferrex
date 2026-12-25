@@ -141,6 +141,7 @@ where
         list: None,
         main: main.into(),
         inspector: None,
+        on_escape: None,
         strip: None,
     }
 }
@@ -157,6 +158,7 @@ pub struct Workbench<'a, Message, F> {
     list: Option<(Seam, Element<'a, Message>)>,
     main: Element<'a, Message>,
     inspector: Option<Inspector<'a, Message>>,
+    on_escape: Option<Message>,
     strip: Option<(Element<'a, Message>, Element<'a, Message>)>,
 }
 
@@ -210,7 +212,7 @@ impl<'a, Message, F> Workbench<'a, Message, F> {
     ///
     /// Leave them out while nothing is selected. `on_close` should clear the
     /// selection: in a narrow window the details lie over the work, and Escape
-    /// or a button takes them away.
+    /// or a button takes them away. See also [`Self::on_escape`].
     #[must_use]
     pub fn inspector(
         self,
@@ -224,6 +226,17 @@ impl<'a, Message, F> Workbench<'a, Message, F> {
                 content: content.into(),
                 on_close,
             }),
+            ..self
+        }
+    }
+
+    /// What Escape says while the details lie over the work, if that is not
+    /// the same as their button. Somebody may be writing there, and a key
+    /// must not throw that away.
+    #[must_use]
+    pub fn on_escape(self, message: Message) -> Self {
+        Self {
+            on_escape: Some(message),
             ..self
         }
     }
@@ -261,6 +274,7 @@ where
             list,
             main,
             inspector,
+            on_escape,
             strip,
         } = bench;
         let nothing = || Element::from(Space::new());
@@ -290,7 +304,8 @@ where
                     .raised()
                     .on_change(on_change.clone());
                 if room.sheet {
-                    split.sheet(sheet_width(&kit, room, seam, panes), on_close)
+                    let width = sheet_width(&kit, room, seam, panes);
+                    split.sheet(width, on_escape.unwrap_or(on_close))
                 } else {
                     rest += INSPECTOR_MIN + 7.0;
                     split

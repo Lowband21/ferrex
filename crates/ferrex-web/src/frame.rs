@@ -40,8 +40,8 @@ pub fn Frame() -> Element {
             class: "frame",
             // Nothing else can be reached until it is answered.
             "inert": asks.then_some(""),
-            // Details that lie over the work close as on the desktop, but not
-            // with a form that somebody fills in.
+            // Details that lie over the work close, but not with a form that
+            // somebody fills in.
             onkeydown: move |event| {
                 if event.key() == Key::Escape && web::lies_over() {
                     bench.act(Message::Shut);
