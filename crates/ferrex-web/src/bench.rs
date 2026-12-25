@@ -101,11 +101,8 @@ impl Bench {
         if page != before {
             web::go(page.name());
         }
-        // Whoever answers a question goes on where they were.
         if asks && !asked {
-            spawn_forever(web::lend(ANSWER));
-        } else if asked && !asks {
-            spawn_forever(web::give_back(ANSWER));
+            spawn_forever(web::focus_soon(ANSWER));
         }
         for effect in effects {
             self.carry_out(effect);

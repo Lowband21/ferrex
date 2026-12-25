@@ -7,7 +7,10 @@ use ferrex_console::{
     clock::Clock,
 };
 use js_sys::{Date, Promise};
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    iter::successors,
+};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -300,46 +303,184 @@ pub fn show_open_page() {
     show();
 }
 
-/// Ctrl K leads to the search from everywhere on the page. A browser would
-/// open its own otherwise.
-pub fn listen_for_search() {
-    let pressed = |event: KeyboardEvent| {
-        let held = event.ctrl_key() || event.meta_key();
-        if held && event.key().eq_ignore_ascii_case("k") {
-            event.prevent_default();
-            focus("search");
-        }
-    };
-    let listener = Closure::<dyn Fn(KeyboardEvent)>::new(pressed);
+/// Hears of something before anything on the page does, for as long as the
+/// page is there.
+fn listen(what: &str, heard: impl Fn(Event) + 'static) {
+    let listener = Closure::<dyn Fn(Event)>::new(heard);
     if let Some(window) = web_sys::window() {
-        let _ = window.add_event_listener_with_callback(
-            "keydown",
+        let _ = window.add_event_listener_with_callback_and_bool(
+            what,
             listener.as_ref().unchecked_ref(),
+            true,
         );
     }
-    // It listens for as long as the page is there.
     listener.forget();
 }
 
 /// Has the browser ask before the page goes away with something that nobody
 /// has saved.
 pub fn ask_before_closing(would_lose: impl Fn() -> bool + 'static) {
-    let closing = move |event: web_sys::Event| {
+    listen("beforeunload", move |event| {
         if would_lose() {
             event.prevent_default();
             // Older browsers ask only because of this.
             let name = "returnValue".into();
             let _ = js_sys::Reflect::set(&event, &name, &true.into());
         }
-    };
-    let listener = Closure::<dyn Fn(web_sys::Event)>::new(closing);
-    if let Some(window) = web_sys::window() {
-        let _ = window.add_event_listener_with_callback(
-            "beforeunload",
-            listener.as_ref().unchecked_ref(),
-        );
+    });
+}
+
+/// What somebody used last. Tab leads from one control to the next one, or
+/// back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Used {
+    Pointer,
+    Key,
+    Tab { back: bool },
+}
+
+thread_local! {
+    static USED: Cell<Used> = const { Cell::new(Used::Key) };
+    /// What had the keyboard, one after the other.
+    static HOLDERS: RefCell<Vec<HtmlElement>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Follows the keyboard, so that whoever uses it always sees where they are.
+pub fn follow_the_keyboard() {
+    listen("pointerdown", |_| USED.set(Used::Pointer));
+    listen("keydown", |event| {
+        let Some(event) = event.dyn_ref::<KeyboardEvent>() else {
+            return;
+        };
+        let (key, back) = (event.key(), event.shift_key());
+        USED.set(match key.as_str() {
+            "Tab" => Used::Tab { back },
+            _ => Used::Key,
+        });
+        // Ctrl K leads to the search from everywhere on the page. A browser
+        // would open its own otherwise.
+        let held = event.ctrl_key() || event.meta_key();
+        if held && key.eq_ignore_ascii_case("k") {
+            event.prevent_default();
+            focus("search");
+        }
+    });
+    listen("focusin", |event| {
+        let control = event.target();
+        let control = control.and_then(|one| one.dyn_into().ok());
+        if let Some(control) = control {
+            arrive(control);
+        }
+    });
+}
+
+/// The keyboard came to a control. Tab leads on from what the details cover.
+fn arrive(control: HtmlElement) {
+    if let Used::Tab { back } = USED.get()
+        && is_covered(&control)
+    {
+        pass(&control, back);
+        return;
     }
-    listener.forget();
+    HOLDERS.with_borrow_mut(|holders| {
+        holders.retain(|one| one.is_connected() && *one != control);
+        holders.push(control);
+    });
+}
+
+/// Leads the keyboard on from a control to the next one that can be seen.
+fn pass(control: &Element, back: bool) {
+    let step = if back { before } else { after };
+    let others = successors(step(control), step);
+    let others = others.filter_map(|one| one.dyn_into::<HtmlElement>().ok());
+    give(others.filter(|one| one.tab_index() >= 0 && !is_covered(one)));
+}
+
+/// What begins next on the page, which is the way of Tab.
+fn after(one: &Element) -> Option<Element> {
+    one.first_element_child().or_else(|| {
+        let around = |one: &Element| one.parent_element();
+        let mut around = successors(Some(one.clone()), around);
+        around.find_map(|one| one.next_element_sibling())
+    })
+}
+
+/// What begins before it, which is the way back.
+fn before(one: &Element) -> Option<Element> {
+    let Some(beside) = one.previous_element_sibling() else {
+        return one.parent_element();
+    };
+    successors(Some(beside), Element::last_element_child).last()
+}
+
+/// Gives the keyboard to the first control that takes it.
+fn give(controls: impl Iterator<Item = HtmlElement>) {
+    for control in controls {
+        hold(&control);
+        if holder().as_ref() == Some(&*control) {
+            break;
+        }
+    }
+}
+
+/// Gives the keyboard back when the details, a question or the bar for
+/// changes went away with it: to the last control before that is still there.
+/// Whoever uses the pointer does not need it.
+pub fn give_back() {
+    if holder().is_some() || USED.get() == Used::Pointer {
+        return;
+    }
+    let all = ".details, .seam, .over, .changes, .notice";
+    let before = HOLDERS.with_borrow_mut(|holders| {
+        // Where only a part of them went away, or the whole page, the browser
+        // goes on from that place by itself.
+        let went = holders.last().is_some_and(|last| {
+            !last.is_connected()
+                && lies_in(last, all)
+                && !lies_in(last, ".work")
+        });
+        holders.retain(|one| one.is_connected());
+        if went { holders.clone() } else { Vec::new() }
+    });
+    give(before.into_iter().rev());
+}
+
+/// What has the keyboard, if anything on the page has.
+fn holder() -> Option<Element> {
+    let document = web_sys::window()?.document()?;
+    document
+        .active_element()
+        .filter(|one| one.tag_name() != "BODY")
+}
+
+/// Whether a control lies in such an element. It still does once both are
+/// gone.
+fn lies_in(control: &Element, what: &str) -> bool {
+    control.closest(what).is_ok_and(|around| around.is_some())
+}
+
+/// The details where they lie over the work, as they do in a narrow window.
+fn sheet() -> Option<Element> {
+    let document = web_sys::window()?.document()?;
+    // Only there they have a button of their own that closes them.
+    let close = ".work > .details > .close";
+    let close = document.query_selector(close).ok()??;
+    let is_there = close.get_bounding_client_rect().height() > 0.0;
+    close.parent_element().filter(|_| is_there)
+}
+
+/// Whether the details lie over the work now.
+pub fn lies_over() -> bool {
+    sheet().is_some()
+}
+
+/// Whether the details lie over all of a control.
+fn is_covered(control: &Element) -> bool {
+    let left = |one: &Element| one.get_bounding_client_rect().left();
+    lies_in(control, ".work")
+        && !lies_in(control, ".details")
+        && sheet().is_some_and(|sheet| left(control) >= left(&sheet))
 }
 
 fn find(id: &str) -> Option<HtmlElement> {
@@ -369,9 +510,7 @@ pub fn focus(id: &str) {
 /// Sends it to a control that has just been drawn, unless somebody is in
 /// another one already.
 pub fn offer(id: &str) {
-    let document = web_sys::window().and_then(|window| window.document());
-    let holder = document.and_then(|document| document.active_element());
-    if holder.is_none_or(|holder| holder.tag_name() == "BODY") {
+    if holder().is_none() {
         focus(id);
     }
 }
@@ -418,27 +557,6 @@ pub fn lead_to(
         .and_then(|part| part.dyn_into::<HtmlElement>().ok());
     if let Some(part) = part {
         hold(&part);
-    }
-}
-
-thread_local! {
-    /// What had the keyboard before something else borrowed it.
-    static HOLDER: RefCell<Option<HtmlElement>> = const { RefCell::new(None) };
-}
-
-/// Lends the keyboard to a control that is about to be drawn.
-pub fn lend(id: &'static str) -> impl Future<Output = ()> {
-    let document = web_sys::window().and_then(|window| window.document());
-    let holder = document.and_then(|document| document.active_element());
-    HOLDER.set(holder.and_then(|holder| holder.dyn_into().ok()));
-    focus_soon(id)
-}
-
-/// Gives it back once that control is gone.
-pub async fn give_back(id: &'static str) {
-    until(|| find(id).is_none()).await;
-    if let Some(holder) = HOLDER.take() {
-        let _ = holder.focus();
     }
 }
 

@@ -15,7 +15,7 @@ use ferrex_console::desk::Message;
 pub fn App() -> Element {
     let bench = use_context_provider(Bench::new);
     let is_here = move || matches!(&*bench.state.peek(), State::In(_));
-    use_hook(web::listen_for_search);
+    use_hook(web::follow_the_keyboard);
     use_hook(|| {
         web::ask_before_closing(move || {
             is_here() && bench.desk.peek().has_drafts()

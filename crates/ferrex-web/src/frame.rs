@@ -23,6 +23,12 @@ pub fn Frame() -> Element {
         page();
         web::show_open_page();
     });
+    // Whatever goes away does so because the desk changed. Whoever used it
+    // goes on where they were.
+    use_effect(move || {
+        drop(bench.desk.read());
+        web::give_back();
+    });
     let panes = bench.panes.read();
     let logs = bench.desk.read().console.access.reads(LOG);
     let open = *bench.log.read();
@@ -34,6 +40,13 @@ pub fn Frame() -> Element {
             class: "frame",
             // Nothing else can be reached until it is answered.
             "inert": asks.then_some(""),
+            // Details that lie over the work close as on the desktop, but not
+            // with a form that somebody fills in.
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && web::lies_over() {
+                    bench.act(Message::Shut);
+                }
+            },
             Top {}
             {lost(bench)}
             {notices(bench)}
