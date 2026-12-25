@@ -159,7 +159,7 @@ Ferrex trusts the usual certificate authorities and those that its machine knows
 
 ## The file
 
-Keys, places for messages and connected programs lie in `connections.toml` in the server's own folder, not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds. Remove a table to revoke its key.
+Keys, places for messages and connected programs lie in `connections.toml` in the server's own folder, not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds, and records what is different. Remove a table to revoke its key.
 
 ```toml
 [keys.homepage-k3f9]

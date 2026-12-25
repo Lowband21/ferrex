@@ -19,13 +19,13 @@ mod message;
 pub mod watch;
 
 use super::{
-    ChangeError, Connections,
+    ChangeError, Connections, described,
     file::{Entries, Entry},
     keys, lock,
     reach::{self, Failure},
 };
 use crate::infra::{
-    app_state::AppState, errors::AppResult, folders::LibraryFolders,
+    app_state::AppState, errors::AppResult, folders::LibraryFolders, log::hide,
     needs::Found,
 };
 use api::{Api, HOOK, Lists, Title, Untold, goes_by};
@@ -44,6 +44,7 @@ use ferrex_core::{
     domain::{
         content_access::AuthorizedCorpus,
         scan::orchestration::scan_cursor::{as_it_lies, normalize_path},
+        server_changes::{Change, Target},
     },
     types::{Library, LibraryId, library::LibraryType},
 };
@@ -51,6 +52,7 @@ use ferrex_settings::catalog::network;
 use folders::{Folders, Place, Shelves, place};
 use message::Message;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -166,6 +168,34 @@ impl Entry for Program {
             )),
             None => Ok(()),
         }
+    }
+
+    fn called(&self) -> String {
+        self.name.clone()
+    }
+
+    fn target(&self, id: &str) -> Target {
+        Target::connection(id, &self.name)
+    }
+
+    fn values(&self) -> Value {
+        json!({
+            "name": self.name,
+            "address": (!self.is_by_hand()).then(|| hide(&self.address)),
+            "finds_us_at": hide(&self.reach),
+        })
+    }
+
+    fn secrets_in(&self, after: &Self) -> Vec<(&'static str, bool)> {
+        // The server gives all others their key itself.
+        let by_hand = self.is_by_hand() && after.is_by_hand();
+        let new_key =
+            self.key != after.key || (by_hand && self.hash != after.hash);
+        vec![
+            ("new_key", new_key),
+            // Not everybody may know where each library is.
+            ("new_folders", self.folders != after.folders),
+        ]
     }
 }
 
@@ -867,6 +897,8 @@ pub fn scheme(state: &AppState) -> &'static str {
 pub struct Connected {
     /// The id of the connection.
     pub id: String,
+    /// What is different now.
+    pub change: Option<Change>,
     /// Where the program has to send its messages, with the key, if somebody
     /// has to enter that there. Nobody can find it out again.
     pub enter: Option<String>,
@@ -983,6 +1015,16 @@ pub async fn connect(
     });
     // It reads which title lies in which folder. Nobody has to wait for it.
     all.0.programs.changed.notify_one();
+    let name = &program.name;
+    let change = match &before {
+        Some(before) => described::changed(&id, before, &program, |what| {
+            format!("Changed the connection to {name}: {what}")
+        }),
+        None => {
+            let words = format!("Connected {name}");
+            Some(described::added(&id, &program, words))
+        }
+    };
     let moved = before.as_ref().filter(|b| b.address != program.address);
     if let Some(before) = moved {
         let left = part(&id, before).await;
@@ -998,6 +1040,7 @@ pub async fn connect(
     }
     Ok(Connected {
         id,
+        change,
         enter: None,
         before,
     })
@@ -1091,11 +1134,26 @@ async fn by_hand(
             standing.last = None;
         }
     });
+    let name = &program.name;
+    let change = match known {
+        Some(known) => described::changed(&id, known, &program, |what| {
+            format!("Changed the connection to {name}: {what}")
+        }),
+        None => {
+            let words = format!("Connected {name}");
+            Some(described::added(&id, &program, words))
+        }
+    };
     let enter = key.map(|key| {
         let events = EVENTS.replace("{id}", &id);
         format!("{}{events}?apikey={key}", program.reach)
     });
-    Ok(Connected { id, enter, before })
+    Ok(Connected {
+        id,
+        change,
+        enter,
+        before,
+    })
 }
 
 /// The connection as it was, if its webhook can go on as it is.

@@ -5,6 +5,7 @@
 //! server noticed by itself, such as when a key was used last, lies in
 //! `connections-seen.json`.
 
+mod described;
 pub mod file;
 pub mod keys;
 pub mod notify;
@@ -22,6 +23,7 @@ use ferrex_console::{
     connections::{LONGEST_NAME, Part},
     health::{Remedy, Weight},
 };
+use ferrex_core::domain::server_changes::Author;
 use ferrex_settings::Problem;
 use file::Contents;
 use keys::{LETTERS, Use};
@@ -73,6 +75,9 @@ struct State {
     problems: Vec<Problem>,
     /// Tells whether someone touched the file.
     touched: Option<(SystemTime, u64)>,
+    /// What was in the file before and after somebody edited it, until that
+    /// is on record.
+    edits: Vec<[Arc<Contents>; 2]>,
 }
 
 #[derive(Debug, Default)]
@@ -188,7 +193,7 @@ impl Connections {
     ) -> Result<T, ChangeError> {
         let mut state = self.state();
         // A hand edit that nobody noticed yet must not be written over.
-        self.read(&mut state);
+        self.take_edits(&mut state);
         let mut new = Contents::clone(&state.now);
         let done = how(&mut new)?;
         if new == *state.now {
@@ -216,7 +221,16 @@ impl Connections {
     /// Notices when someone edited the file, and says whether that changed
     /// anything.
     pub fn refresh(&self) -> bool {
-        self.read(&mut self.state())
+        self.take_edits(&mut self.state())
+    }
+
+    fn take_edits(&self, state: &mut State) -> bool {
+        let before = Arc::clone(&state.now);
+        let edited = self.read(state);
+        if edited {
+            state.edits.push([before, Arc::clone(&state.now)]);
+        }
+        edited
     }
 
     /// Reads the file if it is not the one it knows.
@@ -314,11 +328,26 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             info!("{FILE} was edited");
             all.0.programs.changed.notify_one();
         }
+        record_edits(&state).await;
         if look % LOOKS == 0 {
             all.write_down();
         }
     }
     all.write_down();
+}
+
+/// Puts on record what somebody changed in the file by hand.
+async fn record_edits(state: &AppState) {
+    let edits = std::mem::take(&mut state.connections().state().edits);
+    let changes = edits
+        .iter()
+        .flat_map(|[before, after]| described::by_hand(before, after));
+    let database = state.postgres();
+    for change in changes.collect::<Vec<_>>() {
+        // Nobody knows who it was, and nobody waits for an answer. The log
+        // has it when this fails.
+        let _ = Author::default().record(database.pool(), change).await;
+    }
 }
 
 /// What needs somebody, if the database answers.

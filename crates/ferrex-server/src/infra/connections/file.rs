@@ -4,6 +4,7 @@
 //! cannot be used is reported and stays as it was, and the others go on.
 
 use super::{keys::Key, notify::Target, programs::Program};
+use ferrex_core::domain::server_changes;
 use ferrex_settings::Problem;
 use serde::{
     Serialize,
@@ -47,9 +48,28 @@ pub(super) trait Entry:
 {
     /// The first part of the table's name.
     const GROUP: &'static str;
+    /// What the record of changes says when one comes, changes and goes.
+    const ACTIONS: [&'static str; 3] = [
+        "connection.create",
+        "connection.update",
+        "connection.delete",
+    ];
 
     /// Why it is of no use, although it can be read.
     fn check(&self) -> Result<(), String>;
+
+    /// What to call it in a sentence.
+    fn called(&self) -> String;
+
+    /// What it is for the record of changes.
+    fn target(&self, id: &str) -> server_changes::Target;
+
+    /// What the record may say about it.
+    fn values(&self) -> serde_json::Value;
+
+    /// What the record must not show, and whether it is another one in
+    /// `after`.
+    fn secrets_in(&self, after: &Self) -> Vec<(&'static str, bool)>;
 }
 
 /// Where in the text something is, if that is known.

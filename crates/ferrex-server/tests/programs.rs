@@ -720,7 +720,7 @@ async fn a_connection_mends_itself_and_ends_on_both_sides(
     .await?;
     let expected = [
         "Connected Series finder",
-        "Changed the connection to Series finder",
+        "Changed the connection to Series finder: new key",
         "Disconnected Series finder",
         "Connected Film finder",
         "Disconnected Film finder",
@@ -1064,8 +1064,8 @@ async fn a_program_that_ferrex_cannot_set_up_gets_an_address(
     let expected = [
         "Connected TV recorder",
         "Connected Another one",
-        "Changed the connection to Recorder",
-        "Changed the connection to Recorder",
+        "Changed the connection to Recorder: name",
+        "Changed the connection to Recorder: finds us at, new key",
         "Disconnected Recorder",
     ];
     assert_eq!(summaries, expected);

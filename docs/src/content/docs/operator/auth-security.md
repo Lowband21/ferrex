@@ -34,7 +34,7 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 
 ## Record of changes
 
-- The server records every administrative change: who made it, from which address and device, and the values before and after. Passwords and other secrets are left out.
+- The server records every administrative change: who made it, from which address and device, and the values before and after. Passwords and other secrets are left out. If somebody edits the settings or the connections in their files, the record says what is different, but not who it was.
 - Ferrex never alters or removes a record, not even when everything is reset, a backup is restored or the account behind it is deleted.
 - Read it at `GET /api/v1/admin/changes`, the newest first. `person`, `action`, `target_kind`, `target_id`, `since` and `until` narrow it down; `action=library.` finds everything that was done to libraries.
 

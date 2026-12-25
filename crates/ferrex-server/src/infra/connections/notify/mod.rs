@@ -11,13 +11,16 @@ pub mod watch;
 mod webhook;
 
 use super::{
-    ChangeError, Connections,
+    ChangeError, Connections, described,
     file::Entry,
     reach::{self, Failure},
 };
+use crate::infra::log::hide;
 use chrono::{DateTime, Utc};
 use ferrex_console::connections::{By, WantedTarget, Wish};
+use ferrex_core::domain::server_changes::{self, Change};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt};
 
 /// A place that messages go to, as the file has it.
@@ -96,6 +99,37 @@ impl Entry for Target {
             By::Unknown => Err("There is no such way to send it".into()),
         }
     }
+
+    fn called(&self) -> String {
+        self.name.clone()
+    }
+
+    fn target(&self, id: &str) -> server_changes::Target {
+        server_changes::Target::connection(id, &self.name)
+    }
+
+    fn values(&self) -> Value {
+        let hears_of = self.wants.iter().map(|wish| wish.title());
+        json!({
+            "name": self.name,
+            "through": self.by.title(),
+            "address": self.plain_address(),
+            "hears_of": hears_of.collect::<Vec<_>>(),
+        })
+    }
+
+    fn secrets_in(&self, after: &Self) -> Vec<(&'static str, bool)> {
+        let looks_the_same = self.plain_address() == after.plain_address();
+        let new_address = looks_the_same && self.address != after.address;
+        let same_sign_in =
+            self.user == after.user && self.password == after.password;
+        vec![
+            ("new_address", new_address),
+            ("new_sign_in", !same_sign_in),
+            ("new_sender", self.from != after.from),
+            ("new_recipients", self.to != after.to),
+        ]
+    }
 }
 
 impl Target {
@@ -135,6 +169,26 @@ impl Target {
             By::Discord => discord::shown(&self.address),
             _ => self.address.clone(),
         }
+    }
+
+    /// The address without what opens something. Whoever knows the topic of
+    /// a place can read along, however short it is.
+    fn plain_address(&self) -> String {
+        let plain = match self.by {
+            By::Ntfy | By::Webhook => {
+                let machine = reach::web_address(&self.address);
+                let machine =
+                    machine.map(|url| url.origin().ascii_serialization());
+                format!("{}/[hidden]", machine.unwrap_or_default())
+            }
+            _ => {
+                let secrets = self.secrets().filter(|one| !one.is_empty());
+                secrets.fold(self.shown_address(), |address, secret| {
+                    address.replace(secret, "[hidden]")
+                })
+            }
+        };
+        hide(&plain)
     }
 }
 
@@ -300,21 +354,26 @@ impl Connections {
         })
     }
 
-    /// Changes one. What waited for it is tried again at once.
+    /// Changes one, and returns what is different now. What waited for it is
+    /// tried again at once.
     pub fn change_target(
         &self,
         id: &str,
         wanted: WantedTarget,
-    ) -> Result<(), ChangeError> {
+    ) -> Result<Option<Change>, ChangeError> {
         let target = self.wanted_target(Some(id), wanted)?;
-        self.change(|all| {
+        let change = self.change(|all| {
             unique(&all.targets, Some(id), &target.name)?;
             let place = all.targets.get_mut(id).ok_or(ChangeError::Gone)?;
+            let change = described::changed(id, &*place, &target, |what| {
+                let name = &target.name;
+                format!("Changed {name}, a place for messages: {what}")
+            });
             *place = target;
-            Ok(())
+            Ok(change)
         })?;
         self.try_again(id);
-        Ok(())
+        Ok(change)
     }
 
     /// Removes one, with everything that waits for it.

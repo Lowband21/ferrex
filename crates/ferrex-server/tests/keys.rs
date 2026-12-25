@@ -13,15 +13,18 @@ use ferrex_console::{
 };
 use ferrex_server::{
     handlers::users::{UserService, user_service::CreateUserParams},
-    infra::http_app::create_app,
+    infra::{connections::watch, http_app::create_app},
 };
 use ferrex_settings::wire::{self, HistoryEntry};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
-    io,
+    fs, io,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
@@ -172,6 +175,43 @@ async fn a_key_that_cannot_be_recorded_is_not_made(pool: PgPool) -> Result<()> {
     let answer = request.add_header("authorization", &console.bearer).await;
     answer.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(console.keys().await, []);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_edit_of_the_file_is_on_record(pool: PgPool) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    console.make_key("Homepage", "look").await;
+    let file = console.state.connections().path();
+    let text = fs::read_to_string(&file)?;
+    fs::write(&file, text.replace("\"look\"", "\"everything\""))?;
+
+    let stop = CancellationToken::new();
+    let watching = tokio::spawn(watch(console.state.clone(), stop.clone()));
+    let recorded = async {
+        loop {
+            let edit: Option<(Option<String>, String, Value, Value)> =
+                sqlx::query_as(
+                    "SELECT actor_name, summary, before, after
+                     FROM server_changes
+                     WHERE action = 'connection.change_key'",
+                )
+                .fetch_optional(&pool)
+                .await?;
+            if let Some(edit) = edit {
+                return anyhow::Ok(edit);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let recorded = timeout(Duration::from_secs(10), recorded).await;
+    let (who, what, before, after) = recorded??;
+    stop.cancel();
+    watching.await?;
+    let words = "Edited connections.toml: changed the key Homepage (opens)";
+    assert_eq!((who, &*what), (None, words));
+    let opens = |what: &str| json!({ "opens": what });
+    assert_eq!((before, after), (opens("Look"), opens("Everything")));
     Ok(())
 }
 

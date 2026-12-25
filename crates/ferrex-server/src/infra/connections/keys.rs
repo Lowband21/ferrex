@@ -27,8 +27,10 @@ use ferrex_console::{
     connections::{May, NewKey, Part, WantedKey},
     health::Weight,
 };
+use ferrex_core::domain::server_changes::Target;
 use rand::Rng;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{fmt, net::IpAddr};
@@ -76,10 +78,35 @@ fn one_of_ours<'de, D: Deserializer<'de>>(from: D) -> Result<May, D::Error> {
 
 impl Entry for Key {
     const GROUP: &'static str = "keys";
+    const ACTIONS: [&'static str; 3] = [
+        "connection.make_key",
+        "connection.change_key",
+        "connection.revoke_key",
+    ];
 
     fn check(&self) -> Result<(), String> {
         check_hash(&self.hash)?;
         super::check_name(&self.name)
+    }
+
+    fn called(&self) -> String {
+        format!("the key {}", self.name)
+    }
+
+    fn target(&self, id: &str) -> Target {
+        Target::key(id, &self.name)
+    }
+
+    fn values(&self) -> Value {
+        json!({
+            "name": self.name,
+            "opens": self.may.title(),
+            "made_by": self.made_by.as_ref().map(|by| &by.name),
+        })
+    }
+
+    fn secrets_in(&self, after: &Self) -> Vec<(&'static str, bool)> {
+        vec![("new_key", self.hash != after.hash)]
     }
 }
 

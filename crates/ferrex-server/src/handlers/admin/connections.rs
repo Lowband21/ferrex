@@ -164,8 +164,10 @@ pub async fn revoke_key(
     let key = state.connections().revoke_key(&id)?;
     info!(id, name = key.name, by = user.display_name, "revoked a key");
     let words = format!("Revoked the key {}", key.name);
+    let opened = json!({ "opens": key.may.title() });
     let key = About::key(&id, &key.name);
-    let change = Change::new("connection.revoke_key", key, words);
+    let change =
+        Change::new("connection.revoke_key", key, words).before(opened);
     record(&state, &author, change).await?;
     read(State(state), reader).await
 }
@@ -204,12 +206,8 @@ pub async fn change_target(
     Path(id): Path<String>,
     Json(wanted): Json<WantedTarget>,
 ) -> Answer {
-    let name = wanted.name.trim().to_owned();
-    state.connections().change_target(&id, wanted)?;
+    let change = state.connections().change_target(&id, wanted)?;
     info!(id, who = user.display_name, "changed where messages go");
-    let words = format!("Changed {name}, a place for messages");
-    let place = About::connection(&id, &name);
-    let change = Change::new("connection.update", place, words);
     record(&state, &author, change).await?;
     read(State(state), reader).await
 }
@@ -232,7 +230,8 @@ pub async fn remove_target(
     );
     let words = format!("Deleted {name}, a place for messages");
     let place = About::connection(&id, &name);
-    let change = Change::new("connection.delete", place, words);
+    let change = Change::new("connection.delete", place, words)
+        .before(json!({ "through": target.by.title() }));
     record(&state, &author, change).await?;
     read(State(state), reader).await
 }
@@ -299,57 +298,6 @@ pub async fn visit(
     Ok(Json(ApiResponse::success(sight)))
 }
 
-/// Does something to its end, also if whoever asked goes away. Half a
-/// connection would be worse than none.
-async fn to_the_end<T: Send + 'static>(
-    work: impl Future<Output = AppResult<T>> + Send + 'static,
-) -> AppResult<T> {
-    let done = tokio::spawn(work).await;
-    done.map_err(|_| AppError::internal("Ferrex broke down over it"))?
-}
-
-/// Puts on record what somebody did to the connection of a program.
-async fn record_program(
-    state: &AppState,
-    author: &server_changes::Author,
-    action: &'static str,
-    words: &str,
-    id: &str,
-    name: &str,
-) -> AppResult<()> {
-    let words = format!("{words} {name}");
-    let change = Change::new(action, About::connection(id, name), words);
-    record(state, author, change).await
-}
-
-/// Puts on record that somebody made or changed such a connection. Returns
-/// its id, and what somebody has to enter in the program. The answer has that
-/// for the only time, so there is no such connection without this answer.
-async fn record_connected(
-    state: &AppState,
-    author: &server_changes::Author,
-    (action, words): (&'static str, &str),
-    mut done: programs::Connected,
-) -> AppResult<(String, Option<String>)> {
-    let (id, enter) = (done.id.clone(), done.enter.take());
-    let name = {
-        let now = state.connections().now();
-        let program = now.programs.get(&id);
-        program.map_or_else(|| id.clone(), |program| program.name.clone())
-    };
-    let recorded = record_program(state, author, action, words, &id, &name);
-    let recorded = recorded.await;
-    if enter.is_some() && recorded.is_err() {
-        done.undo(state.connections())?;
-        return Err(AppError::internal(
-            "Nothing has changed, because it could not be recorded. The \
-             server's log says why",
-        ));
-    }
-    recorded?;
-    Ok((id, enter))
-}
-
 /// Connects a program that brings films or series.
 pub async fn connect(
     State(state): State<AppState>,
@@ -359,15 +307,10 @@ pub async fn connect(
     FoundAt(here): FoundAt,
     Json(wanted): Json<WantedProgram>,
 ) -> Answer<Connected> {
-    let (all, sees) = (state.clone(), Reader::of(&state, &reader).await?);
-    let done = to_the_end(async move {
-        let done = programs::connect(&all, None, &wanted, here, &sees).await?;
-        let did = ("connection.create", "Connected");
-        record_connected(&all, &author, did, done).await
-    });
-    let (id, enter) = done.await?;
-    info!(id, who = user.display_name, "connected a program");
-    connected(&state, &reader, enter).await
+    let sees = Reader::of(&state, &reader).await?;
+    let done = programs::connect(&state, None, &wanted, here, &sees).await?;
+    info!(id = done.id, who = user.display_name, "connected a program");
+    connected(&state, &author, &reader, done).await
 }
 
 /// Changes such a connection.
@@ -380,27 +323,36 @@ pub async fn change_program(
     FoundAt(here): FoundAt,
     Json(wanted): Json<WantedProgram>,
 ) -> Answer<Connected> {
-    let (all, sees) = (state.clone(), Reader::of(&state, &reader).await?);
-    let done = to_the_end(async move {
-        let id = Some(&*id);
-        let done = programs::connect(&all, id, &wanted, here, &sees).await?;
-        let did = ("connection.update", "Changed the connection to");
-        record_connected(&all, &author, did, done).await
-    });
-    let (id, enter) = done.await?;
+    let sees = Reader::of(&state, &reader).await?;
+    let id = Some(&*id);
+    let done = programs::connect(&state, id, &wanted, here, &sees).await?;
     info!(
-        id,
+        id = done.id,
         who = user.display_name,
         "changed the connection of a program"
     );
-    connected(&state, &reader, enter).await
+    connected(&state, &author, &reader, done).await
 }
 
+/// Puts on record what became of a connection. If somebody has to enter
+/// something in the program, the answer has it for the only time, so there is
+/// no such connection without this answer.
 async fn connected(
     state: &AppState,
+    author: &server_changes::Author,
     reader: &AuthorizedCorpus,
-    enter: Option<String>,
+    mut done: programs::Connected,
 ) -> Answer<Connected> {
+    let (change, enter) = (done.change.take(), done.enter.take());
+    let recorded = record(state, author, change).await;
+    if enter.is_some() && recorded.is_err() {
+        done.undo(state.connections())?;
+        return Err(AppError::internal(
+            "Nothing has changed, because it could not be recorded. The \
+             server's log says why",
+        ));
+    }
+    recorded?;
     let connections = everything(state, reader).await?;
     let done = Connected { connections, enter };
     Ok(Json(ApiResponse::success(done)))
@@ -424,14 +376,7 @@ pub async fn disconnect(
     Extension(reader): Extension<AuthorizedCorpus>,
     Path(id): Path<String>,
 ) -> Answer<Parted> {
-    let (all, one) = (state.clone(), id.clone());
-    let ended = to_the_end(async move {
-        let ended = programs::disconnect(&all, &one).await?;
-        let (name, did) = (&ended.0.name, "connection.delete");
-        record_program(&all, &author, did, "Disconnected", &one, name).await?;
-        Ok(ended)
-    });
-    let (program, left) = ended.await?;
+    let (program, left) = programs::disconnect(&state, &id).await?;
     let (name, who) = (program.name, user.display_name);
     info!(
         id,
@@ -440,6 +385,10 @@ pub async fn disconnect(
         left = left.is_some(),
         "disconnected a program"
     );
+    let words = format!("Disconnected {name}");
+    let place = About::connection(&id, &name);
+    let change = Change::new("connection.delete", place, words);
+    record(&state, &author, change).await?;
     let connections = everything(&state, &reader).await?;
     Ok(Json(ApiResponse::success(Parted { connections, left })))
 }
@@ -469,7 +418,7 @@ pub async fn hear(
 async fn record(
     state: &AppState,
     author: &server_changes::Author,
-    change: Change,
+    change: impl Into<Option<Change>>,
 ) -> AppResult<()> {
     let recorded = author.record(state.postgres().pool(), change).await;
     recorded.map_err(unrecorded)
