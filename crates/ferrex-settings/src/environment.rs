@@ -32,7 +32,9 @@ pub fn name(setting: &Setting) -> String {
 ///
 /// A variable that is set to nothing counts as not set, because container
 /// templates pass empty fields on. With `_FILE` after its name, a secret is
-/// read from the file the variable names.
+/// read from the file the variable names. What is wrong with that is told
+/// without the name of the file, because people also put the secret itself
+/// there.
 pub fn read(
     variable: impl Fn(&str) -> Option<String>,
     file: impl Fn(&str) -> io::Result<String>,
@@ -50,19 +52,29 @@ pub fn read(
         names.extend(setting.older.iter().map(|older| (older.name(), older)));
         for (name, form) in names {
             let from_file = format!("{name}_FILE");
-            let (name, text) = if let Some(text) = given(name) {
-                (name.to_owned(), Ok(text))
+            let checked = |text: &str| {
+                let value = parse(&setting.kind, text, form)?;
+                setting.kind.check(&value)
+            };
+            let (name, value) = if let Some(text) = given(name) {
+                (name.to_owned(), checked(&text))
             } else if setting.kind.is_secret()
                 && let Some(path) = given(&from_file)
             {
-                let text = file(&path).map(|text| text.trim().to_owned());
-                (from_file, text.map_err(|e| format!("names {path}: {e}")))
+                let value = match file(&path).as_deref().map(str::trim) {
+                    Err(error) => Err(format!("that cannot be read: {error}")),
+                    Ok("") => Err("that is empty".into()),
+                    Ok(text) => {
+                        checked(text).map_err(|why| format!("whose text {why}"))
+                    }
+                };
+                (
+                    from_file,
+                    value.map_err(|why| format!("names a file {why}")),
+                )
             } else {
                 continue;
             };
-            let value = text
-                .and_then(|text| parse(&setting.kind, &text, form))
-                .and_then(|value| setting.kind.check(&value));
             match value {
                 Ok(value) => {
                     reading.layer.set(setting, Some(value));
@@ -140,6 +152,8 @@ mod tests {
         };
         read(variable, |path| match path {
             "/run/secrets/tmdb" => Ok("0123456789abcdef\n".into()),
+            "/run/secrets/empty" => Ok("\n".into()),
+            "/run/secrets/two" => Ok("0123456789abcdef\n".repeat(2)),
             _ => Err(io::ErrorKind::NotFound.into()),
         })
     }
@@ -163,9 +177,31 @@ mod tests {
             environment(&[("TMDB_API_KEY_FILE", "/run/secrets/tmdb")]);
         let value = reading.layer.get(TMDB_KEY.setting().key);
         assert_eq!(value, Some(&Value::Text("0123456789abcdef".into())));
-        let missing = environment(&[("TMDB_API_KEY_FILE", "/nowhere")]);
-        assert!(missing.layer.is_empty());
-        assert_eq!(missing.problems[0].place, "TMDB_API_KEY_FILE");
+    }
+
+    #[test]
+    fn a_file_that_does_not_help_is_told_without_its_name() {
+        for (path, what) in [
+            // Somebody forgot that it has to be a file.
+            (
+                "0123456789abcdef",
+                "names a file that cannot be read: entity not found",
+            ),
+            ("/run/secrets/empty", "names a file that is empty"),
+            (
+                "/run/secrets/two",
+                "names a file whose text has to be one line of ordinary \
+                 length",
+            ),
+        ] {
+            let reading = environment(&[("TMDB_API_KEY_FILE", path)]);
+            assert!(reading.layer.is_empty());
+            let expected = Problem {
+                place: "TMDB_API_KEY_FILE".into(),
+                message: what.into(),
+            };
+            assert_eq!(reading.problems, [expected]);
+        }
     }
 
     #[test]

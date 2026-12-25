@@ -270,6 +270,17 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_line_with_a_password_is_not_repeated() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".env");
+        std::fs::write(&file, "DATABASE_PASSWORD=my s3cret\n").unwrap();
+        let loaded = ConfigLoader::new().with_path(file).load_env_file();
+        let said = format!("{:#}", anyhow::Error::from(loaded.unwrap_err()));
+        assert!(said.contains("has a line that cannot be read"), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
+    }
+
+    #[test]
     fn nothing_set_gives_the_older_defaults() {
         let config = composed(&[]);
         assert_eq!(

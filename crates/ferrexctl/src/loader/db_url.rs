@@ -52,14 +52,12 @@ fn database_password(
         return Ok(Some(password));
     }
 
-    for path in [
-        env.database_password_file.as_ref(),
-        env.ferrex_app_password_file.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(secret) = read_secret_file(path)?
+    for (variable, path) in [
+        ("DATABASE_PASSWORD_FILE", &env.database_password_file),
+        ("FERREX_APP_PASSWORD_FILE", &env.ferrex_app_password_file),
+    ] {
+        if let Some(path) = path
+            && let Some(secret) = read_secret_file(variable, path)?
             && !secret.is_empty()
         {
             return Ok(Some(secret));
@@ -77,13 +75,12 @@ fn database_password(
     Ok(None)
 }
 
-fn read_secret_file(path: &Path) -> Result<Option<String>, ConfigLoadError> {
-    let contents = read_to_string(path).map_err(|source| {
-        ConfigLoadError::SecretFileIo {
-            path: path.to_path_buf(),
-            source,
-        }
-    })?;
+fn read_secret_file(
+    variable: &'static str,
+    path: &Path,
+) -> Result<Option<String>, ConfigLoadError> {
+    let contents = read_to_string(path)
+        .map_err(|source| ConfigLoadError::SecretFileIo { variable, source })?;
     let trimmed = contents.trim();
     if trimmed.is_empty() {
         Ok(None)
@@ -153,6 +150,19 @@ pub fn redact_database_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_in_the_place_of_its_file_is_not_repeated() {
+        let env = EnvConfig {
+            database_password_file: Some("s3cret".into()),
+            ..EnvConfig::default()
+        };
+        let error = database_password(&env).unwrap_err();
+        let said = format!("{:#}", anyhow::Error::from(error));
+        let start = "DATABASE_PASSWORD_FILE names a file that cannot be read: ";
+        assert!(said.starts_with(start), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
+    }
 
     #[test]
     fn a_database_address_in_the_log_carries_no_password() {
