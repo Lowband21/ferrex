@@ -163,27 +163,34 @@ impl Scanned {
         self.rest().await
     }
 
-    /// Waits until nothing is left to do.
+    /// Waits until nothing is left to do. Many files can take a while, but a
+    /// scan that does not get on for a minute never ends.
     pub async fn rest(&self) -> Result<()> {
-        let mut quiet = 0;
-        for _ in 0..600 {
+        let (mut quiet, mut stuck, mut before) = (0, 0, (0, 0));
+        for _ in 0..6000 {
             sleep(Duration::from_millis(100)).await;
-            quiet = if self.is_idle().await? { quiet + 1 } else { 0 };
+            let jobs = self.jobs().await?;
+            quiet = if jobs.0 == 0 { quiet + 1 } else { 0 };
+            stuck = if jobs == before { stuck + 1 } else { 0 };
             if quiet == 5 {
                 return Ok(());
             }
+            if stuck == 600 {
+                break;
+            }
+            before = jobs;
         }
-        bail!("the scan does not end")
+        bail!("the scan does not end: {before:?} jobs")
     }
 
-    /// Whether nobody works on files. Pictures do not come without a network,
-    /// and nobody waits for them.
-    async fn is_idle(&self) -> Result<bool> {
-        let busy: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM orchestrator_jobs WHERE kind <> 5 AND state IN ('ready','deferred','leased')",
+    /// How many jobs are open, and how many are done. Pictures do not come
+    /// without a network, and nobody waits for them.
+    async fn jobs(&self) -> Result<(i64, i64)> {
+        let jobs = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE state IN ('ready','deferred','leased')), count(*) FILTER (WHERE state = 'completed') FROM orchestrator_jobs WHERE kind <> 5",
         )
         .fetch_one(&self.pool)
         .await?;
-        Ok(busy == 0)
+        Ok(jobs)
     }
 }

@@ -20,29 +20,45 @@ use std::{
 use tokio::net::TcpListener;
 
 /// Its number, its title, the year, how many minutes it takes, and who made
-/// it.
+/// it. Without a year or a length, nobody has written it down.
 type Film = (u64, &'static str, u16, u32, &'static str);
 
-const FILMS: [Film; 6] = [
+const FILMS: [Film; 13] = [
     (14784, "The Fall", 2006, 117, "Tarsem Singh"),
     (621191, "The Fall", 2019, 7, "Jonathan Glazer"),
     (841, "Dune", 1984, 137, "David Lynch"),
     (438631, "Dune", 2021, 155, "Denis Villeneuve"),
     (1366, "Rocky", 1976, 119, "John G. Avildsen"),
+    (78, "Blade Runner", 1982, 117, "Ridley Scott"),
+    (335984, "Blade Runner 2049", 2017, 164, "Denis Villeneuve"),
+    (530915, "1917", 2019, 119, "Sam Mendes"),
+    (14161, "2012", 2009, 158, "Roland Emmerich"),
+    (77338, "The Intouchables", 2011, 113, "Olivier Nakache"),
+    (161, "Ocean's Eleven", 2001, 116, "Steven Soderbergh"),
     (91961, "Night Train Home", 1961, 84, "Somebody Else"),
+    (91962, "Quiet Water", 0, 0, "Somebody Else"),
 ];
+
+/// What a film is called in another country.
+const ELSEWHERE: [(u64, &str); 1] = [(77338, "Ziemlich beste Freunde")];
 
 /// Its number, its title, the year, and how many episodes each season has.
 type Series = (u64, &'static str, u16, &'static [u16]);
 
-const SERIES: [Series; 3] = [
+const SERIES: [Series; 4] = [
     (2316, "The Office", 2005, &[6, 22]),
     (2996, "The Office", 2001, &[6, 6]),
     (91974, "Harbour Lights", 1974, &[2]),
+    (91975, "Lantern Street", 1998, &[6, 22]),
 ];
 
+/// How many episodes a series has outside its seasons.
+const SPECIALS: [(u64, u16); 1] = [(91975, 2)];
+
 /// Nobody has sent in a picture of these.
-const NO_PICTURES: [u64; 2] = [91961, 91974];
+const NO_PICTURES: [u64; 10] = [
+    78, 161, 14161, 77338, 91961, 91962, 91974, 91975, 335984, 530915,
+];
 
 fn picture(kind: &str, id: u64) -> Value {
     if NO_PICTURES.contains(&id) {
@@ -122,15 +138,22 @@ async fn search(
     tmdb.asked.lock().unwrap().push(what);
     let years = ["year", "primary_release_year", "first_air_date_year"];
     let year = years.iter().find_map(|name| query.get(*name)?.parse().ok());
-    let fits = |title: &str, from: u16| {
-        title.to_lowercase().contains(&name.to_lowercase())
+    // It does not mind if somebody leaves out an apostrophe.
+    let letters = |text: &str| {
+        let text = text.to_lowercase();
+        text.replace(|one: char| !one.is_alphanumeric(), "")
+    };
+    let said = letters(&name);
+    let fits = |id: u64, title: &'static str, from: u16| {
+        let mut names = elsewhere(id).chain([title]);
+        names.any(|name| letters(name).contains(&said))
             && year.is_none_or(|year: u16| year == from)
     };
     let results: Vec<_> = if kind == "movie" {
-        let films = FILMS.iter().filter(|film| fits(film.1, film.2));
+        let films = FILMS.iter().filter(|film| fits(film.0, film.1, film.2));
         films.map(short_film).collect()
     } else {
-        let series = SERIES.iter().filter(|one| fits(one.1, one.2));
+        let series = SERIES.iter().filter(|one| fits(one.0, one.1, one.2));
         series.map(short_series).collect()
     };
     Json(json!({
@@ -139,11 +162,17 @@ async fn search(
     }))
 }
 
+fn elsewhere(id: u64) -> impl Iterator<Item = &'static str> {
+    let names = ELSEWHERE.iter().filter(move |one| one.0 == id);
+    names.map(|one| one.1)
+}
+
 fn short_film(&(id, title, year, ..): &Film) -> Value {
+    let known = format!("{year}-05-05");
     json!({
         "id": id, "title": title, "original_title": title,
         "original_language": "en", "overview": "", "adult": false,
-        "video": false, "release_date": format!("{year}-05-05"),
+        "video": false, "release_date": if year == 0 { "" } else { &known },
         "genre_ids": [], "popularity": 1.0, "vote_average": 7.0,
         "vote_count": 100, "poster_path": picture("poster", id),
         "backdrop_path": picture("wide", id),
@@ -172,6 +201,7 @@ async fn film(State(tmdb): Here, Path(id): Path<u64>) -> Answer {
     tmdb.asked.lock().unwrap().push(format!("/movie/{id}"));
     let film = FILMS.iter().find(|film| film.0 == id);
     let film = film.ok_or(StatusCode::NOT_FOUND)?;
+    let elsewhere = elsewhere(id).map(|name| json!({"title": name}));
     Ok(with(
         short_film(film),
         json!({
@@ -186,6 +216,9 @@ async fn film(State(tmdb): Here, Path(id): Path<u64>) -> Answer {
             "credits": {"id": id, "cast": [], "crew": [
                 {"job": "Director", "name": film.4}
             ]},
+            "alternative_titles": {
+                "titles": elsewhere.collect::<Vec<_>>()
+            },
         }),
     ))
 }
@@ -194,7 +227,9 @@ async fn series(State(tmdb): Here, Path(id): Path<u64>) -> Answer {
     tmdb.asked.lock().unwrap().push(format!("/tv/{id}"));
     let one = SERIES.iter().find(|one| one.0 == id);
     let one = one.ok_or(StatusCode::NOT_FOUND)?;
-    let seasons = one.3.iter().zip(1..).map(|(count, number)| {
+    let seasons = one.3.iter().zip(1..);
+    let seasons = seasons.chain(specials(id).map(|count| (count, 0)));
+    let seasons = seasons.map(|(count, number)| {
         json!({
             "id": id * 100 + number, "season_number": number,
             "name": format!("Season {number}"), "overview": "",
@@ -231,11 +266,19 @@ fn about_episode(series: &Series, season: u16, number: u16) -> Value {
     })
 }
 
+fn specials(id: u64) -> Option<&'static u16> {
+    let specials = SPECIALS.iter().find(|one| one.0 == id);
+    specials.map(|one| &one.1)
+}
+
 /// How many episodes a season has.
 fn season_of(id: u64, season: u16) -> Option<(&'static Series, u16)> {
     let one = SERIES.iter().find(|one| one.0 == id)?;
-    let at = usize::from(season).checked_sub(1)?;
-    Some((one, *one.3.get(at)?))
+    let count = match usize::from(season).checked_sub(1) {
+        Some(at) => one.3.get(at),
+        None => specials(id),
+    };
+    Some((one, *count?))
 }
 
 async fn season(Path((id, season)): Path<(u64, u16)>) -> Answer {
