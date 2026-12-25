@@ -16,6 +16,24 @@ enum BrowsePalette {
     static let play = FerrexColorRole.playAction.color
 }
 
+/// Keep disabled labels readable over both the guide and sheet material.
+/// The system still owns focus, activation and disabled semantics.
+struct BrowsePrimaryAction: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(enabled ? BrowsePalette.canvas : BrowsePalette.muted)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 18).padding(.vertical, 8)
+            .frame(minHeight: 48)
+            .background(enabled ? BrowsePalette.accent : BrowsePalette.drawer, in: Capsule())
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed && enabled ? 0.78 : 1)
+    }
+}
+
 /// A one-pixel rule.
 struct BrowseRule: View {
     var body: some View {

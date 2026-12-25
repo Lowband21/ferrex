@@ -1,4 +1,5 @@
 import Foundation
+import FerrexConnectFfi
 @testable import FerrexClient
 
 extension BrowseFixture {
@@ -17,11 +18,20 @@ extension BrowseFixture {
 
 /// A scripted `SearchService`.
 @MainActor
-final class BrowseFixtureSearch: SearchService {
+final class BrowseFixtureSearch: SearchService, CollectionBuilding {
+    var progress: BuilderProgress?
+    var missedStatus = false
+    func prepareDiscovery() async {}
+
+    func prepareSave(review: UUID, title: String, picks: [BuilderPick]) async throws -> CollectionWrite {
+        throw FeatureRequestError.Unsupported
+    }
+
     var supportsDiscovery = true
+    var availabilityMessage: String?
     var answer: (@MainActor (MediaSearchRequest) -> MediaSearchOutcome)?
-    var discoverAnswer: (@MainActor (String) -> MediaSearchOutcome)?
-    var changeAnswer: (@MainActor (String, UUID, String) -> MediaSearchOutcome)?
+    var discoverAnswer: (@MainActor (String) -> DraftOutcome)?
+    var changeAnswer: (@MainActor (String, UUID, String) -> DraftOutcome)?
     private(set) var changes: [String] = []
     var holdNext = false
     private(set) var requests: [MediaSearchRequest] = []
@@ -37,17 +47,17 @@ final class BrowseFixtureSearch: SearchService {
         return .noResults(query: request.text)
     }
 
-    func discover(_ text: String) async -> MediaSearchOutcome {
+    func discover(_ text: String) async -> DraftOutcome {
         discoveries.append(text)
         await holdIfAsked()
         if let discoverAnswer { return discoverAnswer(text) }
-        return .noResults(query: text)
+        return .failure("No draft")
     }
 
-    func followUp(_ text: String, review: UUID, instruction: String) async -> MediaSearchOutcome {
+    func followUp(_ text: String, review: UUID, instruction: String) async -> DraftOutcome {
         changes.append(instruction)
         await holdIfAsked()
-        guard let changeAnswer else { return .noResults(query: text) }
+        guard let changeAnswer else { return .failure("No draft") }
         return changeAnswer(text, review, instruction)
     }
 

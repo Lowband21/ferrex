@@ -7,7 +7,7 @@ import FerrexPresentationCore
 
 final class LiveAuthoringTests: XCTestCase {
     @MainActor
-    private final class Recorder: CollectionWriter {
+    final class Recorder: CollectionWriter {
         var accepted = [CollectionWrite]()
         var resolutions = [Bool]()
         var next: CollectionSaveResult = .pending
@@ -27,6 +27,34 @@ final class LiveAuthoringTests: XCTestCase {
             resolutions.append(resolve)
             return next
         }
+    }
+
+    @MainActor
+    func testLiveCompositionBindsTheBuilderToTheVerifiedWriteOwner() throws {
+        let composition = ClientComposition.live()
+        let session = SessionModel(runtime: composition.makeRuntime())
+        let data = composition.makeData(session)
+        let features = try XCTUnwrap(data.features)
+        XCTAssertTrue(features.collectionWriter === session)
+        XCTAssertFalse(features.canSaveCollections)
+        data.session?.follow(.ready(CorpusSession.identity()))
+        XCTAssertTrue(features.canSaveCollections)
+        let before = try XCTUnwrap(features.session)
+        let (writer, _) = try features.writer(for: before)
+        XCTAssertTrue(writer === session)
+        let draft = features.builder
+        draft.idea = "Small town mysteries"
+        data.session?.follow(.connecting(server: LibraryFixtures.server))
+        XCTAssertFalse(features.canSaveCollections)
+        XCTAssertThrowsError(try features.writer(for: before))
+        XCTAssertFalse(features.builder === draft)
+        XCTAssertTrue(features.builder.idea.isEmpty)
+
+        let stub = SessionModel(runtime: FakeSessionRuntime())
+        let readOnly = composition.makeData(stub)
+        readOnly.session?.follow(.ready(CorpusSession.identity()))
+        XCTAssertNil(readOnly.features?.collectionWriter)
+        XCTAssertFalse(try XCTUnwrap(readOnly.features).canSaveCollections)
     }
 
     private let caps = "api/v1/collections/authoring-capabilities"

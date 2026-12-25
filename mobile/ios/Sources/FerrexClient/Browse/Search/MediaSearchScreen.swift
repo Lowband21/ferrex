@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// The Search destination (Android `PhoneSearchPanel`): the query field, the
-/// result tabs, Discover when the server offers it, then status, notices and
-/// results. Opening the screen probes support. Only a tap starts Discover.
+/// Only the query and active media type drive library lookup.
 struct MediaSearchScreen: View {
     let store: BrowseStore
     let model: MediaSearchModel
     let navigator: any BrowseNavigator
+    @Environment(\.dynamicTypeSize) private var textSize
     @FocusState private var queryFocused: Bool
 
     var body: some View {
@@ -20,19 +19,21 @@ struct MediaSearchScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(BrowsePalette.canvas)
-        .task(id: model.bindingRevision) { await model.prepareDiscovery() }
         .task(id: model.pendingRevision) { await model.runPendingSearch() }
     }
 
     private func queryField(_ state: MediaSearchState) -> some View {
         let model = self.model
+        let hint = textSize.isAccessibilitySize ? "Search" :
+            state.tab == .movies ? "Movie title, actor or director" : "Series, episode or person"
         return HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(BrowsePalette.muted)
                 .accessibilityHidden(true)
-            TextField("Titles, episodes, people…", text: Binding(
+            TextField("Search media", text: Binding(
                 get: { MainActor.assumeIsolated { model.state.query } },
-                set: { value in MainActor.assumeIsolated { model.editQuery(value) } }))
+                set: { value in MainActor.assumeIsolated { model.editQuery(value) } }),
+                prompt: Text(hint).foregroundColor(BrowsePalette.muted))
                 .focused($queryFocused)
                 .submitLabel(.search)
                 .onSubmit { queryFocused = false }
@@ -55,8 +56,11 @@ struct MediaSearchScreen: View {
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 52)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .background(BrowsePalette.drawer, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(queryFocused ? BrowsePalette.accent : BrowsePalette.line))
+        .padding(.horizontal, 16).padding(.top, 12)
     }
 
     private func tabs(_ state: MediaSearchState) -> some View {
@@ -67,8 +71,8 @@ struct MediaSearchScreen: View {
                     Text(tab.label)
                         .font(.subheadline.weight(chosen ? .semibold : .regular))
                         .foregroundStyle(chosen ? BrowsePalette.accent : BrowsePalette.muted)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .overlay(alignment: .bottom) {
                             Rectangle().fill(BrowsePalette.accent).frame(height: 2).opacity(chosen ? 1 : 0)
                         }
@@ -77,31 +81,12 @@ struct MediaSearchScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
             }
-            Spacer(minLength: 8)
-            if model.supportsDiscovery { discoverButton(state) }
         }
-        .padding(.horizontal, 4)
-    }
-
-    private func discoverButton(_ state: MediaSearchState) -> some View {
-        let label = state.canCancelDiscovery ? "Cancel Discover" : state.canRerunDiscovery ? "Run Discover again" : "Discover"
-        let symbol = state.canCancelDiscovery ? "stop.circle" : state.canRerunDiscovery ? "arrow.clockwise" : "sparkles"
-        let enabled = state.canCancelDiscovery || state.canRerunDiscovery || state.canDiscover
-        return BrowseIconButton(symbol: symbol, label: label, selected: state.mode == .discovery, enabled: enabled,
-                                value: "Watch history is not used") {
-            if state.canCancelDiscovery {
-                model.cancelDiscovery()
-            } else if state.canRerunDiscovery {
-                Task { await model.rerunDiscovery() }
-            } else {
-                Task { await model.discover() }
-            }
-        }
-        .padding(.trailing, 8)
+        .padding(.horizontal, 16).padding(.top, 4)
     }
 }
 
-/// Status, notices and rows for the current query, tab and mode. Its scroll
+/// Status, notices and rows for the current query and tab. Its scroll
 /// position is retained per results identity.
 struct MediaSearchResults: View {
     let store: BrowseStore
@@ -171,20 +156,27 @@ struct MediaSearchResults: View {
     private func status(_ state: MediaSearchState) -> some View {
         switch state.phase {
         case .idle:
-            BrowseStatusBand(title: "Enter at least two characters to search the current server.")
+            ContentUnavailableView {
+                Label("Search your library", systemImage: state.tab == .movies ? "film" : "tv")
+            } description: {
+                Text(state.tab == .movies ? "Enter a movie title or a cast or crew member’s name."
+                     : "Find a show, a person or an episode. Matching episodes appear under their series.")
+            }
+            .padding(.top, 22)
         case .keepTyping:
-            BrowseStatusBand(title: "Keep typing to start search.")
+            BrowseStatusBand(title: "Enter one more character to search.")
         case .unavailable:
             BrowseStatusBand(title: "Search is unavailable until the protected connection is ready.", tone: .error)
         case .loadingFirst:
-            BrowseStatusBand(title: state.mode == .search ? "Searching for “\(state.query.trimmingCharacters(in: .whitespaces))”…"
-                                                          : "Discover is running",
-                             message: state.mode == .discovery ? "Watch history is not used." : "", loading: true)
+            BrowseStatusBand(title: "Searching \(state.tab.label.lowercased())…", loading: true)
         case .ready:
             switch state.outcome {
             case .noResults(let query):
-                BrowseStatusBand(title: "No results",
-                                 message: "No available media matched “\(query)”. Try a title, episode number, or person name.")
+                let other: MediaSearchTab = state.tab == .movies ? .series : .movies
+                BrowseStatusBand(title: "No matching \(state.tab.label.lowercased())",
+                                 message: "Check the spelling of “\(query)” or try another name.")
+                Button("Search \(other.label.lowercased()) instead") { model.selectTab(other) }
+                    .foregroundStyle(BrowsePalette.accent).frame(minHeight: 44)
             case .failure(let failure):
                 BrowseStatusBand(title: failure.kind.title, message: failure.message, tone: .error,
                                  action: retryAction(state, label: "Retry search"))
@@ -202,24 +194,10 @@ struct MediaSearchResults: View {
     @ViewBuilder
     private func notices(_ state: MediaSearchState) -> some View {
         if let page = state.outcome?.page {
-            if let discovery = page.discovery {
-                if let interpretation = discovery.interpretation {
-                    Text(interpretation).font(.body)
-                }
-                if let last = discovery.lastChange {
-                    Text("Last change · \(last)").font(.caption).foregroundStyle(BrowsePalette.muted)
-                }
-                if let review = discovery.reviewID {
-                    DiscoveryFollowUp(model: model, review: review).id(review)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(discovery.coverage)
-                    if let requirements = discovery.requirements { Text(requirements) }
-                    ForEach(discovery.notices, id: \.self) { Text($0) }
-                }
-                .font(.caption)
-                .foregroundStyle(BrowsePalette.muted)
-                .accessibilityElement(children: .combine)
+            if !state.entries.isEmpty {
+                let noun = state.tab == .series ? "series" : page.totalGroups == 1 ? "movie" : "movies"
+                Text("\(page.totalGroups) matching \(noun)")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(BrowsePalette.muted)
             }
             if page.staleCache {
                 BrowseStatusBand(title: "Cache needs retry",
@@ -230,7 +208,7 @@ struct MediaSearchResults: View {
     }
 
     private func sectionHeading(_ state: MediaSearchState, _ index: Int) -> String? {
-        guard state.mode == .search, case .resolved(let result) = state.entries[index].row,
+        guard case .resolved(let result) = state.entries[index].row,
               let section = result.section else { return nil }
         if index > 0, case .resolved(let previous) = state.entries[index - 1].row, previous.section == section {
             return nil
@@ -248,9 +226,9 @@ struct MediaSearchResults: View {
                 navigator.openDetail(route, title: result.title, caller: caller, leaving: store.anchor(for: .search))
             } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    BrowseArtwork(key: result.poster, images: store.images)
-                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                        .frame(width: 64)
+                    BrowseArtwork(key: result.poster, images: store.images, width: result.isEpisodeMatch ? 88 : 64)
+                        .frame(width: result.isEpisodeMatch ? 88 : 64, height: result.isEpisodeMatch ? 50 : 96)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(MediaSearchResults.highlighted(result.title, result.highlights))
                             .font(.subheadline.weight(.semibold))
@@ -260,16 +238,6 @@ struct MediaSearchResults: View {
                             .font(.caption)
                             .foregroundStyle(BrowsePalette.muted)
                             .lineLimit(2)
-                        if !result.facts.isEmpty {
-                            Text("Catalog facts: " + result.facts.joined(separator: " • "))
-                                .font(.caption)
-                                .foregroundStyle(BrowsePalette.muted)
-                        }
-                        if let interpretation = result.interpretation {
-                            Text(interpretation)
-                                .font(.caption)
-                                .foregroundStyle(BrowsePalette.muted)
-                        }
                     }
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -284,8 +252,7 @@ struct MediaSearchResults: View {
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(result.title)
-            .accessibilityValue(([result.subtitle] + result.facts + [result.interpretation ?? ""])
-                .filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityValue(result.subtitle)
             .accessibilityHint("Opens details")
             .accessibilityAddTraits(.isButton)
         case .cacheMiss(let miss):
@@ -398,40 +365,5 @@ struct MediaSearchRecoveryRow: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// SwiftUI discards the draft when a different proposal replaces its parent.
-private struct DiscoveryFollowUp: View {
-    let model: MediaSearchModel
-    let review: UUID
-    @State private var text = ""
-    @FocusState private var editing: Bool
-    private var change: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool { !change.isEmpty && change.utf8.count <= 512 && model.state.discoveryStatus == .complete }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                TextField("What should change?", text: $text, axis: .vertical)
-                    .lineLimit(1...4)
-                    .focused($editing)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("discovery-follow-up")
-                    .disabled(model.state.discoveryStatus == .running)
-                Button("Update picks") {
-                    let instruction = change
-                    editing = false
-                    Task { await model.followUp(review: review, instruction: instruction) }
-                }
-                .buttonStyle(.bordered)
-                .disabled(!ready)
-            }
-            if change.utf8.count > 512 {
-                Text("Shorten your follow-up to continue.").font(.caption)
-            } else if let error = model.state.followUpError {
-                Text(error).font(.caption)
-            }
-        }
     }
 }

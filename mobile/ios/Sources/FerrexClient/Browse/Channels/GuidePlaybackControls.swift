@@ -131,7 +131,7 @@ struct GuidePlaybackControls: View {
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity, minHeight: 32)
                 }
-                .buttonStyle(ChannelPrimaryAction())
+                .buttonStyle(BrowsePrimaryAction())
                 .disabled(!player.canTune)
                 ForEach(skips, id: \.command) { skip in
                     Button(skip.label, systemImage: skip.command == .skipTitle ? "forward.end.fill" : "arrow.triangle.2.circlepath") {
@@ -241,7 +241,7 @@ private struct UpdatedLineupReview: View {
                 Label(review.choice.label, systemImage: "play.fill")
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(ChannelPrimaryAction())
+            .buttonStyle(BrowsePrimaryAction())
             .padding().background(.regularMaterial)
         }
     }

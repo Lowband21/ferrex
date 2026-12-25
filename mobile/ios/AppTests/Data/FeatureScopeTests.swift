@@ -37,16 +37,20 @@ final class FeatureScopeTests: XCTestCase {
         let playback = NativeSessionIdentity(authority: owner.authority, access: owner.access, deviceID: owner.deviceID,
                                              deviceSessionID: owner.deviceSessionID, loginGeneration: owner.loginGeneration,
                                              scope: .playback)
+        let draft = data.features.builder
+        draft.idea = "A private draft"
         data.follow(.ready(playback))
+        XCTAssertFalse(data.features.builder === draft)
+        XCTAssertTrue(data.features.builder.trimmed.isEmpty)
         let current = try XCTUnwrap(data.featureSession)
         XCTAssertFalse(current.fullAccess)
         XCTAssertNotEqual(current, before)
         XCTAssertThrowsError(try data.requireCurrent(before))
         XCTAssertThrowsError(try data.features.verified(owner))
         XCTAssertThrowsError(try data.features.writer(for: current))
-        let search = LiveSearch(data: data)
-        await search.prepareDiscovery()
-        XCTAssertFalse(search.supportsDiscovery)
+        let builder = LiveCollectionBuilder(data: data)
+        await builder.prepareDiscovery()
+        XCTAssertFalse(builder.supportsDiscovery)
         XCTAssertTrue(fixture.json.paths().isEmpty)
         let full = ShellAccountScope(session: owner, loginGeneration: .unexposed)
         let limited = ShellAccountScope(session: playback, loginGeneration: .unexposed)

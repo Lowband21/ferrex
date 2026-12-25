@@ -9,10 +9,16 @@ struct CollectionsRoot: View {
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
 
     var body: some View {
-        if let features = store?.features, let session = features.session, let shell {
-            CollectionList(collection: collection, features: features, session: session,
-                           navigator: PhoneShellBrowseNavigator(shell: shell))
-                .id(session.generation)
+        if let store, let features = store.features, let session = features.session, let shell {
+            let navigator = PhoneShellBrowseNavigator(shell: shell)
+            Group {
+                if collection == nil, features.canSaveCollections, features.builder.presented {
+                    CollectionBuilder(model: features.builder, features: features, session: session,
+                                      images: store.images, navigator: navigator)
+                } else {
+                    CollectionList(collection: collection, features: features, session: session, navigator: navigator)
+                }
+            }.id(session.generation)
         } else {
             UnavailableSurface(.collections)
         }
@@ -40,12 +46,23 @@ private struct CollectionList: View {
         Group {
             switch page {
             case .loading:
-                ProgressView("Loading collections…")
+                if collection == nil, features.canSaveCollections {
+                    List {
+                        builderEntry
+                        OutstandingSaves(features: features, session: session)
+                        ProgressView("Loading collections…").listRowBackground(ShellPalette.bar)
+                    }
+                } else {
+                    ProgressView("Loading collections…")
+                }
             case .directory(let rows):
                 List {
+                    if features.canSaveCollections { builderEntry }
                     OutstandingSaves(features: features, session: session)
                     if rows.isEmpty {
-                        ContentUnavailableView("No collections", systemImage: "square.stack")
+                        ContentUnavailableView("No saved collections", systemImage: "square.stack",
+                                               description: Text("Saved lists will appear here."))
+                            .listRowBackground(ShellPalette.bar)
                     }
                     ForEach(rows, id: \.id) { row in
                         Button {
@@ -106,10 +123,16 @@ private struct CollectionList: View {
             case .missing:
                 ContentUnavailableView("Collection unavailable", systemImage: "square.stack")
             case .failed:
-                ContentUnavailableView {
-                    Label("Collections could not be loaded", systemImage: "square.stack")
-                } actions: {
-                    Button("Retry") { revision &+= 1 }
+                List {
+                    if collection == nil, features.canSaveCollections {
+                        builderEntry
+                        OutstandingSaves(features: features, session: session)
+                    }
+                    ContentUnavailableView {
+                        Label("Collections could not be loaded", systemImage: "square.stack")
+                    } actions: {
+                        Button("Retry") { revision &+= 1 }
+                    }
                 }
             }
         }
@@ -118,6 +141,38 @@ private struct CollectionList: View {
         .tint(ShellPalette.accent)
         .task(id: revision) { await load() }
         .onChange(of: features.collectionRevision) { revision &+= 1 }
+    }
+
+    private var builderEntry: some View {
+        let model = features.builder
+        let resume = !model.saved && (model.building || model.page != nil || !model.trimmed.isEmpty)
+        let label = model.building ? "View draft progress" : model.pendingSave ? "Check collection save"
+            : resume ? "Resume draft" : "Build a collection"
+        return Button {
+            guard features.session == session else { return }
+            if model.saved { model.reset() }
+            model.presented = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "sparkles")
+                    .font(.title2).foregroundStyle(ShellPalette.accent)
+                    .frame(width: 44, height: 44)
+                    .background(ShellPalette.accent.opacity(0.13), in: Circle())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(label)
+                        .font(.headline).foregroundStyle(ShellPalette.text)
+                    Text(model.building ? model.progress.map { "\($0.state) · \($0.total)" } ?? "Preparing your draft…"
+                         : resume ? model.trimmed : "Describe an idea, review the picks and save your favorites.")
+                        .lineLimit(3).font(.subheadline).foregroundStyle(ShellPalette.muted)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundStyle(ShellPalette.muted)
+            }.padding(.vertical, 12).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("open-collection-builder")
+        .listRowBackground(ShellPalette.bar)
     }
 
     private func load() async {

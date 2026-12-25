@@ -218,7 +218,7 @@ struct EditUpcoming: View {
             Text(submitting ? "Applying…" : reviewing ? "Apply changes" : "Review changes")
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(ChannelPrimaryAction())
+        .buttonStyle(BrowsePrimaryAction())
         .disabled(submitting || !order.changed || (fresh && order.rows.isEmpty))
         .id(reviewing)
         .padding().background(.bar)

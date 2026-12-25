@@ -14,24 +14,6 @@ enum GuideInk {
     }
 }
 
-/// Keep disabled labels readable over both the guide and sheet material.
-/// The system still owns focus, activation and disabled semantics.
-struct ChannelPrimaryAction: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(enabled ? ShellPalette.canvas : GuideInk.quiet)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 18).padding(.vertical, 8)
-            .frame(minHeight: 48)
-            .background(enabled ? GuideInk.accent : GuideInk.raised, in: Capsule())
-            .contentShape(Capsule())
-            .opacity(configuration.isPressed && enabled ? 0.78 : 1)
-    }
-}
-
 /// Keep the primary action within reach on tall screens. In landscape,
 /// with the keyboard up, or at large text sizes, leave enough room for
 /// the form by moving the same action into its scrolling content.

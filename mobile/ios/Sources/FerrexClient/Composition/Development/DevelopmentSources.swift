@@ -145,10 +145,9 @@ final class DevelopmentHome: HomeFeed {
     }
 }
 
-/// Title search over the development library; no Discover.
+/// Title search over the development library.
 @MainActor
 final class DevelopmentSearch: SearchService {
-    let supportsDiscovery = false
 
     func search(_ request: MediaSearchRequest) async -> MediaSearchOutcome {
         let needle = request.text
@@ -175,7 +174,6 @@ final class DevelopmentSearch: SearchService {
             : .results(MediaSearchPage(query: needle, rows: rows, totalGroups: rows.count))
     }
 
-    func discover(_ text: String) async -> MediaSearchOutcome { .noResults(query: text) }
 }
 
 /// No artwork: the development library has none, so every slot shows its placeholder.

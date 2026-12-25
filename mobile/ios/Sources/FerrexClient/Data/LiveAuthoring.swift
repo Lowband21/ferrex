@@ -107,6 +107,7 @@ final class CollectionSubmission {
     private(set) var failed = false
     private(set) var result: CollectionSaveResult?
     private(set) var canResolve = false
+    var isBuilder: Bool { command.kind == "create_from_proposal" }
 
     init(_ command: CollectionWrite, in session: FeatureSession, result: CollectionSaveResult? = nil) {
         self.command = command
@@ -130,7 +131,7 @@ final class CollectionSubmission {
             if result == nil {
                 next = try await writer.accept(command, for: identity)
             } else {
-                if resolve {
+                if resolve && !isBuilder {
                     let authoring = try await features.authoring(in: session)
                     guard authoring.actions().terminalResolution else { throw FeatureRequestError.Unsupported }
                 }
@@ -141,7 +142,9 @@ final class CollectionSubmission {
             guard let next else { throw NativeRequestError.stale }
             result = next
             if case .committed = next { features.didSaveCollection() }
-            if next == .unresolved {
+            if next == .unresolved && isBuilder {
+                canResolve = true
+            } else if next == .unresolved {
                 let actions = try? await features.authoring(in: session)
                 canResolve = actions?.actions().terminalResolution == true
             }
@@ -156,7 +159,15 @@ extension LiveFeatureData {
         let (writer, identity) = try writer(for: session)
         let commands = try await writer.outstanding(for: identity)
         _ = try current(session)
-        return commands.map { CollectionSubmission($0, in: session, result: .pending) }
+        return commands.map { command in
+            // The directory and the draft must report the same receipt. A
+            // cold launch has only the journal and always starts by checking.
+            if let active = builder.submission, active.session == session,
+               active.command == command, active.result != nil {
+                return active
+            }
+            return CollectionSubmission(command, in: session, result: .pending)
+        }
     }
 }
 

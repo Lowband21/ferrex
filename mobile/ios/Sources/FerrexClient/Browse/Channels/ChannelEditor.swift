@@ -335,7 +335,7 @@ struct ChannelEditor: View {
             Button(action: action) {
                 Text(label).bold().frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(ChannelPrimaryAction())
+            .buttonStyle(BrowsePrimaryAction())
             .disabled(busy || !enabled)
         }
         .padding().background(.ultraThinMaterial)

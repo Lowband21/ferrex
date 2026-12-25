@@ -249,7 +249,7 @@ private struct ChannelList: View {
 
     private var newChannel: some View {
         Button("New channel", systemImage: "plus") { creator = true }
-            .buttonStyle(ChannelPrimaryAction()).disabled(busy)
+            .buttonStyle(BrowsePrimaryAction()).disabled(busy)
     }
 
     @ViewBuilder private func rows(_ directory: ChannelDirectory) -> some View {

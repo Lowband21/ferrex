@@ -25,3 +25,30 @@ extension SessionModel {
         return try await writeOwner.resolveCollection(operation, for: identity)
     }
 }
+
+extension SessionModel: CollectionWriter {
+    func accept(_ command: CollectionWrite, for identity: NativeSessionIdentity) async throws -> CollectionSaveResult {
+        try await enqueueCollection(command, for: identity).clientResult
+    }
+
+    func outstanding(for identity: NativeSessionIdentity) async throws -> [CollectionWrite] {
+        try await pendingCollectionWrites(for: identity)
+    }
+
+    func disposition(_ operation: String, resolve: Bool,
+                     for identity: NativeSessionIdentity) async throws -> CollectionSaveResult? {
+        if resolve { return try await resolveCollection(operation, for: identity).clientResult }
+        return try await collectionStatus(operation, for: identity)?.clientResult
+    }
+}
+
+private extension NativeCollectionWriteStatus {
+    var clientResult: CollectionSaveResult {
+        switch self {
+        case .pending: .pending
+        case .unresolved: .unresolved
+        case .committed(_, _, let available): .committed(available: available)
+        case .conflict: .conflict
+        }
+    }
+}

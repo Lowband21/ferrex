@@ -27,26 +27,11 @@ public protocol HomeFeed: AnyObject, Sendable {
     func home() async -> HomeFeedOutcome
 }
 
-/// Text search and Discover for the bound account (SRCH-01, -02, -04, -05).
+/// Library lookup for the bound account.
 @MainActor
 public protocol SearchService: AnyObject, Sendable {
     /// One page of results. The answer echoes the query it answers.
     func search(_ request: MediaSearchRequest) async -> MediaSearchOutcome
-    /// One terminal Discover run for `text`; called only on an explicit Discover.
-    func discover(_ text: String) async -> MediaSearchOutcome
-    /// Apply plain text to a verified review in the same session.
-    func followUp(_ text: String, review: UUID, instruction: String) async -> MediaSearchOutcome
-    /// Whether the server offers Discover; without it, Search offers none.
-    var supportsDiscovery: Bool { get }
-    /// A capability read only. It never submits text or starts a run.
-    func prepareDiscovery() async
-}
-
-extension SearchService {
-    public func prepareDiscovery() async {}
-    public func followUp(_ text: String, review: UUID, instruction: String) async -> MediaSearchOutcome {
-        .failure(MediaSearchFailure(query: text, kind: .server, message: "This review is no longer available.", retryable: false))
-    }
 }
 
 /// The player owner (report slice 10): Play from a Browse card. With none

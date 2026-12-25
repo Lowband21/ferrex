@@ -120,10 +120,12 @@ struct CollectionResult: View {
                 Text(submission.result == .pending ? "Waiting for confirmation." : "The outcome is unknown.")
                 Button("Check status") { Task { await submission.update(using: features) } }
                 if submission.result == .unresolved, submission.canResolve {
-                    Button("Resolve save…") { confirm = true }
-                        .confirmationDialog("The server may apply the original save or reject it.", isPresented: $confirm,
+                    Button(submission.isBuilder ? "Retry original save…" : "Resolve save…") { confirm = true }
+                        .confirmationDialog(submission.isBuilder
+                                            ? "Send the same collection again? If already saved, the server returns its receipt."
+                                            : "The server may apply the original save or reject it.", isPresented: $confirm,
                                             titleVisibility: .visible) {
-                            Button("Resolve original save") {
+                            Button(submission.isBuilder ? "Retry original save" : "Resolve original save") {
                                 Task { await submission.update(using: features, resolve: true) }
                             }
                         }
@@ -153,7 +155,7 @@ struct OutstandingSaves: View {
             if !saves.isEmpty {
                 Section("Pending saves") {
                     ForEach(saves, id: \.command.operation) { save in
-                        DisclosureGroup("Save \(save.command.operation.prefix(8))") {
+                        DisclosureGroup(save.isBuilder ? "Collection from draft" : "Save \(save.command.operation.prefix(8))") {
                             CollectionResult(submission: save, features: features)
                         }
                     }

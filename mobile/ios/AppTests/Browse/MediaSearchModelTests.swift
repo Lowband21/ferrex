@@ -3,10 +3,7 @@ import FerrexPresentationCore
 import FerrexPresentationFfi
 @testable import FerrexClient
 
-/// Search's state machine on the scripted service (SRCH-01, -02, -04, -05,
-/// -08): phases from two characters, the server's order, pages whose failures
-/// keep loaded rows, explicit Discover with a cancel that restores the search,
-/// and answers fenced by query, tab, mode and binding.
+/// Debounced lookup, independent collection drafts and stale response handling.
 final class MediaSearchModelTests: XCTestCase {
     @MainActor
     private func boundModel(_ service: BrowseFixtureSearch) -> MediaSearchModel {
@@ -24,7 +21,6 @@ final class MediaSearchModelTests: XCTestCase {
 
         let model = boundModel(service)
         XCTAssertEqual(model.state.phase, .idle)
-        XCTAssertFalse(model.state.canDiscover)
         model.editQuery("h")
         XCTAssertEqual(model.state.phase, .keepTyping)
         await model.runPendingSearch()
@@ -34,7 +30,6 @@ final class MediaSearchModelTests: XCTestCase {
         model.editQuery("he")
         XCTAssertGreaterThan(model.pendingRevision, revision)
         XCTAssertEqual(model.state.phase, .idle)
-        XCTAssertTrue(model.state.canDiscover)
         await model.runPendingSearch()
         XCTAssertEqual(service.requests, [MediaSearchRequest(text: "he", tab: .movies, cursor: nil)])
         XCTAssertEqual(model.state.phase, .ready)
@@ -177,99 +172,150 @@ final class MediaSearchModelTests: XCTestCase {
     }
 
     @MainActor
-    func testDiscoverIsExplicitAndCancelRestoresTheSearch() async throws {
+    func testCollectionDraftIsIndependentAcrossTypingCancellationAndDetailReturn() async throws {
         let service = BrowseFixtureSearch()
-        let model = boundModel(service)
+        let search = boundModel(service)
+        let builder = CollectionBuilderModel(service: service)
         service.answer = { request in BrowseFixture.page(request.text, [BrowseFixture.result(1, "Heat")]) }
+        let first = pick(5, "Thief")
+        let second = pick(25, "Miami Vice", kind: .series)
         service.discoverAnswer = { text in
-            BrowseFixture.page(text, [BrowseFixture.result(5, "Thief"), BrowseFixture.result(25, "Miami Vice", kind: .series)])
+            .ready(CollectionDraft(query: text, picks: [first, second], coverage: "Two", reviewID: UUID()))
         }
-        model.editQuery("crime")
-        await model.runPendingSearch()
-        let searched = model.state.entries
-        XCTAssertEqual(service.discoveries, [], "Typing never starts Discover")
+        search.editQuery("Heat")
+        await search.runPendingSearch()
+        builder.idea = "  Night in Chicago  "
+        await builder.prepare()
+        XCTAssertEqual(service.discoveries, [])
+        XCTAssertEqual(service.requests.map(\.text), ["Heat"])
 
         service.holdNext = true
-        let running = Task { await model.discover() }
+        let running = Task { await builder.build() }
         let held = await BrowseFixture.settle { service.heldCount == 1 }
         XCTAssertTrue(held)
-        XCTAssertEqual(model.state.mode, .discovery)
-        XCTAssertEqual(model.state.discoveryStatus, .running)
-        XCTAssertTrue(model.state.canCancelDiscovery)
-
-        model.cancelDiscovery()
-        XCTAssertEqual(model.state.mode, .search)
-        XCTAssertEqual(model.state.discoveryStatus, .cancelled)
-        XCTAssertEqual(model.state.entries, searched, "Cancel brings back the search it replaced")
+        XCTAssertTrue(builder.building)
+        await builder.build()
+        XCTAssertEqual(service.discoveries, ["Night in Chicago"])
+        search.editQuery("Crime")
+        await search.runPendingSearch()
+        let searched = search.state.entries
+        builder.cancel()
         service.releaseHeld()
         await running.value
-        XCTAssertEqual(model.state.mode, .search, "The cancelled run's answer is dropped")
+        XCTAssertNil(builder.page, "A cancelled reply can never replace the active draft")
+        XCTAssertFalse(builder.building)
 
-        await model.discover()
-        XCTAssertEqual(service.discoveries, ["crime", "crime"])
-        XCTAssertEqual(model.state.discoveryStatus, .complete)
-        XCTAssertTrue(model.state.canRerunDiscovery)
-        XCTAssertEqual(model.state.entries.count, 1, "Discover shows the movies tab's results")
-        let requests = service.requests.count
-        model.selectTab(.series)
-        XCTAssertEqual(model.route(forEntry: model.state.entries[0].key)?.kind, .series)
-        XCTAssertEqual(service.requests.count, requests, "Another tab of a Discover run reads nothing")
+        await builder.build()
+        XCTAssertEqual(builder.picks, [first, second])
+        builder.toggle(second)
+        builder.leave()
+        builder.presented = true
+        XCTAssertEqual(builder.count, 1)
+        XCTAssertEqual(search.state.query, "Crime")
+        XCTAssertEqual(search.state.entries, searched)
+        XCTAssertEqual(service.requests.map(\.text), ["Heat", "Crime"])
+        builder.toggle(first)
+        builder.reviewSave()
+        XCTAssertFalse(builder.showSave, "An empty selection cannot be saved")
+        builder.toggle(second)
+        builder.reviewSave()
+        XCTAssertTrue(builder.showSave)
+        builder.toggle(first)
+        XCTAssertEqual(builder.count, 1, "The confirmed list is stable while naming it")
+        XCTAssertFalse(builder.canSave)
+        builder.title = "After dark"
+        XCTAssertTrue(builder.canSave)
+        builder.editPicks()
+        builder.toggle(first)
+        XCTAssertEqual(builder.count, 2)
+        builder.reset()
+        XCTAssertTrue(builder.trimmed.isEmpty)
+        XCTAssertTrue(builder.excluded.isEmpty)
+        XCTAssertEqual(search.state.entries, searched)
+    }
 
-        service.discoverAnswer = { text in BrowseFixture.page(text, [BrowseFixture.result(5, "Thief")], next: "more") }
-        await model.rerunDiscovery()
-        XCTAssertEqual(model.state.outcome?.failure?.message, "Discovery did not return a terminal result.")
-        XCTAssertEqual(model.state.discoveryStatus, .failed)
-
-        let quiet = BrowseFixtureSearch()
-        quiet.supportsDiscovery = false
-        let plain = boundModel(quiet)
-        plain.editQuery("crime")
-        XCTAssertFalse(plain.state.canDiscover, "A server without Discover offers none")
+    private func pick(_ number: Int, _ name: String, kind: BrowseMediaKind = .movie) -> DraftPick {
+        let route = BrowseDetailRoute(kind: kind, media: BrowseFixture.id(number),
+                                      library: kind == .movie ? BrowseFixture.movies.id : BrowseFixture.shows.id)
+        return DraftPick(route: route, title: name, subtitle: "2001")
     }
 
     @MainActor
-    func testFollowUpKeepsTheReviewThroughCancellationAndRejectsOldParents() async {
+    func testDraftRejectsUnavailableServicesAndInvalidPicks() async {
         let service = BrowseFixtureSearch()
-        let model = boundModel(service)
+        service.supportsDiscovery = false
+        let builder = CollectionBuilderModel(service: service)
+        builder.idea = "crime"
+        await builder.prepare()
+        await builder.build()
+        XCTAssertTrue(service.discoveries.isEmpty)
+        service.supportsDiscovery = true
+        let movie = pick(2, "Heat")
+        let episode = pick(3, "Pilot", kind: .episode)
+        for invalid in [[movie, movie], [episode]] {
+            service.discoverAnswer = { query in
+                .ready(CollectionDraft(query: query, picks: invalid, coverage: "One"))
+            }
+            await builder.build()
+            XCTAssertNotNil(builder.message)
+            XCTAssertNil(builder.page)
+        }
+        builder.idea = String(repeating: "é", count: 1025)
+        XCTAssertFalse(builder.canBuild)
+    }
+
+    @MainActor
+    func testRefinementPreservesRemovalsAndRejectsLateOrInvalidReviews() async {
+        let service = BrowseFixtureSearch()
+        let model = CollectionBuilderModel(service: service)
         let first = UUID()
         let second = UUID()
+        let heat = pick(1, "Heat")
+        let thief = pick(5, "Thief")
         service.discoverAnswer = { text in
-            .results(MediaSearchPage(query: text, rows: [BrowseFixture.result(1, "Heat")],
-                                     discovery: MediaDiscoveryNotes(coverage: "One match", reviewID: first)))
+            .ready(CollectionDraft(query: text, picks: [heat], coverage: "One", reviewID: first))
         }
         service.changeAnswer = { text, review, instruction in
             XCTAssertEqual(review, first)
-            return .results(MediaSearchPage(query: text, rows: [BrowseFixture.result(5, "Thief")],
-                discovery: MediaDiscoveryNotes(coverage: "One match", reviewID: second, lastChange: instruction)))
+            return .ready(CollectionDraft(query: text, picks: [thief], coverage: "One", reviewID: second,
+                                          lastChange: instruction))
         }
-        model.editQuery("crime")
-        await model.discover()
-        let previous = model.state.entries
-        XCTAssertEqual(previous.count, 1)
+        model.idea = "crime"
+        await model.build()
+        model.toggle(heat)
         service.holdNext = true
-        let pending = Task { await model.followUp(review: first, instruction: "Something older") }
+        model.instruction = "Something older"
+        let pending = Task { await model.refine(first) }
         let held = await BrowseFixture.settle { service.heldCount == 1 }
         XCTAssertTrue(held)
-        model.cancelDiscovery()
+        model.cancel()
         service.releaseHeld()
         await pending.value
-        XCTAssertEqual(model.state.entries, previous)
-        XCTAssertEqual(model.state.outcome?.page?.discovery?.reviewID, first)
-        service.changeAnswer = { _, _, _ in .noResults(query: "unrelated request") }
-        await model.followUp(review: first, instruction: "Less violence")
-        XCTAssertNotNil(model.state.followUpError)
-        XCTAssertEqual(model.state.entries, previous)
+        XCTAssertEqual(model.picks, [heat])
+        XCTAssertEqual(model.page?.reviewID, first)
+        XCTAssertEqual(model.count, 0)
+
+        service.changeAnswer = { _, _, _ in .ready(CollectionDraft(query: "unrelated", picks: [], coverage: "")) }
+        model.instruction = "Less violence"
+        await model.refine(first)
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(model.picks, [heat])
         service.changeAnswer = { text, _, instruction in
-            .results(MediaSearchPage(query: text, rows: [],
-                discovery: MediaDiscoveryNotes(coverage: "No matches", reviewID: second, lastChange: instruction)))
+            .ready(CollectionDraft(query: text, picks: [thief, heat], coverage: "Two",
+                                   reviewID: second, lastChange: instruction))
         }
-        await model.followUp(review: first, instruction: "  Before 1920  ")
-        XCTAssertEqual(model.state.outcome?.page?.discovery?.reviewID, second)
-        XCTAssertEqual(model.state.outcome?.page?.discovery?.lastChange, "Before 1920")
-        XCTAssertNil(model.state.followUpError)
-        await model.followUp(review: first, instruction: "Outdated")
-        await model.followUp(review: second, instruction: String(repeating: "é", count: 257))
-        XCTAssertEqual(service.changes, ["Something older", "Less violence", "Before 1920"])
+        model.instruction = "  More heists  "
+        await model.refine(first)
+        XCTAssertEqual(model.page?.reviewID, second)
+        XCTAssertEqual(model.page?.lastChange, "More heists")
+        XCTAssertEqual(model.excluded, [heat.route])
+        XCTAssertEqual(model.count, 1)
+        XCTAssertNil(model.message)
+        model.instruction = "Outdated"
+        await model.refine(first)
+        model.instruction = String(repeating: "é", count: 257)
+        await model.refine(second)
+        XCTAssertEqual(service.changes, ["Something older", "Less violence", "More heists"])
         XCTAssertEqual(service.discoveries, ["crime"])
     }
 

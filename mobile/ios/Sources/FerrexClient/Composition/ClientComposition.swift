@@ -16,11 +16,13 @@ import FerrexPresentationCore
 /// - Home: `LiveHomeFeed`, decoded by ferrex-client-core over the same seam.
 /// - Detail watch state uses client-core reads and the verified owner's
 ///   journal for movie and episode actions.
+/// - Collection saves and receipt checks use the same verified session and
+///   its durable write queue. Test runtimes without that queue stay read-only.
 /// - Artwork for Browse cards, Home and detail pages (slice 8): `LiveArtwork`,
 ///   image manifest and blob reads over the same seam, with bounded memory and
 ///   disk caches scoped to the signed-in account, following the session after
 ///   the data.
-/// - Search, explicit Discover and Collections use the same authorized transport.
+/// - Search and Collections share the authorized transport and have independent request owners.
 /// - The live feature service answers the shell's restore reads after sign-in.
 /// - Channels and account pages use the shared feature service. Account
 ///   pages are rebound when the login or the grant changes.
@@ -81,7 +83,9 @@ struct ClientComposition {
                           shellStore: FileShellStateStore(), restoreReader: nil,
                           preferences: preferences,
                           makeData: { session in
-                              LiveClientData.over(session).makeClientData().withArtwork(LiveArtwork.over(session))
+                              let writer: (any CollectionWriter)? = session.writeOwner == nil ? nil : session
+                              return LiveClientData.over(session, collectionWriter: writer)
+                                  .makeClientData().withArtwork(LiveArtwork.over(session))
                           },
                           makePlayback: { runtime in
                               guard let owner = (runtime as? LiveSessionRuntime)?.owner else { return nil }
