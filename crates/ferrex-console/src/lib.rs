@@ -4,4 +4,5 @@
 //! tools. What they have in common lives here.
 
 pub mod health;
+pub mod machine;
 pub mod settings;

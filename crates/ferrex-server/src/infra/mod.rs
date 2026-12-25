@@ -32,6 +32,7 @@ pub mod fb_request_parsing;
 /// Bounded HTTP/HTTPS draining using the shared shutdown owner.
 pub mod lifecycle;
 pub mod log;
+pub mod machine;
 /// HTTP middleware layers.
 pub mod middleware;
 pub mod needs;

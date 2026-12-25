@@ -10,12 +10,12 @@ use crate::application::auth::AuthApplicationFacade;
 use crate::infra::app_context::AppContext;
 use crate::infra::cache::{MovieBatchesCache, SeriesBundlesCache};
 use crate::infra::config::{Config, store::Store};
-use crate::infra::needs::Needs;
 use crate::infra::playback::{inspector::Inspector, service::Playbacks};
 use crate::infra::scan::scan_manager::ScanControlPlane;
 use crate::infra::setup_code::SetupCode;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
+use crate::infra::{machine::Machine, needs::Needs};
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
 };
@@ -52,6 +52,7 @@ pub struct AppState {
     metadata_provider: Arc<TmdbApiProvider>,
     settings: Arc<Store>,
     needs: Needs,
+    machine: Machine,
     started_at: DateTime<Utc>,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
@@ -123,6 +124,7 @@ impl AppState {
             metadata_provider,
             settings,
             needs: Needs::default(),
+            machine: Machine::default(),
             started_at: Utc::now(),
             admin_sessions,
             series_bundles_cache,
@@ -178,6 +180,11 @@ impl AppState {
     /// What the server needs from its operator.
     pub fn needs(&self) -> &Needs {
         &self.needs
+    }
+
+    /// What was measured on the machine under the server.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
     }
 
     pub fn started_at(&self) -> DateTime<Utc> {
