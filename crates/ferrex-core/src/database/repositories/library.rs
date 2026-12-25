@@ -2,11 +2,13 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use ferrex_model::{MovieReferenceBatchSize, catalog::LibraryFamily};
-use sqlx::PgPool;
+use serde_json::{Value, json};
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::{
     database::repository_ports::library::LibraryRepository,
+    domain::server_changes::{Author, Change, Target},
     error::{MediaError, Result},
     types::{
         details::LibraryReference,
@@ -18,11 +20,21 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct PostgresLibraryRepository {
     pool: PgPool,
+    author: Author,
 }
 
 impl PostgresLibraryRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            author: Author::default(),
+        }
+    }
+
+    /// Who creates, changes and removes libraries, for the record of changes.
+    pub fn by(mut self, author: Author) -> Self {
+        self.author = author;
+        self
     }
 
     fn pool(&self) -> &PgPool {
@@ -36,65 +48,11 @@ impl PostgresLibraryRepository {
     fn decode_type(value: &str) -> Option<LibraryType> {
         LibraryFamily::from_code(value)?.video_library()
     }
-}
 
-#[async_trait]
-impl LibraryRepository for PostgresLibraryRepository {
-    async fn create_library(&self, library: Library) -> Result<LibraryId> {
-        let paths: Vec<String> = library
-            .paths
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-
-        let library_type = Self::encode_type(library.library_type);
-
-        sqlx::query!(
-            r#"
-            INSERT INTO libraries (
-                id,
-                name,
-                library_type,
-                paths,
-                scan_interval_minutes,
-                enabled,
-                auto_scan,
-                watch_for_changes,
-                analyze_on_scan,
-                max_retry_attempts,
-                movie_ref_batch_size
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            "#,
-            library.id.as_uuid(),
-            library.name,
-            library_type,
-            &paths,
-            library.scan_interval_minutes as i32,
-            library.enabled,
-            library.auto_scan,
-            library.watch_for_changes,
-            library.analyze_on_scan,
-            library.max_retry_attempts as i32,
-            library.movie_ref_batch_size.get() as i32,
-        )
-        .execute(self.pool())
-        .await
-        .map_err(|e| {
-            if e.as_database_error()
-                .is_some_and(|db| db.constraint() == Some("libraries_name_key"))
-            {
-                return MediaError::Conflict(
-                    "A library with this name already exists".into(),
-                );
-            }
-            MediaError::Internal(format!("Failed to create library: {}", e))
-        })?;
-
-        Ok(library.id)
-    }
-
-    async fn get_library(&self, id: LibraryId) -> Result<Option<Library>> {
+    async fn find<'e>(
+        store: impl PgExecutor<'e>,
+        id: LibraryId,
+    ) -> Result<Option<Library>> {
         let row = sqlx::query!(
             r#"
             SELECT
@@ -117,7 +75,7 @@ impl LibraryRepository for PostgresLibraryRepository {
             "#,
             id.as_uuid()
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(store)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("Database query failed: {}", e))
@@ -157,6 +115,111 @@ impl LibraryRepository for PostgresLibraryRepository {
             updated_at: row.updated_at,
             media: None,
         }))
+    }
+}
+
+/// What people set for a library, as the record of changes shows it.
+fn settings(library: &Library) -> Value {
+    // Names every field, so that a new setting cannot be left out.
+    let Library {
+        id: _,
+        name,
+        library_type,
+        paths,
+        scan_interval_minutes,
+        last_scan: _,
+        enabled,
+        auto_scan,
+        watch_for_changes,
+        analyze_on_scan,
+        max_retry_attempts,
+        movie_ref_batch_size,
+        created_at: _,
+        updated_at: _,
+        media: _,
+    } = library;
+    let paths = paths.iter().map(|path| path.to_string_lossy());
+    json!({
+        "name": name,
+        "library_type": PostgresLibraryRepository::encode_type(*library_type),
+        "paths": paths.collect::<Vec<_>>(),
+        "scan_interval_minutes": scan_interval_minutes,
+        "enabled": enabled,
+        "auto_scan": auto_scan,
+        "watch_for_changes": watch_for_changes,
+        "analyze_on_scan": analyze_on_scan,
+        "max_retry_attempts": max_retry_attempts,
+        "movie_ref_batch_size": movie_ref_batch_size.get(),
+    })
+}
+
+#[async_trait]
+impl LibraryRepository for PostgresLibraryRepository {
+    async fn create_library(&self, library: Library) -> Result<LibraryId> {
+        let paths: Vec<String> = library
+            .paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+
+        let library_type = Self::encode_type(library.library_type);
+        let mut tx = self.pool().begin().await?;
+
+        sqlx::query!(
+            r#"
+            INSERT INTO libraries (
+                id,
+                name,
+                library_type,
+                paths,
+                scan_interval_minutes,
+                enabled,
+                auto_scan,
+                watch_for_changes,
+                analyze_on_scan,
+                max_retry_attempts,
+                movie_ref_batch_size
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            "#,
+            library.id.as_uuid(),
+            library.name,
+            library_type,
+            &paths,
+            library.scan_interval_minutes as i32,
+            library.enabled,
+            library.auto_scan,
+            library.watch_for_changes,
+            library.analyze_on_scan,
+            library.max_retry_attempts as i32,
+            library.movie_ref_batch_size.get() as i32,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            if e.as_database_error()
+                .is_some_and(|db| db.constraint() == Some("libraries_name_key"))
+            {
+                return MediaError::Conflict(
+                    "A library with this name already exists".into(),
+                );
+            }
+            MediaError::Internal(format!("Failed to create library: {}", e))
+        })?;
+        let change = Change::new(
+            "library.create",
+            Target::library(library.id, &library.name),
+            format!("Added the library {}", library.name),
+        )
+        .after(settings(&library));
+        self.author.record(&mut *tx, change).await?;
+        tx.commit().await?;
+
+        Ok(library.id)
+    }
+
+    async fn get_library(&self, id: LibraryId) -> Result<Option<Library>> {
+        Self::find(self.pool(), id).await
     }
 
     async fn list_libraries(&self) -> Result<Vec<Library>> {
@@ -236,6 +299,16 @@ impl LibraryRepository for PostgresLibraryRepository {
             .collect();
 
         let library_type = Self::encode_type(library.library_type);
+        let mut tx = self.pool().begin().await?;
+        sqlx::query!(
+            "SELECT id FROM libraries WHERE id = $1 FOR UPDATE",
+            id.as_uuid()
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let before = Self::find(&mut *tx, id)
+            .await?
+            .ok_or_else(|| MediaError::NotFound("Library not found".into()))?;
 
         sqlx::query!(
             r#"
@@ -266,7 +339,7 @@ impl LibraryRepository for PostgresLibraryRepository {
             library.movie_ref_batch_size.get() as i32,
             id.as_uuid(),
         )
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             if e.as_database_error()
@@ -278,17 +351,48 @@ impl LibraryRepository for PostgresLibraryRepository {
             }
             MediaError::Internal(format!("Failed to update library: {}", e))
         })?;
+        let change = Change::edit(
+            "library.update",
+            Target::library(id, &library.name),
+            settings(&before),
+            settings(&library),
+            |names| format!("Changed the library {}: {names}", library.name),
+        );
+        self.author.record(&mut *tx, change).await?;
+        tx.commit().await?;
 
         Ok(())
     }
 
     async fn delete_library(&self, id: LibraryId) -> Result<()> {
+        let mut tx = self.pool().begin().await?;
+        let library = sqlx::query!(
+            "SELECT name FROM libraries WHERE id = $1 FOR UPDATE",
+            id.as_uuid()
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(library) = library else {
+            return Ok(());
+        };
+        // Recorded first: afterwards nothing tells whether it was private.
+        let change = Change::new(
+            "library.delete",
+            Target::library(id, &library.name),
+            format!("Removed the library {}", library.name),
+        );
+        let change = match Self::find(&mut *tx, id).await? {
+            Some(library) => change.before(settings(&library)),
+            None => change,
+        };
+        self.author.record(&mut *tx, change).await?;
         sqlx::query!("DELETE FROM libraries WHERE id = $1", id.as_uuid())
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| {
                 MediaError::Internal(format!("Delete failed: {}", e))
             })?;
+        tx.commit().await?;
 
         Ok(())
     }

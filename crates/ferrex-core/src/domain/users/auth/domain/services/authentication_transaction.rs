@@ -2,12 +2,19 @@
 //! A user-row lock serializes issuance with rotation, logout and password changes
 //! across server processes, without holding a database-wide or process-wide lock.
 use super::{AuthenticationError, AuthenticationService};
-use crate::domain::users::auth::infrastructure::repositories::{
-    PostgresAuthEventRepository, PostgresAuthSessionRepository,
-    PostgresDeviceChallengeRepository, PostgresDeviceSessionRepository,
-    PostgresRefreshTokenRepository, PostgresUserAuthRepository,
-    connection::{AuthConnection, AuthTransaction},
+use crate::domain::{
+    server_changes::{Author, Change, Target},
+    users::auth::{
+        domain::value_objects::RevocationReason,
+        infrastructure::repositories::{
+            PostgresAuthEventRepository, PostgresAuthSessionRepository,
+            PostgresDeviceChallengeRepository, PostgresDeviceSessionRepository,
+            PostgresRefreshTokenRepository, PostgresUserAuthRepository,
+            connection::{AuthConnection, AuthTransaction},
+        },
+    },
 };
+use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -44,6 +51,70 @@ impl AuthenticationService {
         let transaction = Arc::new(Mutex::new(Some(crate::domain::users::auth::infrastructure::repositories::connection::CommittedAuthTransaction::new(transaction, self.revocations.clone()))));
         let service = self.in_transaction(transaction.clone());
         Ok((service, transaction))
+    }
+
+    /// Ends a session of somebody else, and records who did it.
+    pub async fn end_session(
+        &self,
+        author: &Author,
+        user_id: Uuid,
+        session_id: Uuid,
+    ) -> Result<(), AuthenticationError> {
+        let session = self
+            .find_session_by_id(session_id)
+            .await?
+            .ok_or(AuthenticationError::SessionExpired)?;
+        if session.user_id != user_id {
+            return Err(AuthenticationError::InvalidCredentials);
+        }
+        let (service, transaction) =
+            self.begin_user_transaction(user_id).await?;
+        service
+            .revoke_session_by_id_inner(
+                session_id,
+                RevocationReason::UserLogout,
+            )
+            .await?;
+        // Asking again for a session that has ended changes nothing.
+        if !session.revoked {
+            let device = match session.device_session_id {
+                Some(id) => service.session_repo.find_by_id(id).await?,
+                None => None,
+            };
+            let device = device.map(|device| device.device_name().to_owned());
+            let mut guard = transaction.lock().await;
+            let connection =
+                &mut **guard.as_mut().expect("active auth transaction");
+            let user = Target::find_user(&mut *connection, user_id)
+                .await
+                .map_err(anyhow::Error::from)?;
+            let mut summary = format!("Ended a session of {}", user.name());
+            if let Some(device) = &device {
+                summary.push_str(&format!(" on {device}"));
+            }
+            let change =
+                Change::new("user.end_session", user, summary).before(json!({
+                    "session_id": session_id,
+                    "device": device,
+                    "app": session.user_agent,
+                    "address": session.ip_address,
+                    "started_at": session.created_at,
+                    "last_active_at": session.last_activity,
+                }));
+            author
+                .record(connection, change)
+                .await
+                .map_err(anyhow::Error::from)?;
+        }
+        transaction
+            .lock()
+            .await
+            .take()
+            .expect("active auth transaction")
+            .commit()
+            .await
+            .map_err(anyhow::Error::from)?;
+        Ok(())
     }
 
     /// Share the caller's atomic account operation, including credential rotation

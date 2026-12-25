@@ -1,10 +1,17 @@
 //! What the server does in the background, for people to see and to repeat.
 
-use crate::infra::app_state::AppState;
+use crate::infra::{app_state::AppState, log::hide};
 use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::jobs::{Failure, Jobs, Which, Work, reason};
-use ferrex_core::domain::scan::orchestration::job::JobKind;
+use ferrex_core::{
+    domain::{
+        scan::orchestration::job::JobKind,
+        server_changes::{Author, Change, Target},
+    },
+    types::LibraryId,
+};
+use serde_json::json;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -162,14 +169,15 @@ pub async fn deal_with(
     pool: &PgPool,
     which: &Which,
     then: Then,
+    author: &Author,
 ) -> anyhow::Result<u64> {
     let kind = kind(&which.kind).context("there is no such work")?;
     let library: Uuid = which.library.parse()?;
+    let mut tx = pool.begin().await?;
     let done = match then {
         // The same work may be queued anew already. Two of them would only
         // get in each other's way, so the failed one goes then.
         Then::TryAgain => {
-            let mut tx = pool.begin().await?;
             let gone = sqlx::query!(
                 "DELETE FROM orchestrator_jobs j
                  WHERE j.state IN ('failed', 'dead_letter') AND j.kind = $1
@@ -207,7 +215,6 @@ pub async fn deal_with(
             .execute(&mut *tx)
             .await?
             .rows_affected();
-            tx.commit().await?;
             gone + again
         }
         Then::Forget => sqlx::query!(
@@ -218,10 +225,24 @@ pub async fn deal_with(
             library,
             which.reason,
         )
-        .execute(pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected(),
     };
+    if done > 0 {
+        let library = LibraryId(library);
+        let library = Target::find_library(&mut *tx, library).await?;
+        let (action, words) = match then {
+            Then::TryAgain => ("task.retry", "Tried failed work again"),
+            Then::Forget => ("task.forget", "Forgot failed work"),
+        };
+        let title = title(kind).1;
+        let summary = format!("{words} in {}: {title}", library.name());
+        let change = Change::new(action, library, summary)
+            .before(json!({"failed": done, "reason": hide(&which.reason)}));
+        author.record(&mut *tx, change).await?;
+    }
+    tx.commit().await?;
     Ok(done)
 }
 

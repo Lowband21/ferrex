@@ -1,5 +1,6 @@
 //! Puts changed settings to work while the server runs.
 
+mod described;
 /// Settings from the database of an earlier version.
 pub mod moved;
 /// The rules for signing in, as older apps know them.
@@ -7,13 +8,16 @@ pub mod sign_in;
 
 use crate::infra::{
     app_state::AppState,
+    author,
     config::store::{Author, ChangeError, Store},
+    errors::AppResult,
     log,
 };
+use described::describe;
 use ferrex_core::{
     api::types::discovery_settings::DiscoveryModelOverride,
     application::unit_of_work::AppUnitOfWork,
-    domain::users::user::User,
+    domain::{server_changes, users::user::User},
     infra::{
         intelligence::QwenDiscovery,
         media::providers::tmdb_api_provider::MetadataChoice,
@@ -23,14 +27,19 @@ use ferrex_model::playback::{conversion::ConversionLimits, plan::Quality};
 use ferrex_settings::{
     AUTOMATIC, Setting, Settings, Value,
     catalog::{self, conversion, discovery, history, metadata},
-    change::{Change, Checked},
+    change::{Change, Checked, check},
 };
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// How often the server looks whether someone edited the files.
 const LOOK: Duration = Duration::from_secs(2);
+
+/// Settings change one after the other, so that the record of changes says
+/// what really was there before.
+static ALONE: Mutex<()> = Mutex::const_new(());
 
 /// What to ask the metadata provider with.
 pub fn metadata_choice(settings: &Settings) -> MetadataChoice {
@@ -123,34 +132,67 @@ pub fn with_sign_in_rules(
 }
 
 /// Makes changes for someone and puts them to work.
-pub fn change(
+pub async fn change(
     state: &AppState,
     seen: Option<u64>,
     changes: &[Change],
     by: &User,
-) -> Result<Checked, ChangeError> {
+    author: &server_changes::Author,
+) -> AppResult<Result<Checked, ChangeError>> {
     let by = Author {
         id: Some(by.id),
         name: by.display_name.clone(),
     };
-    let checked = state.settings_store().change(seen, changes, &by)?;
-    apply(state, &checked.changed);
-    Ok(checked)
+    let make = |store: &Store| store.change(seen, changes, &by);
+    let said = ("settings.update", "Changed settings");
+    recorded(state, author, said, changes, make).await
 }
 
 /// Takes back changes for someone and puts the earlier values to work.
-pub fn undo(
+pub async fn undo(
     state: &AppState,
     id: u64,
     by: &User,
-) -> Result<Checked, ChangeError> {
+    author: &server_changes::Author,
+) -> AppResult<Result<Checked, ChangeError>> {
     let by = Author {
         id: Some(by.id),
         name: by.display_name.clone(),
     };
-    let checked = state.settings_store().undo(id, &by)?;
-    apply(state, &checked.changed);
-    Ok(checked)
+    let make = |store: &Store| store.undo(id, &by);
+    let made = state.settings_store().history(None).into_iter();
+    let steps = made
+        .filter(|entry| entry.id == id)
+        .flat_map(|one| one.steps);
+    let back = steps.map(|step| Change {
+        key: step.key,
+        value: step.from,
+    });
+    let back = back.collect::<Vec<_>>();
+    let said = ("settings.undo", "Took back settings");
+    recorded(state, author, said, &back, make).await
+}
+
+async fn recorded(
+    state: &AppState,
+    author: &server_changes::Author,
+    (action, words): (&'static str, &str),
+    wanted: &[Change],
+    make: impl FnOnce(&Store) -> Result<Checked, ChangeError>,
+) -> AppResult<Result<Checked, ChangeError>> {
+    let _alone = ALONE.lock().await;
+    take_edits(state).await;
+    let store = state.settings_store();
+    let before = store.settings();
+    // Where this fails, `make` fails as well and says why.
+    let after = check(&before, wanted).map(|checked| checked.settings);
+    let changes = after.map(|after| describe(action, words, &before, &after));
+    author::recorded(state, author, changes.into_iter().flatten(), || {
+        let checked = make(store)?;
+        apply(state, &checked.changed);
+        Ok(checked)
+    })
+    .await
 }
 
 /// Puts every setting to work that is not read anywhere else at start.
@@ -192,6 +234,27 @@ pub fn apply(state: &AppState, changed: &[&'static Setting]) {
     state.needs().soon();
 }
 
+/// Puts to work what someone wrote into the files by hand.
+async fn take_edits(state: &AppState) {
+    let store = state.settings_store();
+    let before = store.settings();
+    let changed = store.refresh();
+    if changed.is_empty() {
+        return;
+    }
+    let keys: Vec<_> = changed.iter().map(|one| one.key).collect();
+    info!(settings = keys.join(", "), "the settings file was edited");
+    apply(state, &changed);
+    // Nobody knows who it was, and nobody waits for an answer. The log has it
+    // when this fails.
+    let author = server_changes::Author::default();
+    let (action, words) = ("settings.update", "Edited settings by hand");
+    let postgres = state.postgres();
+    for change in describe(action, words, &before, &store.settings()) {
+        let _ = author.record(postgres.pool(), change).await;
+    }
+}
+
 /// Notices edits of the settings files.
 pub async fn watch(state: AppState, stop: CancellationToken) {
     let mut known = state.settings_store().problems();
@@ -202,14 +265,10 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             () = stop.cancelled() => return,
             _ = looks.tick() => {}
         }
-        let store = state.settings_store();
-        let changed = store.refresh();
-        if !changed.is_empty() {
-            let keys: Vec<_> = changed.iter().map(|one| one.key).collect();
-            info!(settings = keys.join(", "), "the settings file was edited");
-            apply(&state, &changed);
-        }
-        let problems = store.problems();
+        let alone = ALONE.lock().await;
+        take_edits(&state).await;
+        drop(alone);
+        let problems = state.settings_store().problems();
         if problems != known {
             for problem in problems.iter().filter(|one| !known.contains(one)) {
                 warn!("{}: {}", problem.place, problem.message);

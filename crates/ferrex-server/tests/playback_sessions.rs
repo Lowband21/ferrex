@@ -667,6 +667,20 @@ async fn an_administrator_ends_what_someone_watches(
     let ended = server.get(&other, media, &address).await;
     assert!(ended.status_code().is_client_error());
     assert_eq!(watching("other").await, None);
+
+    type Row = (String, Value);
+    let recorded: Vec<Row> = sqlx::query_as(
+        "SELECT summary, before FROM server_changes \
+         WHERE action = 'playback.stop' ORDER BY changed_at",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let stopped = |who: &str| {
+        let summary = format!("Stopped what {who} was watching");
+        let device = format!("{who}'s television");
+        (summary, json!({"title": "film.mkv", "device": device}))
+    };
+    assert_eq!(recorded, [stopped("viewer"), stopped("other")]);
     Ok(())
 }
 

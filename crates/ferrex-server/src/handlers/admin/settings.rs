@@ -15,7 +15,10 @@ use axum::{
 use chrono::SecondsFormat;
 use ferrex_core::{
     api::types::{ApiResponse, discovery_settings::DiscoveryModelOverride},
-    domain::{intelligence::IntelligenceProviderError, users::user::User},
+    domain::{
+        intelligence::IntelligenceProviderError, server_changes::Author,
+        users::user::User,
+    },
     infra::{
         intelligence::QwenDiscovery,
         media::providers::tmdb_api_provider::ProviderError,
@@ -71,13 +74,15 @@ pub async fn check(
 pub async fn change(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<ChangeRequest>,
 ) -> AppResult<Response> {
     if let Some(refused) = objection(&state, &request.changes).await {
         return Ok(unchanged(vec![refused]));
     }
     let ChangeRequest { revision, changes } = &request;
-    answer(&state, settings::change(&state, *revision, changes, &user))
+    let made = settings::change(&state, *revision, changes, &user, &author);
+    answer(&state, made.await?)
 }
 
 /// Which setting's history is wanted.
@@ -100,9 +105,11 @@ pub async fn history(
 pub async fn undo(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<u64>,
 ) -> AppResult<Response> {
-    answer(&state, settings::undo(&state, id, &user))
+    let undone = settings::undo(&state, id, &user, &author);
+    answer(&state, undone.await?)
 }
 
 fn answer(

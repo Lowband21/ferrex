@@ -17,14 +17,16 @@ pub enum Task {
 impl Task {
     const ALL: [Self; 2] = [Self::Backup, Self::Upkeep];
 
-    fn name(self) -> &'static str {
+    /// Its name, which stays the same.
+    pub fn name(self) -> &'static str {
         match self {
             Self::Backup => "backup",
             Self::Upkeep => "upkeep",
         }
     }
 
-    fn title(self) -> &'static str {
+    /// What to call it.
+    pub fn title(self) -> &'static str {
         match self {
             Self::Backup => "Backup",
             Self::Upkeep => "Upkeep",

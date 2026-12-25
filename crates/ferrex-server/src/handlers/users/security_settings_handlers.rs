@@ -1,10 +1,10 @@
 use ferrex_core::{
     api::types::ApiResponse,
-    database::repository_ports::security_settings::SecuritySettingsUpdate,
+    domain::server_changes::Author,
     domain::users::{
         auth::policy::{
-            DeviceTrustPolicy, PasswordPolicy, PasswordPolicyRule,
-            PinSecurityPolicy,
+            AuthSecuritySettings, DeviceTrustPolicy, PasswordPolicy,
+            PasswordPolicyRule, PinSecurityPolicy,
         },
         user::User,
     },
@@ -15,6 +15,7 @@ use crate::{
     infra::{
         app_state::AppState,
         errors::{AppError, AppResult},
+        settings::{self, sign_in},
     },
 };
 
@@ -184,6 +185,7 @@ pub async fn get_security_settings(
 pub async fn update_security_settings(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<UpdateSecuritySettingsRequest>,
 ) -> AppResult<Json<ApiResponse<SecuritySettingsResponse>>> {
     let repo = state.unit_of_work().security_settings.clone();
@@ -208,20 +210,18 @@ pub async fn update_security_settings(
     validate_enforced_policy(&admin_policy)?;
     validate_enforced_policy(&user_policy)?;
 
-    let updated = repo
-        .update_settings(SecuritySettingsUpdate {
-            admin_password_policy: admin_policy,
-            user_password_policy: user_policy,
-            pin_policy,
-            device_trust_policy,
-            updated_by: Some(admin.id),
-        })
-        .await
-        .map_err(|e| {
-            AppError::internal(format!(
-                "Failed to update security settings: {e}"
-            ))
-        })?;
+    let wanted = AuthSecuritySettings {
+        admin_password_policy: admin_policy,
+        user_password_policy: user_policy,
+        pin_policy,
+        device_trust_policy,
+        ..current
+    };
+    let changes = sign_in::changes(&state.settings(), &wanted);
+    settings::change(&state, None, &changes, &admin, &author).await??;
+    let updated = repo.get_settings().await.map_err(|e| {
+        AppError::internal(format!("Failed to load security settings: {e}"))
+    })?;
 
     info!(
         "Admin {} ({}) updated security settings",
@@ -232,7 +232,7 @@ pub async fn update_security_settings(
 }
 
 pub fn security_response(
-    settings: &ferrex_core::domain::users::auth::policy::AuthSecuritySettings,
+    settings: &AuthSecuritySettings,
 ) -> SecuritySettingsResponse {
     SecuritySettingsResponse {
         admin_password_policy: PasswordPolicyResponse::from(

@@ -583,11 +583,14 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
             .is_err()
     );
     f.repository
-        .update_budget(DiscoveryBudgetPolicy {
-            background_enabled: true,
-            monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
-            monthly_request_budget: 9,
-        })
+        .update_budget(
+            DiscoveryBudgetPolicy {
+                background_enabled: true,
+                monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
+                monthly_request_budget: 9,
+            },
+            &Default::default(),
+        )
         .await
         .unwrap();
     let background = manager(
@@ -815,11 +818,14 @@ async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_r
         "Background is disabled by default"
     );
     f.repository
-        .update_budget(DiscoveryBudgetPolicy {
-            background_enabled: true,
-            monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
-            monthly_request_budget: 9,
-        })
+        .update_budget(
+            DiscoveryBudgetPolicy {
+                background_enabled: true,
+                monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
+                monthly_request_budget: 9,
+            },
+            &Default::default(),
+        )
         .await
         .unwrap();
     let prepared = runtime

@@ -7,7 +7,9 @@ use crate::{
     },
     application::lab_selection::canonical_hash,
     domain::{
-        content_access::AuthorizedCorpus, intelligence::IntelligenceTokenUsage,
+        content_access::AuthorizedCorpus,
+        intelligence::IntelligenceTokenUsage,
+        server_changes::{Author, Change, Target},
     },
     error::{MediaError, Result},
 };
@@ -701,6 +703,7 @@ impl SemanticDiscoveryRepository {
     pub async fn update_budget(
         &self,
         policy: DiscoveryBudgetPolicy,
+        author: &Author,
     ) -> Result<DiscoveryBudgetPolicy> {
         if policy.monthly_token_budget < 0
             || policy.monthly_request_budget < 0
@@ -711,7 +714,18 @@ impl SemanticDiscoveryRepository {
         {
             return Err(MediaError::InvalidMedia("An enabled background budget must cover at least one bounded run (205000 tokens, 9 requests)".into()));
         }
-        sqlx::query!("UPDATE semantic_discovery_budget SET background_enabled=$1,monthly_token_budget=$2,monthly_request_budget=$3,revision=revision+1,updated_at=now() WHERE singleton=true",policy.background_enabled,policy.monthly_token_budget,policy.monthly_request_budget).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        let before = sqlx::query_as!(DiscoveryBudgetPolicy,"SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true FOR UPDATE").fetch_one(&mut *tx).await?;
+        sqlx::query!("UPDATE semantic_discovery_budget SET background_enabled=$1,monthly_token_budget=$2,monthly_request_budget=$3,revision=revision+1,updated_at=now() WHERE singleton=true",policy.background_enabled,policy.monthly_token_budget,policy.monthly_request_budget).execute(&mut *tx).await?;
+        let change = Change::edit(
+            "settings.update",
+            Target::settings("discovery_budget", "Discovery budget"),
+            serde_json::to_value(before)?,
+            serde_json::to_value(&policy)?,
+            |names| format!("Changed the Discovery budget: {names}"),
+        );
+        author.record(&mut *tx, change).await?;
+        tx.commit().await?;
         Ok(policy)
     }
     pub async fn budget(&self) -> Result<DiscoveryBudgetPolicy> {

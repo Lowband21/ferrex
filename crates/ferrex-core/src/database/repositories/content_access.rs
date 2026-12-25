@@ -3,13 +3,17 @@ use crate::{
     database::repository_ports::content_access::{
         BlobAuthorization, ContentAccessRepository,
     },
-    domain::content_access::{AccountContentPolicy, AuthorizedCorpus},
+    domain::{
+        content_access::{AccountContentPolicy, AuthorizedCorpus},
+        server_changes::{Author, Change, Target},
+    },
     error::{MediaError, Result},
     types::LibraryId,
 };
 use async_trait::async_trait;
 use ferrex_model::{EpisodeID, MediaID, MovieID, SeasonID, SeriesID};
-use sqlx::PgPool;
+use serde_json::json;
+use sqlx::{PgExecutor, PgPool};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -60,11 +64,38 @@ fn sorted_unique(mut ids: Vec<Uuid>) -> Vec<Uuid> {
 #[derive(Debug, Clone)]
 pub struct PostgresContentAccessRepository {
     pool: PgPool,
+    author: Author,
 }
 impl PostgresContentAccessRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            author: Author::default(),
+        }
     }
+    /// Where changes of a policy come from, for the record of changes.
+    pub fn by(mut self, author: Author) -> Self {
+        self.author = author;
+        self
+    }
+    /// What an account may see, for somebody who may know it.
+    async fn policy<'e>(
+        store: impl PgExecutor<'e>,
+        account_id: Uuid,
+        reviewer: Uuid,
+    ) -> Result<AccountContentPolicy> {
+        let row = sqlx::query!(r#"SELECT p.account_id, p.all_libraries, p.revision, p.updated_at, p.updated_by, ARRAY(SELECT library_id FROM account_library_grants g WHERE g.account_id = p.account_id ORDER BY library_id) AS "library_ids!" FROM account_content_policies p WHERE p.account_id = $1 AND ferrex.content_can_review_policy($2,p.account_id)"#, account_id,reviewer)
+            .fetch_optional(store).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
+        Ok(AccountContentPolicy {
+            account_id,
+            all_libraries: row.all_libraries,
+            library_ids: row.library_ids.into_iter().map(LibraryId).collect(),
+            revision: row.revision,
+            updated_at: row.updated_at,
+            updated_by: row.updated_by,
+        })
+    }
+
     fn ids(corpus: &AuthorizedCorpus) -> Vec<Uuid> {
         corpus.library_ids().iter().map(|id| id.0).collect()
     }
@@ -162,16 +193,7 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
         account_id: Uuid,
         reviewer: Uuid,
     ) -> Result<AccountContentPolicy> {
-        let row = sqlx::query!(r#"SELECT p.account_id, p.all_libraries, p.revision, p.updated_at, p.updated_by, ARRAY(SELECT library_id FROM account_library_grants g WHERE g.account_id = p.account_id ORDER BY library_id) AS "library_ids!" FROM account_content_policies p WHERE p.account_id = $1 AND ferrex.content_can_review_policy($2,p.account_id)"#, account_id,reviewer)
-            .fetch_optional(&self.pool).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
-        Ok(AccountContentPolicy {
-            account_id,
-            all_libraries: row.all_libraries,
-            library_ids: row.library_ids.into_iter().map(LibraryId).collect(),
-            revision: row.revision,
-            updated_at: row.updated_at,
-            updated_by: row.updated_by,
-        })
+        Self::policy(&self.pool, account_id, reviewer).await
     }
     async fn update_policy(
         &self,
@@ -196,7 +218,10 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
                 "Content policy has changed; reload it before saving".into(),
             ));
         }
-        let existing = sqlx::query_scalar!("SELECT id FROM libraries WHERE id = ANY($1) AND (private_owner_id IS NULL OR ferrex.content_account_can_read_library($2,id)) ORDER BY id FOR KEY SHARE", &ids,updated_by).fetch_all(&mut *tx).await?;
+        // Nobody else can change it now, so this is what the change replaces.
+        let before = Self::policy(&mut *tx, account_id, updated_by).await?;
+        let granted = sqlx::query!("SELECT l.id, l.name FROM account_library_grants g JOIN libraries l ON l.id = g.library_id WHERE g.account_id = $1 ORDER BY l.id", account_id).fetch_all(&mut *tx).await?;
+        let existing = sqlx::query!("SELECT id, name FROM libraries WHERE id = ANY($1) AND (private_owner_id IS NULL OR ferrex.content_account_can_read_library($2,id)) ORDER BY id FOR KEY SHARE", &ids,updated_by).fetch_all(&mut *tx).await?;
         if existing.len() != ids.len() {
             return Err(MediaError::InvalidMedia(
                 "One or more libraries do not exist".into(),
@@ -218,6 +243,25 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
             updated_at: row.updated_at,
             updated_by: row.updated_by,
         };
+        let named = granted.iter().map(|library| library.id);
+        let named = named.chain(existing.iter().map(|library| library.id));
+        let named = named.map(LibraryId).collect::<Vec<_>>();
+        let was = granted.iter().map(|library| library.name.as_str());
+        let is = existing.iter().map(|library| library.name.as_str());
+        let user = Target::find_user(&mut *tx, account_id).await?;
+        let summary =
+            format!("Changed which libraries {} may see", user.name());
+        let change = Change::edit(
+            "user.library_access",
+            user,
+            json!({"all_libraries": before.all_libraries, "libraries": was.collect::<Vec<_>>()}),
+            json!({"all_libraries": request.all_libraries, "libraries": is.collect::<Vec<_>>()}),
+            |_| summary,
+        );
+        self.author
+            .with_account(Some(updated_by))
+            .record(&mut *tx, change.map(|change| change.naming(named)))
+            .await?;
         tx.commit().await?;
         Ok(policy)
     }

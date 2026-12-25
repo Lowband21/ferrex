@@ -659,35 +659,28 @@ impl DemoCoordinator {
             return Ok(());
         }
 
-        let user = service
-            .create_user(CreateUserParams {
-                username: self.username.clone(),
-                display_name: "Demo User".into(),
-                password: self.password.clone(),
-                email: None,
-                avatar_url: None,
-                role_ids: Vec::new(),
-                is_active: true,
-                created_by: None,
-            })
-            .await
-            .context("failed to create demo user")?;
-
         let roles = state
             .unit_of_work()
             .rbac
             .get_all_roles()
             .await
             .context("failed to list roles for demo user")?;
-
-        if let Some(admin_role) =
-            roles.into_iter().find(|role| role.name == roles::ADMIN)
-        {
-            service
-                .assign_role(user.id, admin_role.id, user.id)
-                .await
-                .context("failed to assign admin role to demo user")?;
-        }
+        let roles = roles.into_iter().filter(|role| {
+            role.name == roles::ADMIN || role.name == roles::USER
+        });
+        service
+            .create_user(CreateUserParams {
+                username: self.username.clone(),
+                display_name: "Demo User".into(),
+                password: self.password.clone(),
+                email: None,
+                avatar_url: None,
+                role_ids: roles.map(|role| role.id).collect(),
+                is_active: true,
+                created_by: None,
+            })
+            .await
+            .context("failed to create demo user")?;
 
         Ok(())
     }

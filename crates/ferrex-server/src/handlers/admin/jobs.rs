@@ -2,6 +2,7 @@
 
 use crate::infra::{
     app_state::AppState,
+    author::recorded,
     day,
     errors::{AppError, AppResult},
     jobs::{self, Then},
@@ -15,7 +16,13 @@ use ferrex_console::{
     day::Day,
     jobs::{Jobs, Which},
 };
-use ferrex_core::{api::types::ApiResponse, domain::users::user::User};
+use ferrex_core::{
+    api::types::ApiResponse,
+    domain::{
+        server_changes::{Author, Change, Target},
+        users::user::User,
+    },
+};
 use tracing::info;
 
 type Answer = AppResult<Json<ApiResponse<Jobs>>>;
@@ -43,28 +50,31 @@ pub async fn last_day(
 pub async fn try_again(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(which): Json<Which>,
 ) -> Answer {
-    deal_with(state, user, which, Then::TryAgain).await
+    deal_with(state, user, author, which, Then::TryAgain).await
 }
 
 /// Forgets a group of failed work.
 pub async fn forget(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(which): Json<Which>,
 ) -> Answer {
-    deal_with(state, user, which, Then::Forget).await
+    deal_with(state, user, author, which, Then::Forget).await
 }
 
 async fn deal_with(
     state: AppState,
     user: User,
+    author: Author,
     which: Which,
     then: Then,
 ) -> Answer {
     let postgres = state.postgres();
-    let count = jobs::deal_with(postgres.pool(), &which, then).await;
+    let count = jobs::deal_with(postgres.pool(), &which, then, &author).await;
     let count = count.map_err(|error| {
         AppError::internal_logged("The jobs cannot be changed", error)
     })?;
@@ -83,13 +93,19 @@ async fn deal_with(
 pub async fn run(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(task): Path<String>,
 ) -> Answer {
     let task = Task::named(&task)
         .ok_or_else(|| AppError::not_found("There is no such task"))?;
-    if !state.regular().run(task) {
-        return Err(AppError::conflict("It is running already"));
-    }
+    let (name, title) = (task.name(), task.title());
+    let summary = format!("Had the task {title} done");
+    let change = Change::new("task.run", Target::task(name, title), summary);
+    let run = recorded(&state, &author, [change], || {
+        let running = AppError::conflict("It is running already");
+        state.regular().run(task).then_some(()).ok_or(running)
+    });
+    run.await??;
     info!(?task, by = user.display_name, "doing a regular task now");
     read(State(state)).await
 }

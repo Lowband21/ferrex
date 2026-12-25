@@ -2,6 +2,7 @@
 
 use crate::infra::{
     app_state::AppState,
+    author::{recorded, unrecorded},
     errors::{AppError, AppResult},
     settings,
 };
@@ -17,10 +18,16 @@ use ferrex_core::{
             PlaybackDevice, WatchingKey,
         },
     },
-    domain::users::user::User,
+    database::repositories::playbacks::Watched,
+    domain::{
+        server_changes::{Author, Change, Target},
+        users::user::User,
+    },
+    error::MediaError,
 };
 use ferrex_model::playback::defaults::PlaybackDefaults;
 use ferrex_settings::catalog::metadata;
+use serde_json::json;
 use uuid::Uuid;
 
 /// Who watches what, what the server does for them, and with what.
@@ -36,13 +43,14 @@ pub async fn activity(
 pub async fn limit(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(limits): Json<ConversionLimits>,
 ) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
     if !limits.is_valid() {
         return Err(AppError::bad_request("These limits make no sense"));
     }
     let changes = settings::conversion_changes(&limits);
-    settings::change(&state, None, &changes, &user)?;
+    settings::change(&state, None, &changes, &user, &author).await??;
     activity(State(state), Extension(user)).await
 }
 
@@ -51,26 +59,54 @@ pub async fn limit(
 pub async fn stop(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(key): Json<WatchingKey>,
 ) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
     let stopped = state.playbacks().stop(user.id, key).await?;
-    let Some((viewer, title)) = stopped else {
+    let Some(watched) = stopped else {
         return Err(AppError::not_found("Nobody is watching this any more"));
     };
+    let (viewer, title) = (&watched.user, &watched.title);
     tracing::info!(viewer, title, by = user.display_name, "stopped a film");
+    record_stop(&state, &author, key.user, &watched)
+        .await
+        .map_err(unrecorded)?;
     activity(State(state), Extension(user)).await
+}
+
+async fn record_stop(
+    state: &AppState,
+    author: &Author,
+    viewer: Uuid,
+    watched: &Watched,
+) -> Result<(), MediaError> {
+    let postgres = state.postgres();
+    let viewer = Target::find_user(postgres.pool(), viewer).await?;
+    // The title is only for those who may see its library.
+    let summary = format!("Stopped what {} was watching", viewer.name());
+    let change = Change::new("playback.stop", viewer, summary)
+        .before(json!({"title": watched.title, "device": watched.device}))
+        .naming([watched.library]);
+    author.record(postgres.pool(), change).await
 }
 
 /// Tries once more what this machine can convert with.
 pub async fn test(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
 ) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
-    if !state.playbacks().test_again() {
-        return Err(AppError::conflict(
-            "A film is being converted. Test again when it is over.",
-        ));
-    }
+    let change = Change::new(
+        "server.test_hardware",
+        Target::server(),
+        "Tested again what this machine can convert with",
+    );
+    let test = recorded(&state, &author, [change], || {
+        let busy = "A film is being converted. Test again when it is over.";
+        let tests = state.playbacks().test_again();
+        tests.then_some(()).ok_or_else(|| AppError::conflict(busy))
+    });
+    test.await??;
     activity(State(state), Extension(user)).await
 }
 

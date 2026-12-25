@@ -2,11 +2,13 @@ use crate::domain::users::auth::infrastructure::repositories::connection::{
     AuthConnection, AuthConnectionGuard,
 };
 use async_trait::async_trait;
+use serde_json::json;
 use sqlx::{Connection, PgPool};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::database::repository_ports::rbac::RbacRepository;
+use crate::domain::server_changes::{Author, Change, Target};
 use crate::domain::users::rbac::{
     Permission, PermissionCategory, Role, UserPermissions,
 };
@@ -16,17 +18,26 @@ use crate::error::{MediaError, Result};
 #[derive(Clone)]
 pub struct PostgresRbacRepository {
     pool: AuthConnection,
+    author: Author,
 }
 
 impl PostgresRbacRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self {
-            pool: AuthConnection::Pool(pool),
-        }
+        Self::with_connection(AuthConnection::Pool(pool))
     }
 
     pub(crate) fn with_connection(pool: AuthConnection) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            author: Author::default(),
+        }
+    }
+
+    /// Where permission overrides come from, for the record of changes. Roles
+    /// are recorded with the account they belong to.
+    pub fn by(mut self, author: Author) -> Self {
+        self.author = author;
+        self
     }
 
     async fn acquire(&self) -> Result<AuthConnectionGuard> {
@@ -308,6 +319,9 @@ impl RbacRepository for PostgresRbacRepository {
         granted_by: Uuid,
         reason: Option<String>,
     ) -> Result<()> {
+        let mut connection = self.acquire().await?;
+        let mut tx = connection.begin().await?;
+
         // First get the permission ID
         let permission_id = sqlx::query!(
             r#"
@@ -315,7 +329,7 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             permission
         )
-        .fetch_optional(&mut *self.acquire().await?)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| {
             MediaError::NotFound(format!(
@@ -324,6 +338,30 @@ impl RbacRepository for PostgresRbacRepository {
             ))
         })?
         .id;
+        let user = Target::find_user(&mut *tx, user_id).await?;
+        let before = sqlx::query!(
+            r#"
+            SELECT granted, reason FROM user_permissions
+            WHERE user_id = $1 AND permission_id = $2
+            FOR UPDATE
+            "#,
+            user_id,
+            permission_id
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (was_granted, old_reason) = before
+            .map(|row| (Some(row.granted), row.reason))
+            .unwrap_or_default();
+        let verb = if granted { "Allowed" } else { "Denied" };
+        let summary = format!("{verb} {permission} for {}", user.name());
+        let change = Change::edit(
+            "user.permission",
+            user,
+            json!({permission: was_granted, "reason": old_reason}),
+            json!({permission: granted, "reason": reason}),
+            |_| summary,
+        );
 
         // Insert or update the override
         sqlx::query!(
@@ -343,8 +381,13 @@ impl RbacRepository for PostgresRbacRepository {
             granted_by,
             reason
         )
-            .execute(&mut *self.acquire().await?)
+            .execute(&mut *tx)
             .await?;
+        self.author
+            .with_account(Some(granted_by))
+            .record(&mut *tx, change)
+            .await?;
+        tx.commit().await?;
 
         Ok(())
     }

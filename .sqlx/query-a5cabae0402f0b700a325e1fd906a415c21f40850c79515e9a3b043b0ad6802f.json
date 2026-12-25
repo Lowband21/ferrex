@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM libraries WHERE id = ANY($1) AND (private_owner_id IS NULL OR ferrex.content_account_can_read_library($2,id)) ORDER BY id FOR KEY SHARE",
+  "query": "SELECT id FROM libraries WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -11,7 +11,6 @@
     ],
     "parameters": {
       "Left": [
-        "UuidArray",
         "Uuid"
       ]
     },
@@ -19,5 +18,5 @@
       false
     ]
   },
-  "hash": "f2115a89b015f67c19fff60953717ff00cc5c4c0bac1a880c1e6642a668801e5"
+  "hash": "a5cabae0402f0b700a325e1fd906a415c21f40850c79515e9a3b043b0ad6802f"
 }

@@ -3,7 +3,7 @@
 
 use crate::{
     api::types::catalog::*,
-    domain::content_access::AuthorizedCorpus,
+    domain::{content_access::AuthorizedCorpus, server_changes::Author},
     error::{MediaError, Result},
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -25,6 +25,7 @@ pub use resources::Resource;
 #[derive(Debug, Clone)]
 pub struct PostgresCatalogRepository {
     pool: PgPool,
+    author: Author,
 }
 
 fn missing() -> MediaError {
@@ -39,7 +40,16 @@ fn conflict() -> MediaError {
 
 impl PostgresCatalogRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            author: Author::default(),
+        }
+    }
+
+    /// Where new libraries and shares come from, for the record of changes.
+    pub fn by(mut self, author: Author) -> Self {
+        self.author = author;
+        self
     }
 
     async fn authorized(

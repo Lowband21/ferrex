@@ -33,6 +33,7 @@ pub(super) async fn manage(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
     Extension(session): Extension<SessionScope>,
+    Extension(author): Extension<Author>,
     Json(request): Json<ManageRequest>,
 ) -> Result<Response, StatusCode> {
     if session != SessionScope::Full {
@@ -41,7 +42,7 @@ pub(super) async fn manage(
     if request.expected != scope(&corpus) {
         return Err(StatusCode::CONFLICT);
     }
-    let repo = repository(&state);
+    let repo = repository(&state).by(author.clone());
     let result = match request.action {
         LibraryAction::Folders { parent, after } => {
             require(&permissions, permissions::LIBRARIES_CREATE)?;
@@ -64,7 +65,8 @@ pub(super) async fn manage(
                 watch_for_changes: true,
             };
             let (_, library) =
-                create_library(&state, &corpus, &permissions, &request).await?;
+                create_library(&state, &corpus, &permissions, author, &request)
+                    .await?;
             LibraryResult::Created { library }
         }
         LibraryAction::Scan { library } => {
@@ -78,6 +80,9 @@ pub(super) async fn manage(
                 .scan_control()
                 .orchestrator()
                 .scan_catalog(&source, tools(&state))
+                .await
+                .map_err(status)?;
+            record_scan(&state, &author, library, ScanCommand::Start, None)
                 .await
                 .map_err(status)?;
             LibraryResult::Scanned { library, report }

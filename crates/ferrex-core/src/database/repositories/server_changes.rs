@@ -1,13 +1,47 @@
 //! The record of changes. Rows are added and never touched again; the
 //! database refuses anything else.
 
+use ferrex_model::LibraryId;
 use ipnetwork::IpNetwork;
 use sqlx::PgExecutor;
+use uuid::Uuid;
 
 use crate::{
-    domain::server_changes::{Author, Change},
-    error::Result,
+    domain::server_changes::{Author, Change, Target},
+    error::{MediaError, Result},
 };
+
+impl Target {
+    /// An account by the name it has now.
+    pub async fn find_user<'e>(
+        store: impl PgExecutor<'e>,
+        id: Uuid,
+    ) -> Result<Self> {
+        let name = sqlx::query_scalar!(
+            r#"SELECT username::text AS "name!" FROM ferrex.users WHERE id = $1"#,
+            id
+        );
+        let name = name.fetch_optional(store).await?;
+        let name = name
+            .ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
+        Ok(Self::user(id, &name))
+    }
+
+    /// A library by the name it has now.
+    pub async fn find_library<'e>(
+        store: impl PgExecutor<'e>,
+        id: LibraryId,
+    ) -> Result<Self> {
+        let name = sqlx::query_scalar!(
+            "SELECT name FROM ferrex.libraries WHERE id = $1",
+            id.0
+        );
+        let name = name.fetch_optional(store).await?;
+        let name = name
+            .ok_or_else(|| MediaError::NotFound("Library not found".into()))?;
+        Ok(Self::library(id, &name))
+    }
+}
 
 impl Author {
     /// Adds a change to the record. Pass the transaction that makes the

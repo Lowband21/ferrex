@@ -8,9 +8,7 @@ use crate::infra::{
 use anyhow::Context;
 use ferrex_core::database::{
     repositories::security_settings::PostgresSecuritySettingsRepository,
-    repository_ports::security_settings::{
-        SecuritySettingsRepository, SecuritySettingsUpdate,
-    },
+    repository_ports::security_settings::SecuritySettingsRepository,
 };
 use ferrex_model::playback::conversion::ConversionLimits;
 use ferrex_settings::{Origin, Value, catalog, change::Change};
@@ -96,13 +94,6 @@ async fn sign_in_rules(
     }
     let older = PostgresSecuritySettingsRepository::new(pool.clone());
     let rules = older.get_settings().await?;
-    let rules = SecuritySettingsUpdate {
-        admin_password_policy: rules.admin_password_policy,
-        user_password_policy: rules.user_password_policy,
-        pin_policy: rules.pin_policy,
-        device_trust_policy: rules.device_trust_policy,
-        updated_by: rules.updated_by,
-    };
     Ok(sign_in::changes(&state.settings(), &rules))
 }
 

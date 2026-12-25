@@ -5,9 +5,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::database::repository_ports::security_settings::{
-    SecuritySettingsRepository, SecuritySettingsUpdate,
-};
+use crate::database::repository_ports::security_settings::SecuritySettingsRepository;
 use crate::domain::users::auth::policy::AuthSecuritySettings;
 use crate::error::{MediaError, Result};
 
@@ -150,67 +148,6 @@ impl SecuritySettingsRepository for PostgresSecuritySettingsRepository {
         .map_err(|e| {
             MediaError::Internal(format!(
                 "Failed to load auth security settings: {e}"
-            ))
-        })?;
-
-        Self::map_row(
-            row.admin_password_policy,
-            row.user_password_policy,
-            row.pin_policy,
-            row.device_trust_policy,
-            row.updated_at,
-            row.updated_by,
-        )
-    }
-
-    async fn update_settings(
-        &self,
-        update: SecuritySettingsUpdate,
-    ) -> Result<AuthSecuritySettings> {
-        let id = self.ensure_singleton_id().await?;
-
-        let admin_json = Self::to_json(
-            &update.admin_password_policy,
-            "admin password policy",
-        )?;
-        let user_json = Self::to_json(
-            &update.user_password_policy,
-            "user password policy",
-        )?;
-        let pin_json = Self::to_json(&update.pin_policy, "PIN policy")?;
-        let trust_json =
-            Self::to_json(&update.device_trust_policy, "device trust policy")?;
-
-        let row = sqlx::query!(
-            r#"
-            UPDATE auth_security_settings
-            SET admin_password_policy = $1,
-                user_password_policy = $2,
-                pin_policy = $3,
-                device_trust_policy = $4,
-                updated_at = NOW(),
-                updated_by = $5
-            WHERE id = $6
-            RETURNING
-                admin_password_policy,
-                user_password_policy,
-                pin_policy,
-                device_trust_policy,
-                updated_at,
-                updated_by
-            "#,
-            admin_json,
-            user_json,
-            pin_json,
-            trust_json,
-            update.updated_by,
-            id
-        )
-        .fetch_one(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to update auth security settings: {e}"
             ))
         })?;
 

@@ -1,7 +1,10 @@
 //! Authenticated catalog protocol. The schema handshake applies to JSON,
 //! artwork, and range delivery. The latter two never enter the gzip layer.
 use crate::{
-    handlers::users::auth::middleware::auth_middleware,
+    handlers::{
+        scan::record::{ScanCommand, record_scan},
+        users::auth::middleware::auth_middleware,
+    },
     infra::{app_state::AppState, demo_mode},
 };
 use axum::{
@@ -21,6 +24,7 @@ use ferrex_core::{
     domain::{
         content_access::AuthorizedCorpus,
         scan::catalog::MediaTools,
+        server_changes::Author,
         users::rbac::{UserPermissions, permissions},
     },
     error::MediaError,
@@ -165,10 +169,11 @@ async fn register(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
+    Extension(author): Extension<Author>,
     Json(request): Json<RegisterLibrary>,
 ) -> Result<Response, StatusCode> {
     let (current, library) =
-        create_library(&state, &corpus, &permissions, &request).await?;
+        create_library(&state, &corpus, &permissions, author, &request).await?;
     success(&current, library, MAX_PAGE_BYTES)
 }
 
@@ -176,6 +181,7 @@ async fn create_library(
     state: &AppState,
     corpus: &AuthorizedCorpus,
     permissions: &UserPermissions,
+    author: Author,
     request: &RegisterLibrary,
 ) -> Result<(AuthorizedCorpus, CatalogLibrary), StatusCode> {
     require(permissions, permissions::LIBRARIES_CREATE)?;
@@ -188,7 +194,7 @@ async fn create_library(
         .root
         .as_deref()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let repo = repository(state);
+    let repo = repository(state).by(author);
     let library = repo.register(corpus, base, request).await.map_err(status)?;
     // Creating a library advances the corpus generation even for an account
     // with access to all ordinary libraries.
@@ -219,9 +225,11 @@ async fn create_library(
 async fn membership(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(author): Extension<Author>,
     Json(request): Json<SetMembership>,
 ) -> Result<StatusCode, StatusCode> {
     repository(&state)
+        .by(author)
         .set_membership(&corpus, &request)
         .await
         .map_err(status)?;
@@ -232,6 +240,7 @@ async fn scan(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
+    Extension(author): Extension<Author>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, StatusCode> {
     require(&permissions, permissions::LIBRARIES_SCAN)?;
@@ -243,6 +252,9 @@ async fn scan(
         .scan_control()
         .orchestrator()
         .scan_catalog(&source, tools(&state))
+        .await
+        .map_err(status)?;
+    record_scan(&state, &author, LibraryId(id), ScanCommand::Start, None)
         .await
         .map_err(status)?;
     success(&corpus, report, MAX_PAGE_BYTES)

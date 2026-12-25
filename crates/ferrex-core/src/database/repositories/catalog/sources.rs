@@ -2,9 +2,13 @@
 //! never returns roots or the owner's account ID.
 use super::*;
 use crate::{
-    domain::scan::catalog::local_kind,
+    domain::{
+        scan::catalog::local_kind,
+        server_changes::{Change, Target},
+    },
     infra::media::catalog_file::safe_relative,
 };
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -128,6 +132,22 @@ impl PostgresCatalogRepository {
             sqlx::query!("UPDATE ferrex.account_content_policies SET revision=revision+1,updated_by=$1,updated_at=now() WHERE account_id=$1",account)
                .execute(&mut *tx).await?;
         }
+        let change = Change::new(
+            "library.create",
+            Target::library(id, name),
+            format!("Added the library {name}"),
+        )
+        .after(json!({
+            "name": name,
+            "library_type": request.family.code(),
+            "paths": roots,
+            "watch_for_changes": request.watch_for_changes,
+            "private": private,
+        }));
+        self.author
+            .with_account(Some(account))
+            .record(&mut *tx, change)
+            .await?;
         tx.commit().await?;
         Ok(CatalogLibrary {
             id,
@@ -177,19 +197,39 @@ impl PostgresCatalogRepository {
             "SELECT id FROM ferrex.libraries WHERE id=$1 AND private_owner_id=$2 FOR UPDATE",
             request.library.0,owner
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
-        if request.shared {
+        let changed = if request.shared {
             sqlx::query!(
                 "INSERT INTO ferrex.private_library_members(library_id,owner_id,account_id)
                  VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
                 request.library.0,owner,request.account_id
             ).execute(&mut *tx).await.map_err(|e| if e.as_database_error().is_some_and(|db|db.is_foreign_key_violation()){
                 missing()
-            }else{e.into()})?;
+            }else{e.into()})?
         } else {
             sqlx::query!(
                 "DELETE FROM ferrex.private_library_members WHERE library_id=$1 AND owner_id=$2 AND account_id=$3",
                 request.library.0,owner,request.account_id
-            ).execute(&mut *tx).await?;
+            ).execute(&mut *tx).await?
+        };
+        if changed.rows_affected() > 0 {
+            let library =
+                Target::find_library(&mut *tx, request.library).await?;
+            let user = Target::find_user(&mut *tx, request.account_id).await?;
+            let (library_name, user) = (library.name(), user.name());
+            let summary = if request.shared {
+                format!("Shared the library {library_name} with {user}")
+            } else {
+                format!(
+                    "Stopped sharing the library {library_name} with {user}"
+                )
+            };
+            self.author
+                .with_account(Some(owner))
+                .record(
+                    &mut *tx,
+                    Change::new("library.share", library, summary),
+                )
+                .await?;
         }
         tx.commit().await?;
         Ok(())

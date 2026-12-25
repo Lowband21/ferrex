@@ -228,11 +228,12 @@ pub async fn get_user_sessions_admin(
 pub async fn revoke_user_session_admin(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Path((user_id, session_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
     state
         .auth_facade()
-        .revoke_user_session(user_id, session_id)
+        .end_user_session(&author, user_id, session_id)
         .await
         .map_err(map_facade_error)?;
 

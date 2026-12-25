@@ -9,6 +9,7 @@ use ferrex_core::{
         ApiResponse,
         admin::{ResetDatabaseRequest, ResetDatabaseResult},
     },
+    domain::server_changes::{Author, Change, Target},
     domain::users::user::User,
 };
 
@@ -333,6 +334,42 @@ async fn prepare_user_reset(
     })
 }
 
+/// What the reset is about to erase, if anything.
+fn reset_change(
+    request: &ResetDatabaseRequest,
+    users: &[User],
+    libraries: &[ferrex_core::types::library::Library],
+    media_count: usize,
+) -> Option<Change> {
+    let mut erased = Vec::new();
+    if request.reset_users {
+        erased.push("all accounts");
+    }
+    if request.reset_libraries {
+        erased.push("all libraries");
+    }
+    if request.reset_media {
+        erased.push("all media");
+    }
+    if erased.is_empty() {
+        return None;
+    }
+    let accounts = users.iter().map(|user| &user.username);
+    let names = libraries.iter().map(|library| &library.name);
+    let change = Change::new(
+        "server.reset",
+        Target::server(),
+        format!("Erased {}", erased.join(", ")),
+    )
+    .before(serde_json::json!({
+        "accounts": accounts.collect::<Vec<_>>(),
+        "libraries": names.collect::<Vec<_>>(),
+        "media_items": media_count,
+    }))
+    .naming(libraries.iter().map(|library| library.id));
+    Some(change)
+}
+
 /// Check if database reset is available
 ///
 /// This endpoint returns information about the current database state
@@ -399,6 +436,7 @@ pub async fn check_reset_status(
 pub async fn reset_database(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<ResetDatabaseRequest>,
 ) -> AppResult<Json<ApiResponse<ResetDatabaseResult>>> {
     // Check permissions
@@ -477,6 +515,14 @@ pub async fn reset_database(
         Vec::new()
     };
 
+    // Recorded first: a reset that stops halfway has erased something too.
+    author
+        .record(
+            pool,
+            reset_change(&request, &users, &libraries, media_count),
+        )
+        .await?;
+
     // Full clear includes detached/global roots which do not cascade from a
     // library or user. Removing provenance/collection roots first also avoids
     // their restrictive CHECK/FK combinations blocking the owner deletions.
@@ -492,7 +538,7 @@ pub async fn reset_database(
         info!("Resetting library data...");
 
         for library in libraries {
-            delete_library_with_runtime_cleanup(&state, library.id)
+            delete_library_with_runtime_cleanup(&state, &author, library.id)
                 .await
                 .map_err(|e| {
                     AppError::internal(format!(

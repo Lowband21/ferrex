@@ -502,6 +502,25 @@ async fn private_clip_scan_read_replace_art_move_and_revoke(pool: PgPool) {
     repo.save_position(&shared, &command).await.unwrap();
     share.shared = false;
     repo.set_membership(&account, &share).await.unwrap();
+    // Taking away what is gone changes nothing.
+    repo.set_membership(&account, &share).await.unwrap();
+    let recorded: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT summary, private FROM server_changes ORDER BY changed_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        recorded,
+        [
+            ("Added the library Personal".into(), true),
+            ("Shared the library Personal with viewer".into(), true),
+            (
+                "Stopped sharing the library Personal with viewer".into(),
+                true
+            ),
+        ]
+    );
     assert!(repo.page(&shared, &page).await.is_err());
     assert!(repo.resource(&shared, &other_resource).await.is_err());
     assert!(repo.save_position(&shared, &command).await.is_err());

@@ -16,6 +16,7 @@ use ferrex_core::{
         media_inspections::Facts,
         playbacks::{
             KnownDevice, NewPlayback, Playbacks as Store, StoredStream, Viewer,
+            Watched,
         },
         viewings::{Seen, Viewings},
     },
@@ -697,7 +698,7 @@ impl Playbacks {
         &self,
         reader: Uuid,
         key: WatchingKey,
-    ) -> Result<Option<(String, String)>, MediaError> {
+    ) -> Result<Option<Watched>, MediaError> {
         let viewer = Viewer {
             user_id: key.user,
             device_session_id: key.device,
@@ -728,7 +729,7 @@ impl Playbacks {
             load.stop.cancel();
             load.stop = CancellationToken::new();
         }
-        Ok(Some((watched.user, watched.title)))
+        Ok(Some(watched))
     }
 
     fn is_stopped(&self, viewer: &Viewer) -> bool {

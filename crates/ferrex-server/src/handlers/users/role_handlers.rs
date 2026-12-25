@@ -9,6 +9,10 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    database::{
+        repositories::rbac::PostgresRbacRepository,
+        repository_ports::rbac::RbacRepository,
+    },
     domain::server_changes::Author,
     domain::users::{
         rbac::{OverridePermissionRequest, Permission, Role, UserPermissions},
@@ -132,13 +136,13 @@ pub async fn override_user_permission_handler(
     State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<OverridePermissionRequest>,
 ) -> AppResult<Json<ApiResponse<()>>> {
     require_permission(&state, admin.id, "users:manage_roles").await?;
     require_user(&state, user_id).await?;
-    state
-        .unit_of_work()
-        .rbac
+    PostgresRbacRepository::new(state.postgres().pool().clone())
+        .by(author)
         .override_user_permission(
             user_id,
             &request.permission,

@@ -241,56 +241,6 @@ impl<'a> UserService<'a> {
             .map_err(map_admin_error)
     }
 
-    pub async fn assign_role(
-        &self,
-        user_id: Uuid,
-        role_id: Uuid,
-        assigned_by: Uuid,
-    ) -> AppResult<()> {
-        self.state
-            .unit_of_work()
-            .rbac
-            .assign_user_role(user_id, role_id, assigned_by)
-            .await
-            .map_err(AppError::from)
-    }
-
-    pub async fn remove_role(
-        &self,
-        user_id: Uuid,
-        role_id: Uuid,
-        removed_by: Uuid,
-    ) -> AppResult<()> {
-        let admin_role = self
-            .state
-            .unit_of_work()
-            .rbac
-            .get_all_roles()
-            .await
-            .map_err(AppError::from)?
-            .into_iter()
-            .find(|role| role.name == "admin");
-
-        let check_last_admin =
-            admin_role.as_ref().map(|role| role.id) == Some(role_id);
-
-        self.state
-            .unit_of_work()
-            .rbac
-            .remove_user_role_atomic(user_id, role_id, check_last_admin)
-            .await
-            .map_err(AppError::from)?;
-
-        info!(
-            target: "user.service",
-            role_id = %role_id,
-            user_id = %user_id,
-            actor = %removed_by,
-            action = "remove-role"
-        );
-        Ok(())
-    }
-
     pub fn validate_username(username: &str) -> Result<(), String> {
         UserAdministrationService::validate_username(username).map_err(|err| {
             match err {

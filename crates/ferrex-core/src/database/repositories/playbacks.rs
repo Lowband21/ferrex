@@ -4,9 +4,12 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use ferrex_model::playback::{
-    conversion::ConversionLimits, device::Device, facts::MediaFacts,
-    plan::PlaybackRequest,
+use ferrex_model::{
+    LibraryId,
+    playback::{
+        conversion::ConversionLimits, device::Device, facts::MediaFacts,
+        plan::PlaybackRequest,
+    },
 };
 use ferrex_transcode::{engine::Saved, plan::Plan};
 use sqlx::PgPool;
@@ -62,6 +65,7 @@ pub struct Viewer {
 /// The same in words, with what the server decided for them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Watched {
+    pub library: LibraryId,
     /// The film or episode, unless the file belongs to nothing yet.
     pub media: Option<Uuid>,
     /// The image behind its title.
@@ -209,7 +213,7 @@ impl Playbacks {
             SELECT w.n AS "n!", u.display_name,
                    d.device_name AS "device_name?", d.platform,
                    COALESCE(m.title, s.title, mf.filename) AS "title!",
-                   mf.media_id AS "media?",
+                   mf.library_id, mf.media_id AS "media?",
                    COALESCE(
                        mm.primary_backdrop_image_id,
                        sm.primary_backdrop_image_id
@@ -270,6 +274,7 @@ impl Playbacks {
                 _ => row.title,
             };
             let watched = Watched {
+                library: LibraryId(row.library_id),
                 media: row.media,
                 backdrop: row.backdrop,
                 user: row.display_name,

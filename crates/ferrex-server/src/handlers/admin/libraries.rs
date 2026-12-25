@@ -1,12 +1,16 @@
 //! Looking after libraries: their folders, their scans and what is in them.
 
 use crate::{
-    handlers::media::handle_library::{
-        add_library, change_library, delete_library_with_runtime_cleanup,
-        reset_library_with_runtime_cleanup,
+    handlers::{
+        media::handle_library::{
+            add_library, change_library, delete_library_with_runtime_cleanup,
+            reset_library_with_runtime_cleanup,
+        },
+        scan::record::{ScanCommand, record_scan},
     },
     infra::{
         app_state::AppState,
+        author::unrecorded,
         demo_mode,
         errors::{AppError, AppResult},
         folders::{self, Closed},
@@ -22,8 +26,8 @@ use axum::{
 use chrono::Utc;
 use ferrex_console::libraries::{Kind, Libraries, Order, Place, Wanted};
 use ferrex_core::{
-    api::types::{ApiResponse, ScanRunMode},
-    domain::users::user::User,
+    api::types::{ApiResponse, ScanRunMode, ScanStartDisposition},
+    domain::{server_changes::Author, users::user::User},
     infra::media::catalog_file::resolve_configured_root,
     types::{Library, LibraryId, LibraryType, ids::MovieReferenceBatchSize},
 };
@@ -54,6 +58,7 @@ pub async fn read(
 pub async fn add(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
     if demo_mode::is_demo_mode(&state) {
@@ -86,7 +91,7 @@ pub async fn add(
         by = user.display_name,
         "adding a library"
     );
-    add_library(&state, library, true).await?;
+    add_library(&state, &author, library, true).await?;
     state.needs().soon();
     read(State(state), Extension(user)).await
 }
@@ -95,6 +100,7 @@ pub async fn add(
 pub async fn change(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
@@ -116,10 +122,10 @@ pub async fn change(
         by = user.display_name,
         "changing a library"
     );
-    change_library(&state, &was, library).await?;
+    change_library(&state, &author, &was, library).await?;
     if new {
         // Whoever adds a folder waits for what is in it.
-        order(&state, LibraryId(id), Order::Start).await?;
+        order(&state, &author, LibraryId(id), Order::Start).await?;
     }
     state.needs().soon();
     read(State(state), Extension(user)).await
@@ -129,6 +135,7 @@ pub async fn change(
 pub async fn remove(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<Uuid>,
 ) -> Answer {
     let library = known(&state, id).await?;
@@ -137,10 +144,11 @@ pub async fn remove(
         by = user.display_name,
         "deleting a library"
     );
-    let done = delete_library_with_runtime_cleanup(&state, library.id).await;
-    done.map_err(|error| {
-        AppError::internal_logged("The library cannot be deleted", error)
-    })?;
+    delete_library_with_runtime_cleanup(&state, &author, library.id)
+        .await
+        .map_err(|error| {
+            AppError::internal_logged("The library cannot be deleted", error)
+        })?;
     state.needs().soon();
     read(State(state), Extension(user)).await
 }
@@ -149,13 +157,14 @@ pub async fn remove(
 pub async fn reset(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<Uuid>,
 ) -> Answer {
     let library = known(&state, id).await?;
     let by = user.display_name.as_str();
     info!(name = library.name, by, "scanning a library from the start");
     let once = Uuid::now_v7();
-    reset_library_with_runtime_cleanup(&state, library.id, once)
+    reset_library_with_runtime_cleanup(&state, &author, library.id, once)
         .await
         .map_err(|error| {
             AppError::internal_logged("The library cannot be emptied", error)
@@ -167,18 +176,20 @@ pub async fn reset(
 pub async fn scan(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<Uuid>,
     Json(wanted): Json<Order>,
 ) -> Answer {
     let library = known(&state, id).await?;
     let by = user.display_name.as_str();
     info!(name = library.name, by, order = ?wanted, "scanning on request");
-    order(&state, library.id, wanted).await?;
+    order(&state, &author, library.id, wanted).await?;
     read(State(state), Extension(user)).await
 }
 
 async fn order(
     state: &AppState,
+    author: &Author,
     library: LibraryId,
     order: Order,
 ) -> AppResult<()> {
@@ -186,19 +197,39 @@ async fn order(
     if order == Order::Start {
         let mode = ScanRunMode::Manual;
         let started = scans.start_library_scan(library, None, mode).await;
-        return started.map(drop).map_err(refused);
+        let scan = started.map_err(refused)?;
+        if scan.disposition == ScanStartDisposition::Created {
+            let start = ScanCommand::Start;
+            record_scan(state, author, library, start, Some(&scan))
+                .await
+                .map_err(unrecorded)?;
+        }
+        return Ok(());
     }
     let all = scans.active_scans().await;
     let running = all.iter().find(|scan| scan.library_id == library);
     let running = running
         .ok_or_else(|| AppError::conflict("The scan is over already"))?;
-    let done = match order {
+    let id = &running.scan_id;
+    let (command, done) = match order {
         Order::Start => return Ok(()),
-        Order::Pause => scans.pause_scan(library, &running.scan_id).await,
-        Order::Resume => scans.resume_scan(library, &running.scan_id).await,
-        Order::Stop => scans.cancel_scan(library, &running.scan_id).await,
+        Order::Pause => {
+            (ScanCommand::Pause, scans.pause_scan(library, id).await)
+        }
+        Order::Resume => {
+            (ScanCommand::Resume, scans.resume_scan(library, id).await)
+        }
+        Order::Stop => {
+            (ScanCommand::Stop, scans.cancel_scan(library, id).await)
+        }
     };
-    done.map(drop).map_err(refused)
+    let scan = done.map_err(refused)?;
+    if scan.status != running.status {
+        record_scan(state, author, library, command, Some(&scan))
+            .await
+            .map_err(unrecorded)?;
+    }
+    Ok(())
 }
 
 fn refused(error: ScanControlError) -> AppError {

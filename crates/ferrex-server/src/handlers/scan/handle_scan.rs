@@ -15,6 +15,7 @@ use ferrex_core::api::types::{
     ScanStartDisposition, StartScanRequest,
 };
 use ferrex_core::domain::content_access::AuthorizedCorpus;
+use ferrex_core::domain::server_changes::{Author, Change, Target};
 use ferrex_core::error::MediaError;
 use ferrex_core::types::{
     EpisodeID, LibraryId, MediaEvent, MediaID, MovieID, ScanProgressEvent,
@@ -29,7 +30,9 @@ use uuid::Uuid;
 
 use ferrex_model::DEFAULT_SCAN_INTERVAL_MINUTES;
 
+use super::record::{ScanCommand, record_scan};
 use crate::infra::app_state::AppState;
+use crate::infra::author::UNRECORDED;
 use crate::infra::demo_mode;
 use crate::infra::scan::scan_manager::{
     MediaEventFrame, ScanBroadcastFrame, ScanCommandAccepted, ScanControlError,
@@ -81,6 +84,10 @@ impl From<MediaError> for ScanHttpError {
             ),
         }
     }
+}
+
+fn unrecorded(_: MediaError) -> ScanHttpError {
+    ScanHttpError::new(StatusCode::INTERNAL_SERVER_ERROR, UNRECORDED)
 }
 
 impl From<ScanControlError> for ScanHttpError {
@@ -164,6 +171,7 @@ pub struct TranscriptPurgeResponse {
 pub async fn start_scan_handler(
     State(state): State<AppState>,
     Extension(user): Extension<ferrex_core::domain::users::user::User>,
+    Extension(author): Extension<Author>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<
         ferrex_core::domain::users::rbac::UserPermissions,
@@ -196,6 +204,18 @@ pub async fn start_scan_handler(
             request.effective_mode(),
         )
         .await?;
+    let library = LibraryId(library_id);
+    if accepted.disposition == ScanStartDisposition::Created {
+        record_scan(
+            &state,
+            &author,
+            library,
+            ScanCommand::Start,
+            Some(&accepted),
+        )
+        .await
+        .map_err(unrecorded)?;
+    }
     let status = scan_start_status(accepted.disposition);
 
     Ok((
@@ -206,13 +226,27 @@ pub async fn start_scan_handler(
 
 pub async fn pause_scan_handler(
     State(state): State<AppState>,
+    Extension(author): Extension<Author>,
     Path((library_id,)): Path<(Uuid,)>,
     Json(request): Json<ScanCommandRequest>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
+    let before = state.scan_control().snapshot(&request.scan_id).await;
     let accepted = state
         .scan_control()
         .pause_scan(LibraryId(library_id), &request.scan_id)
         .await?;
+    let library = LibraryId(library_id);
+    if before.is_none_or(|scan| scan.status != accepted.status) {
+        record_scan(
+            &state,
+            &author,
+            library,
+            ScanCommand::Pause,
+            Some(&accepted),
+        )
+        .await
+        .map_err(unrecorded)?;
+    }
 
     Ok((
         StatusCode::ACCEPTED,
@@ -222,13 +256,27 @@ pub async fn pause_scan_handler(
 
 pub async fn resume_scan_handler(
     State(state): State<AppState>,
+    Extension(author): Extension<Author>,
     Path((library_id,)): Path<(Uuid,)>,
     Json(request): Json<ScanCommandRequest>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
+    let before = state.scan_control().snapshot(&request.scan_id).await;
     let accepted = state
         .scan_control()
         .resume_scan(LibraryId(library_id), &request.scan_id)
         .await?;
+    let library = LibraryId(library_id);
+    if before.is_none_or(|scan| scan.status != accepted.status) {
+        record_scan(
+            &state,
+            &author,
+            library,
+            ScanCommand::Resume,
+            Some(&accepted),
+        )
+        .await
+        .map_err(unrecorded)?;
+    }
 
     Ok((
         StatusCode::ACCEPTED,
@@ -238,6 +286,7 @@ pub async fn resume_scan_handler(
 
 pub async fn cancel_scan_handler(
     State(state): State<AppState>,
+    Extension(author): Extension<Author>,
     Path((library_id,)): Path<(Uuid,)>,
     Json(request): Json<ScanCommandRequest>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
@@ -245,6 +294,10 @@ pub async fn cancel_scan_handler(
         .scan_control()
         .cancel_scan(LibraryId(library_id), &request.scan_id)
         .await?;
+    let library = LibraryId(library_id);
+    record_scan(&state, &author, library, ScanCommand::Stop, Some(&accepted))
+        .await
+        .map_err(unrecorded)?;
 
     Ok((
         StatusCode::ACCEPTED,
@@ -503,8 +556,32 @@ pub async fn refresh_transcript_handler(
     Ok((status, Json(ApiResponse::success(response))))
 }
 
+/// Transcripts are derived from the files, so only taking them away counts.
+async fn record_transcript_removal(
+    state: &AppState,
+    author: &Author,
+    library: LibraryId,
+    media_type: &str,
+    media_id: Uuid,
+    sources: u64,
+) -> Result<(), MediaError> {
+    if sources == 0 {
+        return Ok(());
+    }
+    let postgres = state.postgres();
+    let library = Target::find_library(postgres.pool(), library).await?;
+    let summary = format!(
+        "Removed the transcripts of one {media_type} in {}",
+        library.name()
+    );
+    let change = Change::new("library.delete_transcripts", library, summary)
+        .before(serde_json::json!({"media_id": media_id, "sources": sources}));
+    author.record(postgres.pool(), change).await
+}
+
 pub async fn purge_transcript_handler(
     State(state): State<AppState>,
+    Extension(author): Extension<Author>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<
         ferrex_core::domain::users::rbac::UserPermissions,
@@ -532,6 +609,16 @@ pub async fn purge_transcript_handler(
         .purge_media(LibraryId(library_id), typed_media_id, &reason)
         .await
         .map_err(transcript_repo_error)?;
+    record_transcript_removal(
+        &state,
+        &author,
+        LibraryId(library_id),
+        normalized_media_type,
+        media_id,
+        purged_sources,
+    )
+    .await
+    .map_err(unrecorded)?;
 
     Ok((
         StatusCode::OK,
@@ -552,6 +639,7 @@ pub async fn purge_transcript_handler(
 
 pub async fn rebuild_transcript_handler(
     State(state): State<AppState>,
+    Extension(author): Extension<Author>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<
         ferrex_core::domain::users::rbac::UserPermissions,
@@ -580,6 +668,16 @@ pub async fn rebuild_transcript_handler(
         .purge_media(library, typed_media_id, &reason)
         .await
         .map_err(transcript_repo_error)?;
+    record_transcript_removal(
+        &state,
+        &author,
+        library,
+        normalized_media_type,
+        media_id,
+        purged_sources,
+    )
+    .await
+    .map_err(unrecorded)?;
 
     let orchestrator = state.scan_control().orchestrator();
     let media_file = state

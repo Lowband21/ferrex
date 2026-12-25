@@ -20,7 +20,7 @@ use ferrex_core::{
         },
     },
     database::repositories::semantic_discovery::SemanticDiscoveryRepository,
-    domain::content_access::AuthorizedCorpus,
+    domain::{content_access::AuthorizedCorpus, server_changes::Author},
     error::MediaError,
 };
 use std::sync::Arc;
@@ -344,10 +344,11 @@ pub async fn budget(
 }
 pub async fn update_budget(
     State(state): State<AppState>,
+    Extension(author): Extension<Author>,
     Json(policy): Json<DiscoveryBudgetPolicy>,
 ) -> AppResult<Json<ApiResponse<DiscoveryBudgetPolicy>>> {
     Ok(Json(ApiResponse::success(
-        repository(&state).update_budget(policy).await?,
+        repository(&state).update_budget(policy, &author).await?,
     )))
 }
 

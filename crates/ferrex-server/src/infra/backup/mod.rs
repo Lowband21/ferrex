@@ -12,7 +12,7 @@ use crate::infra::{
     app_state::AppState,
     config::store::{Author, Store},
     http_app::release_version,
-    lifecycle, needs,
+    needs,
     regular::Task,
 };
 use anyhow::{Context, bail, ensure};
@@ -21,6 +21,7 @@ use chrono::{
     DateTime, Days, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc,
 };
 use ferrex_console::backup::{self as wire, Holds, Why};
+use ferrex_core::domain::server_changes::{self, Change, Target};
 use ferrex_settings::{catalog::backup as settings, write_size};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::PgPool;
@@ -312,14 +313,15 @@ fn list(folder: &Path) -> Vec<wire::Backup> {
 }
 
 /// Takes a file from somewhere else into the folder, if it is a backup.
+/// Returns its name there.
 pub fn take_in(
     store: &Store,
     file: tempfile::NamedTempFile,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let about = archive::about(file.path())?;
     let name = name(about.made_at, Why::Uploaded);
-    file.persist(Places::of(store).folder.join(name))?;
-    Ok(())
+    file.persist(Places::of(store).folder.join(&name))?;
+    Ok(name)
 }
 
 /// A restore that somebody asked for.
@@ -334,13 +336,6 @@ struct Restored {
     name: String,
     at: DateTime<Utc>,
     failed: Option<String>,
-}
-
-/// Restores a backup: the server stops, and does it when it starts again.
-pub fn restore(state: &AppState, name: &str, by: Author) -> anyhow::Result<()> {
-    restore_next(state.settings_store(), name, by)?;
-    lifecycle::start_again(&state.context().shutdown_token());
-    Ok(())
 }
 
 /// Has a backup restored when the server starts the next time.
@@ -367,14 +362,20 @@ pub fn restore_next(
 /// Does what has to be done before the server uses its database: a restore
 /// that somebody asked for, the return of a database that was lost, or a
 /// backup before an update changes it.
-pub async fn before_start(pool: &PgPool, store: &Store) -> anyhow::Result<()> {
+///
+/// Returns a restore that is not on record yet, for [`tell`].
+pub async fn before_start(
+    pool: &PgPool,
+    store: &Store,
+) -> anyhow::Result<Option<(server_changes::Author, Change)>> {
+    let mut news = None;
     let places = Places::of(store);
     clean(&places.folder);
     let keep = store.settings().get(&settings::KEEP);
     let next = places.home.join(NEXT);
     copy::settle(pool).await?;
     let version = copy::version(pool).await?;
-    if let Some(Wanted { name, .. }) = read_json(&next) {
+    if let Some(Wanted { name, by }) = read_json(&next) {
         // Forgotten first, so that a server that dies of it starts normally.
         fs::remove_file(&next)?;
         let done = async {
@@ -385,7 +386,12 @@ pub async fn before_start(pool: &PgPool, store: &Store) -> anyhow::Result<()> {
             }
             bring_back(pool, &places, &name, Files::All).await
         };
-        remember(&places.home, &name, done.await);
+        let done = done.await;
+        // What an account asked for was recorded then.
+        if done.is_ok() && by.id.is_none() {
+            news = Some(restored(Some(by.name), "Restored", &name));
+        }
+        remember(&places.home, &name, done);
     } else if version.is_none() {
         // Not even its tables are there. Somebody who wants to begin anew
         // deletes the backups as well.
@@ -396,6 +402,10 @@ pub async fn before_start(pool: &PgPool, store: &Store) -> anyhow::Result<()> {
             warn!(name = backup.name, "the database is gone, restoring it");
             let done =
                 bring_back(pool, &places, &backup.name, Files::Missing).await;
+            if done.is_ok() {
+                let words = "Lost its database and restored";
+                news = Some(restored(None, words, &backup.name));
+            }
             remember(&places.home, &backup.name, done);
         }
     }
@@ -411,7 +421,34 @@ pub async fn before_start(pool: &PgPool, store: &Store) -> anyhow::Result<()> {
             error!("no backup before the update: {error:#}");
         }
     }
-    Ok(())
+    Ok(news)
+}
+
+/// Puts a restore on record, once the update has made a place for that. The
+/// log has it when that fails.
+pub async fn tell(
+    pool: &PgPool,
+    restored: Option<(server_changes::Author, Change)>,
+) {
+    if let Some((author, change)) = restored {
+        let _ = author.record(pool, change).await;
+    }
+}
+
+fn restored(
+    by: Option<String>,
+    words: &str,
+    name: &str,
+) -> (server_changes::Author, Change) {
+    let author = server_changes::Author {
+        name: by,
+        ..Default::default()
+    };
+    let summary = format!("{words} the backup {name}");
+    (
+        author,
+        Change::new("backup.restore", Target::backup(name), summary),
+    )
 }
 
 async fn bring_back(

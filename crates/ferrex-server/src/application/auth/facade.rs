@@ -5,6 +5,7 @@ use chrono::Duration;
 use ferrex_core::{
     application::unit_of_work::AppUnitOfWork,
     database::repository_ports::users::UsersRepository,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::{
             aggregates::{DeviceSession, DeviceSessionClientMetadata},
@@ -324,6 +325,19 @@ impl AuthApplicationFacade {
             .revoke_session_by_id(session_id, RevocationReason::UserLogout)
             .await?;
 
+        Ok(())
+    }
+
+    /// Ends a session for an administrator, who goes on record for it.
+    pub async fn end_user_session(
+        &self,
+        author: &Author,
+        user_id: Uuid,
+        session_id: Uuid,
+    ) -> Result<(), AuthFacadeError> {
+        self.auth_service
+            .end_session(author, user_id, session_id)
+            .await?;
         Ok(())
     }
 

@@ -65,12 +65,27 @@ impl Target {
         Self::known("settings", id, name)
     }
 
+    /// Something the server does again and again.
+    pub fn task(id: &str, name: &str) -> Self {
+        Self::known("task", id, name)
+    }
+
+    /// A backup, by the name of its file.
+    pub fn backup(name: &str) -> Self {
+        Self::known("backup", name, name)
+    }
+
     fn known(kind: &'static str, id: impl ToString, name: &str) -> Self {
         Self {
             kind,
             id: Some(id.to_string()),
             name: Some(name.to_owned()),
         }
+    }
+
+    /// For the sentence about it.
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.kind)
     }
 
     fn library_id(&self) -> Option<Uuid> {

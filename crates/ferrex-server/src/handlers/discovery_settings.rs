@@ -12,7 +12,10 @@ use axum::{
 use ferrex_core::{
     api::types::{ApiResponse, discovery_settings::*},
     application::intelligence_runtime::IntelligenceRunManager,
-    domain::{intelligence::IntelligenceProviderError, users::user::User},
+    domain::{
+        intelligence::IntelligenceProviderError, server_changes::Author,
+        users::user::User,
+    },
     infra::intelligence::QwenDiscovery,
 };
 use ferrex_settings::catalog::discovery::MODEL;
@@ -87,6 +90,7 @@ pub async fn get_model_settings(
 pub async fn update_model_settings(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     request: Result<Json<DiscoveryModelSettingsUpdate>, JsonRejection>,
 ) -> AppResult<Json<ApiResponse<DiscoveryModelSettingsResponse>>> {
     if QwenDiscovery::configured() {
@@ -116,6 +120,6 @@ pub async fn update_model_settings(
     prepared.validate().await.map_err(provider_error)?;
     let effective = prepared.effective().map_err(provider_error)?;
     let changes = settings::discovery_changes(wanted);
-    settings::change(&state, Some(seen), &changes, &admin)?;
+    settings::change(&state, Some(seen), &changes, &admin, &author).await??;
     Ok(answer(&state, effective))
 }

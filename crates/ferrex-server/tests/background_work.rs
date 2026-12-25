@@ -4,6 +4,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use ferrex_console::jobs::Which;
+use ferrex_core::domain::server_changes::Author;
 use ferrex_server::infra::{
     jobs::{Then, deal_with},
     upkeep::clean,
@@ -88,7 +89,9 @@ async fn failed_work_is_repeated_once(pool: PgPool) -> Result<()> {
         library: library.to_string(),
         reason: "no answer".into(),
     };
-    assert_eq!(deal_with(&pool, &which, Then::TryAgain).await?, 2);
+    let author = Author::default();
+    let deal_with = async |then| deal_with(&pool, &which, then, &author).await;
+    assert_eq!(deal_with(Then::TryAgain).await?, 2);
     let now = states(&pool).await?;
     let ready = |key: &str| {
         now.iter()
@@ -98,8 +101,28 @@ async fn failed_work_is_repeated_once(pool: PgPool) -> Result<()> {
     assert_eq!((ready("metadata:l:/a"), ready("metadata:l:/b")), (1, 1));
     assert_eq!(ready("metadata:l:/c"), 0, "it failed for another reason");
 
-    assert_eq!(deal_with(&pool, &which, Then::Forget).await?, 1);
-    assert_eq!(deal_with(&pool, &which, Then::Forget).await?, 0);
+    assert_eq!(deal_with(Then::Forget).await?, 1);
+    assert_eq!(deal_with(Then::Forget).await?, 0);
+    let recorded: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT summary, before FROM server_changes ORDER BY changed_at",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let [again, forgot] = [
+        ("Tried failed work again", 2),
+        ("Forgot failed work", 1),
+    ]
+    .map(|(words, failed)| {
+        let summary = format!("{words} in Films: Getting details");
+        let before =
+            serde_json::json!({"failed": failed, "reason": "no answer"});
+        (summary, before)
+    });
+    assert_eq!(
+        recorded,
+        [again, forgot],
+        "once each, and only what was done"
+    );
     Ok(())
 }
 

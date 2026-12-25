@@ -276,6 +276,7 @@ async fn run_db_preflight(args: &ServeArgs) -> anyhow::Result<()> {
 }
 
 async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
+    use ferrex_server::infra::backup;
     let ConfigBootstrap {
         config,
         settings,
@@ -285,10 +286,11 @@ async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
     let pg = PostgresDatabase::new(&database_url, None, pool_size(&config))
         .await
         .context("failed to connect to PostgreSQL for migration")?;
-    ferrex_server::infra::backup::before_start(pg.pool(), &settings).await?;
+    let restored = backup::before_start(pg.pool(), &settings).await?;
     pg.initialize_schema()
         .await
         .context("database migration failed")?;
+    backup::tell(pg.pool(), restored).await;
     info!("Database migrations applied successfully");
     Ok(())
 }
@@ -298,10 +300,13 @@ async fn run_backup_command(
     command: BackupCommand,
 ) -> anyhow::Result<()> {
     use ferrex_console::backup::Why;
+    use ferrex_core::domain::server_changes::{self, Change, Target};
     use ferrex_server::infra::{
         backup,
         config::store::{self, Author},
     };
+    /// Who did it, for the record of changes.
+    const COMMAND_LINE: &str = "The command line";
     let backups = backup::Backups::default();
     // Looking at files needs neither the database nor a log.
     let files = || Store::open(store::home());
@@ -328,11 +333,20 @@ async fn run_backup_command(
                 .context("failed to connect to PostgreSQL")?;
             let pool = pg.pool().clone();
             backups.make(pool, &settings, Why::Asked).await?;
+            let by = server_changes::Author {
+                name: Some(COMMAND_LINE.into()),
+                ..Default::default()
+            };
+            let (server, words) = (Target::server(), "Made a backup");
+            let change = Change::new("backup.create", server, words);
+            by.record(pg.pool(), change)
+                .await
+                .context("the backup is made, but that is not on record")?;
         }
         BackupCommand::Restore { name } => {
             let by = Author {
                 id: None,
-                name: "The command line".into(),
+                name: COMMAND_LINE.into(),
             };
             backup::restore_next(&files(), &name, by)?;
             println!(
@@ -558,7 +572,7 @@ async fn wire_app_resources(
 
     let postgres_backend = db_context.postgres();
 
-    ferrex_server::infra::backup::before_start(
+    let restored = ferrex_server::infra::backup::before_start(
         postgres_backend.pool(),
         &settings,
     )
@@ -566,6 +580,8 @@ async fn wire_app_resources(
     match postgres_backend.initialize_schema().await {
         Ok(()) => {
             info!("Database schema initialized successfully");
+            let pool = postgres_backend.pool();
+            ferrex_server::infra::backup::tell(pool, restored).await;
         }
         Err(e) => {
             error!("Failed to initialize database schema: {}", e);

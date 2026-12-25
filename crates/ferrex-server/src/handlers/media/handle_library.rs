@@ -5,7 +5,12 @@ use axum::{
     http::header,
     response::{IntoResponse, Json, Response},
 };
+use ferrex_core::database::{
+    repositories::library::PostgresLibraryRepository,
+    repository_ports::library::LibraryRepository,
+};
 use ferrex_core::domain::content_access::AuthorizedCorpus;
+use ferrex_core::domain::server_changes::{Author, Change, Target};
 use ferrex_core::domain::users::{rbac, user::User};
 use ferrex_core::error::MediaError;
 use ferrex_core::query::types::{SortBy, SortOrder};
@@ -17,7 +22,7 @@ use ferrex_core::{
         ApiResponse, CreateLibraryRequest, FetchMediaRequest,
         FilterIndicesRequest, IndicesResponse, LibraryMediaResponse,
         ResetLibraryRequest, ResetLibraryResult, ScanCommandAcceptedResponse,
-        ScanRunMode, UpdateLibraryRequest,
+        ScanRunMode, ScanStartDisposition, UpdateLibraryRequest,
     },
     types::LibraryType,
 };
@@ -33,6 +38,7 @@ use std::time::Instant;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::handlers::scan::record::{ScanCommand, record_scan};
 use crate::infra::{
     app_state::AppState,
     content_negotiation::{AcceptedFormat, RKYV_OCTET_STREAM_MIME, WireFormat},
@@ -72,6 +78,18 @@ async fn require_library_permission(
     }
 }
 
+/// For changes that `author` goes on record for.
+fn libraries_by(state: &AppState, author: Author) -> PostgresLibraryRepository {
+    PostgresLibraryRepository::new(state.postgres().pool().clone()).by(author)
+}
+
+/// The scan runs whether or not it could be recorded.
+fn warn_unrecorded(recorded: Result<(), MediaError>) {
+    if let Err(err) = recorded {
+        warn!("A scan was started, but not recorded: {err}");
+    }
+}
+
 fn actor_config_for_library(
     state: &AppState,
     library: &Library,
@@ -96,10 +114,11 @@ fn actor_config_for_library(
 /// not left present-but-inert.
 pub(crate) async fn delete_library_with_runtime_cleanup(
     state: &AppState,
+    author: &Author,
     library_id: LibraryId,
 ) -> Result<(), String> {
     let _maintenance_guard = LIBRARY_MAINTENANCE_LOCK.lock().await;
-    let libraries = state.unit_of_work().libraries.clone();
+    let libraries = libraries_by(state, author.clone());
     let library = libraries
         .get_library(library_id)
         .await
@@ -153,6 +172,7 @@ async fn completed_reset_library(
 
 async fn reset_library_data(
     pool: &PgPool,
+    author: &Author,
     library_id: LibraryId,
     operation_id: Uuid,
 ) -> Result<bool, String> {
@@ -195,7 +215,7 @@ async fn reset_library_data(
 
     let retained_grants = sqlx::query_scalar!(r#"SELECT account_id FROM account_library_grants WHERE library_id = $1"#, library_id.0).fetch_all(&mut *tx).await.map_err(|err| format!("Failed to preserve content grants: {err}"))?;
 
-    let restored_library_id = sqlx::query_scalar!(
+    let restored_library = sqlx::query!(
         r#"
         WITH deleted AS (
             DELETE FROM libraries
@@ -244,7 +264,7 @@ async fn reset_library_data(
             created_at,
             NOW()
         FROM deleted
-        RETURNING id
+        RETURNING id, name
         "#,
         library_id.0,
     )
@@ -265,11 +285,21 @@ async fn reset_library_data(
         VALUES ($1, $2, 'reset')
         "#,
         operation_id,
-        restored_library_id,
+        restored_library.id,
     )
     .execute(&mut *tx)
     .await
     .map_err(|err| format!("Failed to record library reset: {err}"))?;
+    let name = restored_library.name;
+    let change = Change::new(
+        "library.reset",
+        Target::library(library_id, &name),
+        format!("Erased what was known about the files in {name}"),
+    );
+    author
+        .record(&mut *tx, change)
+        .await
+        .map_err(|err| format!("Failed to record library reset: {err}"))?;
 
     tx.commit()
         .await
@@ -279,6 +309,7 @@ async fn reset_library_data(
 
 pub(crate) async fn reset_library_with_runtime_cleanup(
     state: &AppState,
+    author: &Author,
     library_id: LibraryId,
     operation_id: Uuid,
 ) -> Result<ResetLibraryResult, String> {
@@ -316,7 +347,13 @@ pub(crate) async fn reset_library_with_runtime_cleanup(
             })?;
     }
 
-    let applied = match reset_library_data(pool, library_id, operation_id).await
+    let applied = match reset_library_data(
+        pool,
+        author,
+        library_id,
+        operation_id,
+    )
+    .await
     {
         Ok(applied) => applied,
         Err(reset_error) => {
@@ -372,6 +409,19 @@ pub(crate) async fn reset_library_with_runtime_cleanup(
                     "Library data reset completed, but the fresh scan could not be started: {err}"
                 )
             })?;
+        if accepted.disposition == ScanStartDisposition::Created {
+            let command = ScanCommand::Start;
+            warn_unrecorded(
+                record_scan(
+                    state,
+                    author,
+                    library_id,
+                    command,
+                    Some(&accepted),
+                )
+                .await,
+            );
+        }
         Some(ScanCommandAcceptedResponse {
             scan_id: accepted.scan_id,
             correlation_id: accepted.correlation_id,
@@ -1122,6 +1172,7 @@ async fn configured_roots(
 pub async fn create_library_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<CreateLibraryRequest>,
 ) -> Result<Json<ApiResponse<String>>, StatusCode> {
     require_library_permission(
@@ -1170,7 +1221,7 @@ pub async fn create_library_handler(
         movie_ref_batch_size,
     };
 
-    match add_library(&state, library, request.start_scan).await {
+    match add_library(&state, &author, library, request.start_scan).await {
         Ok(()) => Ok(Json(ApiResponse::success(library_id.to_string()))),
         Err(error) => Ok(Json(ApiResponse::error(error.message))),
     }
@@ -1180,6 +1231,7 @@ pub async fn create_library_handler(
 /// is left of it.
 pub(crate) async fn add_library(
     state: &AppState,
+    author: &Author,
     library: Library,
     start_scan: bool,
 ) -> Result<(), AppError> {
@@ -1187,7 +1239,7 @@ pub(crate) async fn add_library(
     let watch = library.watch_for_changes;
     let scan = start_scan && library.enabled;
     let actor_config = actor_config_for_library(state, &library);
-    let libraries = state.unit_of_work().libraries.clone();
+    let libraries = libraries_by(state, author.clone());
     libraries.create_library(library).await?;
 
     let scans = state.scan_control();
@@ -1209,8 +1261,14 @@ pub(crate) async fn add_library(
         let started = scans
             .start_library_scan(id, None, ScanRunMode::Manual)
             .await;
-        if let Err(error) = started {
-            warn!(%id, %error, "cannot scan the new library yet");
+        match started {
+            Ok(scan) => warn_unrecorded(
+                record_scan(state, author, id, ScanCommand::Start, Some(&scan))
+                    .await,
+            ),
+            Err(error) => {
+                warn!(%id, %error, "cannot scan the new library yet");
+            }
         }
     }
     Ok(())
@@ -1220,6 +1278,7 @@ pub(crate) async fn add_library(
 pub async fn update_library_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<String>, // TODO: Use LibraryID directly
     Json(request): Json<UpdateLibraryRequest>,
 ) -> Result<Json<ApiResponse<String>>, StatusCode> {
@@ -1301,7 +1360,7 @@ pub async fn update_library_handler(
     }
     library.updated_at = chrono::Utc::now();
 
-    match change_library(&state, &was, library).await {
+    match change_library(&state, &author, &was, library).await {
         Ok(()) => Ok(Json(ApiResponse::success("Library updated".into()))),
         Err(error) => Ok(Json(ApiResponse::error(error.message))),
     }
@@ -1310,6 +1369,7 @@ pub async fn update_library_handler(
 /// Stores a changed library and looks after it as it is now.
 pub(crate) async fn change_library(
     state: &AppState,
+    author: &Author,
     was: &Library,
     library: Library,
 ) -> Result<(), AppError> {
@@ -1317,9 +1377,7 @@ pub(crate) async fn change_library(
     let moved = was.paths != library.paths || was.watch_for_changes != watch;
     let actor_config = actor_config_for_library(state, &library);
     let orchestrator = state.scan_control().orchestrator();
-    state
-        .unit_of_work()
-        .libraries
+    libraries_by(state, author.clone())
         .update_library(id, library)
         .await?;
     if moved {
@@ -1341,6 +1399,7 @@ pub(crate) async fn change_library(
 pub async fn delete_library_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<String>>, StatusCode> {
     require_library_permission(
@@ -1361,8 +1420,12 @@ pub async fn delete_library_handler(
         return Ok(Json(ApiResponse::error("Library not found".to_string())));
     }
 
-    match delete_library_with_runtime_cleanup(&state, LibraryId(library_uuid))
-        .await
+    match delete_library_with_runtime_cleanup(
+        &state,
+        &author,
+        LibraryId(library_uuid),
+    )
+    .await
     {
         Ok(_) => {
             info!("Library deleted: {}", id);
@@ -1380,6 +1443,7 @@ pub async fn delete_library_handler(
 pub async fn reset_library_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(id): Path<String>,
     Json(request): Json<ResetLibraryRequest>,
 ) -> Result<Json<ApiResponse<ResetLibraryResult>>, StatusCode> {
@@ -1412,6 +1476,7 @@ pub async fn reset_library_handler(
 
     match reset_library_with_runtime_cleanup(
         &state,
+        &author,
         library_id,
         request.operation_id,
     )
@@ -1436,6 +1501,7 @@ mod reset_tests {
     ) {
         let library_id = Uuid::now_v7();
         let operation_id = Uuid::now_v7();
+        let author = Author::default();
         sqlx::query(
             r#"
             INSERT INTO libraries (
@@ -1467,14 +1533,24 @@ mod reset_tests {
         .expect("seed owned scan data");
 
         assert!(
-            reset_library_data(&pool, LibraryId(library_id), operation_id,)
-                .await
-                .expect("apply reset")
+            reset_library_data(
+                &pool,
+                &author,
+                LibraryId(library_id),
+                operation_id
+            )
+            .await
+            .expect("apply reset")
         );
         assert!(
-            !reset_library_data(&pool, LibraryId(library_id), operation_id,)
-                .await
-                .expect("replay reset")
+            !reset_library_data(
+                &pool,
+                &author,
+                LibraryId(library_id),
+                operation_id
+            )
+            .await
+            .expect("replay reset")
         );
 
         let library = sqlx::query(
@@ -1516,6 +1592,17 @@ mod reset_tests {
         .await
         .expect("count reset scan rows");
         assert_eq!(owned_scan_count, 0);
+
+        let recorded = sqlx::query_scalar::<_, String>(
+            "SELECT summary FROM server_changes WHERE action = 'library.reset'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("load recorded resets");
+        assert_eq!(
+            recorded,
+            ["Erased what was known about the files in Reset Me"]
+        );
     }
 }
 

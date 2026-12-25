@@ -65,11 +65,14 @@ async fn old_background_token_policy_cannot_authorize_reviewed_pipeline_refresh(
 ) {
     let f = fixture(&pool, 4).await;
     f.repository
-        .update_budget(DiscoveryBudgetPolicy {
-            background_enabled: true,
-            monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
-            monthly_request_budget: 99,
-        })
+        .update_budget(
+            DiscoveryBudgetPolicy {
+                background_enabled: true,
+                monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
+                monthly_request_budget: 99,
+            },
+            &Default::default(),
+        )
         .await
         .unwrap();
     let provider = ScriptedProvider::new(vec![]);

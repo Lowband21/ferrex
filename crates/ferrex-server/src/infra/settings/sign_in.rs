@@ -3,17 +3,15 @@
 //! Older apps read and change them as one record. It is put together here,
 //! so that both ways show the same rules.
 
-use crate::infra::config::store::{Author, ChangeError, Store};
+use crate::infra::config::store::Store;
 use async_trait::async_trait;
 use ferrex_core::{
-    database::repository_ports::security_settings::{
-        SecuritySettingsRepository, SecuritySettingsUpdate,
-    },
+    database::repository_ports::security_settings::SecuritySettingsRepository,
     domain::users::auth::policy::{
         AuthSecuritySettings, DeviceTrustPolicy, PasswordPolicy,
         PinSecurityPolicy,
     },
-    error::{MediaError, Result},
+    error::Result,
 };
 use ferrex_settings::{
     Key, Settings, Value,
@@ -38,28 +36,6 @@ impl SecuritySettingsRepository for SignInRules {
             updated_by: last.and_then(|entry| entry.by.id),
             ..read(&self.0.settings())
         })
-    }
-
-    async fn update_settings(
-        &self,
-        update: SecuritySettingsUpdate,
-    ) -> Result<AuthSecuritySettings> {
-        let by = Author {
-            id: update.updated_by,
-            name: "An administrator".into(),
-        };
-        let changes = changes(&self.0.settings(), &update);
-        match self.0.change(None, &changes, &by) {
-            Ok(_) => self.get_settings().await,
-            Err(ChangeError::Refused(refused)) => {
-                let said: Vec<_> = refused
-                    .iter()
-                    .map(|one| format!("{} {}", one.key, one.message))
-                    .collect();
-                Err(MediaError::InvalidMedia(said.join("; ")))
-            }
-            Err(error) => Err(MediaError::Internal(error.to_string())),
-        }
     }
 }
 
@@ -123,9 +99,9 @@ const EVERYONE: [&Key<bool>; 5] = [
 ];
 
 /// What has to change so that the settings say the same as the record.
-pub(super) fn changes(
+pub fn changes(
     settings: &Settings,
-    wanted: &SecuritySettingsUpdate,
+    wanted: &AuthSecuritySettings,
 ) -> Vec<Change> {
     let mut all = Vec::new();
     let mut switch = |key: &Key<bool>, on: bool| {
@@ -178,6 +154,7 @@ pub(super) fn changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::config::store::Author;
 
     #[test]
     fn the_settings_and_the_older_record_have_the_same_defaults() {
@@ -198,18 +175,17 @@ mod tests {
         wanted.user_password_policy.enforce = true;
         wanted.user_password_policy.min_length = 12;
         wanted.device_trust_policy.trust_duration_days = 90;
-        let update = SecuritySettingsUpdate {
-            admin_password_policy: wanted.admin_password_policy.clone(),
-            user_password_policy: wanted.user_password_policy.clone(),
-            pin_policy: wanted.pin_policy.clone(),
-            device_trust_policy: wanted.device_trust_policy.clone(),
-            updated_by: None,
+        // Only what differs is written down.
+        let wishes = changes(&store.settings(), &wanted);
+        assert_eq!(wishes.len(), 3);
+        let by = Author {
+            id: None,
+            name: "Anna".into(),
         };
-        let after = rules.update_settings(update.clone()).await.unwrap();
+        store.change(None, &wishes, &by).unwrap();
+        let after = rules.get_settings().await.unwrap();
         assert_eq!(after.user_password_policy, wanted.user_password_policy);
         assert_eq!(after.device_trust_policy, wanted.device_trust_policy);
-        // Only what differs is written down.
-        assert_eq!(store.history(None)[0].steps.len(), 3);
-        assert!(changes(&store.settings(), &update).is_empty());
+        assert!(changes(&store.settings(), &wanted).is_empty());
     }
 }

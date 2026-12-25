@@ -419,7 +419,9 @@ async fn a_restore_takes_nothing_out_of_the_record_of_changes(
         let wanted = json!({ "name": name, "by": { "name": "Anna" } });
         let next = home.path().join("restore-next.json");
         fs::write(next, wanted.to_string())?;
-        before_start(&pool, &store).await?;
+        let news = before_start(&pool, &store).await?;
+        let (anna, _) = news.expect("Anna has no account to record it with");
+        assert_eq!(anna.name.as_deref(), Some("Anna"));
         let restored = Backups::default().view(&store).restored.unwrap();
         assert_eq!((&restored.name, restored.failed), (name, None));
         // As the server does right after that.

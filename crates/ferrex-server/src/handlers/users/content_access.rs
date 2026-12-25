@@ -14,7 +14,14 @@ use ferrex_core::{
         },
         native_capabilities::{FIRST_HOME_V1, HomeServiceCapabilities},
     },
-    domain::{content_access::AuthorizedCorpus, users::user::User},
+    database::{
+        repositories::content_access::PostgresContentAccessRepository,
+        repository_ports::content_access::ContentAccessRepository,
+    },
+    domain::{
+        content_access::AuthorizedCorpus, server_changes::Author,
+        users::user::User,
+    },
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -144,16 +151,16 @@ pub async fn get_policy(
 pub async fn update_policy(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(account_id): Path<Uuid>,
     Json(request): Json<UpdateContentAccessRequest>,
 ) -> AppResult<Json<ApiResponse<AccountContentPolicy>>> {
-    Ok(Json(ApiResponse::success(
-        state
-            .unit_of_work()
-            .content_access
-            .update_policy(account_id, admin.id, request)
-            .await?,
-    )))
+    let pool = state.postgres().pool().clone();
+    let policy = PostgresContentAccessRepository::new(pool)
+        .by(author)
+        .update_policy(account_id, admin.id, request)
+        .await?;
+    Ok(Json(ApiResponse::success(policy)))
 }
 
 #[cfg(test)]
