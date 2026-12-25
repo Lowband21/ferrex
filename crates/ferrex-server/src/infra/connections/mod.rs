@@ -12,6 +12,8 @@ pub mod notify;
 pub mod programs;
 mod reach;
 
+pub use described::restored_keys;
+
 use crate::infra::{
     app_state::AppState, config::store::replace, errors::AppError, log,
     needs::Found,

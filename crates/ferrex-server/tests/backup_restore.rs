@@ -2,14 +2,18 @@
 //! nothing.
 
 use anyhow::Result;
-use ferrex_console::backup::{Backup, Holds, Why};
+use ferrex_console::{
+    backup::{Backup, Holds, Why},
+    connections::{May, WantedKey},
+};
 use ferrex_core::{
     MIGRATOR,
     domain::server_changes::{Author, Change, Target},
 };
 use ferrex_server::infra::{
     backup::{Backups, Made, before_start, nothing},
-    config::store::Store,
+    config::store::{self, Store},
+    connections::Connections,
 };
 use serde_json::json;
 use sqlx::{PgPool, migrate::Migrator};
@@ -263,10 +267,29 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
     fill(&pool).await?;
     let that_day = everything(&pool).await?;
     let (home, store) = home_with(EVERY_5)?;
+    let connections = Connections::open(home.path());
+    let key = |name: &str| {
+        let by = store::Author {
+            id: None,
+            name: "Anna".into(),
+        };
+        let wanted = WantedKey {
+            name: name.into(),
+            may: May::Look,
+        };
+        connections.make_key(&wanted, by)
+    };
+    let (revoked, _) = (key("Homepage")?, key("Script")?);
     Backups::default()
         .make(pool.clone(), &store, Why::Asked)
         .await?;
     let name = backups(&store).remove(0).name;
+    connections.revoke_key(&revoked.id)?;
+    let works = || {
+        let now = Connections::open(home.path());
+        now.find_key(&revoked.key).is_some()
+    };
+    assert!(!works());
 
     sqlx::query("DELETE FROM collection_definitions")
         .execute(&pool)
@@ -284,19 +307,27 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
     };
     ask(&name)?;
     let (done, locks) = most_locks(&pool, before_start(&pool, &store)).await;
-    done?;
+    let news = done?;
     // An ordinary PostgreSQL has room for 6400, and others need some as well.
     assert!(locks < 4_000, "{locks}");
     assert_eq!(differences(&that_day, &everything(&pool).await?).len(), 0);
     assert_eq!(settings(home.path()), EVERY_5);
     assert!(!next.exists(), "it happens once");
+    // Whoever revoked a key since has to hear that it is back.
+    let [_, (_, keys)] = news.as_slice() else {
+        panic!("{news:?}")
+    };
+    let said = format!("{keys:?}");
+    assert!(works() && said.contains("Homepage"), "{said}");
+    assert!(!said.contains("Script"), "it was there all the time");
 
     let undo = backups(&store);
     let undo = undo.iter().find(|one| one.why == Why::Restore).unwrap();
     ask(&undo.name)?;
-    before_start(&pool, &store).await?;
+    let news = before_start(&pool, &store).await?;
     assert_eq!(differences(&today, &everything(&pool).await?).len(), 0);
     assert_eq!(settings(home.path()), EVERY_4);
+    assert_eq!((news.len(), works()), (1, false), "{news:?}");
 
     // Half a file changes nothing, and says so.
     let file = home.path().join("backups").join(&name);
@@ -475,7 +506,9 @@ async fn a_restore_takes_nothing_out_of_the_record_of_changes(
         let next = home.path().join("restore-next.json");
         fs::write(next, wanted.to_string())?;
         let news = before_start(&pool, &store).await?;
-        let (anna, _) = news.expect("Anna has no account to record it with");
+        let [(anna, _)] = news.as_slice() else {
+            panic!("Anna has no account to record it with: {news:?}")
+        };
         assert_eq!(anna.name.as_deref(), Some("Anna"));
         let restored = Backups::default().view(&store).restored.unwrap();
         assert_eq!((&restored.name, restored.failed), (name, None));

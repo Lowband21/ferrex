@@ -4,7 +4,8 @@ use super::{
     FILE,
     file::{Contents, Entries, Entry},
 };
-use ferrex_core::domain::server_changes::Change;
+use ferrex_core::domain::server_changes::{Change, Target};
+use serde_json::json;
 use std::collections::BTreeSet;
 
 /// Something new, with what it is.
@@ -59,6 +60,29 @@ fn edits<T: Entry>(before: &Entries<T>, after: &Entries<T>) -> Vec<Change> {
         }
     });
     edits.collect()
+}
+
+/// Keys that came with a backup and that the server did not have. Somebody
+/// may have revoked them since it was made.
+pub fn restored_keys(
+    before: &Contents,
+    after: &Contents,
+    backup: &str,
+) -> Option<Change> {
+    let had: BTreeSet<_> = before.keys.values().map(|key| &key.hash).collect();
+    let came = after.keys.values().filter(|key| !had.contains(&key.hash));
+    let names: Vec<_> = came.map(|key| &*key.name).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let words = format!(
+        "Restored keys that the server did not have: {}. Revoke those that \
+         nobody should use",
+        names.join(", ")
+    );
+    let backup = Target::backup(backup);
+    let change = Change::new("connection.restore_keys", backup, words);
+    Some(change.after(json!({ "keys": names })))
 }
 
 #[cfg(test)]
@@ -118,6 +142,10 @@ mod tests {
         all.extend(by_hand(&one, &other));
         all.extend(by_hand(&other, &nothing));
         assert_eq!((all.len(), by_hand(&one, &one)), (12, vec![]));
+        // The same entry has another key in the backup.
+        let back = |before| restored_keys(before, &other, "a.tar");
+        assert_eq!(back(&other), None);
+        all.extend([back(&nothing), back(&one)].map(Option::unwrap));
         let said = format!("{all:?}");
         for secret in [old, new, "anna@", &*keys::hash(old), "/movies"] {
             assert!(!said.contains(secret), "{secret}: {said}");
@@ -129,6 +157,7 @@ mod tests {
             "changed Film finder (new folders, new key)",
             "changed Script (new folders, new key)",
             "removed Film finder",
+            "that the server did not have: Homepage. Revoke",
         ] {
             assert!(said.contains(words), "{words}: {said}");
         }

@@ -12,6 +12,7 @@ pub mod nothing;
 use crate::infra::{
     app_state::AppState,
     config::store::{Author, Store},
+    connections::{Connections, restored_keys},
     folders,
     http_app::release_version,
     regular::Task,
@@ -427,16 +428,19 @@ pub fn restore_next(
     Ok(())
 }
 
+/// What a restore did that is not on record yet.
+pub type News = Vec<(server_changes::Author, Change)>;
+
 /// Does what has to be done before the server uses its database: a restore
 /// that somebody asked for, the return of a database that was lost, or a
 /// backup before an update changes it.
 ///
-/// Returns a restore that is not on record yet, for [`tell`].
+/// Returns what [`tell`] has to put on record.
 pub async fn before_start(
     pool: &PgPool,
     store: &Store,
-) -> anyhow::Result<Option<(server_changes::Author, Change)>> {
-    let mut news = None;
+) -> anyhow::Result<News> {
+    let mut news = News::new();
     let places = Places::of(store);
     clean(&places.folder);
     let keep = store.settings().get(&settings::KEEP);
@@ -454,11 +458,13 @@ pub async fn before_start(
             }
             bring_back(pool, &places, &name, Files::All).await
         };
-        let done = done.await;
-        // What an account asked for was recorded then.
-        if done.is_ok() && by.id.is_none() {
-            news = Some(restored(Some(by.name), "Restored", &name));
-        }
+        let done = done.await.map(|keys| {
+            // What an account asked for was recorded then.
+            if by.id.is_none() {
+                news.push(restored(Some(by.name), "Restored", &name));
+            }
+            news.extend(keys);
+        });
         remember(&places.home, &name, done);
     } else if version.is_none() {
         // Not even its tables are there. Somebody who wants to begin anew
@@ -470,10 +476,11 @@ pub async fn before_start(
             warn!(name = backup.name, "the database is gone, restoring it");
             let done =
                 bring_back(pool, &places, &backup.name, Files::Missing).await;
-            if done.is_ok() {
+            let done = done.map(|keys| {
                 let words = "Lost its database and restored";
-                news = Some(restored(None, words, &backup.name));
-            }
+                news.push(restored(None, words, &backup.name));
+                news.extend(keys);
+            });
             remember(&places.home, &backup.name, done);
         }
     }
@@ -494,11 +501,8 @@ pub async fn before_start(
 
 /// Puts a restore on record, once the update has made a place for that. The
 /// log has it when that fails.
-pub async fn tell(
-    pool: &PgPool,
-    restored: Option<(server_changes::Author, Change)>,
-) {
-    if let Some((author, change)) = restored {
+pub async fn tell(pool: &PgPool, news: News) {
+    for (author, change) in news {
         let _ = author.record(pool, change).await;
     }
 }
@@ -519,13 +523,16 @@ fn restored(
     )
 }
 
+/// Restores a backup. Returns what to record about keys that came with it.
 async fn bring_back(
     pool: &PgPool,
     places: &Places,
     name: &str,
     files: Files,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<(server_changes::Author, Change)>> {
     let started = std::time::Instant::now();
+    let connections = || Connections::open(&places.home).now();
+    let before = connections();
     let runtime = tokio::runtime::Handle::current();
     let (pool, places) = (pool.clone(), places.clone());
     let file = places.folder.join(name);
@@ -535,7 +542,8 @@ async fn bring_back(
     let about = done.await??;
     let seconds = started.elapsed().as_secs();
     info!(name, seconds, holds = ?about.holds, "restored a backup");
-    Ok(())
+    let keys = restored_keys(&before, &connections(), name);
+    Ok(keys.map(|change| (server_changes::Author::default(), change)))
 }
 
 fn remember(home: &Path, name: &str, done: anyhow::Result<()>) {
