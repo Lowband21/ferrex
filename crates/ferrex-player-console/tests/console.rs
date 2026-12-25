@@ -936,6 +936,11 @@ fn stopping_a_film_asks_first() {
     let effects = press(&mut stage, &mut desk, "Cancel");
     assert_eq!(asked(&effects), Vec::<String>::new(), "they thought again");
     press(&mut stage, &mut desk, "Stop");
+    // Pressing Enter once more than somebody meant to is not a yes.
+    let kit = Kit::new(USUAL);
+    stage.wait(desk.view(&kit), 16);
+    let said = stage.key(desk.view(&kit), Named::Enter, Modifiers::empty());
+    assert!(matches!(said[..], [Message::Desk(Do::No)]), "{said:?}");
     let effects = desk.update(Message::Desk(Do::Yes));
     assert_eq!(asked(&effects), ["POST /api/v1/admin/playback/stop"]);
 }

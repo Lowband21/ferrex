@@ -64,14 +64,18 @@ fn bench<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Message> {
     let question = desk.question.as_ref().map(|question| {
         dialog(kit, question.title(), Message::Desk(Do::No))
             .say(question.consequence())
-            .action(action(kit, "Cancel").on_press(Message::Desk(Do::No)))
+            .action(
+                action(kit, "Cancel")
+                    .id("question:no")
+                    .on_press(Message::Desk(Do::No)),
+            )
             .action(
                 action(kit, question.yes())
                     .danger()
-                    .id("question:yes")
                     .on_press(Message::Desk(Do::Yes)),
             )
-            .starts_on("question:yes")
+            // Whoever presses Enter twice has not said yes.
+            .starts_on("question:no")
     });
     over(bench, question)
 }

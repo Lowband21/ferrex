@@ -11,8 +11,9 @@ use crate::{
 use dioxus::prelude::*;
 use ferrex_console::{clock::Clock, desk::Message, log::LOG, page::Page};
 
-/// The button that says yes to a question.
-pub const ANSWER: &str = "answer";
+/// The button that says no to a question. The keyboard starts there, because
+/// whoever presses Enter twice has not said yes.
+pub const CANCEL: &str = "cancel";
 
 /// The whole console.
 #[component]
@@ -237,9 +238,10 @@ fn question(bench: Bench) -> Element {
     let Some(question) = &desk.question else {
         return rsx! {};
     };
-    let cancel = action("Cancel").on_press(Message::No).view(bench);
-    let yes = action(question.yes()).danger().id(ANSWER);
-    let yes = yes.on_press(Message::Yes).view(bench);
+    let cancel = action("Cancel").id(CANCEL).on_press(Message::No);
+    let cancel = cancel.view(bench);
+    let yes = action(question.yes()).danger().on_press(Message::Yes);
+    let yes = yes.view(bench);
     rsx! {
         div {
             class: "over",
@@ -248,7 +250,7 @@ fn question(bench: Bench) -> Element {
                 if event.key() == Key::Escape {
                     bench.act(Message::No);
                 }
-                // Whoever still holds the key that led here has not said yes.
+                // Whoever still holds the key that led here has not answered.
                 if event.key() == Key::Enter && event.is_auto_repeating() {
                     event.prevent_default();
                 }

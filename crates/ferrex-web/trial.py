@@ -739,23 +739,25 @@ def visit(page, server, pictures, engine):
     keep_all("activity")
     choose(page, "Stop")
     dialog = page.get_by_role("alertdialog")
-    expect(dialog.get_by_role("button", name="Stop")).to_be_focused()
+    cancel = dialog.get_by_role("button", name="Cancel")
+    expect(cancel).to_be_focused()
     keep_all("question")
     before = len(server.changes)
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
     assert len(server.changes) == before, "Escape is not a yes"
     expect(page.get_by_role("button", name="Stop", exact=True)).to_be_focused()
-    # Neither is the key that led to the question, if somebody still holds it.
+    # Whoever still holds the key that led to the question has not answered it, and whoever
+    # presses it twice has not said yes.
     page.keyboard.down("Enter")
-    expect(dialog.get_by_role("button", name="Stop")).to_be_focused()
+    expect(cancel).to_be_focused()
     page.keyboard.down("Enter")
     page.wait_for_timeout(200)
     page.keyboard.up("Enter")
     expect(dialog).to_be_visible()
-    assert len(server.changes) == before, "a held key is not a yes"
-    page.keyboard.press("Escape")
+    page.keyboard.press("Enter")
     expect(dialog).to_have_count(0)
+    assert len(server.changes) == before, "Enter pressed twice is not a yes"
     page.get_by_role("tab", name="Statistics").click()
     expect(page.get_by_text("Hours of the week")).to_be_visible()
     keep("statistics")

@@ -1,7 +1,7 @@
 //! The desk in this browser, and what it asks the browser to do.
 
 use crate::{
-    frame::ANSWER,
+    frame::CANCEL,
     pages::settings,
     seam::Panes,
     sign_in::{self, State},
@@ -102,7 +102,7 @@ impl Bench {
             web::go(page.name());
         }
         if asks && !asked {
-            spawn_forever(web::focus_soon(ANSWER));
+            spawn_forever(web::focus_soon(CANCEL));
         }
         for effect in effects {
             self.carry_out(effect);
