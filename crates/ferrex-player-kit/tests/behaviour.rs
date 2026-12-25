@@ -5,6 +5,7 @@ mod stage;
 
 use ferrex_player_kit::field;
 use ferrex_player_kit::keyboard::{NativeAction, keyboard_action_with_id};
+use ferrex_player_kit::modal_scope::content_modal_scope;
 use ferrex_player_kit::paint::Paint;
 use ferrex_player_kit::pinned::PinnedPanel;
 use ferrex_player_kit::seam::{Change, Extent, Pane, Panes, Seam};
@@ -14,10 +15,10 @@ use ferrex_player_kit::workbench::{
     Room, inspector_seam, list_seam, workbench,
 };
 use ferrex_player_kit::{
-    Kit, above, action, alone, attention, changes, choice, decision, dialog,
-    ends, focus, item, label, menu, notice::News, over, pin, popup, press,
-    ruled, scroll, segments, setting, slider, split, statement, surface,
-    switch, table, toast,
+    Icon, Kit, above, action, alone, attention, bar, cell, changes, choice,
+    decision, dialog, ends, focus, framed, item, label, menu, notice::News,
+    over, pin, popup, press, ruled, scroll, segments, setting, slider, split,
+    statement, surface, switch, table, tabs, toast, tone,
 };
 use iced::advanced::input_method;
 use iced::advanced::widget::{Id, Operation};
@@ -385,6 +386,27 @@ fn a_row_that_barely_fits_is_shown_whole() {
         let row = stage.find(long_list(), Id::from(format!("row-{at}")));
         assert_eq!(row.map(|row| row.height), Some(40.0), "row {at}");
     }
+}
+
+#[test]
+fn the_keyboard_goes_into_a_card_that_does_not_take_it_itself() {
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let cards = (0..3).map(|at| {
+            let lock = action(&kit, "Lock").on_press(Said::Number(at));
+            let card = Column::new().push(label(&kit, "A title")).push(lock);
+            iced::widget::container(card)
+                .id(format!("card-{at}"))
+                .into()
+        });
+        Column::with_children(cards).into()
+    };
+    let mut stage = Stage::new(300.0, 300.0);
+    stage.operate(view(), focus::inside::<()>("card-1"));
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Number(1)]);
+    // Where there is no such card, it stays where it is.
+    stage.operate(view(), focus::inside::<()>("card-7"));
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Number(1)]);
 }
 
 #[test]
@@ -858,6 +880,36 @@ fn a_dialog_keeps_the_pointer_and_the_keyboard_to_itself() {
     assert_eq!(said, [Said::Cancel]);
 }
 
+#[test]
+fn a_press_beside_a_question_cancels_it_where_that_loses_nothing() {
+    let view = |cancels: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let page = action(&kit, "Page").on_press(Said::Row);
+        let question = dialog(&kit, "Clear the history?", Said::Cancel)
+            .action(action(&kit, "Keep it").on_press(Said::Close));
+        let question = match cancels {
+            true => question.cancels_beside(),
+            false => question,
+        };
+        over(page, Some(question))
+    };
+    for cancels in [false, true] {
+        let mut stage = Stage::new(800.0, 600.0);
+        stage.point(view(cancels), 20.0, 15.0);
+        let right = mouse::Event::ButtonPressed(mouse::Button::Right);
+        assert!(stage.send(view(cancels), &[Event::Mouse(right)]).is_empty());
+        let mut said = stage.press(view(cancels));
+        said.extend(stage.release(view(cancels)));
+        let expected = cancels.then_some(Said::Cancel);
+        assert_eq!(said, Vec::from_iter(expected), "cancels: {cancels}");
+
+        let keep = stage.find(view(cancels), "Keep it").unwrap().center();
+        stage.point(view(cancels), keep.x, keep.y);
+        assert!(stage.press(view(cancels)).is_empty());
+        assert_eq!(stage.release(view(cancels)), [Said::Close]);
+    }
+}
+
 /// Two actions, the second of which can open a menu.
 fn with_menu(open: bool) -> Element<'static, Said> {
     let kit = kit();
@@ -895,6 +947,110 @@ fn a_menu_opens_below_its_control_and_has_the_keyboard_to_itself() {
     stage.point(with_menu(true), 10.0, 10.0);
     assert_eq!(stage.press(with_menu(true)), [Said::Close]);
     assert!(stage.release(with_menu(true)).is_empty());
+}
+
+/// A row that may have lost one of its controls, and a menu of more lines
+/// than there is room for.
+fn with_long_menu(narrow: bool, open: bool) -> Element<'static, Said> {
+    let kit = kit();
+    let control =
+        |name: &'static str| action(&kit, name).id(name).on_press(Said::Row);
+    let line = if narrow {
+        row![control("First"), control("More")]
+    } else {
+        row![control("First"), control("Sort"), control("More")]
+    };
+    let lines = open.then(|| {
+        let back = action(&kit, "Back").on_press(Said::Cancel);
+        let close = action(&kit, "Close").on_press(Said::Close);
+        let lines = (0..20).map(|line| {
+            item(&kit, format!("Line {line}")).on_press(Said::Number(line))
+        });
+        menu(&kit, [])
+            .header(bar(&kit, "Sort by").back(back).action(close))
+            .push(field::text(&kit, "").on_input(Said::Text))
+            .then(lines)
+            .id("lines")
+            .into()
+    });
+    popup(&kit, line, lines, Said::Close)
+        .below("Sort")
+        .below("More")
+        .into()
+}
+
+#[test]
+fn a_menu_opens_below_the_first_of_its_controls_that_is_there() {
+    let mut stage = Stage::new(600.0, 400.0);
+    for (narrow, opener) in [(false, "Sort"), (true, "More")] {
+        let closed = with_long_menu(narrow, false);
+        let opener = stage.find(closed, Id::new(opener)).unwrap();
+        let open = with_long_menu(narrow, true);
+        let lines = stage.find(open, Id::new("lines")).unwrap();
+        assert_eq!(lines.x, opener.x + 1.0, "right inside its outline");
+        assert!(lines.y > opener.y + opener.height);
+    }
+}
+
+#[test]
+fn the_bar_of_a_menu_stays_while_its_lines_scroll() {
+    let mut stage = Stage::new(600.0, 400.0);
+    let view = || with_long_menu(false, true);
+    let name = stage.find(view(), "Sort by");
+    assert!(name.is_some() && stage.find(view(), "Line 19").is_none());
+    for reached in [Said::Cancel, Said::Close] {
+        assert_eq!(stage.key(view(), Named::Enter, NONE), [reached]);
+        assert!(stage.key(view(), Named::ArrowDown, NONE).is_empty());
+    }
+    let typed = stage.letter(view(), "x");
+    assert_eq!(typed, [Said::Text("x".into())], "then what was put there");
+    assert!(stage.key(view(), Named::ArrowDown, NONE).is_empty());
+    let said = stage.key(view(), Named::Enter, NONE);
+    assert_eq!(said, [Said::Number(0)]);
+    // Around the start to the last line, which scrolls into view.
+    for _ in 0..4 {
+        assert!(stage.key(view(), Named::ArrowUp, NONE).is_empty());
+    }
+    let said = stage.key(view(), Named::Enter, NONE);
+    assert_eq!(said, [Said::Number(19)]);
+    assert!(stage.find(view(), "Line 19").is_some());
+    assert_eq!(stage.find(view(), "Sort by"), name);
+}
+
+#[test]
+fn what_a_menu_holds_begins_below_the_name_in_its_bar() {
+    let kit = kit();
+    let mut stage = Stage::new(600.0, 400.0);
+    let [name, line, words] = ["Films", "Rename", "Two of ten"].map(|word| {
+        let rename = item(&kit, "Rename").id("rename").on_press(Said::Inner);
+        let lines = menu(&kit, [rename]).header(bar(&kit, "Films"));
+        let lines = lines.push(label(&kit, "Two of ten"));
+        letters(&mut stage, lines.into(), word).x
+    });
+    assert_eq!((name, name), (line, words));
+}
+
+#[test]
+fn what_opened_may_move_the_keyboard_by_tab_itself() {
+    let mut stage = Stage::new(600.0, 400.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let line = |line: usize| {
+            item(&kit, format!("Line {line}")).on_press(Said::Number(line))
+        };
+        let lines = menu(&kit, [line(0), line(1)]);
+        let lines = content_modal_scope(lines, |key, _, _, _| {
+            matches!(key, Key::Named(Named::Tab)).then_some(Said::Inner)
+        });
+        popup(&kit, action(&kit, "More"), Some(lines), Said::Close).into()
+    };
+    assert_eq!(stage.key(view(), Named::Tab, NONE), [Said::Inner]);
+    let said = stage.key(view(), Named::Enter, NONE);
+    assert_eq!(said, [Said::Number(0)], "it stayed where it was");
+    assert!(stage.key(view(), Named::ArrowDown, NONE).is_empty());
+    let said = stage.key(view(), Named::Enter, NONE);
+    assert_eq!(said, [Said::Number(1)]);
+    assert_eq!(stage.key(view(), Named::Escape, NONE), [Said::Close]);
 }
 
 #[test]
@@ -1044,6 +1200,58 @@ fn the_arrow_keys_walk_between_the_actions_of_a_dialog() {
         assert!(stage.key(view(), key, NONE).is_empty());
         assert_eq!(stage.key(view(), Named::Enter, NONE), [reached]);
     }
+}
+
+#[test]
+fn rows_in_a_dialog_reach_its_edges_and_words_keep_off_them() {
+    let mut stage = Stage::new(900.0, 600.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let line = |words: &'static str| -> Element<'static, Said> {
+            item(&kit, words).id(words).on_press(Said::Row).into()
+        };
+        let save = action(&kit, "Save").named("Save Arrival to Comfort");
+        let asks = dialog(&kit, "Save to collection", Said::Cancel)
+            .say("Choose a collection.")
+            .rows(Column::with_children([line("Comfort"), line("Heists")]))
+            .done("Arrival was saved.")
+            .action(save.id("save").lead().on_press(Said::Close));
+        over(label(&kit, "Page"), Some(asks))
+    };
+    let save = stage.find(view(), Id::new("save")).unwrap();
+    let mut bottom = 0.0;
+    for (words, keeps_off) in [
+        ("Choose a collection.", true),
+        ("Comfort", false),
+        ("Heists", false),
+        ("Arrival was saved.", true),
+    ] {
+        let part = match keeps_off {
+            true => stage.find(view(), words).unwrap(),
+            false => stage.find(view(), Id::new(words)).unwrap(),
+        };
+        assert!(part.y >= bottom, "{words}");
+        bottom = part.y + part.height;
+        let reaches = part.x == save.x && part.width == save.width;
+        assert_eq!(reaches, !keeps_off, "{words}: {part:?} in {save:?}");
+    }
+    // Its short word says enough here. Elsewhere it goes by its name.
+    assert_eq!(stage.find(view(), "Save Arrival to Comfort"), Some(save));
+}
+
+#[test]
+fn what_stands_before_the_actions_of_a_bar_keeps_off_them() {
+    let mut stage = Stage::new(600.0, 44.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let stop = action(&kit, "Cancel").id("stop").on_press(Said::Cancel);
+        let waits = label(&kit, "Working…");
+        bar(&kit, "Artwork").trail(waits).action(stop).into()
+    };
+    let waits = stage.find(view(), "Working…").unwrap();
+    let stop = stage.find(view(), Id::new("stop")).unwrap();
+    let gap = stop.x - waits.x - waits.width;
+    assert!(gap >= 12.0, "{gap}");
 }
 
 #[test]
@@ -1294,6 +1502,35 @@ fn a_switch_tells_what_a_press_would_do() {
     assert_eq!(heard, [Said::Step(1), Said::Step(0)]);
 }
 
+/// Hears where the container with an ID is, as a page asks that wants to
+/// scroll to it.
+struct Locate(Id, mpsc::Sender<Rectangle>);
+
+impl Operation for Locate {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.0) {
+            self.1.send(bounds).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_control_tells_once_where_it_is() {
+    let (tell, heard) = mpsc::channel();
+    let mut stage = Stage::new(400.0, 60.0);
+    let view = || -> Element<'static, Said> {
+        let delete = action(&kit(), "Delete").on_press(Said::Inner);
+        delete.only_icon(Icon::X).id("delete").into()
+    };
+    let place = stage.find(view(), Id::new("delete")).unwrap();
+    stage.operate(view(), Locate(Id::new("delete"), tell));
+    assert_eq!(heard.iter().collect::<Vec<_>>(), [place]);
+}
+
 #[test]
 fn details_become_a_sheet_that_escape_closes_in_a_narrow_window() {
     let panes = Panes::default();
@@ -1500,6 +1737,67 @@ fn a_search_keeps_the_keyboard_after_the_first_letter() {
 }
 
 #[test]
+fn the_input_of_a_bar_keeps_the_keyboard_while_the_bar_gives_way() {
+    let mut stage = Stage::new(900.0, 56.0);
+    let view = |wide: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let find = field::search(&kit, "", "Titles").large().id("find");
+        let go = action(&kit, "Search").id("go").lead().on_press(Said::Inner);
+        let (name, go) = match wide {
+            true => ("Your library", go),
+            false => ("", go.only_icon(Icon::Search)),
+        };
+        let back = wide.then(|| action(&kit, "Back").on_press(Said::Cancel));
+        bar(&kit, name)
+            .back(back)
+            .asks(find.on_input(Said::Text))
+            .action(go)
+            .into()
+    };
+    stage.operate(view(true), focus::on::<()>(Id::new("find")));
+    for wide in [true, false, true] {
+        let typed = stage.letter(view(wide), "a");
+        assert_eq!(typed, [Said::Text("a".into())], "wide: {wide}");
+    }
+    let name = stage.find(view(true), "Your library").unwrap();
+    let find = stage.find(view(true), Id::new("find")).unwrap();
+    let go = stage.find(view(true), Id::new("go")).unwrap();
+    assert!(name.x + name.width <= find.x);
+    assert!(find.x + find.width <= go.x);
+    // A sign alone lies in a square at the end of the bar.
+    let go = stage.find(view(false), Id::new("go")).unwrap();
+    assert_eq!((go.width, go.height), (55.0, 55.0));
+    assert_eq!(go.x + go.width, 900.0);
+}
+
+#[test]
+fn what_stands_beside_tabs_comes_and_goes_without_them() {
+    let mut stage = Stage::new(600.0, 46.0);
+    let view = |searching: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let tab = |name: &'static str, at: usize| {
+            cell(&kit, name).id(name).on_press(Said::Number(at))
+        };
+        let note: Option<Element<'static, Said>> =
+            searching.then(|| label(&kit, "Searching").into());
+        tabs(&kit, [tab("Movies", 0), tab("Series", 1)])
+            .trail(note)
+            .into()
+    };
+    let before = stage.find(view(false), Id::new("Series")).unwrap();
+    stage.operate(view(false), focus::on::<()>(Id::new("Series")));
+    for searching in [true, false] {
+        let said = stage.key(view(searching), Named::Enter, NONE);
+        assert_eq!(said, [Said::Number(1)], "searching: {searching}");
+        let tab = stage.find(view(searching), Id::new("Series")).unwrap();
+        assert_eq!(tab, before, "searching: {searching}");
+    }
+    let note = stage.find(view(true), "Searching").unwrap();
+    let end = note.x + note.width;
+    assert!((end - 582.0).abs() < 1.0, "it ends at {end}");
+}
+
+#[test]
 fn the_shortcut_of_a_search_leaves_before_its_words_are_cut() {
     let view = || -> Element<'static, Said> {
         let search = field::search(&kit(), "", "Find a title");
@@ -1685,6 +1983,27 @@ fn an_action_keeps_the_keyboard_when_its_word_changes() {
 }
 
 #[test]
+fn an_action_keeps_the_keyboard_when_there_is_no_room_for_its_word() {
+    let mut stage = Stage::new(300.0, 120.0);
+    let view = |narrow: bool| -> Element<'static, Said> {
+        let edit = action(&kit(), "Edit").id("edit").on_press(Said::Inner);
+        if narrow {
+            edit.only_icon(Icon::Pencil).into()
+        } else {
+            edit.icon(Icon::Pencil).into()
+        }
+    };
+    stage.operate(view(false), focus::on::<()>(Id::new("edit")));
+    for narrow in [false, true, false] {
+        stage.wait(view(narrow), 16);
+        let said = stage.key(view(narrow), Named::Enter, NONE);
+        assert_eq!(said, [Said::Inner], "narrow: {narrow}");
+        // The hint of the sign alone does not stay behind without words.
+        assert_eq!(stage.find(view(narrow), ""), None, "narrow: {narrow}");
+    }
+}
+
+#[test]
 fn a_control_that_waits_keeps_its_place_for_the_keyboard() {
     let view = |waits: bool| -> Element<'static, Said> {
         let kit = kit();
@@ -1726,6 +2045,27 @@ fn a_button_drawn_elsewhere_shows_its_ring_for_the_keyboard_only() {
     // The pointer left the keyboard here all the same, and a key shows it.
     assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
     assert!(stage.draw(view()) != rest);
+}
+
+#[test]
+fn a_chosen_card_keeps_the_keyboard_and_has_its_frame_above_it() {
+    let view = |chosen: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let name = field::text(&kit, "A").id("name").on_input(Said::Text);
+        let card = surface(Paint::fill(tone::RAISED), name).fill();
+        framed(&kit, chosen, card)
+    };
+    let mut stage = Stage::new(200.0, 80.0);
+    let corner = |pixels: Vec<u8>| [pixels[0], pixels[1], pixels[2]];
+    let plain = corner(stage.draw(view(false)));
+    let chosen = corner(stage.draw(view(true)));
+    assert_ne!(chosen, plain, "the card hides its frame");
+    // Being chosen changes nothing else.
+    stage.operate(view(false), focus::on::<()>(Id::new("name")));
+    for chosen in [true, false] {
+        let typed = stage.letter(view(chosen), "b");
+        assert_eq!(typed, [Said::Text("Ab".into())]);
+    }
 }
 
 #[test]

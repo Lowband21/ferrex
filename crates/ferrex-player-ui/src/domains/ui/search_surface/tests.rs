@@ -545,6 +545,31 @@ async fn cold_search_detail_installs_canonical_hierarchy_and_retains_typed_origi
     );
 }
 
+/// Whoever comes back to the search would be told once more that the title did
+/// not open, although it did.
+#[tokio::test]
+async fn a_title_that_opens_ends_what_was_said_about_a_title() {
+    let attempts: [(fn(MediaID) -> Attempt, bool); 4] = [
+        (Attempt::Open, false),
+        (Attempt::Save, false),
+        (|_| Attempt::Page, true),
+        (|_| Attempt::Search, true),
+    ];
+    for (attempt, stays) in attempts {
+        let (mut s, bundle, media) = fixture().await;
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap();
+        let repo = &s.domains.library.state.repo_accessor;
+        repo.install_series_bundle(bundle.library_id, bundle.series_id, bytes)
+            .unwrap();
+        let attempt = attempt(media.media_id());
+        s.domains.search.state.fail(attempt, "No answer.");
+        drop(inspect_result(&mut s, media));
+        let search = &s.domains.search.state;
+        assert_eq!(search.presentation, SearchPresentation::Hidden);
+        assert_eq!(search.error.is_some(), stays, "{attempt:?}");
+    }
+}
+
 #[tokio::test]
 async fn failed_search_detail_load_is_retryable_without_changing_episode_identity()
  {
@@ -597,6 +622,42 @@ async fn failed_search_detail_load_is_retryable_without_changing_episode_identit
         ferrex_presentation::navigation::Surface::Search,
         "episode match must still navigate to the episode after its parent bundle loads"
     );
+}
+
+#[tokio::test]
+async fn a_title_that_did_not_open_can_be_opened_again_from_its_message() {
+    use crate::{
+        domains::{
+            search::SearchMessage,
+            ui::{
+                search_sessions::Workspace, views::components::search_workspace,
+            },
+        },
+        testing::stage::Stage,
+    };
+    let (mut s, _, media) = fixture().await;
+    s.domains.search.state.next_cursor = Some("more".into());
+    drop(inspect_result(&mut s, media.clone()));
+    finish(&mut s, media.clone(), Err("transport failed".into()));
+    let mut stage = Stage::new(900.0, 700.0);
+    // A draft that is ready did not stop because of it either.
+    for workspace in [Workspace::Search, Workspace::Builder] {
+        s.domains.ui.state.search_sessions.workspace = workspace;
+        let view = || search_workspace::view(&s, false);
+        let title = "The title did not open";
+        assert!(stage.find(view(), title).is_some(), "{workspace:?}");
+        let again = iced::widget::Id::new("search-retry-action");
+        let again = stage.find(view(), again).unwrap().center();
+        stage.point(view(), again.x, again.y);
+        stage.press(view());
+        let said = stage.release(view());
+        let [DomainMessage::Search(SearchMessage::SelectResult(opens))] =
+            &said[..]
+        else {
+            panic!("{workspace:?}: {said:?}");
+        };
+        assert_eq!(opens, &media);
+    }
 }
 
 #[tokio::test]

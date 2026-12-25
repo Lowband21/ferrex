@@ -1,7 +1,7 @@
 //! An acknowledgement is not a membership readback or permission to replay Save.
 use super::{
     CollectionsMessage as M, collections_tab, collections_tab_mut,
-    model::PublishedCollection,
+    model::PublishedCollection, state::CollectionWorkspace,
 };
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
@@ -36,6 +36,33 @@ pub struct Readback {
     pub snapshot: QualifiedCollectionEditSnapshot,
     pub detail: CollectionDetail,
 }
+impl CollectionWorkspace {
+    /// Whether the last save went through, but its titles are not here.
+    pub(crate) fn lacks_saved_titles(&self) -> bool {
+        self.draft.is_none()
+            && self.saved_context.as_ref().is_some_and(|saved| {
+                saved.status == ReadbackStatus::Updating
+                    && saved.edit_epoch == self.edit_generation
+            })
+    }
+}
+
+/// Reads the titles of the last save once more, after that did not work.
+pub(super) fn again(state: &mut State, id: CollectionId) -> DomainUpdateResult {
+    let generation = collections_tab_mut(state)
+        .workspaces
+        .get_mut(&id)
+        .filter(|w| w.lacks_saved_titles() && w.error.is_some())
+        .and_then(|w| {
+            w.error = None;
+            w.saved_context.as_ref().map(|saved| saved.generation)
+        });
+    DomainUpdateResult::task(match generation {
+        Some(generation) => load(state, id, generation),
+        None => Task::none(),
+    })
+}
+
 pub(crate) fn load(
     state: &State,
     id: CollectionId,

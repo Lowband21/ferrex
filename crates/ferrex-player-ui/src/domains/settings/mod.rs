@@ -24,9 +24,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::common::messages::{CrossDomainEvent, DomainMessage};
+use crate::infra::panes;
 use crate::infra::services::api::ApiService;
 use crate::infra::services::auth::AuthService;
 use ferrex_core::player_prelude::UserPermissions;
+use ferrex_player_kit::{Change, Panes, Seam};
 use iced::Task;
 
 use sections::display::DisplayState;
@@ -41,8 +43,8 @@ pub struct SettingsDomain {
     pub folder: Option<PathBuf>,
     /// The section that is open.
     pub current_section: state::SettingsSection,
-    /// The sizes of the panes of the settings.
-    pub panes: ferrex_player_kit::Panes,
+    /// The sizes of the panes of the settings and of the search.
+    pub panes: Panes,
     /// Whether the amounts for the last percent are shown.
     pub fine_tuning: bool,
     pub workspace: workspace::Workspace,
@@ -85,6 +87,27 @@ impl SettingsDomain {
             auth_service: state.auth_service,
             api_service: state.api_service,
         }
+    }
+
+    /// Gives a pane another size, and keeps it as soon as the hand lets go.
+    pub fn resize(&mut self, change: Change) {
+        self.panes.apply(change);
+        if change.settled {
+            self.keep_panes();
+        }
+    }
+
+    /// Opens a pane that was pushed shut, at the size it had.
+    pub fn reopen(&mut self, seam: &Seam) {
+        if self.panes.is_collapsed(seam) {
+            self.panes.collapse(seam, false);
+            self.keep_panes();
+        }
+    }
+
+    fn keep_panes(&self) {
+        let folder = self.folder.as_deref();
+        panes::store(folder, persistence::PANES, &self.panes);
     }
 
     pub fn handle_event(

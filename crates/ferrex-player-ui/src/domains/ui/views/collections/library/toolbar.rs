@@ -1,8 +1,7 @@
-//! Approved026 toolbar facade; presentation stays private to this feature.
+//! The row above the titles of a collection, and what opens from it.
 mod controls;
 mod editing;
 mod layout;
-mod overlay;
 mod popup;
 
 use crate::{
@@ -18,16 +17,16 @@ use crate::{
     state::State,
 };
 use ferrex_core::api::types::collections::{CollectionDetail, CollectionId};
-use iced::{Element, Size};
+use iced::Element;
 
-fn action(id: CollectionId, action: A) -> UiMessage {
+fn toolbar(id: CollectionId, action: A) -> UiMessage {
     CollectionsMessage::Toolbar {
         collection_id: id,
         action,
     }
     .into()
 }
-fn intent(id: CollectionId, command: C) -> UiMessage {
+pub(super) fn intent(id: CollectionId, command: C) -> UiMessage {
     CollectionsMessage::Workspace {
         collection_id: id,
         command,
@@ -42,27 +41,20 @@ fn busy(workspace: Option<&CollectionWorkspace>) -> bool {
         )
     })
 }
-fn unknown(workspace: Option<&CollectionWorkspace>) -> bool {
+/// Whether nobody knows if the last save reached the collection.
+pub(super) fn unknown(workspace: Option<&CollectionWorkspace>) -> bool {
     workspace
         .and_then(|w| w.write.as_ref())
         .is_some_and(|w| matches!(w.phase, CollectionWritePhase::Unknown))
 }
 
-pub(super) fn bar<'a>(
+/// The row in the room there is for it, and the panel that is open below it.
+pub(super) fn view<'a>(
     state: &'a State,
     detail: &'a CollectionDetail,
     workspace: Option<&'a CollectionWorkspace>,
-    bounds: Size,
+    width: f32,
 ) -> Element<'a, UiMessage> {
-    controls::bar(state, detail, workspace, bounds)
-}
-
-pub(super) fn with_panel<'a>(
-    background: Element<'a, UiMessage>,
-    state: &'a State,
-    detail: &'a CollectionDetail,
-    workspace: Option<&'a CollectionWorkspace>,
-    bounds: Size,
-) -> Element<'a, UiMessage> {
-    popup::with_panel(background, state, detail, workspace, bounds)
+    let bar = controls::bar(state, detail, workspace, width);
+    popup::with_panel(bar, state, detail, workspace)
 }

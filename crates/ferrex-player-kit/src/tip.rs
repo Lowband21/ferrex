@@ -49,7 +49,7 @@ pub enum Place {
 ///
 /// A control that shows only a sign needs one. The words must not carry
 /// anything that cannot be found elsewhere, except on a part of a drawing that
-/// is a [`Tip::stop`].
+/// is a [`Tip::stop`]. Without words nothing opens.
 pub fn tip<'a, Message: 'a>(
     kit: &Kit,
     content: impl Into<Element<'a, Message>>,
@@ -172,7 +172,7 @@ impl Hover {
         place: Place,
         words: &'b str,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.open.then(|| {
+        (self.open && !words.is_empty()).then(|| {
             overlay::Element::new(Box::new(Hint {
                 kit,
                 anchor,
@@ -414,12 +414,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
             shell,
             viewport,
         );
-        let inside = holds_focus(
-            &mut self.content,
-            &mut tree.children[0],
-            layout,
-            renderer,
-        );
+        let speaks = !self.hint.is_empty();
+        let inside = speaks
+            && holds_focus(
+                &mut self.content,
+                &mut tree.children[0],
+                layout,
+                renderer,
+            );
         let state = tree.state.downcast_mut::<State>();
         let pressed = matches!(
             event,
@@ -432,7 +434,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         state.follow(event, inside || state.focus != Focus::None);
         let wanted = if state.led {
             Wanted::Now
-        } else if cursor.is_over(layout.bounds()) {
+        } else if speaks && cursor.is_over(layout.bounds()) {
             Wanted::Soon
         } else {
             Wanted::No

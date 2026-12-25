@@ -1400,6 +1400,8 @@ mod why_view;
 mod mandatory_pipeline;
 #[path = "tests/model_recovery.rs"]
 mod model_recovery;
+#[path = "tests/page.rs"]
+mod page;
 #[path = "tests/terminal_failure.rs"]
 mod terminal_failure;
 

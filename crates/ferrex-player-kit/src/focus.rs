@@ -46,11 +46,11 @@ pub fn on<T: Send + 'static>(target: impl Into<Id>) -> impl Operation<T> {
     }
 }
 
-/// Moves the keyboard to the first control inside a row that takes it itself,
-/// or to the row if there is none, and scrolls it into view.
-pub fn inside<T: Send + 'static>(row: impl Into<Id>) -> impl Operation<T> {
+/// Moves the keyboard to the first control inside a container and scrolls it
+/// into view. A row that takes the keyboard itself gets it if there is none.
+pub fn inside<T: Send + 'static>(outer: impl Into<Id>) -> impl Operation<T> {
     Look {
-        target: Some(row.into()),
+        target: Some(outer.into()),
         inside: true,
         ..Look::default()
     }
@@ -85,8 +85,8 @@ struct Look {
     target: Option<Id>,
     /// Whether to go on into the target.
     inside: bool,
-    /// The target, until a control inside it was met.
-    row: Option<Rectangle>,
+    /// Where the target is, until a control inside it was met.
+    outer: Option<Rectangle>,
     seen: usize,
     focused: Option<usize>,
     named: Option<usize>,
@@ -118,6 +118,12 @@ impl<T: Send + 'static> Operation<T> for Look {
         operate(self);
     }
 
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if self.inside && id.is_some() && id == self.target.as_ref() {
+            self.outer = Some(bounds);
+        }
+    }
+
     fn focusable(
         &mut self,
         id: Option<&Id>,
@@ -127,12 +133,13 @@ impl<T: Send + 'static> Operation<T> for Look {
         if state.is_focused() {
             self.focused = Some(self.seen);
         }
+        let within = |outer: Rectangle| outer.contains(bounds.center());
         if id.is_some() && id == self.target.as_ref() {
             self.named = Some(self.seen);
-            self.row = self.inside.then_some(bounds);
-        } else if self.row.is_some_and(|row| row.contains(bounds.center())) {
+            self.outer = self.inside.then_some(bounds);
+        } else if self.outer.is_some_and(within) {
             self.named = Some(self.seen);
-            self.row = None;
+            self.outer = None;
         }
         self.seen += 1;
     }
@@ -458,8 +465,9 @@ pub(crate) fn run<Message>(
     });
 }
 
-/// Hands an operation and everything that follows from it to `operate`.
-pub(crate) fn complete(
+/// Hands an operation and everything that follows from it to `operate`, for a
+/// widget that moves the keyboard in its own content.
+pub fn complete(
     operation: impl Operation + 'static,
     mut operate: impl FnMut(&mut dyn Operation),
 ) {

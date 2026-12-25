@@ -6,10 +6,12 @@ use crate::{
         search::{SearchMessage, types::SearchMediaTab},
         ui::{
             exploration,
-            views::{components::search_workspace, tenfoot::discovery},
+            views::{
+                components::search_workspace::{self, Card},
+                tenfoot::discovery,
+            },
         },
     },
-    infra::design_tokens::SurfaceTokens,
     state::State,
 };
 use iced::{
@@ -29,7 +31,6 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     // The couch controls already have their own reading sizes. Keep result
     // cards on the same explicit user scale rather than adding a second boost.
     let scale = sizes.scale;
-    let surfaces = SurfaceTokens::from_sizes(sizes);
     let spacing = sizes.scale(20.0);
     let builder = state.domains.ui.state.search_sessions.workspace.builder();
     let discovering =
@@ -148,22 +149,20 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         for chunk in section.chunks(columns) {
             let mut cards = row![].spacing(spacing);
             for &(index, end) in chunk {
-                let card = search_workspace::result_card(
-                    state,
-                    &search.results[index],
-                    index,
-                    end,
-                    None,
-                    discovering,
-                    false,
-                    width,
-                    bounds.height,
-                    scale,
-                    surfaces,
-                );
-                cards = cards.push(container(card).width(width).id(
-                    iced::widget::Id::from(format!("search-result:{index}")),
-                ));
+                let card = Card {
+                    result: &search.results[index],
+                    places: index..end,
+                    considered: None,
+                    draft: discovering,
+                    sideways: false,
+                    room: Size::new(width, bounds.height),
+                };
+                cards =
+                    cards.push(container(card.view(state)).width(width).id(
+                        iced::widget::Id::from(format!(
+                            "search-result:{index}"
+                        )),
+                    ));
             }
             body = body.push(cards);
         }
@@ -215,24 +214,17 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                     && SearchMediaTab::for_id(*id) == search.media_tab
             })
         {
-            body = body.push(
-                container(search_workspace::result_card(
-                    state,
-                    result,
-                    0,
-                    1,
-                    Some(*id),
-                    true,
-                    false,
-                    bounds.width,
-                    bounds.height,
-                    scale,
-                    surfaces,
-                ))
-                .id(iced::widget::Id::from(format!(
-                    "considered-candidate:{id}"
-                ))),
-            );
+            let card = Card {
+                result,
+                places: 0..1,
+                considered: Some(*id),
+                draft: true,
+                sideways: false,
+                room: bounds,
+            };
+            body = body.push(container(card.view(state)).id(
+                iced::widget::Id::from(format!("considered-candidate:{id}")),
+            ));
         }
         if let Some(navigation) =
             exploration::view::considered_navigation(state, scale)
@@ -246,7 +238,7 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             "tenfoot-search-more",
             if search.is_searching {
                 "Loading…"
-            } else if search.error.is_some() {
+            } else if search.lacks_page() {
                 "Retry more titles"
             } else {
                 "Load more titles"

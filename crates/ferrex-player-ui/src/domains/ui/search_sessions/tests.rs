@@ -1160,3 +1160,271 @@ async fn a_cold_draft_that_fails_to_open_leaves_retry_and_an_editable_idea() {
         Workspace::Search
     );
 }
+
+/// Two searches that were made before, and a third one being typed.
+async fn remembered(root: &std::path::Path) -> State {
+    let store = history::Store::at(root.join("history")).unwrap();
+    for id in [1, 2] {
+        let one = record(Uuid::from_u128(id));
+        store.save(store.ticket(), one).await.unwrap();
+    }
+    let mut s = state().await;
+    drop(fresh(&mut s, None));
+    s.domains.ui.state.search_sessions.rows = store.summaries();
+    s.domains.ui.state.search_sessions.store = Some(store);
+    s.domains.search.state.query = "tide".into();
+    s
+}
+
+/// The page moves the keyboard itself. What it moved to must also be the
+/// control that takes the next key and shows it.
+#[tokio::test]
+async fn tab_shows_on_every_control_that_it_reaches() {
+    use crate::testing::stage::Stage;
+    use iced::keyboard::{Modifiers, key::Named};
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    let mut stage = Stage::new(900.0, 700.0);
+    for whole in [false, true] {
+        if whole {
+            drop(update(&mut s, Message::History));
+        }
+        let order = view::focus_order(&s, &[]);
+        assert!(order.len() > 6, "{order:?}");
+        // Once around, wherever it starts.
+        for _ in 0..=order.len() {
+            let page = view::view(&s);
+            for one in stage.key(page, Named::Tab, Modifiers::empty()) {
+                drop(crate::update::update(&mut s, one));
+            }
+            let sessions = &s.domains.ui.state.search_sessions;
+            let focus = sessions.focused.clone().unwrap();
+            assert!(order.contains(&focus), "{focus:?}");
+            let id = match focus {
+                Focus::Query => {
+                    crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID
+                        .into()
+                }
+                _ => focus.id(),
+            };
+            let holds = iced_test::selector::is_focused();
+            let holds = stage.find(view::view(&s), holds);
+            assert!(holds.is_some(), "nothing holds the keyboard: {focus:?}");
+            assert_eq!(holds, stage.find(view::view(&s), id), "{focus:?}");
+        }
+    }
+}
+
+/// Nothing is lost by leaving a question alone. A name that was typed would
+/// be.
+#[tokio::test]
+async fn a_press_beside_a_dialog_answers_only_the_question() {
+    use crate::{domains::ui::messages::UiMessage, testing::stage::Stage};
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    drop(update(&mut s, Message::History));
+    let mut stage = Stage::new(900.0, 700.0);
+    let names = Message::Rename(Uuid::from_u128(1));
+    for (opens, answers) in [(Message::AskClear, 1), (names, 0)] {
+        drop(update(&mut s, opens));
+        stage.point(view::view(&s), 20.0, 680.0);
+        let said = stage.press(view::view(&s));
+        let cancels = said.iter().filter(|one| {
+            matches!(
+                one,
+                DomainMessage::Ui(UiMessage::SearchSession(
+                    Message::CancelClear | Message::RenameCancel
+                ))
+            )
+        });
+        assert_eq!(cancels.count(), answers, "{said:?}");
+        stage.release(view::view(&s));
+        drop(update(&mut s, Message::CancelClear));
+    }
+}
+
+/// So many searches, and so many drafts that are ready.
+fn many(s: &mut State, searches: u128, drafts: u128) {
+    let rows = &mut s.domains.ui.state.search_sessions.rows;
+    let one = rows[0].clone();
+    let row = |at| {
+        let mut row = one.clone();
+        row.id = Uuid::from_u128(at);
+        row.discover = at >= searches;
+        row
+    };
+    *rows = (0..searches + drafts).map(row).collect();
+}
+
+/// There are fewer drafts than searches. A page that was turned to among the
+/// searches must not leave the drafts empty, without a way back.
+#[tokio::test]
+async fn the_history_never_shows_a_page_that_it_does_not_have() {
+    use crate::testing::stage::Stage;
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    drop(update(&mut s, Message::History));
+    many(&mut s, 45, 3);
+    drop(update(&mut s, Message::Page(1)));
+    assert_eq!(s.domains.ui.state.search_sessions.page(), 1);
+
+    s.domains.ui.state.search_sessions.workspace = Workspace::Builder;
+    let mut stage = Stage::new(900.0, 700.0);
+    for draft in 45..48 {
+        let id = Focus::Open(Uuid::from_u128(draft)).id();
+        assert!(stage.find(view::view(&s), id).is_some(), "{draft}");
+    }
+    assert!(!view::focus_order(&s, &[]).contains(&Focus::Previous));
+
+    // Whoever comes from elsewhere wants to see the newest searches.
+    s.domains.ui.state.search_sessions.workspace = Workspace::Search;
+    drop(update(&mut s, Message::History));
+    assert_eq!(s.domains.ui.state.search_sessions.page(), 1);
+    drop(update(&mut s, Message::Back));
+    drop(update(&mut s, Message::History));
+    many(&mut s, 45, 3);
+    assert_eq!(s.domains.ui.state.search_sessions.page(), 0);
+}
+
+/// A draft that waits for the server cannot be deleted. Its date and its
+/// other action still stand below those of the other drafts.
+#[tokio::test]
+async fn a_row_without_all_of_its_actions_lines_up_with_the_others() {
+    use crate::testing::stage::Stage;
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    drop(update(&mut s, Message::History));
+    let sessions = &mut s.domains.ui.state.search_sessions;
+    sessions.workspace = Workspace::Builder;
+    for (row, waits) in sessions.rows.iter_mut().zip([true, false]) {
+        let mut draft = serde_json::to_value(&*row).unwrap();
+        draft["discover"] = true.into();
+        draft["pending"] = waits.into();
+        *row = serde_json::from_value(draft).unwrap();
+    }
+    let (waits, ready) = (sessions.rows[0].id, sessions.rows[1].id);
+    let mut stage = Stage::new(900.0, 700.0);
+    let mut place = |focus: Focus| stage.find(view::view(&s), focus.id());
+    assert_eq!(place(Focus::Delete(waits)), None);
+    let above = place(Focus::Rename(waits)).unwrap();
+    assert_eq!(above.x, place(Focus::Rename(ready)).unwrap().x);
+}
+
+/// "Previous page" turns off on the first page, and the keyboard goes to the
+/// top. It must not stay down there as well.
+#[tokio::test]
+async fn a_page_step_that_turns_off_gives_the_keyboard_away() {
+    use crate::testing::stage::Stage;
+    use iced::{
+        Rectangle,
+        advanced::widget::{Operation, operation},
+        keyboard::{Modifiers, key::Named},
+        widget::Id,
+    };
+    /// Everything that thinks it holds the keyboard.
+    #[derive(Default)]
+    struct Held(Vec<Id>);
+    impl Operation for Held {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn focusable(
+            &mut self,
+            id: Option<&Id>,
+            _: Rectangle,
+            state: &mut dyn operation::Focusable,
+        ) {
+            if state.is_focused() {
+                self.0.extend(id.cloned());
+            }
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    drop(update(&mut s, Message::History));
+    many(&mut s, 40, 0);
+    let mut stage = Stage::new(900.0, 700.0);
+    let mut held = |s: &State, presses: Option<Named>| {
+        let mut held = Held::default();
+        stage.with(view::view(s), |page, renderer, _| {
+            page.operate(renderer, &mut held);
+        });
+        let said = presses
+            .map(|key| stage.key(view::view(s), key, Modifiers::empty()));
+        (held.0, said.unwrap_or_default())
+    };
+    for (page, turns) in [(1, Focus::Previous), (0, Focus::Next)] {
+        drop(update(&mut s, Message::Page(page)));
+        drop(update(&mut s, Message::Focus(turns.clone())));
+        let (keeps, said) = held(&s, Some(Named::Enter));
+        assert_eq!(keeps, [turns.id()]);
+        for one in said {
+            drop(crate::update::update(&mut s, one));
+        }
+        assert_ne!(s.domains.ui.state.search_sessions.page(), page);
+        let (keeps, _) = held(&s, None);
+        assert_eq!(keeps, [Focus::Back.id()], "after {turns:?}");
+    }
+}
+
+/// Left on "Cancel" must not lead around to the answer that deletes.
+#[tokio::test]
+async fn the_arrows_stop_at_both_ends_of_a_question() {
+    use crate::testing::stage::Stage;
+    use iced::keyboard::{Modifiers, key::Named};
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    drop(update(&mut s, Message::History));
+    let mut stage = Stage::new(900.0, 700.0);
+    let mut leads = |s: &mut State, key: Named| {
+        for one in stage.key(view::view(s), key, Modifiers::empty()) {
+            drop(crate::update::update(s, one));
+        }
+        s.domains.ui.state.search_sessions.focused.clone().unwrap()
+    };
+    drop(update(&mut s, Message::AskClear));
+    for (key, to) in [
+        (Named::ArrowLeft, Focus::Cancel),
+        (Named::ArrowUp, Focus::Cancel),
+        (Named::ArrowRight, Focus::Confirm),
+        (Named::ArrowRight, Focus::Confirm),
+        (Named::Home, Focus::Cancel),
+        (Named::End, Focus::Confirm),
+        (Named::ArrowDown, Focus::Confirm),
+        (Named::ArrowLeft, Focus::Cancel),
+    ] {
+        assert_eq!(leads(&mut s, key), to, "{key:?}");
+    }
+    drop(update(&mut s, Message::CancelClear));
+
+    // Left and right move the text cursor in a name, and do not lead there.
+    drop(update(&mut s, Message::Rename(Uuid::from_u128(1))));
+    drop(update(&mut s, Message::Focus(Focus::RenameCancel)));
+    for (key, to) in [
+        (Named::ArrowLeft, Focus::RenameCancel),
+        (Named::ArrowRight, Focus::RenameSave),
+        (Named::ArrowRight, Focus::RenameSave),
+        (Named::Home, Focus::RenameCancel),
+        (Named::ArrowUp, Focus::RenameQuery),
+    ] {
+        assert_eq!(leads(&mut s, key), to, "{key:?}");
+    }
+}
+
+/// A deletion that failed is not repeated, so nothing may promise it.
+#[tokio::test]
+async fn the_way_on_from_a_problem_says_what_it_does() {
+    use crate::testing::stage::Stage;
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    let why = "Could not save history.";
+    drop(update(&mut s, Message::Removed(Err(why.into()))));
+    let mut stage = Stage::new(900.0, 700.0);
+    let opens = "Open the history again";
+    assert!(stage.find(view::view(&s), opens).is_some());
+    let one = Uuid::from_u128(1);
+    s.domains.ui.state.search_sessions.restore_failure =
+        Some((one, why.into()));
+    assert!(stage.find(view::view(&s), opens).is_none());
+    assert!(stage.find(view::view(&s), "Try again").is_some());
+}

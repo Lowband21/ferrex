@@ -1,9 +1,11 @@
 //! Context-based search update logic.
 
 use crate::{
+    SearchState,
     calibrator::SearchCalibrator,
+    error::SearchError,
     messages::SearchMessage,
-    types::{SearchMode, SearchRequestIdentity, SearchStrategy},
+    types::{Attempt, SearchMode, SearchRequestIdentity, SearchStrategy},
 };
 use ferrex_player_foundation::domain::{DomainTask, DomainUpdateResult};
 use std::sync::Arc;
@@ -205,7 +207,7 @@ where
             state.is_discovering = false;
             state.is_searching = false;
             state.discovery_id = None;
-            state.error = Some("Cancellation requested".into());
+            state.fail(Attempt::Search, "Cancellation requested");
             DomainUpdateResult::task(
                 id.map(|id| cancel_discovery_task_reporting(context, id, true))
                     .unwrap_or_else(DomainTask::none),
@@ -238,7 +240,7 @@ where
                     let state = context.search_state_mut();
                     state.is_discovering = false;
                     state.is_searching = false;
-                    state.error = Some(error);
+                    state.fail(Attempt::Search, error);
                     DomainUpdateResult::task(DomainTask::none())
                 }
             }
@@ -267,8 +269,9 @@ where
                 let state = context.search_state_mut();
                 state.is_discovering = false;
                 state.is_searching = false;
-                state.error = Some(
-                    "The draft timed out. Reconnect and try again.".into(),
+                state.fail(
+                    Attempt::Search,
+                    "The draft timed out. Reconnect and try again.",
                 );
                 return DomainUpdateResult::task(cancel);
             }
@@ -297,9 +300,9 @@ where
                             state.error = None;
                             state.discovery = Some(proposal);
                         } else {
-                            state.error = Some(
-                                "Couldn’t read the finished draft. Try again."
-                                    .into(),
+                            state.fail(
+                                Attempt::Search,
+                                "Couldn’t read the finished draft. Try again.",
                             );
                         }
                         DomainUpdateResult::task(DomainTask::none())
@@ -308,9 +311,10 @@ where
                         let state = context.search_state_mut();
                         state.is_discovering = false;
                         state.is_searching = false;
-                        state.error = Some(record.error.unwrap_or_else(|| {
+                        let why = record.error.unwrap_or_else(|| {
                             "Couldn’t finish the draft. Try again.".into()
-                        }));
+                        });
+                        state.fail(Attempt::Search, why);
                         DomainUpdateResult::task(DomainTask::none())
                     }
                 },
@@ -319,7 +323,7 @@ where
                     let state = context.search_state_mut();
                     state.is_discovering = false;
                     state.is_searching = false;
-                    state.error = Some(error);
+                    state.fail(Attempt::Search, error);
                     DomainUpdateResult::task(cancel)
                 }
             }
@@ -330,12 +334,13 @@ where
             result,
         } => {
             if report && is_current(context, &identity) {
-                context.search_state_mut().error = Some(match result {
+                let why = match result {
                     Ok(()) => "Draft cancelled.".into(),
                     Err(error) => format!(
                         "{error}. The server run may continue until its deadline. Reconnect to check its status."
                     ),
-                });
+                };
+                context.search_state_mut().fail(Attempt::Search, why);
             }
             DomainUpdateResult::task(DomainTask::none())
         }
@@ -459,8 +464,7 @@ where
                             .filter(|row| !row.is_episode_match)
                             .all(|row| groups.insert(row.group_id.as_str()));
                     if !valid {
-                        state.is_searching = false;
-                        state.error = Some("The search page changed. Run Search again to refresh these results.".into());
+                        outdated(state);
                         return DomainUpdateResult::task(DomainTask::none());
                     }
                     if let Some(cursor) = &state.next_cursor {
@@ -490,7 +494,18 @@ where
             if is_current(context, &identity) {
                 let state = context.search_state_mut();
                 state.is_searching = false;
-                state.error = Some(error);
+                state.fail(Attempt::Search, error);
+            }
+            DomainUpdateResult::task(DomainTask::none())
+        }
+        SearchMessage::PageError { identity, error } => {
+            if is_current(context, &identity) {
+                let state = context.search_state_mut();
+                state.is_searching = false;
+                match error {
+                    Some(error) => state.fail(Attempt::Page, error),
+                    None => outdated(state),
+                }
             }
             DomainUpdateResult::task(DomainTask::none())
         }
@@ -558,6 +573,18 @@ where
             DomainUpdateResult::task(DomainTask::none())
         }
     }
+}
+
+/// The results have changed on the server since the first page, so none of the
+/// further pages can be had any more. Only a new search helps.
+fn outdated(state: &mut SearchState) {
+    state.is_searching = false;
+    state.next_cursor = None;
+    state.tab_pages[state.media_tab.index()] = None;
+    state.fail(
+        Attempt::Search,
+        "The search page changed. Run Search again to refresh these results.",
+    );
 }
 
 fn prefetch_page<C: SearchUpdateContext + 'static>(
@@ -745,9 +772,17 @@ fn execute_page<C: SearchUpdateContext + 'static>(
                         group_count,
                     })
                 }
-                Err(error) => C::search_message(SearchMessage::SearchError {
-                    identity,
-                    error: error.to_string(),
+                Err(error) => C::search_message(if append {
+                    let refused = matches!(error, SearchError::Outdated);
+                    SearchMessage::PageError {
+                        identity,
+                        error: (!refused).then(|| error.to_string()),
+                    }
+                } else {
+                    SearchMessage::SearchError {
+                        identity,
+                        error: error.to_string(),
+                    }
                 }),
             },
         ),

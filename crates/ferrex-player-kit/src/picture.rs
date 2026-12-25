@@ -1,11 +1,11 @@
-//! Pictures: posters, and stills that carry words.
+//! Pictures: posters, stills that carry words, and the frame of a chosen one.
 
 use crate::color::veil;
 use crate::label::label;
-use crate::paint::{Mark, Paint, Side};
+use crate::paint::{self, Mark, Paint, Side};
 use crate::surface::surface;
 use crate::tokens::{Ink, Kit, Type, tone};
-use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
     renderer,
@@ -300,5 +300,137 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_, Message> {
 impl<'a, Message: 'a> From<Backdrop<'a, Message>> for Element<'a, Message> {
     fn from(backdrop: Backdrop<'a, Message>) -> Self {
         Self::new(backdrop)
+    }
+}
+
+/// Marks a card that is chosen with a frame above everything on it.
+///
+/// The frame takes no room, and the card keeps its state and the keyboard
+/// when it is chosen and let go. Say it in words as well, because a color
+/// alone does not reach everybody.
+pub fn framed<'a, Message: 'a>(
+    kit: &Kit,
+    chosen: bool,
+    card: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let card = card.into();
+    if chosen {
+        Element::new(Framed { kit: *kit, card })
+    } else {
+        card
+    }
+}
+
+/// It has no state of its own. In the tree there is only the card.
+struct Framed<'a, Message> {
+    kit: Kit,
+    card: Element<'a, Message>,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Framed<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        self.card.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.card.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.card.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.card.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.card.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.card.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.card.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let card = self.card.as_widget_mut();
+        card.operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.card.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let card = self.card.as_widget();
+        card.mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let card = self.card.as_widget();
+        card.draw(tree, renderer, theme, style, layout, cursor, viewport);
+        let bounds = layout.bounds();
+        if let Some(visible) = bounds.intersection(viewport) {
+            // Pictures lie above the lines of their own layer.
+            renderer.with_layer(visible, |renderer| {
+                let width = self.kit.px(3.0);
+                paint::outline(renderer, bounds, width, self.kit.mark());
+            });
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let card = self.card.as_widget_mut();
+        card.overlay(tree, layout, renderer, viewport, translation)
     }
 }

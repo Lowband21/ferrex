@@ -15,7 +15,7 @@ pub(crate) fn ensure_presentation(
     collection: CollectionId,
 ) -> iced::Task<crate::common::messages::DomainMessage> {
     use crate::domains::ui::views::library_surface::{
-        self, SurfaceGeometry, SurfaceId, card_summaries,
+        self, SurfaceId, card_summaries,
     };
     if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == collection)
     {
@@ -43,21 +43,15 @@ pub(crate) fn ensure_presentation(
                 state, id,
             );
     }
-    let layout = &state.domains.ui.state.scaled_layout;
+    let mode = retained.preferences.mode(id);
     let geometry = if state.interface_mode.is_tenfoot() {
         crate::domains::ui::views::tenfoot::collections::geometry(
             state,
-            retained.preferences.mode(id),
+            mode,
             state.window_size.width,
         )
     } else {
-        SurfaceGeometry::new(
-            retained.preferences.mode(id),
-            state.window_size.width - 32.0,
-            layout.scale,
-            layout.container_width,
-            layout.poster_total_height + 2.0 * layout.v_animation_padding,
-        )
+        crate::domains::ui::views::collections::geometry(state, mode)
     };
     let ids = input.rows.window(geometry.visible(input.rows.len(), &surface))
         .filter(|member| member.availability.status == ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Available)

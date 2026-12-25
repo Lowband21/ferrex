@@ -389,8 +389,7 @@ fn library<'a>(c: Context<'a>, e: &'a Editor) -> Element<'a, DomainMessage> {
 }
 
 fn panel<'a>(c: Context<'a>, e: &'a Editor) -> Element<'a, DomainMessage> {
-    let active =
-        !e.busy && !e.conflict && !e.unknown && e.pending_upload.is_none();
+    let active = e.is_editable();
     let index = e.variant.index();
     let base = variants(&e.base)[index];
     let selected = e.overrides[index].is_some();
@@ -421,11 +420,7 @@ fn panel<'a>(c: Context<'a>, e: &'a Editor) -> Element<'a, DomainMessage> {
         c.bounds.width - c.scale(28.)
     };
     let h = (c.bounds.height * 0.5).min(c.scale(360.)).max(c.scale(64.));
-    let ratio = if e.variant == Variant::Poster {
-        2. / 3.
-    } else {
-        16. / 9.
-    };
+    let ratio = e.variant.ratio();
     let width = (h * ratio).min(max_width.max(1.));
     let preview = column![
         container(

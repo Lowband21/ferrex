@@ -332,8 +332,8 @@ async fn explicit_retry_checks_receipt_then_reuses_exact_bytes_and_never_recreat
     );
 }
 
-/// Production naming widgets under the same modal style as the shell. The
-/// fixture qualifies a session through two GETs and never dispatches a write.
+/// The dialog as the shell shows it, in each of its phases. The fixture
+/// qualifies a session through two GETs and never dispatches a write.
 #[tokio::test]
 #[ignore = "native renderer; isolated XDG and explicit capture directory required"]
 async fn native_browse_naming_component_states() {
@@ -549,12 +549,9 @@ fn capture_browse_panel(
     use crate::domains::ui::{
         collections::CollectionsMessage as M, messages::UiMessage, theme,
     };
-    use iced::{
-        advanced::{
-            renderer::Headless,
-            widget::{Operation, operation::Focusable},
-        },
-        widget::container,
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Operation, operation::Focusable},
     };
     use iced_test::{
         Selector,
@@ -569,17 +566,8 @@ fn capture_browse_panel(
             None,
         ))
         .unwrap();
-    let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(
-        &state.domains.ui.state.size_provider,
-    );
-    let panel = container(super::super::view::browse_save_view(state).unwrap())
-        .style(theme::resolved_modal_style(surfaces));
-    let element: iced::Element<'_, UiMessage> = container(panel)
-        .center_x(size.width)
-        .center_y(size.height)
-        .into();
     let mut ui = UserInterface::build(
-        element,
+        super::super::view::browse_save_view(state).unwrap(),
         size,
         user_interface::Cache::default(),
         &mut renderer,

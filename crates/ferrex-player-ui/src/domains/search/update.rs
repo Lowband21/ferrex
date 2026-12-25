@@ -252,7 +252,11 @@ fn update_inner(
                 if e.preview.is_some() {
                     return exploration::update(state, Exploration::Cancel);
                 }
-                if e.journal.as_ref().is_some_and(|j| j.save.is_some()) {
+                // A form that was pushed shut keeps what was entered. The
+                // page closes then.
+                if e.journal.as_ref().is_some_and(|j| j.save.is_some())
+                    && !exploration::view::hides_save(state)
+                {
                     return exploration::update(state, Exploration::CloseSave);
                 }
                 if e.journal.as_ref().is_some_and(|j| j.draft.is_some()) {

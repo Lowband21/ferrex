@@ -108,6 +108,7 @@ pub struct Field<'a, Message> {
     value: Cow<'a, str>,
     placeholder: &'a str,
     kind: Kind<'a, Message>,
+    size: Type,
     icon: Option<Icon>,
     hint: Option<Cow<'a, str>>,
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
@@ -128,6 +129,7 @@ impl<'a, Message> Field<'a, Message> {
             value,
             placeholder: "",
             kind,
+            size: Type::Body,
             icon: None,
             hint: None,
             on_input: None,
@@ -145,6 +147,16 @@ impl<'a, Message> Field<'a, Message> {
     pub fn placeholder(self, placeholder: &'a str) -> Self {
         Self {
             placeholder,
+            ..self
+        }
+    }
+
+    /// Sets its text as large as a heading, for the one input that a whole
+    /// page is about.
+    #[must_use]
+    pub fn large(self) -> Self {
+        Self {
+            size: Type::Heading,
             ..self
         }
     }
@@ -238,7 +250,9 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         let kit = self.kit;
         if self.locked {
             let value = row![
-                label(&kit, self.value.clone()).ink(Ink::Soft),
+                label(&kit, self.value.clone())
+                    .size(self.size)
+                    .ink(Ink::Soft),
                 icon(&kit, Icon::Lock).ink(Ink::Dim),
             ]
             .spacing(kit.px(space::SMALL))
@@ -255,7 +269,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         } else {
             Weight::Normal
         };
-        let (size, line) = kit.type_size(Type::Body);
+        let (size, line) = kit.type_size(self.size);
         let secret = matches!(self.kind, Kind::Secret { .. });
         let keyed = secret || matches!(self.kind, Kind::Search);
         // These show their placeholder together with a key.
@@ -286,7 +300,8 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         // The layer stays when there is nothing to say. Without it the first
         // letter would replace the input by a new one without the keyboard.
         if self.value.is_empty() {
-            words.push(label(&kit, self.placeholder).ink(Ink::Dim).into());
+            let placeholder = label(&kit, self.placeholder).size(self.size);
+            words.push(placeholder.ink(Ink::Dim).into());
             if let Some(keys) = keys {
                 let keys = surface(Paint::none(), key_cap(&kit, keys))
                     .padding(Padding::ZERO.left(kit.px(10.0)));
@@ -311,7 +326,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         } else {
             height::CONTROL - 2.0
         };
-        let (_, line) = kit.type_size(Type::Body);
+        let (_, line) = kit.type_size(self.size);
         let around = ((kit.px(tall) - line) / 2.0).floor().max(0.0);
         let side = kit.px(if flat { space::EDGE } else { 12.0 });
         let typed = !self.locked && self.on_input.is_some();

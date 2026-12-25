@@ -4,7 +4,10 @@ use iced::{Task, window};
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
     domains::{
-        search::types::{SearchMode, SearchPresentation},
+        search::{
+            SearchResponse,
+            types::{Attempt, SearchMode, SearchPresentation},
+        },
         ui::windows::WindowKind,
     },
     state::State,
@@ -39,17 +42,42 @@ pub(crate) fn reconcile_detail_request(state: &mut State) {
     }
 }
 
+/// Every title that the search shows now, with its place among the results.
+/// What a draft considered and did not pick has no such place.
+pub(crate) fn shown(
+    state: &State,
+) -> impl Iterator<Item = (Option<usize>, &SearchResponse)> {
+    let draft = &state.domains.ui.state.exploration;
+    let drafted = super::exploration::view::is_showing(state);
+    let considered: &[(_, SearchResponse)] = if drafted {
+        draft.displayed_considered_results()
+    } else {
+        &[]
+    };
+    let considered = considered
+        .iter()
+        .filter(move |(id, _)| !draft.displayed_considered_excludes(*id))
+        .map(|(_, one)| (None, one));
+    let search = &state.domains.search.state;
+    let results = search.results.iter().enumerate();
+    results
+        .map(|(place, one)| (Some(place), one))
+        .chain(considered)
+}
+
 /// Search cards are authorized server responses, but need not be in a loaded
 /// library batch. Seed only the selected card into the existing transient
 /// repository overlay so detail and canonical Save share the same identity.
-pub(crate) fn prepare_result(state: &mut State, index: usize) -> bool {
+/// `named` is the library that the card names, and `attempt` is what the
+/// title is wanted for, should that not work.
+pub(crate) fn prepare_result(
+    state: &mut State,
+    media: crate::infra::api_types::Media,
+    named: Option<ferrex_model::LibraryId>,
+    attempt: fn(ferrex_model::MediaID) -> Attempt,
+) -> bool {
     use crate::infra::api_types::Media;
-    let Some(result) = state.domains.search.state.results.get(index) else {
-        return false;
-    };
-    let Some(media) = result.media_ref.clone() else {
-        return false;
-    };
+    let attempt = attempt(media.media_id());
     let library = match &media {
         Media::Movie(m) => m.library_id,
         Media::Series(m) => m.library_id,
@@ -65,20 +93,30 @@ pub(crate) fn prepare_result(state: &mut State, index: usize) -> bool {
                     && s.permitted_library_ids.contains(&library)
             })
     });
-    if !permitted || result.library_id.is_some_and(|id| id != library) {
-        state.domains.search.state.error =
-            Some("Reconnect to verify access to this title.".into());
+    if !permitted || named.is_some_and(|id| id != library) {
+        state
+            .domains
+            .search
+            .state
+            .fail(attempt, "Reconnect to verify access to this title.");
         return false;
     }
-    use ferrex_core::player_prelude::MediaOps;
     let accessor = &state.domains.library.state.repo_accessor;
     if accessor.get(&media.media_id()).is_err()
         && let Err(error) = accessor.upsert(media, &library)
     {
         log::warn!("Could not prepare selected search card: {error}");
-        state.domains.search.state.error =
-            Some("This title could not be opened. Try searching again.".into());
+        state.domains.search.state.fail(
+            attempt,
+            "This title could not be opened. Try searching again.",
+        );
         return false;
+    }
+    // What was said about a title is over now. Whoever comes back finds only
+    // what is still true, such as a page that is lacking.
+    let search = &mut state.domains.search.state;
+    if matches!(search.failed, Attempt::Open(_) | Attempt::Save(_)) {
+        search.error = None;
     }
     true
 }
@@ -92,17 +130,13 @@ pub fn inspect_result(
     }
     // Accept only a currently returned, hydrated identity. A missing card is
     // visible in the results but does not manufacture a detail/navigation grant.
-    let Some(index) = state
-        .domains
-        .search
-        .state
-        .results
-        .iter()
-        .position(|r| r.media_ref.as_ref() == Some(&media))
+    let Some((place, named)) = shown(state)
+        .find(|(_, one)| one.media_ref.as_ref() == Some(&media))
+        .map(|(place, one)| (place, one.library_id))
     else {
         return DomainUpdateResult::task(Task::none());
     };
-    if !prepare_result(state, index) {
+    if !prepare_result(state, media.clone(), named, Attempt::Open) {
         return DomainUpdateResult::task(Task::none());
     }
     let Some(authority) =
@@ -145,7 +179,6 @@ pub fn inspect_result(
                 input_generation: state.focus.input_generation(),
                 authority: authority.clone(),
             });
-        state.domains.search.state.error = None;
         let api = state.api_service.clone();
         return DomainUpdateResult::task(Task::perform(
             async move {
@@ -170,7 +203,9 @@ pub fn inspect_result(
         ));
     }
     state.domains.ui.state.search_sessions.detail_request = None;
-    state.domains.search.state.selected_index = Some(index);
+    if place.is_some() {
+        state.domains.search.state.selected_index = place;
+    }
     state.domains.search.state.escape_pending = true;
     let Some(origin) = super::collection_save::capture_origin(state, None)
     else {
@@ -239,13 +274,7 @@ pub(crate) fn detail_loaded(
         || pending.input_generation != state.focus.input_generation()
         || !pending.authority.is_current(state)
         || !state.domains.search.state.presentation.is_open()
-        || !state
-            .domains
-            .search
-            .state
-            .results
-            .iter()
-            .any(|r| r.media_ref.as_ref() == Some(&media))
+        || !shown(state).any(|(_, one)| one.media_ref.as_ref() == Some(&media))
     {
         return DomainUpdateResult::task(Task::none());
     }
@@ -278,8 +307,9 @@ pub(crate) fn detail_loaded(
         }
         Err(error) => {
             log::warn!("Could not load selected Search series bundle: {error}");
-            state.domains.search.state.error = Some(
-                "This title could not be loaded. Try Details again.".into(),
+            state.domains.search.state.fail(
+                Attempt::Open(media.media_id()),
+                "This title could not be loaded. Try Details again.",
             );
             DomainUpdateResult::task(Task::none())
         }

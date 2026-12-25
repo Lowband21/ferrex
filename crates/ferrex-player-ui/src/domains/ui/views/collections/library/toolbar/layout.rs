@@ -1,17 +1,34 @@
-//! Native measurements, single-row priorities and responsive focus fallback.
+//! Which controls have room in the one row, and where the keyboard goes when
+//! one of them has to leave it.
+use super::controls::{MODES, QUERY};
 use crate::domains::ui::views::library_surface::ViewMode;
-use iced::Size;
+use ferrex_player_kit::{Kit, Type, space};
+use iced::{Size, widget::Id};
 
-/// Measure with the renderer's native font system and shaping, at user scale.
-/// This is called by responsive layout, never from a window-width breakpoint.
-fn text_width(label: &str, size: f32) -> f32 {
+/// The room in units that the title of the collection keeps.
+const TITLE: f32 = 140.0;
+
+/// The words in the row that change. They decide how wide it gets.
+#[derive(Clone, Copy)]
+pub(super) struct Words {
+    pub(super) editing: bool,
+    /// On the action that goes on with the work, and what is left of them in
+    /// a narrow row.
+    pub(super) lead: [&'static str; 2],
+    pub(super) order: &'static str,
+    pub(super) mode: &'static str,
+}
+
+/// The words on an action have the same weight and size in the kit.
+fn wide(kit: &Kit, word: &str) -> f32 {
     use iced::advanced::text::{Paragraph as _, Shaping, Text, Wrapping};
+    let (size, line) = kit.type_size(Type::Body);
     iced::advanced::graphics::text::Paragraph::with_text(Text {
-        content: label,
-        bounds: Size::new(f32::INFINITY, f32::INFINITY),
+        content: word,
+        bounds: Size::INFINITE,
         size: size.into(),
-        line_height: Default::default(),
-        font: iced::Font::with_name("Inter"),
+        line_height: iced::widget::text::LineHeight::Absolute(line.into()),
+        font: Kit::font(iced::font::Weight::Medium),
         align_x: Default::default(),
         align_y: iced::alignment::Vertical::Top,
         shaping: Shaping::Advanced,
@@ -21,24 +38,8 @@ fn text_width(label: &str, size: f32) -> f32 {
     .width
     .ceil()
 }
-pub(super) fn elide(label: &str, width: f32, size: f32) -> String {
-    if text_width(label, size) <= width {
-        return label.into();
-    }
-    let chars: Vec<_> = label.chars().collect();
-    let (mut low, mut high) = (0, chars.len());
-    while low < high {
-        let mid = (low + high).div_ceil(2);
-        let candidate = format!("{}…", chars[..mid].iter().collect::<String>());
-        if text_width(&candidate, size) <= width {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    format!("{}…", chars[..low].iter().collect::<String>())
-}
 
+/// What has room in the row.
 #[derive(Clone, Copy)]
 pub(super) struct Fit {
     pub(super) query_inline: bool,
@@ -51,91 +52,61 @@ pub(super) struct Fit {
     pub(super) compact: bool,
 }
 impl Fit {
+    /// Whether there is a menu for the rest.
     pub(super) fn more(self, editing: bool) -> bool {
         editing || !self.details || !self.mode || !self.sort || !self.filters
     }
-    pub(super) fn controls_width(
-        self,
-        scale: f32,
-        editing: bool,
-        primary: &str,
-        sort: &str,
-        mode: &str,
-    ) -> f32 {
-        let label = |s: &str, icon: bool| {
-            text_width(s, 16.0 * scale)
-                + (24.0 + if icon { 24.0 } else { 0.0 }) * scale
-        };
-        let mut widths = vec![];
-        if self.query {
-            widths.push(if self.query_inline {
-                260.0 * scale
-            } else {
-                44.0 * scale
-            });
+
+    /// How wide the controls get, with the gap before each of them.
+    pub(super) fn width(self, kit: &Kit, words: &Words) -> f32 {
+        let sign = kit.px(17.0);
+        let only_sign = sign + 2.0 * kit.px(9.0);
+        let action = |word| wide(kit, word) + 2.0 * kit.px(16.0);
+        let signed = |word| action(word) + sign + kit.px(space::SMALL);
+        let mut widths = Vec::new();
+        if self.query_inline {
+            widths.push(kit.px(QUERY));
+        } else if self.query {
+            widths.push(only_sign);
         }
         if self.filters {
-            widths.push(label("Filters", true));
+            widths.push(signed("Filters"));
         }
         if self.sort {
-            widths.push(label(sort, true));
+            widths.push(signed(words.order));
         }
-        if self.mode {
-            widths.push(if self.pair {
-                label("Wide", false) + label("Posters", false) + 4.0 * scale
-            } else {
-                label(mode, true)
+        if self.mode && self.pair {
+            let cell = |word| wide(kit, word) + 2.0 * kit.px(space::EDGE) + 1.0;
+            widths.push(MODES.map(|(_, word, _)| cell(word)).iter().sum());
+        } else if self.mode {
+            widths.push(signed(words.mode));
+        }
+        if self.more(words.editing) {
+            widths.push(match (self.compact, words.editing) {
+                (true, _) => only_sign,
+                (_, true) => action("Actions"),
+                (_, false) => action("More"),
             });
         }
-        if self.more(editing) {
-            widths.push(if self.compact {
-                44.0 * scale
-            } else {
-                label(if editing { "Actions" } else { "More" }, false)
-            });
-        }
-        if editing {
-            widths.push(if self.compact {
-                44.0 * scale
-            } else {
-                label("Cancel", false)
-            });
-            widths.push(label(
-                if self.compact {
-                    if primary == "Check result" {
-                        "Check"
-                    } else if primary == "Save changes" {
-                        "Save"
-                    } else {
-                        primary
-                    }
-                } else {
-                    primary
-                },
-                false,
-            ));
-        } else {
-            widths.push(if self.compact {
-                44.0 * scale
-            } else {
-                label(primary, true)
-            });
-        }
+        let [long, short] = words.lead;
+        widths.extend(match (words.editing, self.compact) {
+            (true, true) => vec![only_sign, action(short)],
+            (true, false) => vec![action("Cancel"), action(long)],
+            (false, true) => vec![only_sign],
+            (false, false) => vec![signed(long)],
+        });
         if self.details {
-            widths.push(label("Details ▾", true));
+            widths.push(signed("Details"));
         }
-        widths.iter().sum::<f32>() + widths.len() as f32 * 12.0 * scale
+        let gaps = widths.len() as f32 * kit.px(space::SMALL);
+        widths.iter().sum::<f32>() + gaps
     }
 }
-pub(super) fn fit(
-    width: f32,
-    scale: f32,
-    editing: bool,
-    primary: &str,
-    sort: &str,
-    mode: &str,
-) -> Fit {
-    let mut p = Fit {
+
+/// Takes one control after the other out of the row, until its title has
+/// room. The menu at its end has everything that is not in the row.
+pub(super) fn fit(kit: &Kit, width: f32, words: &Words) -> Fit {
+    let mut fit = Fit {
         query_inline: true,
         query: true,
         pair: true,
@@ -145,41 +116,33 @@ pub(super) fn fit(
         filters: true,
         compact: false,
     };
-    for step in 0..8 {
-        if p.controls_width(scale, editing, primary, sort, mode) + 100.0 * scale
-            <= width
-        {
-            return p;
+    let steps: [fn(&mut Fit); 7] = [
+        |fit| fit.query_inline = false,
+        |fit| fit.pair = false,
+        |fit| fit.details = false,
+        |fit| fit.mode = false,
+        |fit| fit.sort = false,
+        |fit| fit.filters = false,
+        |fit| fit.compact = true,
+    ];
+    for step in steps {
+        if fit.width(kit, words) + kit.px(TITLE) <= width {
+            break;
         }
-        match step {
-            0 => p.query_inline = false,
-            1 => p.pair = false,
-            2 => p.details = false,
-            3 => p.mode = false,
-            4 => p.sort = false,
-            5 => p.filters = false,
-            6 => {
-                p.compact = true;
-                if editing {
-                    p.query = false;
-                }
-            }
-            _ => {}
-        }
+        step(&mut fit);
     }
-    p
+    fit.query = !(fit.compact && words.editing);
+    fit
 }
 
-/// Caller-owned mapping for a removed control; foundation retains surviving IDs.
+/// Where the keyboard goes when its control left the row.
 pub(super) fn toolbar_focus_fallback(
-    old: &iced::widget::Id,
+    old: &Id,
     plan: Fit,
     editing: bool,
     mode: ViewMode,
-) -> Option<iced::widget::Id> {
-    let matches = |ids: &[&'static str]| {
-        ids.iter().any(|id| old == &iced::widget::Id::new(*id))
-    };
+) -> Option<Id> {
+    let was = |ids: &[&'static str]| ids.iter().any(|id| old == &Id::new(id));
     let overflow = if editing {
         "collection-toolbar-actions"
     } else if plan.more(false) {
@@ -187,33 +150,27 @@ pub(super) fn toolbar_focus_fallback(
     } else {
         "collection-toolbar-details"
     };
-    let target =
-        if matches(&["collection-title-filter", "collection-toolbar-query"]) {
-            if plan.query_inline {
-                "collection-title-filter"
-            } else if plan.query {
-                "collection-toolbar-query"
-            } else {
-                "collection-toolbar-actions"
-            }
-        } else if matches(&[
-            "collection-toolbar-wide",
-            "collection-toolbar-posters",
-            "collection-toolbar-mode",
-        ]) {
-            if plan.mode && !plan.pair {
-                "collection-toolbar-mode"
-            } else if plan.mode && plan.pair {
-                if mode == ViewMode::Wide {
-                    "collection-toolbar-wide"
-                } else {
-                    "collection-toolbar-posters"
-                }
-            } else {
-                overflow
-            }
-        } else {
-            overflow
-        };
-    Some(iced::widget::Id::new(target))
+    let query = ["collection-title-filter", "collection-toolbar-query"];
+    let modes = [
+        "collection-toolbar-wide",
+        "collection-toolbar-posters",
+        "collection-toolbar-mode",
+    ];
+    let target = if was(&query) {
+        match (plan.query_inline, plan.query) {
+            (true, _) => "collection-title-filter",
+            (_, true) => "collection-toolbar-query",
+            _ => "collection-toolbar-actions",
+        }
+    } else if was(&modes) {
+        match (plan.mode, plan.pair, mode) {
+            (true, false, _) => "collection-toolbar-mode",
+            (true, true, ViewMode::Wide) => "collection-toolbar-wide",
+            (true, true, ViewMode::Posters) => "collection-toolbar-posters",
+            (false, ..) => overflow,
+        }
+    } else {
+        overflow
+    };
+    Some(Id::new(target))
 }

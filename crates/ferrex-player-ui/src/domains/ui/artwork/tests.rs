@@ -1,6 +1,8 @@
 use super::*;
 use ferrex_core::domain::content_access::ContentAccessSnapshot;
 
+#[path = "desktop_tests.rs"]
+mod desktop_tests;
 #[path = "native_input_tests.rs"]
 mod native_input;
 

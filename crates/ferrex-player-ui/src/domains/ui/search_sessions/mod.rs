@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// How many rows of the history one page shows.
+pub(crate) const PAGE_SIZE: usize = 20;
+
 /// Input, history and clearing belong to one destination. Old checkpoints
 /// already distinguish a builder by the presence of its operation journal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -202,7 +205,9 @@ pub struct Sessions {
     pub confirm_clear: bool,
     pub rename: Option<Rename>,
     pub(crate) detail_request: Option<super::search_surface::DetailRequest>,
-    pub page: usize,
+    /// The page of the history that was turned to. `page()` says which one is
+    /// there to be shown.
+    page: usize,
     pub focused: Option<Focus>,
     pub generation: u64,
     pending_restore: Option<Uuid>,
@@ -256,8 +261,33 @@ impl Sessions {
         self.visible_rows().count()
     }
 
+    fn last_page(&self) -> usize {
+        self.row_count().saturating_sub(1) / PAGE_SIZE
+    }
+
+    /// The page of the history that is shown. Rows can go away, and the
+    /// searches have more of them than the drafts.
+    pub fn page(&self) -> usize {
+        self.page.min(self.last_page())
+    }
+
+    /// What [`Message::Retry`] does, in words. It can open the same search
+    /// again, but it does not repeat a deletion or a new name.
+    pub(crate) fn retry_label(&self) -> &'static str {
+        if self.restore_failure.is_some() {
+            "Try again"
+        } else {
+            "Open the history again"
+        }
+    }
+
     pub fn can_clear(&self) -> bool {
         self.visible_rows().any(|row| !row.pending())
+    }
+
+    /// Whether a question has to be answered first. It holds the keyboard.
+    pub(crate) fn asks(&self) -> bool {
+        self.confirm_clear || self.rename.is_some()
     }
 
     /// An active build stays reachable immediately, even before the history
@@ -1127,6 +1157,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                             .tenfoot_keyboard
                             .clone(),
                     });
+                state.domains.ui.state.search_sessions.page = 0;
             }
             state.domains.search.state.tenfoot_keyboard.close();
             let task = remember(state);
@@ -1260,7 +1291,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         }
         Message::Page(page) => {
             let s = &mut state.domains.ui.state.search_sessions;
-            s.page = page.min(s.row_count().saturating_sub(1) / 20);
+            s.page = page.min(s.last_page());
             s.focused = Some(Focus::Back);
             DomainUpdateResult::task(Task::none())
         }

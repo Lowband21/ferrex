@@ -367,9 +367,11 @@ where
     }
 }
 
-/// How wide the inspector lies over the work. Something of the work stays
-/// visible beside it, so that nobody wonders where it went.
-fn sheet_width(kit: &Kit, room: Room, seam: Seam, panes: &Panes) -> f32 {
+/// How wide the inspector lies over the work, in logical pixels. Something of
+/// the work stays visible beside it, so that nobody wonders where it went.
+///
+/// Only a page that puts a [`split`] of its own around its work needs this.
+pub fn sheet_width(kit: &Kit, room: Room, seam: Seam, panes: &Panes) -> f32 {
     let open = panes.get(&seam).map(|pane| Pane {
         collapsed: false,
         ..pane

@@ -1,12 +1,14 @@
 //! Actual Iced overlay, anchored to the visible native trigger and viewport.
-use super::{DomainMessage, WhyAction, WhyTarget, intent, trigger_id};
+use super::{DomainMessage, PANEL, WhyAction, WhyTarget, intent, trigger_id};
+use ferrex_player_kit::{Kit, scroll};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
     widget::{Operation, Tree, tree},
 };
 use iced::{
     Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
-    keyboard, mouse,
+    keyboard::{self, key::Named},
+    mouse,
 };
 
 pub(super) struct CardWhy<'a> {
@@ -206,9 +208,9 @@ impl overlay::Overlay<DomainMessage, Theme, Renderer> for AttachedWhy<'_, '_> {
         let limits = layout::Limits::new(
             Size::ZERO,
             Size::new(
-                (390.0 * self.scale)
+                (PANEL.width * self.scale)
                     .min((bounds.width - 2.0 * margin).max(0.0)),
-                (430.0 * self.scale)
+                (PANEL.height * self.scale)
                     .min((bounds.height - 2.0 * margin).max(0.0)),
             ),
         );
@@ -270,7 +272,7 @@ impl overlay::Overlay<DomainMessage, Theme, Renderer> for AttachedWhy<'_, '_> {
     ) {
         if !shell.is_event_captured()
             && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(keyboard::key::Named::Escape), repeat: false, modifiers, ..
+            key: keyboard::Key::Named(Named::Escape), repeat: false, modifiers, ..
         }) if modifiers.is_empty())
         {
             shell.publish(self.close.clone());
@@ -287,6 +289,23 @@ impl overlay::Overlay<DomainMessage, Theme, Renderer> for AttachedWhy<'_, '_> {
             shell,
             &layout.bounds(),
         );
+        // The way here keeps the keyboard while somebody reads.
+        if !shell.is_event_captured()
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key),
+                modifiers,
+                ..
+            }) = event
+            && matches!(key, Named::PageUp | Named::PageDown)
+            && modifiers.is_empty()
+        {
+            let (kit, content) = (Kit::new(self.scale), &mut *self.content);
+            if scroll::by_key(&kit, *key, content, self.tree, layout, renderer)
+            {
+                shell.capture_event();
+                shell.request_redraw();
+            }
+        }
         if cursor.is_over(layout.bounds())
             && matches!(
                 event,

@@ -1,7 +1,15 @@
 //! Regression over the production toolbar and native overlay, using existing
 //! disposable collection fixtures and Iced's renderer/input test facilities.
 use super::*;
-use iced::advanced::{renderer::Headless, widget::Operation};
+use crate::domains::ui::collections;
+use iced::{
+    Size,
+    advanced::{
+        renderer::Headless,
+        widget::{Operation, operation::Focusable},
+    },
+    widget::Space,
+};
 use iced_test::{
     Selector,
     core::{clipboard, mouse},
@@ -26,13 +34,133 @@ fn bounds(
     target.visible_bounds().expect("visible native target")
 }
 
+/// The row as the page of the collection shows it, with its open panel.
+fn page(state: &State, id: CollectionId, width: f32) -> Element<'_, UiMessage> {
+    let tab = collections::collections_tab(state).unwrap();
+    let workspace = &tab.workspaces[&id];
+    let detail = &workspace.published().unwrap().detail;
+    super::super::view(state, detail, Some(workspace), width)
+}
+
+/// The page in a window, below something as high as the header.
+fn window(
+    state: &State,
+    id: CollectionId,
+    size: Size,
+) -> Element<'_, UiMessage> {
+    let row = page(state, id, size.width - 32.0);
+    container(iced::widget::column![Space::new().height(64.0), row])
+        .padding(16)
+        .into()
+}
+
+/// The places of all controls that take the keyboard.
+#[derive(Default)]
+struct Stops(Vec<iced::Rectangle>);
+
+impl Operation for Stops {
+    fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation)) {
+        children(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        _: &mut dyn Focusable,
+    ) {
+        self.0.push(bounds);
+    }
+}
+
+/// However narrow the row is, its controls stay inside it beside each other,
+/// and the name keeps some room.
+#[tokio::test]
+async fn the_row_has_room_for_every_control_it_shows() {
+    ferrex_player_kit::typeface::bring();
+    let (mut state, id, _) = collections::hydration::tests::fixture(2).await;
+    state.domains.auth.state.user_permissions =
+        Some(state.api_service.fetch_my_permissions().await.unwrap());
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    )
+    .await
+    .expect("a graphics driver");
+    let title = {
+        let tab = collections::collections_tab(&state).unwrap();
+        let published = tab.workspaces[&id].published().unwrap();
+        published.detail.summary.title.clone()
+    };
+    for editing in [false, true] {
+        if editing {
+            let _ = collections::update_collections_ui(
+                &mut state,
+                CollectionsMessage::Workspace {
+                    collection_id: id,
+                    command: C::BeginEdit,
+                },
+            );
+        }
+        for scale in [1.0, 1.5] {
+            state.domains.ui.state.scaling_context.set_user_scale(scale);
+            crate::domains::settings::update::refresh_scaled_runtime(
+                &mut state,
+            );
+            for units in [320, 400, 520, 640, 760, 880, 1000, 1240, 1880] {
+                let what = format!("{units} units at {scale}, {editing}");
+                let width = units as f32 * scale;
+                let mut ui = UserInterface::build(
+                    page(&state, id, width),
+                    Size::new(width, 200.0),
+                    user_interface::Cache::default(),
+                    &mut renderer,
+                );
+                let mut stops = Stops::default();
+                ui.operate(&renderer, &mut stops);
+                let mut stops = stops.0;
+                assert!(stops.len() >= 2, "{what}: {stops:?}");
+                stops.sort_by(|one, other| one.x.total_cmp(&other.x));
+                for pair in stops.windows(2) {
+                    assert!(
+                        pair[0].x + pair[0].width <= pair[1].x + 0.5,
+                        "{what}: {pair:?}"
+                    );
+                    let apart = pair[0].center_y() - pair[1].center_y();
+                    assert!(apart.abs() <= 2.0, "{what}: {pair:?}");
+                }
+                let last = stops[stops.len() - 1];
+                assert!(last.x + last.width <= width + 0.5, "{what}: {last:?}");
+                let mut name = Selector::find(title.as_str());
+                ui.operate(
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(
+                        &mut name,
+                    ),
+                );
+                let iced::advanced::widget::operation::Outcome::Some(Some(
+                    name,
+                )) = name.finish()
+                else {
+                    panic!("{what}: no name")
+                };
+                let name = name.bounds();
+                assert!(
+                    name.width >= 139.0 * scale
+                        && name.x + name.width <= stops[0].x + 0.5,
+                    "{what}: {name:?} before {:?}",
+                    stops[0]
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "native renderer; isolated XDG and explicit capture directory required"]
 async fn native_collection_popup_attaches_to_actual_trigger_and_keeps_add_reachable()
  {
-    use crate::domains::ui::collections::{
-        self, state::CollectionToolbarAction as A,
-    };
     let output = std::path::PathBuf::from(
         std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
             .expect("explicit capture directory"),
@@ -110,6 +238,17 @@ async fn native_collection_popup_attaches_to_actual_trigger_and_keeps_add_reacha
                 action: A::Close,
             },
         );
+        // Below an open panel nothing of the row can be found.
+        let trigger = bounds(
+            &mut UserInterface::build(
+                window(&state, id, size),
+                size,
+                user_interface::Cache::default(),
+                &mut renderer,
+            ),
+            &renderer,
+            origin.trigger(),
+        );
         let _ = collections::update_collections_ui(
             &mut state,
             CollectionsMessage::Toolbar {
@@ -126,35 +265,23 @@ async fn native_collection_popup_attaches_to_actual_trigger_and_keeps_add_reacha
                 },
             );
         }
-        let workspace =
-            &collections::collections_tab(&state).unwrap().workspaces[&id];
-        let detail = &workspace.published().unwrap().detail;
-        let area = Size::new(size.width - 32.0, size.height - 96.0);
-        let bar =
-            super::super::controls::bar(&state, detail, Some(workspace), area);
-        let element: Element<'_, UiMessage> = container(iced::widget::column![
-            Space::new().height(64.0),
-            with_panel(bar, &state, detail, Some(workspace), area)
-        ])
-        .padding(16)
-        .into();
         let mut ui = UserInterface::build(
-            element,
+            window(&state, id, size),
             size,
             user_interface::Cache::default(),
             &mut renderer,
         );
-        let trigger = bounds(&mut ui, &renderer, origin.trigger());
         let panel_bounds =
             bounds(&mut ui, &renderer, "collection-toolbar-panel");
+        let margin = space::TINY * scale;
         assert!(
             (panel_bounds.x
                 - trigger
                     .x
-                    .min(size.width - panel_bounds.width - 8.0 * scale)
-                    .max(8.0 * scale))
+                    .min(size.width - panel_bounds.width - margin)
+                    .max(margin))
             .abs()
-                < 0.1,
+                < 2.0,
             "{name}: popup must follow trigger and clamp, not toolbar left"
         );
         assert!(

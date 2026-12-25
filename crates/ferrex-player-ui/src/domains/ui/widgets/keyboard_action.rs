@@ -9,7 +9,7 @@ pub(crate) use ferrex_player_kit::keyboard::{
     FocusOutline, NativeAction, Ring, keyboard_action_with_ring,
 };
 pub use ferrex_player_kit::keyboard::{
-    KeyedActionRow, keyboard_action, keyboard_action_with_id, keyed_action_row,
+    KeyedActionRow, keyboard_action_with_id, keyed_action_row,
 };
 use iced::{Color, Element, advanced::widget::Id, keyboard};
 

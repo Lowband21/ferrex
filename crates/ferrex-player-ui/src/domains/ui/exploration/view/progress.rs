@@ -1,223 +1,239 @@
-//! Responsive collection progress for desktop and ten-foot layouts.
-use super::super::presentation::progress::ProgressObservation;
-use super::{MUTED, WHITE};
-use crate::domains::ui::views::components::primitives::hint_tooltip;
-use crate::{common::messages::DomainMessage, state::State};
+//! How far the builder is with a request, on the desktop and on the
+//! television alike.
+use super::super::{
+    journal::Pending,
+    presentation::{self, progress::ProgressObservation},
+};
+use super::{Command, Message, message, progress_visible, step};
+use crate::{
+    common::messages::DomainMessage, domains::ui::search_sessions::view::sheet,
+    state::State,
+};
+use ferrex_client_core::collections::progress::BuilderStage;
+use ferrex_core::api::types::semantic_discovery::{
+    DiscoveryComparisonProfile, DiscoveryProgressOutcome as Ended,
+    DiscoveryProgressStage as Stage,
+};
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, bar, icon, joined, label,
+    notice::working,
+    paint::{Mark, Paint, Side},
+    prose, space, surface, tone,
+};
 use iced::{
-    Color, Element, Length,
-    widget::{column, container, responsive, row, sensor, text},
+    Element, Length,
+    widget::{Column, column, container, responsive, row, sensor},
 };
 use std::time::Instant;
 
-pub(super) fn total(
-    state: &State,
-    scale: f32,
-) -> Option<Element<'_, DomainMessage>> {
-    let progress = state
-        .domains
-        .ui
-        .state
-        .exploration
-        .activity(state)?
-        .progress
-        .as_ref()?;
-    let note = if !progress.snapshot.timing_complete {
-        "Timing is incomplete and may include downtime."
-    } else if progress.interpolating() {
-        "Includes time in the queue and time waiting for the provider."
-    } else {
-        "Measured as of the last server observation."
-    };
-    let label = progress.total(Instant::now());
-    Some(
-        hint_tooltip(
-            text(label).size(14.0 * scale).color(MUTED),
-            text(note).size(13.0 * scale),
-            iced::widget::tooltip::Position::Bottom,
-            scale,
-        )
-        .into(),
-    )
+/// What the request on its way does.
+fn heading(pending: &Pending) -> &'static str {
+    if pending.cancel_requested {
+        return "Cancelling…";
+    }
+    match &pending.command {
+        Command::Discover(_) => "Building your draft…",
+        Command::Refine(request) if request.continue_evaluation => {
+            "Reviewing more titles…"
+        }
+        Command::Refine(_) => "Refining…",
+        Command::Compare(request) => match request.profile {
+            DiscoveryComparisonProfile::Local => "Comparing Local…",
+            DiscoveryComparisonProfile::Hosted => "Comparing configured model…",
+        },
+        Command::Create(_) => "Saving collection…",
+    }
 }
 
-pub(super) fn strip(
-    state: &State,
-    scale: f32,
-) -> Option<Element<'_, DomainMessage>> {
-    let e = &state.domains.ui.state.exploration;
-    if !super::progress_visible(state) {
-        return None;
-    }
-    let activity = e.activity(state);
-    let progress = activity.and_then(|a| a.progress.as_ref());
-    if progress.is_none() && e.pending().is_none() {
-        return None;
-    }
-    if e.pending()
-        .is_some_and(|p| matches!(p.command, super::Command::Create(_)))
-    {
-        return None;
-    }
-    Some(
-        responsive(move |size| body(state, scale, size.width < 640.0 * scale))
-            .height(Length::Shrink)
-            .into(),
-    )
+/// Whether it can still be called off.
+pub(super) fn can_stop(pending: &Pending) -> bool {
+    !pending.cancel_requested && !matches!(pending.command, Command::Create(_))
 }
 
-fn body(
-    state: &State,
-    scale: f32,
-    compact: bool,
-) -> Element<'_, DomainMessage> {
+/// The request on its way, and the steps of it that the server reported. They
+/// stay after a request that stopped, because they tell where it did.
+pub(super) fn view<'a>(
+    state: &'a State,
+    kit: &Kit,
+) -> Option<Element<'a, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
-    let activity = e.activity(state);
-    let progress = activity.and_then(|a| a.progress.as_ref());
-    let now = Instant::now();
-    let mut stages: Vec<Element<'_, DomainMessage>> = Vec::new();
-    for stage in ProgressObservation::stages(progress, now) {
-        let active = stage.active;
-        let color = if active {
-            Color::from_rgb8(133, 198, 200)
-        } else if stage.reported {
-            WHITE
-        } else {
-            MUTED
-        };
-        let marker = container(
-            text(if active {
-                "•"
-            } else if stage.finished {
-                "✓"
-            } else {
-                ""
-            })
-            .size(16.0 * scale)
-            .color(color),
-        )
-        .width(24.0 * scale)
-        .height(24.0 * scale)
-        .center_x(24.0 * scale)
-        .center_y(24.0 * scale)
-        .style(move |_| container::Style {
-            border: iced::Border {
-                color: if active {
-                    color
-                } else {
-                    Color::from_rgb8(56, 80, 90)
-                },
-                width: 1.0,
-                radius: (12.0 * scale).into(),
-            },
-            ..Default::default()
+    let pending = e.pending();
+    if pending.is_none() && e.failed_attempt().is_none() {
+        return None;
+    }
+    let head = pending.filter(|_| e.busy).map(|pending| {
+        let stop = step(kit, "Cancel", Message::Cancel, true);
+        bar(kit, heading(pending))
+            .trail(working(kit))
+            .action(can_stop(pending).then_some(stop))
+    });
+    let saves = pending
+        .is_some_and(|pending| matches!(pending.command, Command::Create(_)));
+    let known = pending.is_some() || observed(state).is_some();
+    let steps =
+        (progress_visible(state) && !saves && known).then(|| steps(state, kit));
+    if head.is_none() && steps.is_none() {
+        return None;
+    }
+    // The way to stop it keeps the keyboard while the steps come and go.
+    let panel = column![Column::new().push(head)].push(steps);
+    Some(container(sheet(panel)).id("discovery-progress").into())
+}
+
+fn observed(state: &State) -> Option<&ProgressObservation> {
+    let e = &state.domains.ui.state.exploration;
+    e.activity(state)?.progress.as_ref()
+}
+
+/// How the last try of a step ended. The steps stand in the order in which
+/// the server goes through them.
+fn ended(state: &State, at: usize) -> Option<Ended> {
+    let steps = [Stage::Interpretation, Stage::Evidence, Stage::Picks];
+    observed(state)?.stage(*steps.get(at)?)?.last_outcome
+}
+
+/// The three steps, and what there is to say about them. While it is seen,
+/// the time that they take goes on.
+fn steps<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
+    let kit = *kit;
+    let cells = responsive(move |room| {
+        let beside = room.width >= kit.px(640.0);
+        let steps =
+            ProgressObservation::stages(observed(state), Instant::now());
+        let cells = steps.into_iter().enumerate().map(|(at, step)| {
+            cell(&kit, step, ended(state, at), beside, at == 0)
         });
-        let mut details = column![
-            text(stage.title).size(14.0 * scale).color(color),
-            text(stage.status).size(12.0 * scale).color(MUTED)
-        ]
-        .spacing(3.0 * scale);
-        if let Some(facts) = stage.details {
-            details = details.push(text(facts).size(12.0 * scale).color(MUTED));
+        if beside {
+            joined(cells).line(tone::SEAM).even().into()
+        } else {
+            Column::with_children(cells).into()
         }
-        stages.push(
-            container(row![marker, details].spacing(10.0 * scale))
-                .width(if compact {
-                    Length::Fill
-                } else {
-                    Length::FillPortion(1)
-                })
-                .into(),
-        );
+    });
+    let mut lines = Column::new().spacing(kit.px(space::TINY));
+    for (words, ink) in notes(state) {
+        lines = lines.push(prose(&kit, words, Type::Small, ink));
     }
-    let stages: Element<'_, DomainMessage> = if compact {
-        iced::widget::Column::with_children(stages)
-            .spacing(14.0 * scale)
-            .into()
-    } else {
-        iced::widget::Row::with_children(stages)
-            .spacing(32.0 * scale)
-            .into()
+    let notes = surface(Paint::none(), lines)
+        .width(Length::Fill)
+        .padding(kit.pad(10.0, space::EDGE))
+        .edge(Side::Top, tone::SEAM);
+    let steps = column![cells.height(Length::Shrink), notes];
+
+    let activity = state.domains.ui.state.exploration.activity(state);
+    let binding = activity.and_then(|activity| activity.binding.as_ref());
+    let ticks = observed(state).is_some_and(ProgressObservation::interpolating);
+    let Some(binding) = binding.filter(|_| ticks) else {
+        return steps.into();
     };
-    let mut content = column![].spacing(20.0 * scale);
-    if let Some(heading) = super::pending_heading(state, scale) {
-        content = content.push(heading);
-    } else if let Some(total) = total(state, scale) {
-        content = content.push(total);
+    let clock = |tick| message(Message::Presentation(tick));
+    let stops = presentation::Message::StopDisplayClock {
+        binding: binding.clone(),
+    };
+    let starts = presentation::Message::StartDisplayClock {
+        binding: binding.clone(),
+    };
+    let starts = clock(starts);
+    sensor(steps)
+        .key(binding.clone())
+        .on_hide(clock(stops))
+        .on_show(move |_| starts.clone())
+        .into()
+}
+
+fn cell<'a>(
+    kit: &Kit,
+    step: BuilderStage,
+    ended: Option<Ended>,
+    beside: bool,
+    first: bool,
+) -> Element<'a, DomainMessage> {
+    // A step that stopped does not look like one that has not begun.
+    let (sign, tint, ink) = match ended {
+        _ if step.active => (Icon::CircleDot, Ink::Live, Ink::Soft),
+        Some(Ended::Finished) => (Icon::Check, Ink::Good, Ink::Dim),
+        Some(Ended::Failed | Ended::Interrupted) => {
+            (Icon::CircleX, Ink::Attention, Ink::Soft)
+        }
+        Some(Ended::Cancelled) => (Icon::CircleX, Ink::Dim, Ink::Soft),
+        None => (Icon::Circle, Ink::Dim, Ink::Dim),
+    };
+    let name = label(kit, step.title).fill();
+    let name = if step.active {
+        name.strong()
+    } else if step.reported {
+        name
+    } else {
+        name.ink(Ink::Dim)
+    };
+    let small = |words: String, ink| prose(kit, words, Type::Small, ink);
+    let words = column![name, small(step.status, ink)]
+        .push(step.details.map(|words| small(words, Ink::Soft)))
+        .width(Length::Fill);
+    let line = row![icon(kit, sign).ink(tint), words].spacing(kit.px(10.0));
+    let side = if beside { Side::Top } else { Side::Left };
+    let mark = Mark::new(side, kit.px(2.0), kit.mark());
+    let paint = Paint::none().mark(step.active.then_some(mark));
+    let cell = surface(paint, line)
+        .width(Length::Fill)
+        .padding(kit.pad(space::GAP, space::EDGE));
+    if beside || first {
+        cell.into()
+    } else {
+        cell.edge(Side::Top, tone::SEAM).into()
     }
-    content = content.push(stages);
-    if let Some(progress) = progress {
-        if progress.snapshot.cancel_requested_at_epoch_ms.is_some()
-            && !progress.snapshot.state.is_terminal()
+}
+
+/// How long it took so far, and how far that can be trusted.
+fn notes(state: &State) -> Vec<(String, Ink)> {
+    let e = &state.domains.ui.state.exploration;
+    let mut notes = Vec::new();
+    let observed = observed(state);
+    if let Some(observed) = observed {
+        let limits = if !observed.snapshot.timing_complete {
+            "This may include time when the server was off."
+        } else if observed.interpolating() {
+            "This includes time in the queue and waiting for the provider."
+        } else {
+            "As the server last reported it."
+        };
+        let total = observed.total(Instant::now());
+        notes.push((format!("{total}. {limits}"), Ink::Soft));
+        let snapshot = &observed.snapshot;
+        if snapshot.cancel_requested_at_epoch_ms.is_some()
+            && !snapshot.state.is_terminal()
         {
-            content = content.push(
-                text("Waiting for cancellation confirmation.")
-                    .size(13.0 * scale)
-                    .color(MUTED),
-            );
+            let words = "The server has not confirmed yet that it stopped.";
+            notes.push((words.into(), Ink::Dim));
         }
     } else {
-        content = content.push(
-            text("Waiting for activity details.")
-                .size(14.0 * scale)
-                .color(MUTED),
-        );
+        notes
+            .push(("The server has not reported a step yet.".into(), Ink::Dim));
     }
-    if activity.is_some_and(|a| a.connection_uncertain) {
-        content = content.push(
-            text("Connection uncertain · showing the last reported activity.")
-                .size(13.0 * scale)
-                .color(MUTED),
-        );
-    }
-    if activity.is_some_and(|a| a.replay_unavailable && !a.connection_uncertain)
-    {
-        content = content.push(
-            text("Activity stream unavailable · showing the latest status.")
-                .size(13.0 * scale)
-                .color(MUTED),
-        );
+    if let Some(activity) = e.activity(state) {
+        if activity.connection_uncertain {
+            let words = "The connection is uncertain. This is the last that \
+                         was reported.";
+            notes.push((words.into(), Ink::Attention));
+        } else if activity.replay_unavailable {
+            let words = "Single steps cannot be followed right now. This is \
+                         the latest status.";
+            notes.push((words.into(), Ink::Dim));
+        }
     }
     if e.pending().is_some() && e.current.is_some() {
-        content = content.push(
-            text("Current results and Keeps remain.")
-                .size(13.0 * scale)
-                .color(MUTED),
-        );
+        let words = "Your current picks and locked titles stay as they are.";
+        notes.push((words.into(), Ink::Dim));
     }
-    let content: Element<'_, DomainMessage> = container(content)
-        .padding(16.0 * scale)
-        .width(Length::Fill)
-        .id("discovery-progress")
-        .style(|_| container::Style {
-            background: Some(Color::from_rgb8(19, 33, 40).into()),
-            border: iced::Border {
-                color: Color::from_rgb8(56, 80, 90),
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
-        .into();
-    if progress.is_some_and(|p| p.interpolating()) {
-        let binding = activity.unwrap().binding.as_ref().unwrap().clone();
-        let key = binding.clone();
-        let hide = binding.clone();
-        sensor(content)
-            .key(key)
-            .on_hide(super::message(super::super::Message::Presentation(
-                super::super::presentation::Message::StopDisplayClock {
-                    binding: hide,
-                },
-            )))
-            .on_show(move |_| {
-                super::message(super::super::Message::Presentation(
-                    super::super::presentation::Message::StartDisplayClock {
-                        binding: binding.clone(),
-                    },
-                ))
-            })
-            .into()
-    } else {
-        content
-    }
+    notes
+}
+
+/// How long a draft took that is there, with a line for every step.
+pub(super) fn taken(state: &State) -> Option<String> {
+    let observed = observed(state)?;
+    let now = Instant::now();
+    let mut lines = vec![observed.total(now)];
+    let steps = ProgressObservation::stages(Some(observed), now);
+    let steps = steps.into_iter().filter(|step| step.reported);
+    lines.extend(steps.map(|step| format!("{}: {}", step.title, step.status)));
+    Some(lines.join("\n"))
 }

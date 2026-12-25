@@ -39,7 +39,7 @@ fn stopped(
     operation
 }
 
-async fn failed_discover(
+pub(super) async fn failed_discover(
     state: &mut State,
     api: &TestApiService,
     kind: Option<DiscoveryFailureKind>,
@@ -473,7 +473,12 @@ async fn failed_refinement_preserves_parent_manual_decisions_and_draft_and_rejec
         before
     );
     assert!(state.domains.ui.state.exploration.failed_retry_available());
+    assert!(state.domains.ui.state.exploration.failed_leads());
     act(&mut state, Message::Keep(ids()[2])).await;
+    assert!(
+        !state.domains.ui.state.exploration.failed_leads(),
+        "the change that is still written has an action of its own"
+    );
     act(&mut state, Message::RetryFailed).await;
     assert_eq!(
         api.refinement_requests().len(),

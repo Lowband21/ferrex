@@ -7,6 +7,7 @@ use crate::focus::{
 };
 use crate::label::{icon, prose};
 use crate::modal_scope::optional_modal_scope;
+use crate::notice::working;
 use crate::paint::{self, Edges, Mark, Paint, Side};
 use crate::scroll::scroll;
 use crate::surface::surface;
@@ -20,8 +21,8 @@ use iced::advanced::{
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, Row, Space};
 use iced::{
-    Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
-    Theme, Vector, touch, window,
+    Alignment, Color, Element, Event, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme, Vector, touch, window,
 };
 use lucide_icons::Icon;
 use std::borrow::Cow;
@@ -59,6 +60,7 @@ pub fn alone<'a, Message: 'a>(
         problem: None,
         actions: Vec::new(),
         on_cancel: None,
+        beside: false,
         veil: false,
         first: None,
         scrolls: None,
@@ -76,10 +78,11 @@ pub struct Dialog<'a, Message> {
     corner: Option<Action<'a, Message>>,
     aside: Option<Element<'a, Message>>,
     above: Option<Element<'a, Message>>,
-    body: Vec<Element<'a, Message>>,
+    body: Vec<Part<'a, Message>>,
     problem: Option<Cow<'a, str>>,
     actions: Vec<Action<'a, Message>>,
     on_cancel: Option<Message>,
+    beside: bool,
     veil: bool,
     first: Option<Id>,
     scrolls: Option<Id>,
@@ -90,19 +93,69 @@ pub struct Dialog<'a, Message> {
 
 crate::opaque_debug!(Dialog);
 
+/// What a dialog says or asks between its title and its actions.
+struct Part<'a, Message> {
+    content: Element<'a, Message>,
+    /// Whether it reaches the edges of the dialog.
+    reaches: bool,
+}
+
 impl<'a, Message: 'a> Dialog<'a, Message> {
     /// Adds a paragraph.
     #[must_use]
-    pub fn say(mut self, words: impl IntoFragment<'a>) -> Self {
+    pub fn say(self, words: impl IntoFragment<'a>) -> Self {
         let words = prose(&self.kit, words, Type::Body, Ink::Soft);
-        self.body.push(words.into());
-        self
+        self.push(words)
+    }
+
+    /// Says what is going on right now, beside a sign that moves.
+    #[must_use]
+    pub fn waits(self, words: impl IntoFragment<'a>) -> Self {
+        let sign = working(&self.kit);
+        self.tell(sign, words, Ink::Soft)
+    }
+
+    /// Says that something worked, beside a check.
+    #[must_use]
+    pub fn done(self, words: impl IntoFragment<'a>) -> Self {
+        let sign = icon(&self.kit, Icon::Check).ink(Ink::Good);
+        self.tell(sign.into(), words, Ink::Text)
+    }
+
+    fn tell(
+        self,
+        sign: Element<'a, Message>,
+        words: impl IntoFragment<'a>,
+        ink: Ink,
+    ) -> Self {
+        let kit = self.kit;
+        let words = prose(&kit, words, Type::Body, ink).width(Length::Fill);
+        let line = Row::new()
+            .push(sign)
+            .push(words)
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center);
+        self.push(line)
     }
 
     /// Adds anything else, such as an input.
     #[must_use]
     pub fn push(mut self, part: impl Into<Element<'a, Message>>) -> Self {
-        self.body.push(part.into());
+        self.body.push(Part {
+            content: part.into(),
+            reaches: false,
+        });
+        self
+    }
+
+    /// Adds rows that reach the edges of the dialog, such as a list to choose
+    /// from. A line parts them from what stands above and below.
+    #[must_use]
+    pub fn rows(mut self, rows: impl Into<Element<'a, Message>>) -> Self {
+        self.body.push(Part {
+            content: rows.into(),
+            reaches: true,
+        });
         self
     }
 
@@ -174,6 +227,16 @@ impl<'a, Message: 'a> Dialog<'a, Message> {
     pub fn starts_on(self, id: impl Into<Id>) -> Self {
         Self {
             first: Some(id.into()),
+            ..self
+        }
+    }
+
+    /// Lets a press beside the dialog cancel it, as Escape does. Only for a
+    /// question that loses nothing when it is gone.
+    #[must_use]
+    pub fn cancels_beside(self) -> Self {
+        Self {
+            beside: true,
             ..self
         }
     }
@@ -256,17 +319,12 @@ impl<'a, Message: Clone + 'static> From<Dialog<'a, Message>>
         };
         let title = title.action(dialog.corner);
         let title = Column::new().push(title).push(dialog.above);
-        let (gap, around) = if dialog.flush {
-            (0.0, Padding::ZERO)
+        let body = if dialog.flush {
+            let parts = dialog.body.into_iter().map(|part| part.content);
+            Column::with_children(parts).width(Length::Fill)
         } else {
-            (kit.px(space::GAP), kit.pad(16.0, space::EDGE))
+            blocks(&kit, dialog.body)
         };
-        let body = Column::with_children(dialog.body)
-            .spacing(gap)
-            .width(Length::Fill);
-        let body = surface(Paint::none(), body)
-            .padding(around)
-            .width(Length::Fill);
         let body = scroll(&kit, body).height(Length::Shrink);
         let body = match dialog.scrolls {
             Some(id) => body.id(id),
@@ -288,12 +346,48 @@ impl<'a, Message: Clone + 'static> From<Dialog<'a, Message>>
                 or_nothing(actions),
                 or_nothing(dialog.aside),
             ],
+            beside: dialog.on_cancel.filter(|_| dialog.beside),
             veil: dialog.veil,
             first: dialog.first,
             width: dialog.width,
             least: dialog.least,
         })
     }
+}
+
+/// The parts of a dialog below each other. What belongs together keeps off
+/// the edges as one block.
+fn blocks<'a, Message: 'a>(
+    kit: &Kit,
+    parts: Vec<Part<'a, Message>>,
+) -> Column<'a, Message> {
+    let mut blocks: Vec<(bool, Vec<Element<'a, Message>>)> = Vec::new();
+    for part in parts {
+        match blocks.last_mut() {
+            Some((false, block)) if !part.reaches => block.push(part.content),
+            _ => blocks.push((part.reaches, vec![part.content])),
+        }
+    }
+    let mut body = Column::new().width(Length::Fill);
+    for (at, (reaches, block)) in blocks.into_iter().enumerate() {
+        let (gap, around) = if reaches {
+            (0.0, Padding::ZERO)
+        } else {
+            (kit.px(space::GAP), kit.pad(16.0, space::EDGE))
+        };
+        let block = Column::with_children(block)
+            .spacing(gap)
+            .width(Length::Fill);
+        let block = surface(Paint::none(), block)
+            .padding(around)
+            .width(Length::Fill);
+        body = body.push(if at > 0 {
+            block.edge(Side::Top, tone::SEAM)
+        } else {
+            block
+        });
+    }
+    body
 }
 
 /// Why the last action did not work.
@@ -326,6 +420,8 @@ struct Window<'a, Message> {
     /// takes no room.
     children: [Element<'a, Message>; 5],
     aside: bool,
+    /// What a press beside it sends.
+    beside: Option<Message>,
     veil: bool,
     first: Option<Id>,
     width: f32,
@@ -353,7 +449,7 @@ struct State {
     seen: Option<(usize, Size)>,
 }
 
-impl<Message> Window<'_, Message> {
+impl<Message: Clone> Window<'_, Message> {
     fn frame(layout: Layout<'_>) -> Rectangle {
         let parts = layout.children().map(|part| part.bounds());
         let parts = parts.filter(|part| part.width > 0.0);
@@ -406,7 +502,7 @@ impl<Message> Window<'_, Message> {
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Window<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -538,9 +634,19 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
                 let inside = cursor.is_over(Self::frame(layout));
                 if !inside && cursor.is_over(layout.bounds()) {
-                    // A press beside the dialog does nothing at all. The
-                    // control that has the keyboard would take it as a reason
-                    // to give it up.
+                    // A press beside the dialog never reaches it. The control
+                    // that has the keyboard would take it as a reason to give
+                    // it up.
+                    let presses = matches!(
+                        event,
+                        Event::Touch(_)
+                            | Event::Mouse(mouse::Event::ButtonPressed(
+                                mouse::Button::Left
+                            ))
+                    );
+                    if presses && let Some(cancel) = &self.beside {
+                        shell.publish(cancel.clone());
+                    }
                     shell.capture_event();
                     return;
                 }

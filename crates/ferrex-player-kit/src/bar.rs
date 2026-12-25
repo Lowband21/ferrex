@@ -207,22 +207,66 @@ pub fn header<'a, Message: Clone + 'static>(
 }
 
 /// A row of tabs. When it gets narrow, long names are shortened first.
-pub fn tabs<'a, Message: Clone + 'static>(
+pub fn tabs<'a, Message: 'a>(
     kit: &Kit,
     tabs: impl IntoIterator<Item = Cell<'a, Message>>,
-) -> Element<'a, Message> {
-    let cells = joined(tabs.into_iter().map(Element::from))
-        .line(tone::SEAM_STRONG)
-        .after()
-        .height(Length::Fill);
-    let cells = crate::focus::arrows(crate::focus::Walk::Across, cells);
-    surface(Paint::fill(tone::TRACK), cells)
-        .width(Length::Fill)
-        .height(kit.px(height::BAR) + 2.0)
-        .padding([1.0, 0.0])
-        .edge(Side::Top, tone::SEAM_STRONG)
-        .edge(Side::Bottom, tone::SEAM_STRONG)
-        .into()
+) -> Tabs<'a, Message> {
+    Tabs {
+        kit: *kit,
+        cells: tabs.into_iter().collect(),
+        trail: None,
+    }
+}
+
+/// See [`tabs`].
+pub struct Tabs<'a, Message> {
+    kit: Kit,
+    cells: Vec<Cell<'a, Message>>,
+    trail: Option<Element<'a, Message>>,
+}
+
+crate::opaque_debug!(Tabs);
+
+impl<'a, Message> Tabs<'a, Message> {
+    /// Puts something at the right end, such as how much of it is shown. It
+    /// may come and go without the tabs losing the keyboard.
+    #[must_use]
+    pub fn trail(self, trail: impl Into<Option<Element<'a, Message>>>) -> Self {
+        Self {
+            trail: trail.into(),
+            ..self
+        }
+    }
+}
+
+impl<'a, Message: Clone + 'static> From<Tabs<'a, Message>>
+    for Element<'a, Message>
+{
+    fn from(tabs: Tabs<'a, Message>) -> Self {
+        let kit = tabs.kit;
+        let cells = joined(tabs.cells.into_iter().map(Element::from))
+            .line(tone::SEAM_STRONG)
+            .after()
+            .height(Length::Fill);
+        let cells = crate::focus::arrows(crate::focus::Walk::Across, cells);
+        let trail: Element<'a, Message> = match tabs.trail {
+            Some(trail) => surface(Paint::none(), trail)
+                .padding(iced::Padding::ZERO.right(kit.px(space::EDGE)))
+                .into(),
+            None => Space::new().into(),
+        };
+        let line = ends(cells, trail)
+            .gap(kit.px(space::GAP))
+            .keep(kit.px(220.0))
+            .height(Length::Fill);
+        surface(Paint::fill(tone::TRACK), line)
+            .width(Length::Fill)
+            .height(kit.px(height::BAR) + 2.0)
+            .padding([1.0, 0.0])
+            .edge(Side::Top, tone::SEAM_STRONG)
+            .edge(Side::Bottom, tone::SEAM_STRONG)
+            .into()
+    }
 }
 
 /// The bar on top of a panel: a name, a remark and actions that are joined to
@@ -237,6 +281,9 @@ pub fn bar<'a, Message: 'a>(
         note: None,
         ink: Ink::Text,
         warm: false,
+        tall: false,
+        back: None,
+        input: None,
         actions: Vec::new(),
         trail: None,
     }
@@ -249,6 +296,9 @@ pub struct Bar<'a, Message> {
     note: Option<Cow<'a, str>>,
     ink: Ink,
     warm: bool,
+    tall: bool,
+    back: Option<Action<'a, Message>>,
+    input: Option<Element<'a, Message>>,
     actions: Vec<Action<'a, Message>>,
     trail: Option<Element<'a, Message>>,
 }
@@ -261,6 +311,16 @@ impl<'a, Message> Bar<'a, Message> {
     pub fn note(self, note: impl IntoFragment<'a>) -> Self {
         Self {
             note: Some(note.into_fragment()),
+            ..self
+        }
+    }
+
+    /// Joins an action to the left end: the way back to where the panel was
+    /// opened.
+    #[must_use]
+    pub fn back(self, action: impl Into<Option<Action<'a, Message>>>) -> Self {
+        Self {
+            back: action.into(),
             ..self
         }
     }
@@ -293,6 +353,23 @@ impl<'a, Message> Bar<'a, Message> {
             ..self
         }
     }
+
+    /// Makes it as high as the header, for the one on top of a whole page.
+    #[must_use]
+    pub fn tall(self) -> Self {
+        Self { tall: true, ..self }
+    }
+
+    /// Puts an input in the place of the remark, for a page that starts with
+    /// what is typed here. The bar is tall then. In a narrow window the name
+    /// may be empty; the input keeps the keyboard when it comes and goes.
+    #[must_use]
+    pub fn asks(self, input: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            input: Some(input.into()),
+            ..self.tall()
+        }
+    }
 }
 
 /// Joins actions to the right end of a bar.
@@ -300,10 +377,10 @@ pub(crate) fn ending<'a, Message: Clone + 'static>(
     actions: Vec<Action<'a, Message>>,
     setting: Setting,
 ) -> Joined<'a, Message> {
-    let line = if setting == Setting::WarmBar {
-        tone::WARM_SEAM
-    } else {
-        tone::SEAM
+    let line = match setting {
+        Setting::WarmBar => tone::WARM_SEAM,
+        Setting::Head => tone::SEAM_STRONG,
+        _ => tone::SEAM,
     };
     joined(actions.into_iter().map(|one| one.view(setting)))
         .line(line)
@@ -316,17 +393,29 @@ impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
 {
     fn from(bar: Bar<'a, Message>) -> Self {
         let kit = bar.kit;
-        let (seam, setting) = if bar.warm {
-            (tone::WARM_SEAM, Setting::WarmBar)
-        } else {
-            (tone::SEAM, Setting::Bar)
+        let (seam, setting) = match (bar.warm, bar.tall) {
+            (true, _) => (tone::WARM_SEAM, Setting::WarmBar),
+            (_, true) => (tone::SEAM_STRONG, Setting::Head),
+            _ => (tone::SEAM, Setting::Bar),
         };
-        let note = bar.note.map(|note| {
+        let (high, size, paint) = if bar.tall {
+            (height::HEADER, Type::Heading, Paint::fill(tone::TRACK))
+        } else {
+            (height::BAR, Type::Body, Paint::none())
+        };
+        let asks = bar.input.is_some();
+        let note = bar.note.filter(|_| !asks).map(|note| {
             let note = label(&kit, note).size(Type::Small).ink(Ink::Dim);
             note.fill().yields()
         });
-        let name = label(&kit, bar.name).strong().ink(bar.ink);
-        let lead = surface(
+        // The input has a margin of its own.
+        let edge = match (bar.back.is_some(), bar.name.is_empty()) {
+            (_, true) if asks => 0.0,
+            (true, _) => space::GAP,
+            _ => space::EDGE,
+        };
+        let name = label(&kit, bar.name).size(size).strong().ink(bar.ink);
+        let words = surface(
             Paint::none(),
             Row::new()
                 .push(name)
@@ -334,24 +423,49 @@ impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
                 .spacing(kit.px(space::GAP))
                 .align_y(Alignment::Center),
         )
-        .padding(iced::Padding::ZERO.left(kit.px(space::EDGE)))
-        .width(Length::Fill)
+        .padding(iced::Padding::ZERO.left(kit.px(edge)))
+        .width(if asks { Length::Shrink } else { Length::Fill })
         .height(Length::Fill)
         .align_y(Alignment::Center);
+        let back = bar.back.map(|back| {
+            joined([back.view(setting)])
+                .line(seam)
+                .after()
+                .height(Length::Fill)
+        });
+        // Each has its place also when it is not there, so that an input keeps
+        // the keyboard.
+        let lead = Row::new()
+            .push(Row::new().push(back))
+            .push(words)
+            .push(bar.input)
+            .height(Length::Fill);
         let none = bar.actions.is_empty();
-        let mut trail = Row::new().push(bar.trail).align_y(Alignment::Center);
+        let gap = if none || bar.trail.is_none() {
+            0.0
+        } else {
+            kit.px(space::GAP)
+        };
+        let before = Row::new().push(bar.trail);
+        // The actions keep the keyboard when something comes before them.
+        let mut trail = Row::new()
+            .push(before.padding(iced::Padding::ZERO.right(gap)))
+            .align_y(Alignment::Center);
         if none {
             trail =
                 trail.push(Space::new().width(kit.px(space::EDGE)).height(1.0));
         } else {
             trail = trail.push(ending(bar.actions, setting));
         }
-        let line = ends(lead, trail.height(Length::Fill))
-            .gap(kit.px(space::GAP))
-            .height(Length::Fill);
-        surface(Paint::none(), line)
+        let line = ends(lead, trail.height(Length::Fill)).height(Length::Fill);
+        let line = if asks {
+            line.keep(kit.px(140.0))
+        } else {
+            line.gap(kit.px(space::GAP))
+        };
+        surface(paint, line)
             .width(Length::Fill)
-            .height(kit.px(height::BAR))
+            .height(kit.px(high))
             .padding(iced::Padding::ZERO.bottom(1.0))
             .edge(Side::Bottom, seam)
             .into()
@@ -438,6 +552,7 @@ pub fn statement<'a, Message: 'a>(
         sentence: sentence.into_fragment(),
         note: None,
         trail: None,
+        wide: false,
     }
 }
 
@@ -447,6 +562,7 @@ pub struct Statement<'a, Message> {
     sentence: Cow<'a, str>,
     note: Option<(Cow<'a, str>, Ink)>,
     trail: Option<Element<'a, Message>>,
+    wide: bool,
 }
 
 crate::opaque_debug!(Statement);
@@ -469,6 +585,13 @@ impl<'a, Message> Statement<'a, Message> {
             ..self
         }
     }
+
+    /// Lets the right end lie at the edge of the page however wide it is, for
+    /// a page whose content fills all of it, such as a wall of cards.
+    #[must_use]
+    pub fn wide(self) -> Self {
+        Self { wide: true, ..self }
+    }
 }
 
 impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
@@ -489,9 +612,13 @@ impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
             rule: heading,
             cells: None,
         };
-        surface(Paint::none(), line)
-            .measured(&kit)
-            .width(Length::Fill)
+        let line = surface(Paint::none(), line);
+        let line = if statement.wide {
+            line
+        } else {
+            line.measured(&kit)
+        };
+        line.width(Length::Fill)
             .padding(iced::Padding {
                 top: kit.px(20.0),
                 right: kit.px(space::EDGE),

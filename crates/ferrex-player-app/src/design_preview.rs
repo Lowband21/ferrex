@@ -848,19 +848,6 @@ pub fn capture_metadata(state: &State) -> String {
                 && !desktop_surface_supported(name, platform(state))
         })
         .collect();
-    let component_coverage = |extra: &[&str], visible: bool| {
-        let consumes = |name: &&str| {
-            desktop_surface_supported(name, platform(state))
-                || (platform(state) == Platform::Desktop
-                    && extra.contains(name))
-        };
-        serde_json::json!({
-            "scope": "desktop semantic surface adapter; other platform layouts remain unchanged",
-            "visible_in_state": visible,
-            "applied_tokens": names.iter().copied().filter(consumes).collect::<Vec<_>>(),
-            "unsupported_tokens": names.iter().copied().filter(|name| !consumes(name)).collect::<Vec<_>>(),
-        })
-    };
     serde_json::json!({
         "schema_version": 1, "scenario": preview.scenario, "generation": preview.generation,
         "viewport": {"width": state.window_size.width, "height": state.window_size.height},
@@ -870,11 +857,7 @@ pub fn capture_metadata(state: &State) -> String {
         "publication_identity": preview.publication_identity,
         "atmosphere": preview.atmosphere, "assisted_curation": preview.curation, "pair_discovery": preview.pair, "collection_continuation": preview.continuation,
         "applied_tokens": applied_tokens, "unsupported_tokens": unsupported_tokens,
-        "component_token_coverage": {
-            "ferrex.search.desktop": component_coverage(&[], state.domains.search.state.presentation.is_open()),
-            "ferrex.collectionSave.desktop": component_coverage(&["font.size.title", "font.size.body_lg", "font.size.body", "font.size.caption", "space.sm", "space.md", "space.lg"], state.domains.ui.state.collection_save.visible),
-        },
-        "coverage": "accent; font.size.* via SizeProvider; space.*; poster geometry and SDF text scale; detail typography/padding/gap/max width; poster hover scale/duration; desktop Search/Save semantic palette and card/control radii",
+        "coverage": "accent; font.size.* via SizeProvider; space.*; poster geometry and SDF text scale; detail typography/padding/gap/max width; poster hover scale/duration; desktop semantic palette and card/control radii where the square kit does not draw",
         "unsupported": "font families/atlas; arbitrary scene conversion; colors and geometry outside selected adapters; Search ten-foot palette adaptation; shader algorithms/flip physics; new navigation and backend workflows"
     }).to_string()
 }

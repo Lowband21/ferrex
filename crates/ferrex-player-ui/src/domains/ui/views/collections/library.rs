@@ -1,14 +1,77 @@
-//! Migrated collection library composition; transport stays in the controller.
-//! Cards, virtualization and poster animation remain shared native primitives.
-use super::*;
-use crate::domains::ui::views::components::primitives::{
-    SourceCardAction, SourceControlPaint, hint_tooltip,
-};
-use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
-use crate::infra::shader_widgets::poster::{PosterFace, PosterInstanceKey};
-use iced::widget::{column, row};
-
+//! The page of one collection: its name and what can be done with it on top,
+//! its titles or its details below. The reducer loads and saves, and the grid,
+//! its cards and their pictures are the ones Browse has.
 mod toolbar;
+
+use super::{
+    CollectionItemRow, collection_member_row, collection_status_summary,
+    shelf_placements_summary, title_count, visibility_label,
+};
+use crate::{
+    domains::ui::{
+        artwork::{self, Entity, Variant},
+        collections::{
+            self, CollectionsMessage,
+            commands::CollectionWorkspaceCommand as C,
+            projection::CollectionRows,
+            state::{CollectionWorkspace, EDIT_SOURCE_CHANGED},
+        },
+        interaction_ui::InteractionMessage,
+        library_ui::LibraryUiMessage,
+        menu::DesktopMenu,
+        messages::UiMessage,
+        sharing,
+        tabs::{
+            CollectionItemsLoadState, CollectionItemsState,
+            CollectionRefreshState,
+        },
+        theme,
+        views::library_surface::{
+            self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId,
+            SurfaceState, ViewMode, card_summaries, card_text::bounded_text,
+            wide_images,
+        },
+        widgets::{
+            image_for::image_for,
+            keyboard_action::{keyboard_action_with_id, media_card},
+        },
+    },
+    infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
+    state::State,
+};
+use ferrex_core::{
+    api::types::collections::{
+        CollectionDetail, CollectionId, CollectionMemberKey,
+        CollectionOwnerType, CollectionVisibility,
+    },
+    player_prelude::Priority,
+};
+use ferrex_model::{ImageSize, MediaID};
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, attention, bar, empty, ends, failed, framed,
+    height, icon, label, loading,
+    paint::{Edges, Paint, Side},
+    press, prose, scroll, space, surface, toggle, tone,
+};
+use iced::{
+    Alignment, Element, Length, Padding, Size,
+    widget::{Column, Id, Row, Space, button, column, container, row},
+};
+use uuid::Uuid;
+
+/// How the titles of a collection lie in the window. The reducer asks for the
+/// pictures of the same rows.
+pub fn geometry(state: &State, mode: ViewMode) -> SurfaceGeometry {
+    let layout = &state.domains.ui.state.scaled_layout;
+    let edge = state.domains.ui.state.size_provider.scale(space::EDGE);
+    SurfaceGeometry::new(
+        mode,
+        state.window_size.width - 2.0 * edge,
+        layout.scale,
+        layout.container_width,
+        layout.poster_total_height + 2.0 * layout.v_animation_padding,
+    )
+}
 
 pub(super) fn collection_detail_content<'a>(
     state: &'a State,
@@ -18,30 +81,17 @@ pub(super) fn collection_detail_content<'a>(
 ) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     iced::widget::responsive(move |bounds| {
-        // Reserve useful title rows before spending height on artwork and
-        // secondary status. Both dimensions are the actual available viewport.
+        // Rows of titles come before the cover and the line below the name.
         let compact = bounds.height < 360.0 * scale
             || (bounds.width < 600.0 * scale && bounds.height < 480.0 * scale);
-        let padding = iced::Padding {
-            top: if compact { 8.0 } else { 35.0 } * scale,
-            right: 16.0 * scale,
-            bottom: if compact { 8.0 } else { 16.0 } * scale,
-            left: 16.0 * scale,
-        };
-        container(collection_content_at(
+        collection_content_at(
             state,
             detail,
             item_state,
             refresh_state,
-            iced::Size::new(
-                (bounds.width - padding.x()).max(0.0),
-                (bounds.height - padding.y()).max(0.0),
-            ),
+            bounds,
             compact,
-        ))
-        .padding(padding)
-        .height(Length::Fill)
-        .into()
+        )
     })
     .height(Length::Fill)
     .into()
@@ -52,897 +102,949 @@ fn collection_content_at<'a>(
     detail: &'a CollectionDetail,
     item_state: Option<&'a CollectionItemsState>,
     refresh_state: Option<&'a CollectionRefreshState>,
-    bounds: iced::Size,
+    bounds: Size,
     compact: bool,
 ) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let scale = state.domains.ui.state.size_provider.scale;
     let id = detail.summary.identity.id;
     let tab = collections::collections_tab(state);
-    let workspace = tab.and_then(|tab| tab.workspaces.get(&id));
-    let details_open = tab.is_some_and(|tab| tab.details_are_open(id));
-    let mut content = column![].spacing(12.0 * scale).height(Length::Fill);
-    let input = workspace.and_then(|w| w.library_input());
-    let (rows, hidden_count, hidden_summary, can_load_more) =
-        if let Some(input) = input {
-            let hidden = input.rows.hidden_count();
-            let hidden_summary = (!input.complete
-                && hidden > 0
-                && workspace.is_none_or(|w| w.candidates.is_none()))
-            .then(|| {
-                format!(
-                    "{hidden} unavailable or missing title{} not shown",
-                    if hidden == 1 { "" } else { "s" }
-                )
-            });
-            let more = !input.complete
-                && workspace.is_none_or(|w| w.candidates.is_none())
-                && item_state.is_some_and(CollectionItemsState::has_more);
-            (
-                CollectionRenderRows::Retained(input.rows),
-                hidden,
-                hidden_summary,
-                more,
-            )
-        } else {
-            // Authoritative items install a workspace in the reducer. Until
-            // admission, retain loading/error UI without a legacy N-row copy.
-            (CollectionRenderRows::Empty, 0, None, false)
-        };
-    use crate::domains::ui::{
-        library_ui::LibraryUiMessage, views::library_surface::card_summaries,
-    };
-    if let Some(error) = card_summaries::capability_error(state)
-        .or_else(|| card_summaries::error(state))
-    {
-        content = content.push(
-            container(
-                row![
-                    text(error.to_owned())
-                        .color(theme::MediaServerTheme::ERROR),
-                    Space::new().width(Length::Fill),
-                    button("Retry title metadata")
-                        .style(theme::Button::Text.style())
-                        .on_press(
-                            LibraryUiMessage::CardSummaries(
-                                card_summaries::Message::Retry
-                            )
-                            .into()
-                        ),
-                ]
-                .align_y(iced::Alignment::Center),
-            )
-            .padding(12)
-            .style(theme::Container::HeaderAccent.style()),
-        );
-    }
-    if let Some(workspace) = workspace {
-        if let Some(error) = workspace
-            .candidates
-            .as_ref()
-            .and_then(|c| c.error.as_deref())
-            .or(workspace.error.as_deref())
-        {
-            content = content.push(error_banner(error.to_owned()));
-        }
-    }
-    if !details_open {
-        content = content.push(collection_items_section(
-            rows,
-            hidden_count,
-            hidden_summary,
-            can_load_more,
-            item_state,
-            id,
-            state,
-        ));
-    }
-    if details_open {
-        let mut details = column![].spacing(12.0 * scale);
-        let event: UiMessage = CollectionsMessage::ToggleDetails(id).into();
-        details = details
-            .push(keyboard_action_with_id(
-                button(text("Back to titles").size(16.0 * scale))
-                    .padding([8.0 * scale, 12.0 * scale])
-                    .height(44.0 * scale)
-                    .style(theme::Button::Secondary.style())
-                    .on_press(event.clone()),
-                event,
-                scale,
-                "collection-details-back",
-            ))
-            .push(collection_artwork_controls(state, detail, workspace, 72.0));
-        if let Some(context) = workspace.and_then(|w| w.context_text()) {
-            details = details.push(text(context).size(14.0 * scale));
-        }
-        details = details.push(collection_status_cards(
-            collection_status_summary(detail, item_state, refresh_state),
-            detail,
-            id,
-            refresh_state,
-            fonts,
-            bounds.width < 600.0 * scale,
-        ));
-        content = content.push(
-            scrollable(details)
-                .id("collection-workspace-details")
-                .height(Length::Fill),
-        );
-    }
-    let bar = toolbar::with_panel(
-        toolbar::bar(state, detail, workspace, bounds),
+    let page = Page {
         state,
         detail,
-        workspace,
-        bounds,
-    );
-    let mut header = column![bar].spacing(8.0 * scale);
-    if compact {
-        if !details_open
-            && let Some(context) = workspace.and_then(|w| w.context_text())
-        {
-            // The complete status remains readable in the hint and Details.
-            // This noninteractive reading plane cannot consume the title body.
-            header = header.push(hint_tooltip(
-                container(
-                    text(context.clone())
-                        .font(iced::Font::with_name("Inter"))
-                        .size(14.0 * scale)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
-                .width(Length::Fill)
-                .clip(true),
-                text(context).size(14.0 * scale),
-                iced::widget::tooltip::Position::Bottom,
-                scale,
-            ));
+        workspace: tab.and_then(|tab| tab.workspaces.get(&id)),
+        items: item_state,
+    };
+    let details = tab.is_some_and(|tab| tab.details_are_open(id));
+    column![
+        page.head(bounds.width, compact, details),
+        page.problems(),
+        if details {
+            page.details(refresh_state, compact)
+        } else {
+            page.titles()
         }
-    } else if !details_open {
-        let context: Element<'a, UiMessage> =
-            workspace.and_then(|w| w.context_text()).map_or_else(
-                || Space::new().into(),
-                |value| {
-                    text(value)
-                        .font(iced::Font::with_name("Inter"))
-                        .size(14.0 * scale)
-                        .into()
-                },
-            );
-        let art_height = if bounds.height < 600.0 * scale {
-            36.0
-        } else {
-            72.0
-        };
-        header = header.push(
-            row![
-                collection_artwork_controls(
-                    state, detail, workspace, art_height
-                ),
-                context
-            ]
-            .spacing(12.0 * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    column![header, content]
-        .spacing(8.0 * scale)
-        .height(Length::Fill)
-        .into()
-}
-
-fn collection_artwork_controls<'a>(
-    state: &'a State,
-    detail: &'a CollectionDetail,
-    workspace: Option<&'a collections::state::CollectionWorkspace>,
-    art_height: f32,
-) -> Element<'a, UiMessage> {
-    let scale = state.domains.ui.state.size_provider.scale;
-    let id = detail.summary.identity.id;
-    use crate::domains::ui::artwork::{self, Entity, Variant};
-    let identity = Entity::Collection(id.0);
-    // Keep a live artwork editor accessible, even with no custom cover.
-    // A current empty presentation takes precedence over the legacy ID.
-    let poster = detail.summary.artwork.poster_iid;
-    let has_cover = state
-        .domains
-        .ui
-        .state
-        .artwork
-        .presentations
-        .get(&identity)
-        .map_or(poster.is_some(), |art| art.poster.is_some());
-    let mut controls = row![]
-        .spacing(12.0 * scale)
-        .align_y(iced::Alignment::Center);
-    if has_cover {
-        controls = controls.push(artwork::entity_image(
-            state,
-            identity,
-            Variant::Poster,
-            poster,
-            art_height * 2.0 / 3.0 * scale,
-            art_height * scale,
-        ));
-    }
-    let owner = artwork::can_edit_collection(state, &detail.summary);
-    let enabled = owner && workspace.is_none_or(|w| !w.is_editing());
-    if owner && !state.interface_mode.is_tenfoot() {
-        controls =
-            controls.push(crate::domains::ui::sharing::collection_entry(
-                state,
-                id.0,
-                &detail.summary.title,
-                detail.summary.visibility,
-                enabled,
-            ));
-    }
-    if !owner
-        && detail.summary.owner.owner_type
-            == ferrex_core::api::types::collections::CollectionOwnerType::User
-        && matches!(
-            detail.summary.visibility,
-            CollectionVisibility::Shared | CollectionVisibility::Public
-        )
-    {
-        controls = controls.push(
-            text(format!(
-                "{} · View only",
-                visibility_label(detail.summary.visibility)
-            ))
-            .size(state.domains.ui.state.size_provider.font.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
-    }
-    controls
-        .push(artwork::entry(
-            state,
-            identity,
-            &detail.summary.title,
-            enabled,
-        ))
-        .wrap()
-        .into()
-}
-
-fn collection_items_section<'a>(
-    rows: CollectionRenderRows<'a>,
-    hidden_count: usize,
-    hidden_summary: Option<String>,
-    can_load_more: bool,
-    item_state: Option<&'a CollectionItemsState>,
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-    state: &'a State,
-) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let mut section = column![].spacing(12);
-
-    if let Some(hidden_summary) = hidden_summary {
-        section = section.push(
-            text(hidden_summary)
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::WARNING),
-        );
-    }
-
-    if let Some(CollectionItemsLoadState::Error(message)) =
-        item_state.map(|state| &state.load_state)
-    {
-        section = section.push(item_error_banner(collection_id, message));
-    }
-
-    if rows.len() == 0 {
-        let loading = (matches!(rows, CollectionRenderRows::Empty)
-            && !matches!(
-                item_state.map(|s| &s.load_state),
-                Some(CollectionItemsLoadState::Error(_))
-            ))
-            || item_state.is_none_or(|state| {
-                matches!(
-                    state.load_state,
-                    CollectionItemsLoadState::NotLoaded
-                        | CollectionItemsLoadState::Loading
-                )
-            });
-        let candidate = collections::collections_tab(state)
-            .and_then(|t| t.workspaces.get(&collection_id))
-            .and_then(|w| w.candidates.as_ref());
-        section = section.push(if let Some(c) = candidate {
-            center_panel(if c.searching { "Searching library titles…" } else { "No matching library titles" }, "Change the title search or return to the collection.", None, fonts)
-        } else if loading {
-            center_panel(
-                "Loading collection items…",
-                "Fetching the titles in this collection.",
-                None,
-                fonts,
-            )
-        } else if matches!(
-            item_state.map(|state| &state.load_state),
-            Some(CollectionItemsLoadState::Error(_))
-        ) {
-            center_panel(
-                "Collection items unavailable",
-                "Retry items to load this collection.",
-                None,
-                fonts,
-            )
-        } else if collections::collections_tab(state).and_then(|tab| tab.workspaces.get(&collection_id))
-            .is_some_and(|workspace| !workspace.view.title_query.trim().is_empty()) {
-            center_panel("No matching loaded titles", "Reset the view or load more members to continue browsing.", None, fonts)
-        } else if hidden_count > 0 {
-            center_panel(
-                "No available items to show",
-                "Unavailable, missing, or archived members are hidden from the normal detail view.",
-                None,
-                fonts,
-            )
-        } else {
-            center_panel(
-                "No items in this collection",
-                "No available titles have been added to this collection.",
-                None,
-                fonts,
-            )
-        });
-    } else {
-        section =
-            section.push(collection_item_grid(rows, collection_id, state));
-    }
-
-    if can_load_more {
-        let label = if matches!(
-            item_state.map(|state| &state.load_state),
-            Some(CollectionItemsLoadState::LoadingMore)
-        ) {
-            "Loading more…"
-        } else {
-            "Load more items"
-        };
-        let mut load_more =
-            button(label).style(theme::Button::Secondary.style());
-        if !matches!(
-            item_state.map(|state| &state.load_state),
-            Some(CollectionItemsLoadState::LoadingMore)
-        ) {
-            load_more = load_more.on_press(
-                CollectionsMessage::LoadMoreItems(collection_id).into(),
-            );
-        }
-        section = section.push(load_more);
-    }
-
-    container(section.height(Length::Fill))
-        .height(Length::Fill)
-        .into()
-}
-
-fn item_error_banner<'a>(
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-    message: &'a str,
-) -> Element<'a, UiMessage> {
-    container(
-        row![
-            text(format!("Items failed to load: {message}"))
-                .color(theme::MediaServerTheme::ERROR),
-            Space::new().width(Length::Fill),
-            button("Retry items")
-                .on_press(
-                    CollectionsMessage::RetryDetailItems(collection_id).into()
-                )
-                .style(theme::Button::Text.style()),
-        ]
-        .align_y(iced::Alignment::Center),
-    )
-    .padding(12)
-    .style(theme::Container::HeaderAccent.style())
+    ]
+    .height(Length::Fill)
     .into()
 }
 
-enum CollectionRenderRows<'a> {
-    Retained(collections::projection::CollectionRows<'a>),
-    Empty,
-}
-impl CollectionRenderRows<'_> {
-    fn len(&self) -> usize {
-        match self {
-            Self::Retained(rows) => rows.len(),
-            Self::Empty => 0,
-        }
-    }
-    fn get(&self, index: usize) -> CollectionItemRow {
-        match self {
-            Self::Retained(rows) => collection_member_row(
-                rows.get(index).expect("rendered collection position"),
-            ),
-            Self::Empty => unreachable!("no admitted collection rows"),
-        }
-    }
+/// What the parts of the page show.
+#[derive(Clone, Copy)]
+struct Page<'a> {
+    state: &'a State,
+    detail: &'a CollectionDetail,
+    workspace: Option<&'a CollectionWorkspace>,
+    items: Option<&'a CollectionItemsState>,
 }
 
-fn collection_item_grid<'a>(
-    rows: CollectionRenderRows<'a>,
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-    state: &'a State,
-) -> Element<'a, UiMessage> {
-    use crate::domains::ui::views::library_surface::{self, *};
-    let candidate = collections::collections_tab(state)
-        .and_then(|t| t.workspaces.get(&collection_id))
-        .is_some_and(|w| w.candidates.is_some());
-    let id = SurfaceId::Collection(collection_id);
-    let mode = library_surface::retained(state).preferences.mode(id);
-    let fallback = SurfaceState::default();
-    let retained = library_surface::retained(state)
-        .surfaces
-        .get(&id)
-        .unwrap_or(&fallback);
-    let paint = collections::view::source_control_paint(state);
-    let layout = &state.domains.ui.state.scaled_layout;
-    let geometry = SurfaceGeometry::new(
-        mode,
-        state.window_size.width - 32.0,
-        layout.scale,
-        layout.container_width,
-        layout.poster_total_height + 2.0 * layout.v_animation_padding,
-    );
-    view::surface_indexed_inset(
-        rows.len(),
-        retained,
-        geometry,
-        0.0,
-        move |index, geometry| {
-            let member = rows.get(index);
-            let mut card = LibraryCard {
-                key: ItemKey(format!(
-                    "collection:{collection_id}:{}",
-                    member.item_key
-                )),
-                media: None,
-                title: member.title.clone(),
-                metadata: member.availability.clone(),
-                synopsis: None,
-                backdrop: None,
-            };
-            let priority = wide_images::row_priority(
-                retained,
-                geometry,
-                index / geometry.columns,
-                0.0,
+impl<'a> Page<'a> {
+    fn kit(self) -> Kit {
+        self.state.domains.ui.state.size_provider.kit()
+    }
+
+    fn id(self) -> CollectionId {
+        self.detail.summary.identity.id
+    }
+
+    fn is_editing(self) -> bool {
+        self.workspace.is_some_and(|w| w.is_editing())
+    }
+
+    /// Whether it shows titles of the library to add.
+    fn is_adding(self) -> bool {
+        self.workspace.is_some_and(|w| w.candidates.is_some())
+    }
+
+    fn is_mine(self) -> bool {
+        artwork::can_edit_collection(self.state, &self.detail.summary)
+    }
+
+    /// Which titles did not load, why, and what loads them.
+    fn failure(
+        self,
+    ) -> Option<(&'static str, &'a str, action::Action<'a, UiMessage>)> {
+        let items = self.items?;
+        let CollectionItemsLoadState::Error(error) = &items.load_state else {
+            return None;
+        };
+        let words = if items.has_more() {
+            "The next titles did not load"
+        } else {
+            "The titles did not load"
+        };
+        let again = action(&self.kit(), "Try again")
+            .id("collection-retry-titles")
+            .on_press(collections::retry_items(self.id(), items));
+        Some((words, error, again))
+    }
+
+    /// The cover, the name with its actions, and below them how things are.
+    fn head(
+        self,
+        width: f32,
+        compact: bool,
+        details: bool,
+    ) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let (edge, gap) = (kit.px(space::EDGE), kit.px(space::GAP));
+        // As high as the two rows beside it.
+        let tall = kit.px(2.0 * height::CONTROL + space::SMALL);
+        let size = Size::new((tall * 2.0 / 3.0).round(), tall);
+        let cover = if compact { None } else { self.cover(size) };
+        let beside = cover.as_ref().map_or(0.0, |_| size.width + gap);
+        let cover: Element<'a, UiMessage> = match cover {
+            Some(cover) => {
+                container(cover).padding(Padding::ZERO.right(gap)).into()
+            }
+            None => Space::new().into(),
+        };
+        let room = width - 2.0 * edge - beside;
+        let name = toolbar::view(self.state, self.detail, self.workspace, room);
+        let below: Option<Element<'a, UiMessage>> = if !compact {
+            Some(self.about())
+        } else if details {
+            None
+        } else {
+            self.context().map(|words| words.into())
+        };
+        let words = Column::new()
+            .push(name)
+            .push(below)
+            .spacing(kit.px(space::SMALL))
+            .width(Length::Fill);
+        let above = if compact { space::SMALL } else { 20.0 };
+        container(row![cover, words])
+            .padding(Padding {
+                top: kit.px(above),
+                right: edge,
+                bottom: gap,
+                left: edge,
+            })
+            .into()
+    }
+
+    /// Its picture, if it has one.
+    fn cover(self, size: Size) -> Option<Element<'a, UiMessage>> {
+        let entity = Entity::Collection(self.id().0);
+        let poster = self.detail.summary.artwork.poster_iid;
+        // A picture that was just taken away is still in the collection.
+        let art = &self.state.domains.ui.state.artwork;
+        art.presentations
+            .get(&entity)
+            .map_or(poster.is_some(), |art| art.poster.is_some())
+            .then(|| {
+                artwork::entity_image(
+                    self.state,
+                    entity,
+                    Variant::Poster,
+                    poster,
+                    size.width,
+                    size.height,
+                )
+            })
+    }
+
+    /// What is going on with the collection, if there is anything.
+    fn context(self) -> Option<ferrex_player_kit::label::Label<'a>> {
+        let unknown = toolbar::unknown(self.workspace);
+        let ink = if unknown { Ink::Attention } else { Ink::Soft };
+        let words = self.workspace?.context_text()?;
+        Some(label(&self.kit(), words).ink(ink).fill())
+    }
+
+    /// How things are, and who can see the collection or change its picture.
+    fn about(self) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let summary = &self.detail.summary;
+        let id = summary.identity.id.0;
+        let mine = self.is_mine();
+        let page = self.items.and_then(|items| items.page.as_ref());
+        let count = page.map_or(summary.item_count.into(), |page| page.total);
+        let words = self.context().unwrap_or_else(|| {
+            label(kit, title_count(count)).ink(Ink::Soft).fill()
+        });
+        let theirs = !mine
+            && summary.owner.owner_type == CollectionOwnerType::User
+            && matches!(
+                summary.visibility,
+                CollectionVisibility::Shared | CollectionVisibility::Public
             );
-            let resolved = card_summaries::lookup(
-                state,
-                member.media_id,
-                collections::member_media::expected_library(
-                    state,
-                    collection_id,
-                ),
-            );
-            let missing_summary =
-                resolved.as_ref().is_some_and(|card| card.summary.is_none());
-            let mut poster_iid = None;
-            if let Some((library_id, summary)) = resolved
-                .and_then(|record| record.library_id.zip(record.summary))
-            {
+        let theirs = theirs.then(|| {
+            let shown = visibility_label(summary.visibility);
+            label(kit, format!("{shown} · View only")).ink(Ink::Dim)
+        });
+        let idle = !self.is_editing();
+        let sharing = (mine
+            && summary.visibility != CollectionVisibility::System)
+            .then(|| {
+                sharing::collection_entry(
+                    self.state,
+                    id,
+                    &summary.title,
+                    summary.visibility,
+                    idle,
+                )
+            });
+        let art = artwork::offered(self.state, mine && idle).then(|| {
+            let entity = Entity::Collection(id);
+            artwork::entry(self.state, entity, &summary.title, true)
+        });
+        let trail = Row::new()
+            .push(theirs)
+            .push(sharing)
+            .push(art)
+            .spacing(kit.px(space::SMALL))
+            .align_y(Alignment::Center)
+            .wrap();
+        ends(words, trail)
+            .gap(kit.px(space::SMALL))
+            .keep(kit.px(200.0))
+            .wraps()
+            .into()
+    }
+
+    /// What did not work, and what to do about it. The titles stay in view.
+    fn problems(self) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let pictures = card_summaries::capability_error(self.state)
+            .or_else(|| card_summaries::error(self.state))
+            .map(|error| {
+                let again = LibraryUiMessage::CardSummaries(
+                    card_summaries::Message::Retry,
+                );
+                let words = "Some titles have no picture or details";
+                attention(kit, words, error).action(
+                    action(kit, "Try again")
+                        .id("collection-retry-pictures")
+                        .on_press(again.into()),
+                )
+            });
+        // Without any title the page says it instead of them.
+        let listed = || {
+            let input = self.workspace.and_then(|w| w.library_input());
+            input.is_some_and(|input| !input.rows.is_empty())
+        };
+        let titles = self.failure().filter(|_| listed());
+        let titles = titles.map(|(words, why, again)| {
+            attention(kit, words, why).action(again)
+        });
+        Column::new()
+            .push(pictures)
+            .push(self.trouble())
+            .push(titles)
+            .into()
+    }
+
+    /// Why the collection could not be changed, or its saved titles not be
+    /// shown, and what does exactly that again.
+    fn trouble(self) -> Option<Element<'a, UiMessage>> {
+        use CollectionsMessage as M;
+        let kit = &self.kit();
+        let id = self.id();
+        let workspace = self.workspace?;
+        let why = workspace.error.as_deref()?;
+        let (words, why, name, again) = if self.is_editing() {
+            ("Nothing was changed", why, "Reload", M::Retry)
+        } else if workspace.lacks_saved_titles() {
+            let words = "The changes are saved, but not shown yet";
+            let why = why.strip_prefix("Saved. ").unwrap_or(why);
+            (words, why, "Try again", M::ReadSavedTitles(id))
+        } else {
+            let words = "The collection cannot be edited right now";
+            if why == EDIT_SOURCE_CHANGED {
+                (words, why, "Reload", M::Retry)
+            } else {
+                (words, why, "Try again", M::LoadEditSnapshot(id))
+            }
+        };
+        let again = action(kit, name)
+            .id("collection-reload")
+            .on_press(again.into());
+        Some(attention(kit, words, why).action(again).into())
+    }
+
+    /// The titles as they are now, or why there are none.
+    fn titles(self) -> Element<'a, UiMessage> {
+        let input = self.workspace.and_then(|w| w.library_input());
+        // The server knows more of them.
+        let partly = !self.is_adding()
+            && input.as_ref().is_some_and(|input| !input.complete);
+        let hidden =
+            input.as_ref().map_or(0, |input| input.rows.hidden_count());
+        let titles = match input {
+            Some(input) if !input.rows.is_empty() => self.grid(input.rows),
+            input => self.nothing(input.is_some(), hidden > 0),
+        };
+        let more =
+            partly && self.items.is_some_and(CollectionItemsState::has_more);
+        let hidden = if partly { hidden } else { 0 };
+        column![titles, self.rest(hidden, more)]
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// Why there is no title, and what brings some.
+    fn nothing(self, known: bool, hidden: bool) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let id = self.id();
+        let adding = self.workspace.and_then(|w| w.candidates.as_ref());
+        if let Some(candidates) = adding {
+            if candidates.searching {
+                let words = "Titles you can add appear here.";
+                return loading(kit, "Searching your library", words).into();
+            }
+            if let Some(error) = &candidates.error {
+                let again = C::Query(candidates.query.clone());
+                let again = toolbar::intent(id, again);
+                return failed(kit, "The search did not work", error.as_str())
+                    .action(
+                        action(kit, "Try again")
+                            .id("collection-search-again")
+                            .on_press(again),
+                    )
+                    .into();
+            }
+            let words = "Try other words, or go back to the collection.";
+            return empty(kit, Icon::Search, "No title matches", words).into();
+        }
+        if let Some((words, why, again)) = self.failure() {
+            return failed(kit, words, why).action(again).into();
+        }
+        let waiting = self.items.is_none_or(|items| {
+            matches!(
+                items.load_state,
+                CollectionItemsLoadState::NotLoaded
+                    | CollectionItemsLoadState::Loading
+            )
+        });
+        if waiting || !known {
+            let words = "They appear here as soon as the server has them.";
+            return loading(kit, "Getting the titles", words).into();
+        }
+        let filtered = self
+            .workspace
+            .is_some_and(|w| !w.view.title_query.trim().is_empty());
+        if filtered {
+            let words = "Reset the view to see all titles that are loaded.";
+            return empty(kit, Icon::Search, "No title matches", words)
+                .action(
+                    action(kit, "Reset view")
+                        .id("collection-reset-empty")
+                        .on_press(toolbar::intent(id, C::ResetView)),
+                )
+                .into();
+        }
+        if hidden {
+            let words = "Its titles are missing or not available right now.";
+            return empty(kit, Icon::EyeOff, "Nothing to show", words).into();
+        }
+        let words = if self.is_editing() {
+            "Open Actions and choose Add titles."
+        } else if collections::can_edit_collection(
+            self.state,
+            &self.detail.summary,
+        ) {
+            "Choose Edit to add some, or save a title from its own page."
+        } else {
+            "Titles appear here as soon as the collection has some."
+        };
+        empty(kit, Icon::Library, "No titles yet", words).into()
+    }
+
+    /// What is not in the list, in a line below it.
+    fn rest(self, hidden: usize, more: bool) -> Element<'a, UiMessage> {
+        if hidden == 0 && !more {
+            return Space::new().into();
+        }
+        let kit = &self.kit();
+        let words = match hidden {
+            0 => "There are more titles in this collection".to_owned(),
+            1 => "1 title is missing or not available".to_owned(),
+            _ => format!("{hidden} titles are missing or not available"),
+        };
+        let busy = self.items.is_some_and(|items| {
+            matches!(items.load_state, CollectionItemsLoadState::LoadingMore)
+        });
+        let load = CollectionsMessage::LoadMoreItems(self.id());
+        let load = more.then(|| {
+            action(kit, "Load more titles")
+                .id("collection-load-more")
+                .busy(busy)
+                .on_press_maybe((!busy).then(|| load.into()))
+        });
+        let line = ends(
+            label(kit, words).size(Type::Small).ink(Ink::Soft).fill(),
+            Row::new().push(load),
+        );
+        surface(Paint::fill(tone::TRACK), line.gap(kit.px(space::GAP)))
+            .measured(kit)
+            .padding(kit.pad(space::SMALL, space::EDGE))
+            .width(Length::Fill)
+            .edge(Side::Top, tone::SEAM_STRONG)
+            .into()
+    }
+
+    /// Where the collection comes from, and what keeps it up to date.
+    fn details(
+        self,
+        refresh: Option<&'a CollectionRefreshState>,
+        compact: bool,
+    ) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let id = self.id();
+        let status =
+            collection_status_summary(self.detail, self.items, refresh);
+        let back = CollectionsMessage::ToggleDetails(id);
+        let back = action(kit, "Back to titles")
+            .icon(Icon::ChevronLeft)
+            .id("collection-details-back")
+            .on_press(back.into());
+        let busy = matches!(refresh, Some(CollectionRefreshState::Refreshing));
+        let update = CollectionsMessage::RefreshMaterialization(id);
+        let update = status.refresh_label.map(|words| {
+            action(kit, words)
+                .id("collection-details-refresh")
+                .busy(busy)
+                .on_press_maybe((!busy).then(|| update.into()))
+        });
+        let failed = status.refresh_error.map(|error| {
+            attention(kit, "The collection was not updated", error)
+        });
+        let updates = (!status.refresh_available)
+            .then(|| "Refresh unavailable for this source".to_owned());
+        let placed = shelf_placements_summary(&self.detail.shelf_placements);
+        let facts = [
+            ("Kind", Some(status.source_summary)),
+            ("Origin", Some(status.provenance_summary)),
+            ("Rule", Some(status.rule_summary)),
+            ("Titles", Some(status.materialization_summary)),
+            ("Updates", updates),
+            ("Shelves", Some(placed)),
+        ];
+        let facts = facts.into_iter().filter_map(|(name, value)| {
+            let name = label(kit, name).ink(Ink::Dim).width(kit.px(84.0));
+            let value = prose(kit, value?, Type::Body, Ink::Text);
+            let fact = row![name, value.width(Length::Fill)];
+            Some(Element::from(fact.spacing(kit.px(space::GAP))))
+        });
+        let facts = Column::with_children(facts).spacing(kit.px(space::GAP));
+        let facts = container(facts).padding(kit.pad(16.0, space::EDGE));
+        let paint = Paint::fill(tone::PANEL).edges(Edges::all(tone::SEAM));
+        let panel = surface(
+            paint,
+            Column::new()
+                .push(bar(kit, "Details").back(back).action(update))
+                .push(failed)
+                .push(facts),
+        )
+        .padding(1.0)
+        .width(Length::Fill);
+        let page = Column::new()
+            .push(compact.then(|| self.about()))
+            .push(panel)
+            .spacing(kit.px(space::GAP));
+        let edges = Padding {
+            top: 0.0,
+            right: kit.px(space::EDGE),
+            bottom: kit.px(space::EDGE),
+            left: kit.px(space::EDGE),
+        };
+        scroll(kit, container(page).padding(edges))
+            .id("collection-workspace-details")
+            .into()
+    }
+
+    fn grid(self, rows: CollectionRows<'a>) -> Element<'a, UiMessage> {
+        let id = SurfaceId::Collection(self.id());
+        let library = library_surface::retained(self.state);
+        let mode = library.preferences.mode(id);
+        let fallback = SurfaceState::default();
+        let retained = library.surfaces.get(&id).unwrap_or(&fallback);
+        let grid = library_surface::view::surface_indexed_inset(
+            rows.len(),
+            retained,
+            geometry(self.state, mode),
+            0.0,
+            move |index, geometry| {
+                let member = rows.get(index);
+                let member = member.expect("rendered collection position");
+                let row = index / geometry.columns;
+                let priority =
+                    wide_images::row_priority(retained, geometry, row, 0.0);
+                self.card(
+                    collection_member_row(member),
+                    mode,
+                    geometry,
+                    priority,
+                )
+            },
+            move |viewport| {
+                CollectionsMessage::MemberMediaScrolled(self.id(), viewport)
+                    .into()
+            },
+        );
+        // The scroll bar lies at the edge of the window.
+        let edge = self.kit().px(space::EDGE);
+        container(grid)
+            .padding(Padding::ZERO.left(edge))
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn card(
+        self,
+        member: CollectionItemRow,
+        mode: ViewMode,
+        geometry: SurfaceGeometry,
+        priority: Priority,
+    ) -> Element<'a, UiMessage> {
+        let id = self.id();
+        let adding = self.is_adding();
+        let library =
+            collections::member_media::expected_library(self.state, id);
+        let record =
+            card_summaries::lookup(self.state, member.media_id, library);
+        let without = record.as_ref().is_some_and(|r| r.summary.is_none());
+        let mut card = LibraryCard {
+            key: ItemKey(format!("collection:{id}:{}", member.item_key)),
+            media: None,
+            title: member.title.clone(),
+            // The search does not say whether a title can be played.
+            metadata: if adding {
+                kind_of(member.media_id).to_owned()
+            } else {
+                remark(&member)
+            },
+            synopsis: None,
+            backdrop: None,
+        };
+        let mut poster = None;
+        if let Some((library_id, summary)) =
+            record.and_then(|record| record.library_id.zip(record.summary))
+        {
+            // Nothing opens from a title without an action.
+            if adding || member.action.is_some() {
                 card.media = Some(MediaKey {
                     library_id,
                     media_id: member.media_id,
                 });
-                card.synopsis = summary.synopsis;
-                card.backdrop = summary.backdrop_iid;
-                poster_iid = summary.poster_iid;
-                card.metadata = member.media_kind.clone();
             }
-            if member.action.is_none() && !candidate {
-                card.media = None;
-            }
-            if card.media.is_none() {
-                card.metadata = format!(
-                    "{} · {}",
-                    member.media_kind,
-                    presentation_label(
-                        state,
-                        collection_id,
-                        member.media_id,
-                        missing_summary
-                    )
-                );
-            }
-
-            let mut actions = row![].spacing(8);
-            // Availability and occurrence identity authorize the action button.
-            // Canonical readiness is checked by MemberAction, never by artwork
-            // or a presentation summary supplied to this card.
-            let failed = collections::collections_tab(state)
-                .and_then(|t| t.workspaces.get(&collection_id))
-                .is_some_and(|w| {
-                    w.media_hydration.failures.contains_key(&member.media_id)
-                });
-            if !candidate
-                && member.action.is_some()
-                && member.availability == "Available"
-            {
-                if matches!(
-                    member.media_id,
-                    MediaID::Movie(_) | MediaID::Series(_)
-                ) {
-                    let message: UiMessage = CollectionsMessage::MemberAction {
-                        collection_id,
-                        item_key: member.item_key.clone(),
-                        play: true,
-                    }
-                    .into();
-                    let target = collections::collection_action_focus_id(
-                        collection_id,
-                        &member.item_key,
-                        true,
-                    );
-                    let play = paint
-                        .card_button(SourceCardAction::Play, "Play")
-                        .on_press(message.clone());
-                    actions=actions.push(container(
-                        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                            play,message,paint.scale,target.clone(),
-                        )
-                    ).id(target));
-                }
-                if member.action.is_some() {
-                    actions = actions.push(
-                        container(collections::view::keyboard_action(
-                            paint
-                                .card_button(
-                                    SourceCardAction::Details,
-                                    if failed { "Retry" } else { "Details" },
-                                )
-                                .on_press(
-                                    CollectionsMessage::MemberAction {
-                                        collection_id,
-                                        item_key: member.item_key.clone(),
-                                        play: false,
-                                    }
-                                    .into(),
-                                ),
-                            CollectionsMessage::MemberAction {
-                                collection_id,
-                                item_key: member.item_key.clone(),
-                                play: false,
-                            }
-                            .into(),
-                            state.domains.ui.state.size_provider.scale,
-                        ))
-                        .id(
-                            collections::collection_action_focus_id(
-                                collection_id,
-                                &member.item_key,
-                                false,
-                            ),
-                        ),
-                    );
-                }
-            } else if !candidate || card.media.is_none() {
-                actions = actions.push(
-                    text(if candidate || member.availability == "Available" {
-                        presentation_label(
-                            state,
-                            collection_id,
-                            member.media_id,
-                            missing_summary,
-                        )
-                    } else {
-                        "Media unavailable"
-                    })
-                    .size(12),
-                );
-            }
-            if let Some(workspace) = collections::collections_tab(state)
-                .and_then(|tab| tab.workspaces.get(&collection_id))
-                .filter(|workspace| workspace.is_editing())
-            {
-                use collections::commands::CollectionWorkspaceCommand as Command;
-                let selected = workspace.is_selected(&member.item_key);
-                actions = actions.push(
-                    button(if selected { "✓ Selected" } else { "Select" })
-                        .style(theme::Button::Text.style())
-                        .on_press(
-                            CollectionsMessage::Workspace {
-                                collection_id,
-                                command: Command::Select {
-                                    key: member.item_key.clone(),
-                                    selected: !selected,
-                                },
-                            }
-                            .into(),
-                        ),
-                );
-            }
-            match mode {
-                ViewMode::Wide => {
-                    container(view::wide_card_with_poster_priority(
-                        state,
+            card.synopsis = summary.synopsis;
+            card.backdrop = summary.backdrop_iid;
+            poster = summary.poster_iid;
+        }
+        let known = card.media.is_some();
+        let preview =
+            presentation_label(self.state, id, member.media_id, without);
+        if !known {
+            card.metadata = format!("{} · {preview}", kind_of(member.media_id));
+        }
+        let chosen = self
+            .workspace
+            .filter(|w| w.is_editing())
+            .map(|w| w.is_selected(&member.item_key));
+        match mode {
+            ViewMode::Wide => {
+                let select = chosen.map(|on| self.select(&member, on));
+                let actions = Row::new()
+                    .push(self.actions(&member, known, preview))
+                    .push(Space::new().width(Length::Fill))
+                    .push(select);
+                let actions = actions.align_y(Alignment::Center);
+                let card =
+                    library_surface::view::wide_card_with_poster_priority(
+                        self.state,
                         card,
                         geometry,
-                        poster_iid,
+                        poster,
                         priority,
                         actions.into(),
-                    ))
+                    );
+                let card = framed(&self.kit(), chosen == Some(true), card);
+                container(card)
                     .id(collections::collection_occurrence_focus_id(
-                        collection_id,
+                        id,
                         &member.item_key,
                     ))
                     .into()
-                }
-                ViewMode::Posters if card.media.is_some() => {
-                    let poster = collection_member_poster(
-                        state,
-                        &member,
-                        collection_id,
-                        poster_iid,
-                        priority,
-                    );
-                    if let Some(workspace) = collections::collections_tab(state)
-                        .and_then(|tab| tab.workspaces.get(&collection_id))
-                        .filter(|workspace| workspace.is_editing())
-                    {
-                        let selected = workspace.is_selected(&member.item_key);
-                        column![poster, button(if selected { "Deselect" } else { "Select" }).style(theme::Button::Secondary.style()).on_press(CollectionsMessage::Workspace {
-                            collection_id,
-                            command: collections::commands::CollectionWorkspaceCommand::Select { key: member.item_key.clone(), selected: !selected },
-                        }.into())].spacing(4).into()
-                    } else {
-                        poster
-                    }
-                }
-                ViewMode::Posters => {
-                    let width =
-                        state.domains.ui.state.scaled_layout.poster_width;
-                    let height =
-                        state.domains.ui.state.scaled_layout.poster_height;
-                    let sizes = &state.domains.ui.state.size_provider;
-                    // Keep the cover and title aligned with loaded neighbours.
-                    // Availability and retry still come from the member action.
-                    let mut placeholder = column![
-                        crate::common::ui_utils::icon_text_with_size(
-                            member_icon(member.media_id),
-                            (width * 0.22).clamp(14., 44.)
-                        )
-                        .color(theme::MediaServerTheme::TEXT_SECONDARY)
-                    ]
-                    .spacing(sizes.spacing.sm)
-                    .align_x(iced::Alignment::Center);
-                    if !candidate
-                        && member.action.is_some()
-                        && member.availability == "Available"
-                    {
-                        placeholder = placeholder.push(
-                            text(if failed {
-                                "Couldn’t load details"
-                            } else {
-                                presentation_label(
-                                    state,
-                                    collection_id,
-                                    member.media_id,
-                                    missing_summary,
-                                )
-                            })
-                            .size(sizes.font.caption)
-                            .align_x(iced::alignment::Horizontal::Center)
-                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                        );
-                    }
-                    container(
-                        column![
-                            container(placeholder).padding(sizes.spacing.sm)
-                                .center_x(width)
-                                .center_y(height)
-                                .style(theme::Container::Card.style()),
-                            container(crate::domains::ui::views::library_surface::card_text::bounded_text(
-                                None,member.title.clone(),15.*sizes.scale,2,
-                                theme::MediaServerTheme::TEXT_PRIMARY
-                            ))
-                            .width(width)
-                            .height(36. * sizes.scale)
-                            .clip(true),
-                            actions,
-                        ]
-                        .spacing(sizes.spacing.sm)
-                        .width(width),
-                    )
-                    .width(geometry.card_width)
-                    .clip(true)
-                    .into()
-                }
             }
-        },
-        move |viewport| {
-            CollectionsMessage::MemberMediaScrolled(collection_id, viewport)
+            ViewMode::Posters if known => {
+                self.poster(&member, poster, priority, chosen)
+            }
+            ViewMode::Posters => {
+                let card = self.without_poster(&member, preview, chosen);
+                container(card).width(geometry.card_width).clip(true).into()
+            }
+        }
+    }
+
+    /// What the title offers while nobody adds titles, or why it offers
+    /// nothing. Its place in the collection and whether it is there decide
+    /// that. The reducer looks for the title itself when it is pressed.
+    fn actions(
+        self,
+        member: &CollectionItemRow,
+        known: bool,
+        preview: &'static str,
+    ) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let adding = self.is_adding();
+        let available = member.availability == "Available";
+        if !adding && available && member.action.is_some() {
+            let plays = matches!(
+                member.media_id,
+                MediaID::Movie(_) | MediaID::Series(_)
+            );
+            let opens = self.opening(member);
+            return Row::new()
+                .push(plays.then(|| self.opens(member, "Play", true)))
+                .push(self.opens(member, opens, false))
+                .spacing(kit.px(space::SMALL))
+                .into();
+        }
+        if adding && known {
+            return Space::new().into();
+        }
+        let words = if adding || available {
+            preview
+        } else {
+            "Media unavailable"
+        };
+        label(kit, words).size(Type::Small).ink(Ink::Dim).into()
+    }
+
+    /// Whether the details of a title did not load.
+    fn did_not_load(self, member: &CollectionItemRow) -> bool {
+        self.workspace.is_some_and(|w| {
+            w.media_hydration.failures.contains_key(&member.media_id)
+        })
+    }
+
+    /// What the action that leads to a title is called.
+    fn opening(self, member: &CollectionItemRow) -> &'static str {
+        if self.did_not_load(member) {
+            "Retry"
+        } else {
+            "Details"
+        }
+    }
+
+    /// An action on a title of the collection.
+    fn opens(
+        self,
+        member: &CollectionItemRow,
+        words: &'static str,
+        play: bool,
+    ) -> Element<'a, UiMessage> {
+        let id = self.id();
+        let message: UiMessage = CollectionsMessage::MemberAction {
+            collection_id: id,
+            item_key: member.item_key.clone(),
+            play,
+        }
+        .into();
+        let target =
+            collections::collection_action_focus_id(id, &member.item_key, play);
+        let look = library_surface::view::wide_button(self.state, words, play)
+            .on_press(message.clone());
+        let scale = self.state.domains.ui.state.size_provider.scale;
+        let control =
+            keyboard_action_with_id(look, message, scale, target.clone());
+        container(control).id(target).into()
+    }
+
+    /// Chooses a title for the next step of the edit.
+    fn select(
+        self,
+        member: &CollectionItemRow,
+        on: bool,
+    ) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let command = C::Select {
+            key: member.item_key.clone(),
+            selected: !on,
+        };
+        let command = toolbar::intent(self.id(), command);
+        let words = if on { "Selected" } else { "Select" };
+        // Its word changes with every press, and another title takes its
+        // place when the list scrolls.
+        toggle(kit, words, on, command)
+            .id(select_id(self.id(), &member.item_key))
+            .height(kit.px(height::CONTROL))
+            .into()
+    }
+
+    /// A title whose picture is not here yet. Its cover and its name lie where
+    /// those of its neighbours do. While titles are chosen, the control for it
+    /// takes the place of the actions, and a press on the cover leads to the
+    /// title, as it does with a picture.
+    fn without_poster(
+        self,
+        member: &CollectionItemRow,
+        preview: &'static str,
+        chosen: Option<bool>,
+    ) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let layout = &self.state.domains.ui.state.scaled_layout;
+        let there = !self.is_adding()
+            && member.action.is_some()
+            && member.availability == "Available";
+        let words = there.then(|| {
+            let words = if self.did_not_load(member) {
+                "Couldn’t load details"
+            } else {
+                preview
+            };
+            prose(kit, words, Type::Small, Ink::Soft).center()
+        });
+        let opens = (there && chosen.is_some()).then(|| self.opening(member));
+        let cover = Column::new()
+            .push(
+                icon(kit, member_icon(member.media_id))
+                    .size(32.0)
+                    .ink(Ink::Dim),
+            )
+            .push(words)
+            .push(opens.map(|word| label(kit, word).size(Type::Small).medium()))
+            .spacing(kit.px(space::SMALL))
+            .align_x(Alignment::Center);
+        let paint = |fill| Paint::fill(fill).edges(Edges::all(tone::SEAM));
+        let around = kit.px(space::SMALL);
+        let (width, height) = (layout.poster_width, layout.poster_height);
+        let cover: Element<'a, UiMessage> = if let Some(word) = opens {
+            let (id, key) = (self.id(), &member.item_key);
+            let target =
+                collections::collection_action_focus_id(id, key, false);
+            let message: UiMessage = CollectionsMessage::MemberAction {
+                collection_id: id,
+                item_key: key.clone(),
+                play: false,
+            }
+            .into();
+            let cover = press(kit, cover, move |status| {
+                paint(match (status.pressed, status.hovered) {
+                    (true, _) => tone::PRESSED,
+                    (_, true) => tone::HOVER,
+                    _ => tone::PANEL,
+                })
+            })
+            .named(word)
+            .id(target.clone())
+            .padding(around)
+            .width(width)
+            .height(height)
+            .align_x(Alignment::Center)
+            .on_press(message);
+            // The way back from the title looks for what is inside of this.
+            container(cover).id(target).into()
+        } else {
+            surface(paint(tone::PANEL), cover)
+                .padding(around)
+                .width(width)
+                .height(height)
+                .center()
                 .into()
-        },
-    )
+        };
+        let below = match chosen {
+            Some(on) => self.select(member, on),
+            None => self.actions(member, false, preview),
+        };
+        column![
+            framed(kit, chosen == Some(true), cover),
+            self.name(member),
+            below,
+        ]
+        .spacing(kit.px(space::SMALL))
+        .width(layout.poster_width)
+        .into()
+    }
+
+    /// The name below a poster, always as high as two lines of it.
+    fn name(self, member: &CollectionItemRow) -> Element<'a, UiMessage> {
+        let scale = self.state.domains.ui.state.size_provider.scale;
+        container(bounded_text(
+            None,
+            member.title.clone(),
+            15.0 * scale,
+            2,
+            theme::MediaServerTheme::TEXT_PRIMARY,
+        ))
+        .width(self.state.domains.ui.state.scaled_layout.poster_width)
+        .height(36.0 * scale)
+        .clip(true)
+        .into()
+    }
+
+    /// A title with its poster, which turns over for more actions. The shared
+    /// component draws it, and the name below it stays readable whatever the
+    /// shader's atlas has room for.
+    fn poster(
+        self,
+        member: &CollectionItemRow,
+        iid: Option<Uuid>,
+        priority: Priority,
+        chosen: Option<bool>,
+    ) -> Element<'a, UiMessage> {
+        let kit = &self.kit();
+        let id = self.id();
+        let state = self.state;
+        let ui = &state.domains.ui.state;
+        let layout = &ui.scaled_layout;
+        let display = &state.domains.settings.display;
+        let uuid = *member.media_id.as_uuid();
+        let identity = format!("collection:{id}:{}", member.item_key);
+        let instance = PosterInstanceKey::standalone(uuid)
+            .with_item_identity(Some(identity.clone()));
+        let plays = member.action.is_some()
+            && matches!(
+                member.media_id,
+                MediaID::Movie(_) | MediaID::Series(_)
+            );
+        let opens = |play| -> UiMessage {
+            CollectionsMessage::MemberAction {
+                collection_id: id,
+                item_key: member.item_key.clone(),
+                play,
+            }
+            .into()
+        };
+        // Only what can be played has a menu on its back. Both sides keep the
+        // same identity, also when a title is here twice.
+        let menu = plays.then(|| DesktopMenu::new(state, instance.clone()));
+        let mut poster = image_for(uuid)
+            .placeholder(member_icon(member.media_id))
+            .iid(iid)
+            .context_menu(menu.is_some())
+            .desktop_menu(menu.as_ref().and_then(|menu| menu.selected))
+            .skip_request(iid.is_none())
+            .request_size(ImageSize::Poster(display.library_poster_quality))
+            .display_size(layout.poster_width, layout.poster_height)
+            .radius(layout.corner_radius)
+            .item_identity(identity)
+            .tight_bounds()
+            .priority(priority)
+            .hover_scale_enabled(false)
+            .with_animation_config(&state.runtime_config.animation_config())
+            .reduce_motion(display.reduce_poster_motion)
+            .is_hovered(ui.hovered_media_id.as_ref() == Some(&instance));
+        let mut front = true;
+        if let Some(menu) = ui.poster_menu_states.get(&instance) {
+            let face = menu.face_from_angle();
+            front = face == PosterFace::Front;
+            poster = poster.face(face).rotation_y(menu.angle);
+        } else if ui.poster_menu_open.as_ref() == Some(&instance) {
+            front = false;
+            poster = poster
+                .face(PosterFace::Back)
+                .rotation_y(std::f32::consts::PI);
+        }
+        if plays {
+            poster = poster.on_play(opens(true));
+        }
+        let artwork = poster.artwork(!state.interface_mode.is_tenfoot());
+        // While titles are chosen, the control for it takes this line's place.
+        let words = chosen.is_none().then(|| {
+            label(kit, remark(member))
+                .size(Type::Small)
+                .ink(Ink::Dim)
+                .width(layout.poster_width)
+        });
+        let body = Column::new()
+            .push(framed(kit, chosen == Some(true), artwork))
+            .push(self.name(member))
+            .push(words)
+            .spacing(kit.px(space::SMALL))
+            .width(layout.poster_width);
+        let card: Element<'a, UiMessage> = if member.action.is_some() {
+            // The keyboard stays on the card when it turns over. On its back
+            // only the commands there take a press.
+            let card = button(body)
+                .padding(0)
+                .on_press_maybe(front.then(|| opens(false)))
+                .style(theme::Button::MediaCard.style());
+            let key = &member.item_key;
+            let target = collections::collection_occurrence_focus_id(id, key);
+            let scale = ui.size_provider.scale;
+            container(media_card(card, opens(false), scale, target, menu))
+                .id(collections::collection_action_focus_id(id, key, false))
+                .into()
+        } else {
+            body.into()
+        };
+        let card = iced::widget::mouse_area(card)
+            .on_enter(InteractionMessage::MediaHovered(instance.clone()).into())
+            .on_exit(InteractionMessage::MediaUnhovered(instance).into());
+        match chosen {
+            Some(on) => column![card, self.select(member, on)]
+                .spacing(kit.px(space::SMALL))
+                .into(),
+            None => card.into(),
+        }
+    }
+}
+
+/// Names the control that chooses a title.
+fn select_id(id: CollectionId, key: &CollectionMemberKey) -> Id {
+    Id::from(format!("collection-select-{id}:{key}"))
 }
 
 fn presentation_label(
     state: &State,
-    id: ferrex_core::api::types::collections::CollectionId,
+    id: CollectionId,
     media: MediaID,
     negative: bool,
 ) -> &'static str {
-    use crate::domains::ui::views::library_surface::card_summaries as cards;
     if negative
-        || cards::capability_error(state).is_some()
-        || cards::error(state).is_some()
+        || card_summaries::capability_error(state).is_some()
+        || card_summaries::error(state).is_some()
     {
         return "Preview unavailable";
     }
-    match cards::support(state) {
+    match card_summaries::support(state) {
         Some(false) => collections::hydration::label(state, id, media),
         Some(true) => "Waiting for details",
         None => "Details not loaded",
     }
 }
 
-fn member_icon(id: MediaID) -> lucide_icons::Icon {
+fn member_icon(id: MediaID) -> Icon {
     if matches!(id, MediaID::Movie(_)) {
-        lucide_icons::Icon::Film
+        Icon::Film
     } else {
-        lucide_icons::Icon::Tv
+        Icon::Tv
     }
 }
 
-fn collection_member_poster<'a>(
-    state: &'a State,
-    member: &CollectionItemRow,
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-    iid: Option<Uuid>,
-    priority: ferrex_core::player_prelude::Priority,
-) -> Element<'a, UiMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let layout = &state.domains.ui.state.scaled_layout;
-    let uuid = *member.media_id.as_uuid();
-    let item_identity =
-        format!("collection:{collection_id}:{}", member.item_key);
-    let instance = PosterInstanceKey::standalone(uuid)
-        .with_item_identity(Some(item_identity.clone()));
-    let hovered =
-        state.domains.ui.state.hovered_media_id.as_ref() == Some(&instance);
-    // This is the production shader/image-service component used by library
-    // and detail views. Native captions keep collection title overrides and
-    // long/unknown titles intact, independently of shader atlas limits.
-    // Only a playable movie or series has an actionable flip menu.
-    // Keep the same identity on both faces, even for a duplicate title.
-    let menu = (member.action.is_some()
-        && matches!(member.media_id, MediaID::Movie(_) | MediaID::Series(_)))
-    .then(|| {
-        crate::domains::ui::menu::DesktopMenu::new(state, instance.clone())
-    });
-    let mut poster = image_for(uuid)
-        .placeholder(member_icon(member.media_id))
-        .iid(iid)
-        .context_menu(menu.is_some())
-        .desktop_menu(menu.as_ref().and_then(|m| m.selected))
-        .skip_request(iid.is_none())
-        .request_size(ImageSize::Poster(
-            state.domains.settings.display.library_poster_quality,
-        ))
-        .display_size(layout.poster_width, layout.poster_height)
-        .radius(layout.corner_radius)
-        .item_identity(item_identity)
-        .tight_bounds()
-        .priority(priority)
-        .hover_scale_enabled(false)
-        .with_animation_config(&state.runtime_config.animation_config())
-        .reduce_motion(state.domains.settings.display.reduce_poster_motion)
-        .is_hovered(hovered);
-    let mut front = true;
-    if let Some(menu) = state.domains.ui.state.poster_menu_states.get(&instance)
-    {
-        let face = menu.face_from_angle();
-        front = face == PosterFace::Front;
-        poster = poster.face(face).rotation_y(menu.angle);
-    } else if state.domains.ui.state.poster_menu_open.as_ref()
-        == Some(&instance)
-    {
-        front = false;
-        poster = poster
-            .face(PosterFace::Back)
-            .rotation_y(std::f32::consts::PI);
+fn kind_of(id: MediaID) -> &'static str {
+    match id {
+        MediaID::Movie(_) => "Movie",
+        MediaID::Series(_) => "Series",
+        MediaID::Season(_) => "Season",
+        MediaID::Episode(_) => "Episode",
     }
-    poster = if member.action.is_none() {
-        poster
-    } else {
-        match member.media_id {
-            MediaID::Movie(_) => poster.on_play(
-                CollectionsMessage::MemberAction {
-                    collection_id,
-                    item_key: member.item_key.clone(),
-                    play: true,
-                }
-                .into(),
-            ),
-            MediaID::Series(_) => poster.on_play(
-                CollectionsMessage::MemberAction {
-                    collection_id,
-                    item_key: member.item_key.clone(),
-                    play: true,
-                }
-                .into(),
-            ),
-            _ => poster,
-        }
-    };
-    use crate::domains::ui::views::library_surface::card_text::bounded_text;
-    let mut body = column![
-        poster.artwork(!state.interface_mode.is_tenfoot()),
-        container(bounded_text(
-            None,
-            member.title.clone(),
-            15.0 * sizes.scale,
-            2,
-            theme::MediaServerTheme::TEXT_PRIMARY
-        ))
-        .width(layout.poster_width)
-        .height(36. * sizes.scale)
-        .clip(true),
-    ]
-    .spacing(sizes.spacing.sm)
-    .width(Length::Fixed(layout.poster_width));
-    if !member.subtitle.trim().is_empty()
-        && !member
-            .subtitle
-            .trim()
-            .eq_ignore_ascii_case(member.media_kind.trim())
-    {
-        body = body.push(bounded_text(
-            None,
-            member.subtitle.clone(),
-            sizes.font.caption,
-            1,
-            theme::MediaServerTheme::TEXT_SECONDARY,
-        ));
-    }
-    body = body.push(
-        text(format!("{} · {}", member.media_kind, member.availability))
-            .size(sizes.font.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-    );
-    let card: Element<'a, UiMessage> = if member.action.is_some() {
-        let details: UiMessage = CollectionsMessage::MemberAction {
-            collection_id,
-            item_key: member.item_key.clone(),
-            play: false,
-        }
-        .into();
-        // Keep keyboard focus when the artwork turns over. On the back
-        // only the shader's own commands should accept a pointer press.
-        let button = button(body)
-            .padding(0)
-            .on_press_maybe(front.then(|| details.clone()))
-            .style(theme::Button::MediaCard.style());
-        let target = collections::collection_occurrence_focus_id(
-            collection_id,
-            &member.item_key,
-        );
-        container(crate::domains::ui::widgets::keyboard_action::media_card(
-            button,
-            details,
-            sizes.scale,
-            target,
-            menu,
-        ))
-        .id(collections::collection_action_focus_id(
-            collection_id,
-            &member.item_key,
-            false,
-        ))
-        .into()
-    } else {
-        body.into()
-    };
-    iced::widget::mouse_area(card)
-        .on_enter(crate::domains::ui::interaction_ui::InteractionMessage::MediaHovered(instance.clone()).into())
-        .on_exit(crate::domains::ui::interaction_ui::InteractionMessage::MediaUnhovered(instance).into())
-        .into()
 }
+
+/// What a title is, and what is wrong with it.
+fn remark(member: &CollectionItemRow) -> String {
+    let kind = kind_of(member.media_id);
+    // A title without a line of its own has the name of its kind there, and
+    // a season starts with it.
+    let own = member.subtitle.trim();
+    let own = (!own.is_empty() && own != member.media_kind).then_some(own);
+    let kind = own.is_none_or(|own| !own.starts_with(kind)).then_some(kind);
+    let fault = member.availability.as_str();
+    let fault = (fault != "Available").then_some(fault);
+    let parts: Vec<_> = kind.into_iter().chain(own).chain(fault).collect();
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod projection_tests {
     use super::*;
+    use ferrex_core::player_prelude::MovieID;
+
     #[tokio::test]
     async fn production_composition_renders_only_far_window_of_fifty_thousand_members()
      {

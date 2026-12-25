@@ -1,5 +1,6 @@
 //! Stable collection/channel presentation. Authoring never touches programming.
 mod candidates;
+mod desktop;
 mod files;
 mod journal;
 pub(crate) mod remote;
@@ -15,6 +16,7 @@ use crate::{
     },
     state::State,
 };
+pub use desktop::editor_view;
 use ferrex_player_api::{
     artwork::*,
     history::{Delivery, HistoryError, HistoryFailure},
@@ -26,7 +28,7 @@ use std::{
 };
 use uuid::Uuid;
 pub(crate) use view::{card_image, collection_cover};
-pub use view::{editor_view, entity_image, entry};
+pub use view::{entity_image, entry, offered};
 
 #[derive(
     Debug,
@@ -78,6 +80,13 @@ impl Variant {
             Self::Thumbnail => "Thumbnail",
         }
     }
+    /// Its width for a height of one.
+    fn ratio(self) -> f32 {
+        match self {
+            Self::Poster => 2.0 / 3.0,
+            Self::Backdrop | Self::Thumbnail => 16.0 / 9.0,
+        }
+    }
 }
 #[derive(Debug, Default)]
 pub struct ArtworkState {
@@ -117,6 +126,14 @@ pub struct Editor {
     error: Option<String>,
 }
 impl Editor {
+    /// Nothing is under way or waits for an answer.
+    fn is_editable(&self) -> bool {
+        !self.busy
+            && !self.unknown
+            && !self.conflict
+            && self.pending_upload.is_none()
+    }
+
     fn has_changes(&self) -> bool {
         self.overrides != overrides(&self.base)
     }
@@ -586,7 +603,15 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Query(query) => {
             work = search_task(state, Some(query));
         }
-        Message::RetrySearch => work = search_task(state, None),
+        Message::RetrySearch => {
+            work = search_task(state, None);
+            // The button makes room for the results. On the desktop the
+            // keyboard goes on from the words above them.
+            if !state.interface_mode.is_tenfoot() {
+                let query = iced::widget::operation::focus("artwork-query");
+                work = Task::batch([work, query]);
+            }
+        }
         Message::CandidatesLoaded(request, result) => {
             // The answer names a newer access policy than the grant the
             // request was sent with: the lifecycle verifies access early
@@ -846,9 +871,8 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     DomainUpdateResult::task(work)
 }
 fn editable(state: &mut State) -> Option<&mut Editor> {
-    state.domains.ui.state.artwork.editor.as_mut().filter(|e| {
-        !e.busy && !e.unknown && !e.conflict && e.pending_upload.is_none()
-    })
+    let editor = state.domains.ui.state.artwork.editor.as_mut();
+    editor.filter(|editor| editor.is_editable())
 }
 fn search_task(
     state: &mut State,

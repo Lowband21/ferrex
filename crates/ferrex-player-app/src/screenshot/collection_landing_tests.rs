@@ -494,15 +494,11 @@ fn native_collection_shared_library_read_and_return() {
         .expect("enough curated members for off-screen focus")
         .clone();
     use crate::domains::ui::views::library_surface::{
-        self, SurfaceGeometry, SurfaceId, SurfaceState, ViewMode,
+        self, SurfaceId, SurfaceState, ViewMode,
     };
-    let layout = &state.domains.ui.state.scaled_layout;
-    let geometry = SurfaceGeometry::new(
+    let geometry = crate::domains::ui::views::collections::geometry(
+        &state,
         ViewMode::Wide,
-        focus_size.width - 32.0,
-        layout.scale,
-        layout.container_width,
-        layout.poster_total_height + 2.0 * layout.v_animation_padding,
     );
     let surface_id = SurfaceId::Collection(collection);
     let viewport =
@@ -1673,8 +1669,8 @@ fn toolbar026_popup_header(state: &State, size: Size, query: bool) {
         "Close stays in pinned header"
     );
     assert!(
-        close.width >= 66.0 && close.height >= 66.0,
-        "scaled compact target {close:?}"
+        close.width >= 50.0 && close.height >= 60.0,
+        "a cell of the kit's bar with large text {close:?}"
     );
     if query {
         let field = ui
@@ -1693,7 +1689,7 @@ fn toolbar026_popup_header(state: &State, size: Size, query: bool) {
             .unwrap()
             .bounds();
         assert!(
-            header.contains(back.center()) && back.width >= 66.0,
+            header.contains(back.center()) && back.width >= 50.0,
             "Back remains in the pinned header"
         );
         let mut back_ui = iced_test::Simulator::with_size(

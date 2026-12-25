@@ -264,7 +264,12 @@ impl Operation for Transfer {
 /// without IDs. Iced visits a text input's text_input/focusable pair in order.
 #[derive(Debug, Default)]
 pub struct TextInputFocus {
+    /// Whether an input holds the keyboard.
     pub focused: bool,
+    /// Whether anything holds it, an input or another control.
+    pub taken: bool,
+    /// The ID of what holds it.
+    pub holder: Option<Id>,
     pending: bool,
 }
 impl Operation for TextInputFocus {
@@ -282,12 +287,14 @@ impl Operation for TextInputFocus {
     }
     fn focusable(
         &mut self,
-        _: Option<&Id>,
+        id: Option<&Id>,
         _: Rectangle,
         state: &mut dyn operation::Focusable,
     ) {
-        if self.pending {
-            self.focused |= state.is_focused();
+        if state.is_focused() {
+            self.focused |= self.pending;
+            self.taken = true;
+            self.holder = id.cloned();
         }
         self.pending = false;
     }

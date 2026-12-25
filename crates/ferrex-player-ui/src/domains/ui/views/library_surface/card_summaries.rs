@@ -556,22 +556,15 @@ fn owner(
             if state.interface_mode.is_tenfoot() {
                 surface.viewport_height = crate::domains::ui::views::tenfoot::collections::viewport_height(state, surface_id);
             }
-            let layout = &state.domains.ui.state.scaled_layout;
+            let mode = retained.preferences.mode(surface_id);
             let geometry = if state.interface_mode.is_tenfoot() {
                 crate::domains::ui::views::tenfoot::collections::geometry(
                     state,
-                    retained.preferences.mode(surface_id),
+                    mode,
                     crate::domains::ui::views::tenfoot::content_width(state),
                 )
             } else {
-                super::SurfaceGeometry::new(
-                    retained.preferences.mode(surface_id),
-                    state.window_size.width - 32.0,
-                    layout.scale,
-                    layout.container_width,
-                    layout.poster_total_height
-                        + 2.0 * layout.v_animation_padding,
-                )
+                crate::domains::ui::views::collections::geometry(state, mode)
             };
             let window = geometry.visible(input.rows.len(), &surface);
             let occurrences = input

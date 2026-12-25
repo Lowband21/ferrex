@@ -1,12 +1,15 @@
+//! The page with all collections, the page of one, and how they are told in
+//! words.
+mod directory;
 mod library;
-use super::components::primitives::{ControlRole, text_action};
-use crate::infra::design_tokens::SizeProvider;
+pub(super) use directory::Cards;
+pub use library::geometry;
 
 use chrono::{DateTime, Utc};
 use ferrex_core::{
     api::types::collections::{
-        CollectionDetail, CollectionDuplicatePolicy, CollectionKind,
-        CollectionLimitPolicy, CollectionLimitWindow,
+        CollectionDetail, CollectionDuplicatePolicy, CollectionId,
+        CollectionKind, CollectionLimitPolicy, CollectionLimitWindow,
         CollectionMaterializationState, CollectionMediaKind,
         CollectionMediaScope, CollectionMember,
         CollectionMemberAvailabilityStatus, CollectionMemberKey,
@@ -18,31 +21,19 @@ use ferrex_core::{
     },
     player_prelude::{EpisodeID, MovieID, SeriesID},
 };
-use ferrex_model::{ImageSize, MediaID};
-use iced::{
-    Element, Length,
-    widget::{
-        Space, button, column, container, pick_list, row, scrollable, text,
-        text_input,
-    },
-};
-use uuid::Uuid;
+use ferrex_model::MediaID;
+use ferrex_player_kit::{action, failed, loading, statement};
+use iced::{Element, Length, widget::column};
 
 use crate::{
     domains::ui::{
-        collections::{
-            self, CollectionsMessage, model::is_collection_member_visible,
-        },
+        collections::{self, model::is_collection_member_visible},
         messages::UiMessage,
         shell_ui::UiShellMessage,
         tabs::{
-            CollectionCreateFormState, CollectionDetailLoadState,
-            CollectionItemsLoadState, CollectionItemsState,
-            CollectionMediaScopeChoice, CollectionRefreshState,
-            CollectionsLoadState,
+            CollectionDetailLoadState, CollectionItemsState,
+            CollectionRefreshState,
         },
-        theme,
-        widgets::image_for::image_for,
     },
     state::State,
 };
@@ -186,17 +177,11 @@ pub fn collection_items_view_model(
     let can_load_more = item_state.is_some_and(CollectionItemsState::has_more);
     let visible_count = rows.len() as u64;
     let status_summary = if loaded_count == 0 || visible_count == total_count {
-        format!(
-            "{total_count} title{}",
-            if total_count == 1 { "" } else { "s" }
-        )
+        title_count(total_count)
     } else if visible_count < total_count {
         format!("Showing {visible_count} of {total_count} titles")
     } else {
-        format!(
-            "{visible_count} title{}",
-            if visible_count == 1 { "" } else { "s" }
-        )
+        title_count(visible_count)
     };
     let hidden_summary = (hidden_count > 0).then(|| {
         format!(
@@ -251,591 +236,57 @@ pub fn collection_status_summary(
     }
 }
 
+/// All collections.
 pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
-    if let Some(editor) = crate::domains::ui::sharing::editor_view(state) {
+    editor(state).unwrap_or_else(|| directory::view(state))
+}
+
+/// One collection, or that it is still on its way.
+pub fn view_collection_detail(
+    state: &State,
+    collection_id: CollectionId,
+) -> Element<'_, UiMessage> {
+    if let Some(editor) = editor(state) {
         return editor;
     }
-    if let Some(editor) = crate::domains::ui::artwork::editor_view(state) {
-        return editor;
-    }
-    let fonts = &state.domains.ui.state.size_provider.font;
     let tab = collections::collections_tab(state);
-    let load_state = tab
-        .map(|tab| tab.load_state.clone())
-        .unwrap_or(CollectionsLoadState::NotLoaded);
-    let summaries = tab.map(|tab| tab.summaries.as_slice()).unwrap_or(&[]);
-    let scrollable_id = tab
-        .map(|tab| tab.scrollable_id.clone())
-        .unwrap_or_else(|| iced::widget::Id::from("collections-tab"));
-
-    let sizes = &state.domains.ui.state.size_provider;
-    let mut body = column![collections_header(state)]
-        .spacing(sizes.spacing.lg)
-        .padding(sizes.spacing.lg);
-
-    if let CollectionsLoadState::Error(message) = &load_state
-        && !summaries.is_empty()
-    {
-        body = body.push(error_banner(message.clone()));
+    let found = tab.and_then(|tab| tab.detail_states.get(&collection_id));
+    if let Some(CollectionDetailLoadState::Loaded(detail)) = found {
+        return library::collection_detail_content(
+            state,
+            detail,
+            tab.and_then(|tab| tab.item_states.get(&collection_id)),
+            tab.and_then(|tab| tab.refresh_states.get(&collection_id)),
+        );
     }
-
-    if let Some(create_form) = tab.map(|tab| &tab.create_form)
-        && create_form.is_open
-    {
-        body = body.push(collection_create_form(create_form, sizes));
-    }
-
-    body = match &load_state {
-        CollectionsLoadState::NotLoaded | CollectionsLoadState::Loading
-            if summaries.is_empty() =>
-        {
-            body.push(super::placeholders::page_view(
-                state, super::placeholders::Page::Collections,
-            ))
-        }
-        CollectionsLoadState::Empty => body.push(center_panel(
-            "No collections yet",
-            "Build from an idea, start an empty list or save a title from its details.",
-            Some("Refresh"),
-            fonts,
-        )),
-        CollectionsLoadState::Error(_) if summaries.is_empty() => {
-            body.push(center_panel(
-                "Collections could not load",
-                "Check the server connection and try again.",
-                Some("Retry"),
-                fonts,
-            ))
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let below = match found {
+        Some(CollectionDetailLoadState::Error(why)) => {
+            let again = UiShellMessage::ViewCollection(collection_id);
+            failed(kit, "The collection did not load", why.as_str()).action(
+                action(kit, "Try again")
+                    .id("collection-retry")
+                    .on_press(again.into()),
+            )
         }
         _ => {
-            let mut list = column![].spacing(14);
-            for summary in summaries {
-                list = list.push(collection_card(summary, state));
-            }
-            body.push(list)
+            let words = "Its titles and pictures are on their way.";
+            loading(kit, "Getting the collection", words)
         }
     };
-
-    scrollable(body)
-        .id(scrollable_id)
-        .on_scroll(|viewport| {
-            crate::domains::ui::interaction_ui::InteractionMessage::TabGridScrolled(
-                viewport,
-            )
-            .into()
-        })
-        .width(Length::Fill)
+    let title = tab
+        .and_then(|tab| tab.summary(collection_id))
+        .map_or("Collection", |summary| summary.title.as_str());
+    column![statement(kit, title), below]
         .height(Length::Fill)
         .into()
 }
 
-pub fn view_collection_detail(
-    state: &State,
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-) -> Element<'_, UiMessage> {
-    if let Some(editor) = crate::domains::ui::sharing::editor_view(state) {
-        return editor;
-    }
-    if let Some(editor) = crate::domains::ui::artwork::editor_view(state) {
-        return editor;
-    }
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let tab = collections::collections_tab(state);
-    let detail_state =
-        tab.and_then(|tab| tab.detail_states.get(&collection_id));
-    let item_state = tab.and_then(|tab| tab.item_states.get(&collection_id));
-    let refresh_state =
-        tab.and_then(|tab| tab.refresh_states.get(&collection_id));
-    let summary = tab.and_then(|tab| tab.summary(collection_id));
-
-    match detail_state {
-        Some(CollectionDetailLoadState::Loaded(detail)) => {
-            library::collection_detail_content(
-                state,
-                detail,
-                item_state,
-                refresh_state,
-            )
-        }
-        Some(CollectionDetailLoadState::Error(message)) => {
-            let title = summary
-                .map(|summary| summary.title.clone())
-                .unwrap_or_else(|| "Collection detail".to_string());
-            detail_shell(
-                collection_id,
-                title,
-                column![
-                    error_banner(message.clone()),
-                    button("Retry detail load")
-                        .on_press(
-                            UiShellMessage::ViewCollection(collection_id)
-                                .into()
-                        )
-                        .style(theme::Button::Secondary.style())
-                ]
-                .spacing(16)
-                .into(),
-                fonts,
-            )
-        }
-        Some(CollectionDetailLoadState::Loading)
-        | Some(CollectionDetailLoadState::NotLoaded)
-        | None => {
-            let title = summary
-                .map(|summary| summary.title.clone())
-                .unwrap_or_else(|| "Collection detail".to_string());
-            detail_shell(
-                collection_id,
-                title,
-                center_panel(
-                    "Loading collection detail…",
-                    "Getting the latest titles and artwork.",
-                    None,
-                    fonts,
-                ),
-                fonts,
-            )
-        }
-    }
-}
-
-fn collections_header(state: &State) -> Element<'_, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let sizes = &state.domains.ui.state.size_provider;
-    let creating = collections::collections_tab(state)
-        .is_some_and(|tab| tab.create_form.is_open);
-    let total = collections::collections_tab(state)
-        .map(|tab| tab.summaries.len())
-        .unwrap_or(0);
-    let loading = collections::collections_tab(state)
-        .map(|tab| tab.load_state.is_loading())
-        .unwrap_or(false);
-    let subtitle = if total == 0 {
-        "Build from an idea or start with an empty list".to_string()
-    } else {
-        format!(
-            "{total} collection{} available",
-            if total == 1 { "" } else { "s" }
-        )
-    };
-
-    let description = column![
-        text("Collections")
-            .font(collection_heading())
-            .size(fonts.title_lg)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text(subtitle)
-            .size(fonts.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-    ]
-    .spacing(sizes.spacing.xs);
-    let mut actions = row![].spacing(sizes.spacing.sm);
-    let (builder_label, builder) =
-        state.domains.ui.state.search_sessions.builder_entry(state);
-    actions = actions.push(text_action(
-        sizes,
-        builder_label,
-        "collection-builder",
-        Some(UiMessage::SearchSession(builder)),
-        ControlRole::Primary,
-    ));
-    if !creating {
-        actions = actions.push(text_action(
-            sizes,
-            "New blank list",
-            "collection-new",
-            Some(UiMessage::from(CollectionsMessage::ToggleCreateForm)),
-            ControlRole::Quiet,
-        ));
-    }
-    actions = actions.push(text_action(
-        sizes,
-        if loading { "Refreshing…" } else { "Refresh" },
-        "collection-refresh",
-        Some(UiMessage::from(CollectionsMessage::Refresh)),
-        ControlRole::Quiet,
-    ));
-    if state.window_size.width < sizes.scale(870.) {
-        column![description, actions.wrap()]
-            .spacing(sizes.spacing.sm)
-            .into()
-    } else {
-        row![description.width(Length::Fill), actions]
-            .spacing(sizes.spacing.md)
-            .align_y(iced::Alignment::Center)
-            .into()
-    }
-}
-
-fn collection_heading() -> iced::Font {
-    iced::Font {
-        weight: iced::font::Weight::Semibold,
-        ..iced::Font::with_name("Inter")
-    }
-}
-
-fn collection_create_form<'a>(
-    form: &'a CollectionCreateFormState,
-    sizes: &SizeProvider,
-) -> Element<'a, UiMessage> {
-    let fonts = &sizes.font;
-    let submit = text_action(
-        sizes,
-        if form.submitting {
-            "Creating…"
-        } else {
-            "Create collection"
-        },
-        "collection-create",
-        (!form.submitting)
-            .then(|| UiMessage::from(CollectionsMessage::SubmitCreate)),
-        ControlRole::Primary,
-    );
-    let caption = |label| {
-        text(label)
-            .size(fonts.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY)
-    };
-    let mut fields = column![
-        text("Create collection")
-            .font(collection_heading())
-            .size(fonts.subtitle)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        caption("Choose a name, then add titles to your collection."),
-        column![
-            caption("Collection title"),
-            text_input("Collection title", &form.title)
-                .id("collection-title")
-                .padding(sizes.scale(10.))
-                .size(fonts.body)
-                .style(theme::TextInput::style())
-                .on_input(|value| CollectionsMessage::CreateTitleChanged(value)
-                    .into())
-                .on_submit(CollectionsMessage::SubmitCreate.into())
-        ]
-        .spacing(sizes.spacing.xs),
-        column![
-            caption("Description (optional)"),
-            text_input("Description (optional)", &form.description)
-                .padding(sizes.scale(10.))
-                .size(fonts.body)
-                .style(theme::TextInput::style())
-                .on_input(|value| {
-                    CollectionsMessage::CreateDescriptionChanged(value).into()
-                })
-        ]
-        .spacing(sizes.spacing.xs),
-        row![
-            column![
-                text("Include")
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                pick_list(
-                    CollectionMediaScopeChoice::OPTIONS,
-                    Some(form.media_scope),
-                    |scope| CollectionsMessage::CreateScopeChanged(scope)
-                        .into(),
-                )
-                .placeholder("Media scope")
-                .text_size(fonts.body)
-                .padding(sizes.scale(9.))
-                .width(sizes.scale(208.)),
-            ]
-            .spacing(sizes.spacing.xs),
-            submit,
-            text_action(
-                sizes,
-                "Cancel",
-                "collection-cancel",
-                Some(UiMessage::from(CollectionsMessage::ToggleCreateForm)),
-                ControlRole::Quiet
-            ),
-        ]
-        .align_y(iced::Alignment::End)
-        .spacing(sizes.scale(12.))
-        .wrap(),
-    ]
-    .spacing(sizes.spacing.md);
-
-    if let Some(error) = form.error.as_deref() {
-        fields = fields.push(
-            text(error)
-                .size(fonts.caption)
-                .color(iced::Color::from_rgb8(255, 155, 139)),
-        );
-    }
-
-    container(fields)
-        .padding(sizes.spacing.lg)
-        .max_width(sizes.scale(720.))
-        .style(theme::Container::Card.style())
-        .into()
-}
-
-fn collection_card<'a>(
-    summary: &'a CollectionSummary,
-    state: &'a State,
-) -> Element<'a, UiMessage> {
-    use crate::domains::ui::artwork;
-    let sizes = &state.domains.ui.state.size_provider;
-    let fonts = &sizes.font;
-    let scale = sizes.scale;
-    iced::widget::responsive(move |bounds| {
-        let narrow = bounds.width < 560.0 * scale;
-        let art_width = (if narrow { 80.0 } else { 120.0 }) * scale;
-        let art = artwork::collection_cover(
-            state,
-            summary,
-            summary.artwork.poster_iid.or(summary.artwork.backdrop_iid),
-            art_width,
-            art_width * 1.5,
-        );
-        let mut labels = column![
-            text(summary.title.clone())
-                .shaping(text::Shaping::Advanced)
-                .font(collection_heading())
-                .size(fonts.subtitle)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            text(format!(
-                "{} · {}",
-                item_count_label(summary.item_count),
-                kind_label(summary.kind)
-            ))
-            .size(fonts.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        ]
-        .spacing(8.0 * scale)
-        .width(Length::Fill);
-        if let Some(description) = summary
-            .description
-            .as_ref()
-            .filter(|d| !d.trim().is_empty())
-        {
-            labels = labels.push(
-                text(description)
-                    .size(fonts.body)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            );
-        }
-        if is_materialization_stale(summary) {
-            labels = labels.push(
-                text(materialization_label(summary))
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::WARNING),
-            );
-        }
-        let event: UiMessage =
-            UiShellMessage::ViewCollection(summary.identity.id).into();
-        let card = button(
-            container(
-                row![art, labels]
-                    .spacing(18.0 * scale)
-                    .align_y(iced::Alignment::Center),
-            )
-            .padding(14.0 * scale)
-            .width(Length::Fill)
-            .style(theme::Container::Card.style()),
-        )
-        .on_press(UiShellMessage::ViewCollection(summary.identity.id).into())
-        .style(theme::Button::MediaCard.style())
-        .width(Length::Fill);
-        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-            card,
-            event,
-            scale,
-            iced::widget::Id::from(format!(
-                "collection-directory:{}",
-                summary.identity.id
-            )),
-        )
-    })
-    .height(Length::Shrink)
-    .into()
-}
-
-fn error_banner<'a>(message: impl Into<String>) -> Element<'a, UiMessage> {
-    container(
-        row![
-            text(message.into()).color(theme::MediaServerTheme::ERROR),
-            Space::new().width(Length::Fill),
-            button("Retry")
-                .on_press(CollectionsMessage::Retry.into())
-                .style(theme::Button::Text.style()),
-        ]
-        .align_y(iced::Alignment::Center),
-    )
-    .padding(12)
-    .style(theme::Container::Card.style())
-    .into()
-}
-
-fn center_panel<'a>(
-    title: &'a str,
-    body: &'a str,
-    action: Option<&'a str>,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
-) -> Element<'a, UiMessage> {
-    let mut content = column![
-        text(title)
-            .size(fonts.subtitle)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text(body)
-            .size(fonts.body)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-    ]
-    .spacing(12)
-    .align_x(iced::Alignment::Center);
-
-    if let Some(label) = action {
-        content = content.push(
-            button(label)
-                .on_press(CollectionsMessage::Retry.into())
-                .style(theme::Button::Secondary.style()),
-        );
-    }
-
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fixed(260.0))
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .style(theme::Container::Default.style())
-        .into()
-}
-
-fn collection_status_cards<'a>(
-    status: CollectionStatusSummary,
-    detail: &'a CollectionDetail,
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-    refresh_state: Option<&CollectionRefreshState>,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
-    narrow: bool,
-) -> Element<'a, UiMessage> {
-    let refreshing =
-        matches!(refresh_state, Some(CollectionRefreshState::Refreshing));
-    let refresh_control: Element<'a, UiMessage> =
-        if let Some(label) = status.refresh_label.clone() {
-            let mut control =
-                button(text(label)).style(theme::Button::Secondary.style());
-            if !refreshing {
-                control = control.on_press(
-                    CollectionsMessage::RefreshMaterialization(collection_id)
-                        .into(),
-                );
-            }
-            control.into()
-        } else {
-            text("Refresh unavailable for this source")
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY)
-                .into()
-        };
-
-    let source_heading = if collections::is_manual_collection(&detail.summary) {
-        "Collection source"
-    } else {
-        "Read-only source"
-    };
-    let mut source_card = column![
-        text(source_heading)
-            .size(fonts.subtitle)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text(status.source_summary.clone())
-            .size(fonts.body)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        text(status.provenance_summary.clone())
-            .size(fonts.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        refresh_control,
-    ]
-    .spacing(8);
-
-    if let Some(message) = status.refresh_error.as_deref() {
-        source_card = source_card.push(
-            text(format!("Refresh failed: {message}"))
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::ERROR),
-        );
-    }
-
-    let tiles = vec![
-        metadata_tile("Rule / source", status.rule_summary.clone(), fonts),
-        metadata_tile(
-            "Materialization",
-            status.materialization_summary.clone(),
-            fonts,
-        ),
-        metadata_tile(
-            "Shelf placement",
-            shelf_placements_summary(&detail.shelf_placements),
-            fonts,
-        ),
-    ];
-    let metadata: Element<'a, UiMessage> = if narrow {
-        column(tiles).spacing(12).into()
-    } else {
-        row(tiles).spacing(12).into()
-    };
-
-    column![
-        container(source_card)
-            .padding(18)
-            .style(theme::Container::Card.style()),
-        metadata,
-    ]
-    .spacing(12)
-    .into()
-}
-
-fn metadata_tile<'a>(
-    title: &'a str,
-    body: String,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
-) -> Element<'a, UiMessage> {
-    container(
-        column![
-            text(title)
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            text(body)
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        ]
-        .spacing(6),
-    )
-    .padding(14)
-    .width(Length::FillPortion(1))
-    .style(theme::Container::Card.style())
-    .into()
-}
-
-fn detail_shell<'a>(
-    collection_id: ferrex_core::api::types::collections::CollectionId,
-    title: String,
-    content: Element<'a, UiMessage>,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
-) -> Element<'a, UiMessage> {
-    scrollable(
-        column![
-            text(title)
-                .size(fonts.title)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            content,
-        ]
-        .spacing(18)
-        .padding(32),
-    )
-    .id(collections::collection_detail_scroll_id(collection_id))
-    .on_scroll(move |viewport| {
-        CollectionsMessage::DetailScrolled(
-            collection_id,
-            viewport.absolute_offset().y,
-        )
-        .into()
-    })
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+/// What takes the place of the page: who can see a collection, or its
+/// pictures.
+fn editor(state: &State) -> Option<Element<'_, UiMessage>> {
+    crate::domains::ui::sharing::editor_view(state)
+        .or_else(|| crate::domains::ui::artwork::editor_view(state))
 }
 
 fn collection_item_action(
@@ -1231,6 +682,13 @@ fn format_datetime(value: DateTime<Utc>) -> String {
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
+}
+
+fn title_count(count: u64) -> String {
+    match count {
+        1 => "1 title".to_owned(),
+        _ => format!("{count} titles"),
+    }
 }
 
 fn item_count_label(count: u32) -> String {

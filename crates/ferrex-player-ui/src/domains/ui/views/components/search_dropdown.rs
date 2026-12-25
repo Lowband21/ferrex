@@ -1,4 +1,5 @@
 //! Reuse the same editors for native windows and overlay routes.
+use super::search_input_scope::{Keys, considered_id};
 use crate::{
     common::messages::DomainMessage as Message,
     domains::ui::views::{header, tenfoot},
@@ -29,7 +30,17 @@ pub(crate) fn desktop_scope<'a>(
     state: &'a State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    scope_with_navigation(state, content, true, false)
+    let keys = own_keys(state);
+    scope_with_navigation(state, content, keys, false)
+}
+
+/// Which keys a page of the desktop keeps for itself.
+fn own_keys(state: &State) -> Keys {
+    if state.domains.ui.state.search_sessions.workspace.builder() {
+        Keys::Draft
+    } else {
+        Keys::Titles
+    }
 }
 
 /// Retain measured result/card scroll, native text selection and IME while the
@@ -38,12 +49,12 @@ pub(crate) fn scroll_only_scope<'a>(
     state: &'a State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    scope_with_navigation(state, content, false, false)
+    scope_with_navigation(state, content, Keys::Rest, false)
 }
 fn scope_with_navigation<'a>(
     state: &'a State,
     content: Element<'a, Message>,
-    navigation: bool,
+    keys: Keys,
     detached: bool,
 ) -> Element<'a, Message> {
     let search = &state.domains.search.state;
@@ -57,10 +68,21 @@ fn scope_with_navigation<'a>(
             )
         })
         .unwrap_or((search.window_scroll_offset, &search.card_scroll_offsets));
+    let considered = match keys {
+        Keys::Draft => {
+            let draft = &state.domains.ui.state.exploration;
+            draft.displayed_considered_results()
+        }
+        Keys::Titles | Keys::Rest => &[],
+    };
     super::search_input_scope::scope(
         content,
         search.escape_pending,
         search.visible_result_indices(),
+        considered
+            .iter()
+            .map(|(id, _)| considered_id(*id))
+            .collect(),
         offset,
         search.selected_index,
         cards,
@@ -78,7 +100,7 @@ fn scope_with_navigation<'a>(
             })
             .collect(),
         search.media_tab,
-        navigation,
+        keys,
         viewport,
     )
 }
@@ -87,7 +109,7 @@ pub fn view_search_window(state: &State) -> Element<'_, Message> {
     scope_with_navigation(
         state,
         super::search_workspace::view(state, true),
-        true,
+        own_keys(state),
         true,
     )
 }

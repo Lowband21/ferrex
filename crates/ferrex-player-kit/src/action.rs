@@ -37,6 +37,7 @@ pub fn action<'a, Message: 'a>(
     Action {
         kit: *kit,
         word: word.into_fragment(),
+        name: None,
         icon: None,
         only_icon: false,
         role: Role::Plain,
@@ -55,6 +56,7 @@ pub fn action<'a, Message: 'a>(
 pub struct Action<'a, Message> {
     kit: Kit,
     word: Cow<'a, str>,
+    name: Option<Cow<'a, str>>,
     icon: Option<Icon>,
     only_icon: bool,
     role: Role,
@@ -78,6 +80,8 @@ pub(crate) enum Setting {
     Grouped,
     /// In a bar, as high as the bar.
     Bar,
+    /// In the tall bar on top of a page, as high as the bar.
+    Head,
     /// In the low strip at the bottom of the window, with smaller words.
     Foot,
     /// In a bar that asks for attention.
@@ -163,6 +167,16 @@ impl<'a, Message> Action<'a, Message> {
         }
     }
 
+    /// Says what it does in full, where the word on it only makes sense beside
+    /// what stands around it. It is found by this name.
+    #[must_use]
+    pub fn named(self, name: impl IntoFragment<'a>) -> Self {
+        Self {
+            name: Some(name.into_fragment()),
+            ..self
+        }
+    }
+
     /// Its width. By default it is as wide as its word.
     #[must_use]
     pub fn width(self, width: impl Into<Length>) -> Self {
@@ -220,9 +234,17 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
                 .into()
         };
         let side = match (self.only_icon, role, setting) {
+            (true, _, Setting::Head) => space::TINY,
             (true, ..) => 9.0,
-            (_, Role::Lead, Setting::Bar) => 26.0,
+            (_, Role::Lead, Setting::Bar | Setting::Head) => 26.0,
             _ => 16.0,
+        };
+        let least = match (self.only_icon, setting) {
+            // A square where there is room. The sign stays whole without it.
+            (true, Setting::Head) => kit.px(height::HEADER) - 1.0,
+            // Warnings below each other line up their actions.
+            (_, Setting::WarmBar) => kit.px(132.0),
+            _ => 0.0,
         };
         let control: Press<'a, Message> = press(&kit, content, move |status| {
             paint(&kit, role, setting, busy, status)
@@ -233,14 +255,9 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
             Setting::Alone => Length::Fixed(kit.px(height::CONTROL)),
             _ => Length::Fill,
         })
-        // Warnings below each other line up their actions.
-        .no_narrower(if setting == Setting::WarmBar {
-            kit.px(132.0)
-        } else {
-            0.0
-        })
+        .no_narrower(least)
         .align_x(Alignment::Center)
-        .named(self.word.clone())
+        .named(self.name.unwrap_or_else(|| self.word.clone()))
         .busy(busy.then(|| match role {
             Role::Lead => kit.ink(Ink::OnLead),
             _ => kit.mark(),
@@ -251,10 +268,11 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
             None => control,
         };
         let hint = self.more.or(self.only_icon.then_some(self.word));
-        match hint {
-            Some(hint) => tip(&kit, control, hint).place(self.place).into(),
-            None => control.into(),
-        }
+        // Also without a hint. Otherwise an action that gives up its word in a
+        // narrow row would be a new control there, without the keyboard.
+        tip(&kit, control, hint.unwrap_or_default())
+            .place(self.place)
+            .into()
     }
 }
 
@@ -281,10 +299,10 @@ fn paint(
         };
         return Paint::fill(fill).text(text);
     }
+    let flat = matches!(setting, Setting::Bar | Setting::Head | Setting::Foot);
     let rest = match (setting, role) {
-        (Setting::Alone, Role::Quiet) | (Setting::Bar | Setting::Foot, _) => {
-            None
-        }
+        (Setting::Alone, Role::Quiet) => None,
+        _ if flat => None,
         (Setting::WarmBar, _) => Some(tone::WARM_RAISED),
         _ => Some(tone::TRACK),
     };
@@ -309,12 +327,11 @@ fn paint(
     } else {
         rest
     };
-    let text = match (role, setting) {
+    let text = match role {
         _ if disabled => mix(tone::PANEL, kit.ink(Ink::Dim), 0.7),
-        (Role::Danger, _) => kit.ink(Ink::Danger),
-        (Role::Quiet, _) | (_, Setting::Bar | Setting::Foot) => {
-            kit.ink(Ink::Soft)
-        }
+        Role::Danger => kit.ink(Ink::Danger),
+        Role::Quiet => kit.ink(Ink::Soft),
+        _ if flat => kit.ink(Ink::Soft),
         _ => kit.ink(Ink::Text),
     };
     let edges = match (setting, role) {
@@ -465,6 +482,7 @@ mod tests {
         let settings = [
             Setting::Alone,
             Setting::Bar,
+            Setting::Head,
             Setting::Foot,
             Setting::WarmBar,
         ];

@@ -345,7 +345,10 @@ pub fn focus_search(state: &State) -> DomainUpdateResult {
 }
 
 pub fn focus_search_input(state: &State) -> DomainUpdateResult {
-    if state.domains.search.state.escape_pending {
+    if state.domains.ui.state.search_sessions.asks() {
+        // The window only came back to the front.
+        DomainUpdateResult::task(Task::none())
+    } else if state.domains.search.state.escape_pending {
         DomainUpdateResult::task(crate::common::input_focus::blur_search(state))
     } else if state.domains.search.state.presentation.is_open() {
         DomainUpdateResult::task(super::focus::focus_active_search_input(state))
@@ -432,6 +435,16 @@ mod tests {
         assert!(!settings.exit_on_close_request);
         assert_eq!(settings.level, window::Level::Normal);
         assert_eq!(settings.size, state.window_size);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_question_in_the_search_window_keeps_the_keyboard() {
+        let mut state = State::default();
+        state.domains.search.state.presentation =
+            SearchPresentation::DetachedWindow;
+        assert_eq!(focus_search_input(&state).task.units(), 1);
+        state.domains.ui.state.search_sessions.confirm_clear = true;
+        assert_eq!(focus_search_input(&state).task.units(), 0);
     }
 
     #[tokio::test(flavor = "current_thread")]

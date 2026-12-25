@@ -291,7 +291,7 @@ fn native_search_material_poster() {
         .results
         .sort_by(|a, b| a.title.cmp(&b.title));
     state.domains.search.state.selected_index = Some(0);
-    // Native narrow capture: the first poster spans x32..108, y381..495.
+    // Native narrow capture: the first poster spans x35..111, y397..511.
     // Actual pointer input must pass through the new material/focus layers.
     let state = stage(
         state,

@@ -23,9 +23,22 @@ pub(crate) fn wide_action<'a>(
     primary: bool,
     message: UiMessage,
 ) -> Element<'a, UiMessage> {
-    use crate::domains::ui::{
-        views::components::primitives::{ControlRole, ControlStyle},
-        widgets::keyboard_action::media_action,
+    let scale = state.domains.ui.state.size_provider.scale;
+    let control = wide_button(state, label, primary).on_press(message.clone());
+    crate::domains::ui::widgets::keyboard_action::media_action(
+        control, message, scale, id, None,
+    )
+}
+
+/// What an action on a wide card looks like. The one that plays the title
+/// leads.
+pub(crate) fn wide_button<'a>(
+    state: &State,
+    label: &'static str,
+    primary: bool,
+) -> iced::widget::Button<'a, UiMessage> {
+    use crate::domains::ui::views::components::primitives::{
+        ControlRole, ControlStyle,
     };
     let sizes = &state.domains.ui.state.size_provider;
     let role = if primary {
@@ -46,11 +59,9 @@ pub(crate) fn wide_action<'a>(
             sizes.scale(15.),
         ));
     }
-    let control = button(content.push(text))
+    button(content.push(text))
         .padding([sizes.scale(9.), sizes.scale(12.)])
-        .on_press(message.clone())
-        .style(ControlStyle::desktop(sizes).button(role, Default::default()));
-    media_action(control, message, sizes.scale, id, None)
+        .style(ControlStyle::desktop(sizes).button(role, Default::default()))
 }
 
 /// A landscape card keeps its playback controls and row height. The corner
@@ -285,6 +296,7 @@ pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
     .id(retained.scroll_id.clone())
     .on_scroll(on_scroll)
     .height(window.map_or(Length::Fill, Length::Fixed))
+    .style(theme::Scrollable::style())
     .into()
 }
 

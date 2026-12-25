@@ -1453,8 +1453,15 @@ pub fn toggle<'a, Message: 'a>(
             _ => tone::TRACK,
         };
         let line = if on { kit.mark() } else { tone::SEAM_STRONG };
-        let ink = if on { Ink::Text } else { Ink::Soft };
-        Paint::fill(fill).edges(Edges::all(line)).text(kit.ink(ink))
+        let ink = kit.ink(if on { Ink::Text } else { Ink::Soft });
+        // Whether it is on can still be seen when it cannot be pressed.
+        let (line, ink) = if status.disabled {
+            let faint = mix(tone::PANEL, kit.ink(Ink::Dim), 0.7);
+            (mix(tone::PANEL, line, 0.45), faint)
+        } else {
+            (line, ink)
+        };
+        Paint::fill(fill).edges(Edges::all(line)).text(ink)
     })
     .named(name)
     .padding(kit.pad(0.0, 11.0))

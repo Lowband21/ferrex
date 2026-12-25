@@ -1,7 +1,7 @@
 //! Search domain types and state management
 
 use ferrex_core::query::types::SearchField;
-use ferrex_model::LibraryId;
+use ferrex_model::{LibraryId, MediaID};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -197,6 +197,21 @@ pub struct CachedSearchResponses {
     pub strategy: SearchStrategy,
 }
 
+/// What somebody tried to do. When it did not work, another try repeats this
+/// and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Attempt {
+    /// A search, or a draft.
+    #[default]
+    Search,
+    /// To get a further page of the results.
+    Page,
+    /// To open one of the titles.
+    Open(MediaID),
+    /// To save one of the titles to a collection.
+    Save(MediaID),
+}
+
 /// Main search domain state
 #[derive(Debug, Clone)]
 pub struct SearchState {
@@ -255,6 +270,8 @@ pub struct SearchState {
     pub current_strategy: Option<SearchStrategy>,
     /// Error message if search failed
     pub error: Option<String>,
+    /// What the error is about; see [`SearchState::fail`].
+    pub failed: Attempt,
     /// Selected library for search scope
     pub library_id: Option<LibraryId>,
     /// Exact filters shared by deterministic Search and explicit Discover.
@@ -308,6 +325,7 @@ impl Default for SearchState {
             debounce_duration: Duration::from_millis(200),
             current_strategy: None,
             error: None,
+            failed: Attempt::default(),
             library_id: None,
             filters: Default::default(),
             search_fields: vec![SearchField::All],
@@ -328,6 +346,17 @@ impl Default for SearchState {
     profiling::all_functions
 )]
 impl SearchState {
+    /// Says what did not work, and why.
+    pub fn fail(&mut self, attempt: Attempt, why: impl Into<String>) {
+        self.failed = attempt;
+        self.error = Some(why.into());
+    }
+
+    /// Whether the next page was asked for and did not get through.
+    pub fn lacks_page(&self) -> bool {
+        self.error.is_some() && self.failed == Attempt::Page
+    }
+
     pub(crate) fn capture_tab_page(&mut self, identity: SearchRequestIdentity) {
         self.retain_tab_pages(&identity);
         self.tab_pages[self.media_tab.index()] = Some(SearchTabPage {

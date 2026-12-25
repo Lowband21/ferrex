@@ -25,11 +25,10 @@ use lucide_icons::Icon;
 use std::borrow::Cow;
 
 /// Something that needs the user: what happened, what it means, and what to
-/// do about it.
+/// do about it. The detail may be empty when the title says it all.
 ///
-/// As an element it is a row. There the `title` may be a whole sentence that
-/// says all of it, with an empty `detail`. [`Attention::tile`] turns it into
-/// a tile.
+/// As an element it is a row, where such a title may be a whole sentence.
+/// [`Attention::tile`] turns it into a tile.
 pub fn attention<'a, Message: 'a>(
     kit: &Kit,
     title: impl IntoFragment<'a>,
@@ -78,6 +77,8 @@ impl<'a, Message: Clone + 'static> Attention<'a, Message> {
     /// [`tone::WARM`].
     pub fn tile(self) -> Element<'a, Message> {
         let kit = self.kit;
+        let detail = (!self.detail.is_empty())
+            .then(|| prose(&kit, self.detail, Type::Body, Ink::Soft));
         let words = Column::new()
             .push(
                 iced::widget::text(self.title)
@@ -89,7 +90,7 @@ impl<'a, Message: Clone + 'static> Attention<'a, Message> {
                     .shaping(iced::advanced::text::Shaping::Advanced)
                     .color(kit.ink(Ink::Text)),
             )
-            .push(prose(&kit, self.detail, Type::Body, Ink::Soft))
+            .push(detail)
             .spacing(kit.px(5.0));
         let actions =
             (!self.actions.is_empty()).then(|| steps(&kit, self.actions));
@@ -175,23 +176,65 @@ impl<'a, Message: Clone + 'static> From<Attention<'a, Message>>
     }
 }
 
-/// Says above a page that something worked. It needs no answer.
+/// Says above a page that something worked. It needs no answer, but it can
+/// lead to what came of it.
 pub fn done<'a, Message: 'a>(
     kit: &Kit,
     words: impl IntoFragment<'a>,
-) -> Element<'a, Message> {
-    let line = Row::new()
-        .push(icon(kit, Icon::Check).ink(Ink::Good))
-        .push(label(kit, words).ink(Ink::Soft).fill())
-        .spacing(kit.px(space::GAP))
-        .align_y(Alignment::Center);
-    surface(Paint::fill(tone::RAISED), line)
-        .padding(kit.pad(0.0, space::EDGE))
-        .width(Length::Fill)
-        .at_least(kit.px(height::CONTROL))
-        .align_y(Alignment::Center)
-        .edge(Side::Bottom, tone::SEAM)
-        .into()
+) -> Done<'a, Message> {
+    Done {
+        kit: *kit,
+        words: words.into_fragment(),
+        action: None,
+    }
+}
+
+/// See [`done`].
+pub struct Done<'a, Message> {
+    kit: Kit,
+    words: Cow<'a, str>,
+    action: Option<Action<'a, Message>>,
+}
+
+crate::opaque_debug!(Done);
+
+impl<'a, Message> Done<'a, Message> {
+    /// Leads to what came of it.
+    #[must_use]
+    pub fn action(
+        self,
+        action: impl Into<Option<Action<'a, Message>>>,
+    ) -> Self {
+        Self {
+            action: action.into(),
+            ..self
+        }
+    }
+}
+
+impl<'a, Message: Clone + 'static> From<Done<'a, Message>>
+    for Element<'a, Message>
+{
+    fn from(done: Done<'a, Message>) -> Self {
+        let kit = done.kit;
+        let words = Row::new()
+            .push(icon(&kit, Icon::Check).ink(Ink::Good))
+            .push(label(&kit, done.words).ink(Ink::Soft).fill())
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center);
+        let words = surface(Paint::none(), words)
+            .padding(kit.pad(0.0, space::EDGE))
+            .width(Length::Fill)
+            .at_least(kit.px(height::CONTROL) - 1.0)
+            .align_y(Alignment::Center);
+        let action = done.action.into_iter().collect();
+        let line = ends(words, ending(action, Setting::Bar));
+        surface(Paint::fill(tone::RAISED), line.keep(kit.px(120.0)))
+            .width(Length::Fill)
+            .padding(Padding::ZERO.bottom(1.0))
+            .edge(Side::Bottom, tone::SEAM)
+            .into()
+    }
 }
 
 /// What a [`toast`] is about.
@@ -322,7 +365,8 @@ enum Kind {
     Failed,
 }
 
-/// Nothing is here. Say why, and what puts something here.
+/// Nothing is here. Say why, and what puts something here. The detail may be
+/// empty when the next step says it all.
 pub fn empty<'a, Message: 'a>(
     kit: &Kit,
     icon: Icon,
@@ -402,7 +446,8 @@ impl<'a, Message: Clone + 'static> From<State<'a, Message>>
             }
         };
         let title = label(&kit, state.title).size(Type::Heading).strong();
-        let detail = prose(&kit, state.detail, Type::Body, Ink::Soft).center();
+        let detail = (!state.detail.is_empty())
+            .then(|| prose(&kit, state.detail, Type::Body, Ink::Soft).center());
         let words = Column::new()
             .push(sign)
             .push(title)

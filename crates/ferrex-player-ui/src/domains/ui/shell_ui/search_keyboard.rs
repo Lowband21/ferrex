@@ -54,7 +54,7 @@ impl Field {
             Self::Instruction => exploration::view::REFINEMENT_INPUT,
             Self::Quality => exploration::view::QUALITY_INPUT,
             Self::SaveTitle => exploration::view::SAVE_TITLE_INPUT,
-            Self::FailedPrompt => "exploration-failed-prompt",
+            Self::FailedPrompt => exploration::view::FAILED_INPUT,
         })
     }
     pub fn from_id(id: &Id) -> Option<Self> {

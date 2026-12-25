@@ -58,6 +58,7 @@ use crate::infra::shader_widgets::background::state::BackgroundShaderState;
 use crate::infra::shader_widgets::poster::{PosterFace, PosterInstanceKey};
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
+    domains::search::types::Attempt,
     state::State,
 };
 
@@ -439,7 +440,8 @@ pub enum CollectionSaveMessage {
     /// Take one of the visible layer's actions.
     Activate(SaveActionKind),
     NewCollectionNameChanged(String),
-    FocusNewCollectionName,
+    /// The pointer pressed a control of the layer.
+    Focus(CollectionSaveFocus),
     CreateAndSave,
     MoveFocus {
         backward: bool,
@@ -722,10 +724,10 @@ fn dispatch(
             }
             result
         }
-        M::FocusNewCollectionName => {
+        M::Focus(target) => {
             let save = &mut state.domains.ui.state.collection_save;
-            if save.visible && save.layer().is_some_and(|l| l.name.is_some()) {
-                save.focus = Some(CollectionSaveFocus::NameField);
+            if save.visible && save.focus_targets().contains(&target) {
+                save.focus = Some(target);
             }
             none()
         }
@@ -1760,17 +1762,24 @@ fn open_from_search(state: &mut State, media: MediaID) -> DomainUpdateResult {
     {
         return none();
     }
-    let Some(index) = search.results.iter().position(|r| {
-        r.media_ref.as_ref().and_then(search_media_id) == Some(media)
-    }) else {
+    let found = super::search_surface::shown(state).find_map(|(place, one)| {
+        let found = one.media_ref.as_ref()?;
+        (search_media_id(found) == Some(media))
+            .then(|| (place, one.library_id, found.clone()))
+    });
+    let Some((place, named, found)) = found else {
         return none();
     };
-    if !super::search_surface::prepare_result(state, index) {
+    let save = Attempt::Save;
+    if !super::search_surface::prepare_result(state, found, named, save) {
         return none();
     }
-    state.domains.search.state.selected_index = Some(index);
-    state.domains.search.state.escape_pending = true;
-    state.domains.search.state.save_focused = true;
+    let search = &mut state.domains.search.state;
+    search.escape_pending = true;
+    if place.is_some() {
+        search.selected_index = place;
+        search.save_focused = true;
+    }
     let mut result = open(state, media, None);
     if state.domains.ui.state.collection_save.visible {
         result.task =
@@ -1812,6 +1821,9 @@ fn new_collection_request(
 }
 
 #[cfg(test)]
+mod view_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domains::ui::shell_ui::{
@@ -1828,7 +1840,7 @@ mod tests {
 
     /// Signed-in state whose API lists one writable collection, and a movie the
     /// repository can name.
-    async fn fixture()
+    pub(super) async fn fixture()
     -> (State, Arc<TestApiService>, CollectionSummary, MediaID) {
         fixture_with(None).await
     }
@@ -1971,12 +1983,15 @@ mod tests {
         settle_all(state, vec![task]).await
     }
 
-    async fn send(state: &mut State, message: CollectionSaveMessage) {
+    pub(super) async fn send(
+        state: &mut State,
+        message: CollectionSaveMessage,
+    ) {
         let task = ui(state, message).task;
         settle(state, task).await
     }
 
-    fn layer(state: &State) -> &SaveLayer {
+    pub(super) fn layer(state: &State) -> &SaveLayer {
         state
             .domains
             .ui

@@ -14,7 +14,7 @@ use ferrex_core::{
 };
 use ferrex_model::LibraryId;
 use ferrex_player_api::services::api::ApiService;
-use ferrex_player_library::repository::{Accessor, ReadOnly};
+use ferrex_player_library::repository::{Accessor, ReadOnly, RepositoryError};
 use std::{sync::Arc, time::Instant};
 
 #[derive(Debug)]
@@ -251,12 +251,18 @@ impl SearchService {
         request.fuzzy = fuzzy;
         request.filters = effective_filters(filters, library_id)?;
         request.page_size = page_size;
+        let further = cursor.is_some();
         request.cursor = cursor;
         request.group_type = group_type;
         let page = service.global_search(request).await.map_err(|error| {
-            SearchError::Server(format!(
-                "Search failed: {error}. Check the connection and retry."
-            ))
+            match error {
+                RepositoryError::HttpStatus {
+                    status: 400 | 409, ..
+                } if further => SearchError::Outdated,
+                error => SearchError::Server(format!(
+                    "Search failed: {error}. Check the connection and retry."
+                )),
+            }
         })?;
         if let Some(kind) = group_type {
             let valid = page.group_type == Some(kind)

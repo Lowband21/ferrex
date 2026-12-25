@@ -105,8 +105,11 @@ fn update_ui_inner(
     if let Some(selection) = super::bulk_watch::intercept(state, &message) {
         return super::bulk_watch::update(state, selection);
     }
+    // What the window says of itself passes by the artwork editor. It loses
+    // the focus to the file chooser, and gets it back.
     if state.domains.ui.state.artwork.editor.is_some()
         && let UiMessage::Shell(shell) = &message
+        && !super::artwork::remote::routes_input(shell)
     {
         if !super::artwork::remote::active(state) {
             return super::artwork::update(
@@ -114,18 +117,14 @@ fn update_ui_inner(
                 super::artwork::Message::Close,
             );
         }
-        if !super::artwork::remote::routes_input(shell) {
-            // The window may lose focus for the file chooser. Only an explicit
-            // Back can dismiss a field or offer to discard its pending changes.
-            return if matches!(
-                shell,
-                super::shell_ui::UiShellMessage::NavigateBack
-            ) {
-                super::artwork::remote::back(state)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            };
-        }
+        // Only an explicit Back can dismiss a field or offer to discard its
+        // pending changes.
+        return if matches!(shell, super::shell_ui::UiShellMessage::NavigateBack)
+        {
+            super::artwork::remote::back(state)
+        } else {
+            DomainUpdateResult::task(Task::none())
+        };
     }
     super::views::tenfoot::components::navigation::capture_action(
         state, &message,

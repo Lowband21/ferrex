@@ -5,7 +5,6 @@ use crate::domains::ui::interaction_ui::InteractionMessage;
 use crate::domains::ui::theme;
 use crate::domains::ui::types::ViewState;
 use crate::domains::ui::views::auth::view_auth;
-use crate::domains::ui::views::collection_save::view_collection_save;
 use crate::domains::ui::views::collections::view_collection_detail;
 use crate::domains::ui::views::components::primitives::couch_button;
 #[cfg(test)]
@@ -615,18 +614,9 @@ fn view_content(
     };
 
     let with_collection_save =
-        if let Some(overlay) = view_collection_save(state) {
-            Stack::new()
-                .push(with_search_overlay)
-                .push(overlay.map(DomainMessage::from))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            with_search_overlay
-        };
-
-    let with_collection_save = compose_browse_save(state, with_collection_save);
+        ui::views::collection_save::compose(state, with_search_overlay);
+    let with_collection_save =
+        ui::collections::view::compose(state, with_collection_save);
     let with_collection_save =
         ui::bulk_watch::compose(state, with_collection_save);
     let with_collection_save =
@@ -1119,41 +1109,4 @@ fn view_player(
 /// Get the lucide font
 pub fn lucide_font() -> Font {
     Font::with_name("lucide")
-}
-
-fn compose_browse_save<'a>(
-    state: &'a State,
-    background: Element<'a, DomainMessage>,
-) -> Element<'a, DomainMessage> {
-    let Some(content) = ui::collections::view::browse_save_view(state) else {
-        return background;
-    };
-    let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(
-        &state.domains.ui.state.size_provider,
-    );
-    let panel = container(content.map(DomainMessage::from)).style(
-        ui::views::components::primitives::SourceControlPaint::browse_naming_panel,
-    );
-    let content: Element<'_, DomainMessage> = container(panel)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .padding(state.domains.ui.state.size_provider.spacing.md)
-        .style(theme::resolved_modal_backdrop(surfaces))
-        .into();
-    // Native Stack creates a renderer layer for its second child. Keep the
-    // opted-in naming surface above the caller's batched artwork primitives;
-    // modal_scope continues to own exactly the same input/focus isolation.
-    let content = Stack::new()
-        .push(Space::new().width(Length::Fill).height(Length::Fill))
-        .push(content);
-    ui::widgets::modal_scope(
-        background,
-        content,
-        |key, modifiers, repeat, composing| {
-            ui::collections::view::browse_save_key(
-                state, key, modifiers, repeat, composing,
-            )
-            .map(|message| DomainMessage::Ui(message.into()))
-        },
-    )
 }

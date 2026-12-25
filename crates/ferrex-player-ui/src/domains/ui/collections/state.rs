@@ -8,7 +8,7 @@ use ferrex_player_api::collection_authoring::{
 };
 use std::collections::HashSet;
 
-pub(super) const EDIT_SOURCE_CHANGED: &str =
+pub(crate) const EDIT_SOURCE_CHANGED: &str =
     "Collection changed; reload before editing";
 
 #[derive(Debug, Clone)]
@@ -61,6 +61,27 @@ impl CollectionToolbarPanel {
             | Self::Move { .. } => "collection-toolbar-actions",
             Self::OriginalSave => "collection-toolbar-check",
         }
+    }
+
+    /// The controls that lead to it, best first. The row may have become too
+    /// narrow for the one it was opened from.
+    pub(crate) fn triggers(
+        self,
+        mode: crate::domains::ui::views::library_surface::ViewMode,
+    ) -> Vec<&'static str> {
+        use crate::domains::ui::views::library_surface::ViewMode;
+        let mut triggers = vec![self.trigger()];
+        triggers.extend(match (self, mode) {
+            (Self::Mode, ViewMode::Wide) => Some("collection-toolbar-wide"),
+            (Self::Mode, ViewMode::Posters) => {
+                Some("collection-toolbar-posters")
+            }
+            (Self::Query, _) => Some("collection-title-filter"),
+            _ => None,
+        });
+        triggers
+            .extend(["collection-toolbar-actions", "collection-toolbar-more"]);
+        triggers
     }
 }
 #[derive(Debug, Clone)]

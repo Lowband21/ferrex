@@ -4,7 +4,7 @@ use crate::domains::ui::collections::{
 };
 use crate::domains::ui::{
     types::ViewState,
-    views::library_surface::{self, SurfaceGeometry, SurfaceId},
+    views::library_surface::{self, SurfaceId},
 };
 use ferrex_core::{
     api::types::collections::*, domain::content_access::ContentAccessSnapshot,
@@ -254,13 +254,9 @@ async fn viewport_keeps_pending_occurrence_positions_and_large_batches_advance()
             .is_none(),
         "available members beyond pending rows are not the rendered window"
     );
-    let layout = &state.domains.ui.state.scaled_layout;
-    let geometry = SurfaceGeometry::new(
+    let geometry = crate::domains::ui::views::collections::geometry(
+        &state,
         library_surface::ViewMode::Wide,
-        state.window_size.width - 32.0,
-        layout.scale,
-        layout.container_width,
-        layout.poster_total_height + 2.0 * layout.v_animation_padding,
     );
     library_surface::retained_mut(&mut state)
         .surface_mut(SurfaceId::Collection(id))

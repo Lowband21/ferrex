@@ -1,6 +1,9 @@
 //! In-app desktop search owns navigation keys while its text input keeps editing/IME.
 use crate::common::messages::DomainMessage;
 use crate::domains::search::types::SearchMediaTab;
+use crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID;
+use ferrex_core::player_prelude::MediaID;
+use ferrex_player_kit::focus;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
     widget::{Id, Operation, Tree, operation, tree},
@@ -14,24 +17,26 @@ pub(super) fn scope<'a>(
     content: Element<'a, DomainMessage>,
     result_mode: bool,
     result_indices: Vec<usize>,
+    considered: Vec<Id>,
     scroll_offset: f32,
     selected: Option<usize>,
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
-    navigation: bool,
+    keys: Keys,
     viewport: Option<crate::domains::ui::search_surface::viewport::Identity>,
 ) -> Element<'a, DomainMessage> {
     Element::new(SearchInputScope {
         content,
         result_mode,
         result_indices,
+        considered,
         scroll_offset,
         selected,
         card_offsets,
         card_keys,
         media_tab,
-        navigation,
+        keys,
         viewport,
         results_id: viewport
             .map(|identity| identity.results_id())
@@ -46,15 +51,34 @@ struct SearchInputScope<'a> {
     content: Element<'a, DomainMessage>,
     result_mode: bool,
     result_indices: Vec<usize>,
+    /// The titles below the picks of a draft.
+    considered: Vec<Id>,
     scroll_offset: f32,
     selected: Option<usize>,
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
-    navigation: bool,
+    keys: Keys,
     viewport: Option<crate::domains::ui::search_surface::viewport::Identity>,
     results_id: Id,
 }
+
+/// What a draft says about itself, above its titles.
+pub(super) const ABOUT_DRAFT: &str = "search-draft-about";
+
+/// Which keys the page keeps for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Keys {
+    /// None of them. The remote has ways of its own.
+    Rest,
+    /// Those that lead through the titles. Tab goes from the input to a title
+    /// and back. While there is no title, it goes through every control.
+    Titles,
+    /// The same on the page of a draft. It has forms and many buttons, so Tab
+    /// always goes through all of them.
+    Draft,
+}
+
 impl SearchInputScope<'_> {
     fn bind(&self, message: DomainMessage) -> DomainMessage {
         match self.viewport {
@@ -62,6 +86,75 @@ impl SearchInputScope<'_> {
             None => message,
         }
     }
+
+    /// Takes the keyboard from a button that was clicked. The keys lead
+    /// through the titles now, where Space must not press it again.
+    fn release(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+    ) {
+        self.content.as_widget_mut().operate(
+            tree,
+            layout,
+            renderer,
+            &mut operation::focusable::unfocus::<()>(),
+        );
+    }
+
+    /// Goes on to the next control, or back to the one before. From a title
+    /// that the arrows selected it goes into that title, or to the input.
+    fn walk(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        back: bool,
+        taken: bool,
+    ) {
+        let title = self.selected.filter(|title| {
+            self.result_mode && !taken && self.result_indices.contains(title)
+        });
+        let goes: Box<dyn Operation> = match (title, back) {
+            (Some(title), false) => {
+                Box::new(focus::inside::<()>(result_id(title)))
+            }
+            (Some(_), true) => {
+                Box::new(focus::on::<()>(SEARCH_WINDOW_INPUT_ID))
+            }
+            (None, false) => Box::new(focus::next::<()>()),
+            (None, true) => Box::new(focus::previous::<()>()),
+        };
+        self.run(tree, layout, renderer, goes);
+    }
+
+    /// Runs an operation in the page, and what follows from it.
+    fn run(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: Box<dyn Operation>,
+    ) {
+        let content = self.content.as_widget_mut();
+        focus::complete(operation, |operation| {
+            content.operate(tree, layout, renderer, operation);
+        });
+    }
+}
+/// The title at the top of the page. It stays there, whatever happens around
+/// it, until somebody scrolls. So all titles are back in their places when a
+/// form beside them is closed again.
+struct Anchor {
+    title: Id,
+    /// How far below the edge it begins.
+    below: f32,
+    /// Where the page is scrolled to.
+    offset: f32,
+    /// Whether everything that is said about a draft was out of sight. If not,
+    /// it can be seen how more or fewer words move the titles.
+    past: bool,
 }
 #[derive(Default)]
 struct InputState {
@@ -73,13 +166,21 @@ struct InputState {
     measured_offset: Option<f32>,
     last_size: Option<Size>,
     row_sizes: Vec<Size>,
-    anchor: Option<(usize, f32)>,
+    /// How much room everything takes that is said above the titles.
+    about: Option<f32>,
+    anchor: Option<Anchor>,
     measured_cards: Vec<(String, f32)>,
     synchronized_cards: std::collections::HashMap<String, f32>,
 }
 use crate::common::input_focus::TextInputFocus as QueryFocus;
 pub(super) fn result_id(index: usize) -> Id {
     Id::from(format!("search-result:{index}"))
+}
+pub(super) fn considered_id(title: MediaID) -> Id {
+    Id::from(format!("considered-candidate:{title}"))
+}
+pub(super) fn tab_id(tab: SearchMediaTab) -> Id {
+    Id::from(format!("search-tab:{}", tab.label()))
 }
 #[derive(Clone)]
 struct ScrollRegion {
@@ -93,7 +194,8 @@ struct MeasureResult {
     target: Id,
     row: Option<Rectangle>,
     targets: Vec<Id>,
-    rows: Vec<(usize, Rectangle)>,
+    rows: Vec<(Id, Rectangle)>,
+    about: Option<f32>,
     scroll: Option<(Rectangle, Rectangle, Vector)>,
     pending_scroll: Option<ScrollRegion>,
     ancestors: Vec<ScrollRegion>,
@@ -116,13 +218,14 @@ impl Operation for MeasureResult {
             self.row = Some(bounds);
             self.row_ancestors = self.ancestors.clone();
         }
-        if let Some(index) =
-            self.targets.iter().position(|target| Some(target) == id)
-        {
+        if id.is_some_and(|id| *id == Id::new(ABOUT_DRAFT)) {
+            self.about = Some(bounds.height);
+        }
+        if let Some(id) = id.filter(|id| self.targets.contains(id)) {
             // Only outer cards anchor the results grid. Episode positions are
             // local to a bounded scroller and must not stretch its scroll range.
             if self.ancestors.len() <= 1 {
-                self.rows.push((index, bounds));
+                self.rows.push((id.clone(), bounds));
             }
         }
     }
@@ -136,17 +239,14 @@ impl Operation for MeasureResult {
         let inline = [
             crate::domains::ui::exploration::view::REFINEMENT_INPUT,
             crate::domains::ui::exploration::view::QUALITY_INPUT,
-            "exploration-failed-prompt",
+            crate::domains::ui::exploration::view::FAILED_INPUT,
         ]
         .iter()
         .any(|key| *id == Id::from(*key));
         if inline
             && state.is_focused()
             && let Some(region) = self.ancestors.last()
-            && region.id
-                == Id::from(
-                    crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
-                )
+            && region.id == self.scroll_id
         {
             self.focused_editor = Some((id.clone(), bounds, region.clone()));
         }
@@ -282,8 +382,10 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 .iter()
                 .copied()
                 .map(result_id)
+                .chain(self.considered.iter().cloned())
                 .collect(),
             rows: Vec::new(),
+            about: None,
             scroll: None,
             pending_scroll: None,
             ancestors: Vec::new(),
@@ -296,6 +398,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             renderer,
             &mut measured,
         );
+        let resized = local.last_size.is_some_and(|size| size != node.size());
         if let Some((viewport, content, translation)) = measured.scroll {
             let maximum = (content.height - viewport.height).max(0.0);
             let mut offset = translation.y.clamp(0.0, maximum);
@@ -304,40 +407,56 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 .iter()
                 .map(|(_, bounds)| bounds.size())
                 .collect();
-            if local.last_size.is_some_and(|size| size != node.size())
-                || (!local.row_sizes.is_empty() && local.row_sizes != row_sizes)
-            {
-                if let Some((index, relative)) = local.anchor {
-                    if let Some((_, bounds)) =
-                        measured.rows.iter().find(|(i, _)| *i == index)
-                    {
-                        offset = (bounds.y
-                            - content.y
-                            - relative.max(-bounds.height + 1.0))
-                        .clamp(0.0, maximum);
-                        set_scroll(
-                            &mut self.content,
-                            &mut tree.children[0],
-                            Layout::new(&node),
-                            renderer,
-                            offset,
-                            self.results_id.clone(),
-                        );
-                        local.synchronized_offset = Some(offset);
-                        local.measured_offset = Some(offset);
-                    }
+            let known = !local.row_sizes.is_empty();
+            let reflowed = resized || (known && local.row_sizes != row_sizes);
+            let moved = local.about != measured.about;
+            let kept = local.anchor.take().and_then(|anchor| {
+                let still = (anchor.offset - self.scroll_offset).abs() < 1.0;
+                let mut rows = measured.rows.iter().filter(|_| still);
+                let (_, title) = rows.find(|(id, _)| *id == anchor.title)?;
+                Some((anchor, *title))
+            });
+            local.anchor = match kept {
+                Some((anchor, title)) if reflowed || (moved && anchor.past) => {
+                    let below = anchor.below.max(1.0 - title.height);
+                    offset = (title.y - content.y - below).clamp(0.0, maximum);
+                    set_scroll(
+                        &mut self.content,
+                        &mut tree.children[0],
+                        Layout::new(&node),
+                        renderer,
+                        offset,
+                        self.results_id.clone(),
+                    );
+                    local.synchronized_offset = Some(offset);
+                    local.measured_offset = Some(offset);
+                    Some(Anchor { offset, ..anchor })
                 }
-            }
+                Some((anchor, title)) if moved => Some(Anchor {
+                    below: title.y - content.y - offset,
+                    ..anchor
+                }),
+                Some((anchor, _)) => Some(anchor),
+                // The top of the page needs none, it stays the top.
+                None => measured
+                    .rows
+                    .iter()
+                    .filter(|_| offset > 0.0)
+                    .find(|(_, title)| {
+                        title.y - content.y + title.height > offset
+                    })
+                    .map(|(id, title)| Anchor {
+                        title: id.clone(),
+                        below: title.y - content.y - offset,
+                        offset,
+                        past: measured
+                            .about
+                            .is_some_and(|about| offset >= about),
+                    }),
+            };
+            local.about = measured.about;
             local.row_sizes = row_sizes;
-            local.anchor = measured
-                .rows
-                .iter()
-                .find(|(_, bounds)| {
-                    bounds.y - content.y + bounds.height > offset
-                })
-                .map(|(index, bounds)| (*index, bounds.y - content.y - offset));
         }
-        let resized = local.last_size.is_some_and(|size| size != node.size());
         local.last_size = Some(node.size());
         // Opening an inline editor from the pinned footer must reveal the
         // actual field. Do this only on focus entry or resize: typing and manual
@@ -386,6 +505,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     row: None,
                     targets: Vec::new(),
                     rows: Vec::new(),
+                    about: None,
                     scroll: None,
                     pending_scroll: None,
                     ancestors: Vec::new(),
@@ -515,7 +635,10 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             ) => local.composing = false,
             _ => {}
         }
-        if !local.composing && self.navigation {
+        // A key that the title below should hear only if the control that holds
+        // the keyboard has no use for it.
+        let mut left = false;
+        if !local.composing && self.keys != Keys::Rest {
             if crate::domains::search::messages::subscriptions::is_search_shortcut(event) {
                 shell.publish(DomainMessage::Ui(
                     crate::domains::ui::shell_ui::UiShellMessage::OpenSearchOverlay.into(),
@@ -530,6 +653,15 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 ..
             }) = event
             {
+                let mut held = QueryFocus::default();
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut held,
+                );
+                let titles = !self.result_indices.is_empty();
+                let walks = self.keys == Keys::Draft || !titles;
                 if modifiers.control()
                     && !modifiers.alt()
                     && !modifiers.logo()
@@ -543,37 +675,63 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                         SearchMediaTab::Movies => SearchMediaTab::Series,
                         SearchMediaTab::Series => SearchMediaTab::Movies,
                     };
+                    let content = &mut tree.children[0];
+                    if !walks && !held.focused {
+                        self.release(content, layout, renderer);
+                    } else if held.holder == Some(tab_id(self.media_tab)) {
+                        // The ring goes along with the choice.
+                        let chosen = Box::new(focus::on::<()>(tab_id(tab)));
+                        self.run(content, layout, renderer, chosen);
+                    }
                     shell.publish(DomainMessage::Search(
                         crate::domains::search::SearchMessage::SetMediaTab(tab),
                     ));
                     shell.capture_event();
                     return;
                 }
-                let mut query_focus = QueryFocus::default();
-                self.content.as_widget_mut().operate(
-                    &mut tree.children[0],
-                    layout,
-                    renderer,
-                    &mut query_focus,
-                );
-                use keyboard::key::Named;
+                use keyboard::{Modifiers, key::Named};
+                if walks
+                    && matches!(key, keyboard::Key::Named(Named::Tab))
+                    && modifiers.difference(Modifiers::SHIFT).is_empty()
+                {
+                    let content = &mut tree.children[0];
+                    let back = modifiers.shift();
+                    self.walk(content, layout, renderer, back, held.taken);
+                    let mut held = QueryFocus::default();
+                    self.content
+                        .as_widget_mut()
+                        .operate(content, layout, renderer, &mut held);
+                    let query = Id::new(SEARCH_WINDOW_INPUT_ID);
+                    if self.result_mode && held.holder == Some(query) {
+                        shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::QueryFocused));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                // A button that Tab went to keeps its keys, and so does an
+                // input in a form.
+                let button = walks && held.taken && !held.focused;
+                let form = walks
+                    && held.focused
+                    && held.holder != Some(Id::new(SEARCH_WINDOW_INPUT_ID));
                 // Query editing and submission stay with the actual text input.
                 let owns = match key {
                     keyboard::Key::Named(Named::Enter) => {
-                        self.result_mode && !query_focus.focused && !repeat
+                        self.result_mode && !held.focused && !button && !repeat
                     }
-                    keyboard::Key::Named(Named::Tab) => {
-                        !self.result_indices.is_empty()
-                    }
+                    keyboard::Key::Named(Named::Tab) => titles,
                     keyboard::Key::Named(Named::Escape) => !repeat,
                     keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) => {
-                        !self.result_indices.is_empty()
+                        left = titles && button;
+                        titles && !button && !form
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("j")
                             || value.eq_ignore_ascii_case("k") =>
                     {
-                        self.result_mode && !query_focus.focused
+                        left = titles && button;
+                        self.result_mode && !held.focused && !button
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("s") =>
@@ -584,6 +742,18 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 };
                 if owns {
                     if let Some(message) = crate::domains::ui::messages::subscriptions::search_surface_key_handler(event.clone(), false, false) {
+                        let leads = !matches!(
+                            key,
+                            keyboard::Key::Named(Named::Enter | Named::Escape)
+                        );
+                        if leads && !held.focused {
+                            self.release(
+                                &mut tree.children[0],
+                                layout,
+                                renderer,
+                            );
+                            shell.request_redraw();
+                        }
                         shell.publish(message);
                         shell.capture_event();
                         return;
@@ -604,6 +774,15 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             viewport,
         );
         shell.merge(child_shell, |message| self.bind(message));
+        if left
+            && !shell.is_event_captured()
+            && let Some(message) = crate::domains::ui::messages::subscriptions::search_surface_key_handler(event.clone(), false, false)
+        {
+            self.release(&mut tree.children[0], layout, renderer);
+            shell.publish(message);
+            shell.capture_event();
+            shell.request_redraw();
+        }
         if self.result_mode
             && matches!(
                 event,

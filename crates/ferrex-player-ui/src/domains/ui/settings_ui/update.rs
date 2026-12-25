@@ -1,7 +1,7 @@
 use ferrex_core::player_prelude::UserScale;
 use iced::Task;
 
-use crate::infra::{cache::PlayerDiskImageCacheLimits, panes};
+use crate::infra::cache::PlayerDiskImageCacheLimits;
 use crate::{
     common::{
         ViewState, input_focus,
@@ -38,12 +38,7 @@ pub fn update_settings_ui(
             DomainUpdateResult::task(input_focus::main(input))
         }
         SettingsUiMessage::Pane(change) => {
-            let settings = &mut state.domains.settings;
-            settings.panes.apply(change);
-            if change.settled {
-                let folder = settings.folder.as_deref();
-                panes::store(folder, persistence::PANES, &settings.panes);
-            }
+            state.domains.settings.resize(change);
             // The details of a library or a device can be pushed shut.
             if !change.shut {
                 return DomainUpdateResult::task(Task::none());

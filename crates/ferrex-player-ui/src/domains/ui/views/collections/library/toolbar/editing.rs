@@ -1,12 +1,9 @@
-//! Approved035 draft action panels, using the existing026 controls and layout.
-use super::{
-    action, busy,
-    controls::{menu_item, text},
-    intent,
-};
+//! What can be done to a draft, in the panels of the toolbar.
+use super::{busy, controls::line, intent, toolbar};
 use crate::domains::ui::{
     collections::{
-        self, CollectionsMessage,
+        CollectionsMessage,
+        candidates::CandidateAction,
         commands::CollectionWorkspaceCommand as C,
         draft_actions::Overlay,
         state::{
@@ -15,10 +12,27 @@ use crate::domains::ui::{
         },
     },
     messages::UiMessage,
-    views::components::primitives::SourceControlPaint,
 };
 use ferrex_core::api::types::collections::CollectionId;
-use iced::widget::Column;
+use ferrex_player_kit::{Ink, Kit, Type, label, menu::Menu, prose, space};
+use iced::{
+    Length,
+    widget::{Column, Text},
+};
+
+/// Whether something can be changed now. A save may still be on its way, or
+/// the draft may be older than the collection.
+fn enabled(w: &CollectionWorkspace) -> bool {
+    !busy(Some(w)) && !w.draft_is_stale()
+}
+
+/// A remark between the lines of a panel.
+fn note<'a>(kit: &Kit, words: &'a str) -> Text<'a> {
+    prose(kit, words, Type::Small, Ink::Dim).width(Length::Fill)
+}
+
+/// How the selected title moves, whether it passes hidden ones, and the title
+/// it passes last.
 fn movable(
     w: &CollectionWorkspace,
     earlier: bool,
@@ -34,221 +48,199 @@ fn movable(
         title,
     ))
 }
+
 pub(super) fn actions<'a>(
-    mut body: Column<'a, UiMessage>,
+    menu: Menu<'a, UiMessage>,
+    kit: &Kit,
     id: CollectionId,
-    w: &CollectionWorkspace,
-    paint: SourceControlPaint,
-) -> Column<'a, UiMessage> {
-    let enabled = !busy(Some(w)) && !w.draft_is_stale();
+    w: &'a CollectionWorkspace,
+) -> Menu<'a, UiMessage> {
+    let enabled = enabled(w);
     let live = w.draft.as_ref().is_some_and(|d| d.is_live());
-    if let Some(c) = &w.candidates {
-        let duplicate = w.candidate_selection_has_duplicate();
-        body=body.push(menu_item(if live{"Pin selected titles"}else{"Add selected titles"},false,(enabled && !c.searching && !duplicate && w.selected_visible_count()>0).then(||CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::StageSelected}.into()),paint))
-            .push(menu_item("Back to collection",false,Some(CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::Back}.into()),paint));
-        if c.searching {
-            body = body.push(
-                text("Searching library titles…").size(13.0 * paint.scale),
-            );
+    let opens = |panel| toolbar(id, A::Open(panel));
+    let candidate = |action| -> UiMessage {
+        CollectionsMessage::Candidates {
+            collection_id: id,
+            action,
         }
-    } else {
-        body = body
-            .push(menu_item(
-                "Add titles",
-                false,
-                enabled.then(|| {
-                    CollectionsMessage::Candidates {
-                        collection_id: id,
-                        action: collections::candidates::CandidateAction::Open,
-                    }
-                    .into()
-                }),
-                paint,
-            ))
-            .push(menu_item(
-                "Staged changes",
-                false,
-                Some(action(id, A::Open(P::Changes))),
-                paint,
-            ))
-            .push(menu_item(
-                "Undo last change",
-                false,
-                (enabled
-                    && w.draft.as_ref().is_some_and(|d| !d.actions.is_empty()))
-                .then(|| intent(id, C::Undo)),
-                paint,
-            ));
-        for (earlier, label) in [(true, "Move earlier"), (false, "Move later")]
-        {
-            let message = movable(w, earlier).filter(|_| enabled).map(
-                |(command, hidden, _)| {
-                    if hidden {
-                        action(id, A::Open(P::Move { earlier }))
-                    } else {
-                        intent(id, command)
-                    }
-                },
-            );
-            body = body.push(menu_item(label, false, message, paint));
-        }
-        if !w.view.permits_reorder() {
-            body = body.push(
-                text("Use Saved order without a title filter.")
-                    .size(13.0 * paint.scale),
-            );
-        } else if let Some(member) = w.selected_member() {
-            if let Err(reason) = w.move_target(&member.item_key, true) {
-                body = body.push(text(reason).size(13.0 * paint.scale));
-            }
-        }
-        body = body
-            .push(menu_item(
-                "Pins and exclusions",
-                false,
-                (enabled && live && w.selected_member().is_some())
-                    .then(|| action(id, A::Open(P::Overlays))),
-                paint,
-            ))
-            .push(menu_item(
-                "Select visible",
-                false,
-                enabled.then(|| intent(id, C::SelectVisible)),
-                paint,
-            ))
-            .push(menu_item(
-                "Clear selection",
-                false,
-                (!w.selected.is_empty()).then(|| intent(id, C::ClearSelection)),
-                paint,
-            ))
-            .push(menu_item(
-                if live {
-                    "Exclude selected"
+        .into()
+    };
+    let original = w
+        .write
+        .is_some()
+        .then(|| line(kit, "Original Save", Some(opens(P::OriginalSave))));
+    if let Some(candidates) = &w.candidates {
+        let (words, twice) = if live {
+            ("Pin selected titles", "One of them is already pinned")
+        } else {
+            (
+                "Add selected titles",
+                "One of them is already in the collection",
+            )
+        };
+        let why = if candidates.searching {
+            Some("Searching library titles…")
+        } else {
+            w.candidate_selection_has_duplicate().then_some(twice)
+        };
+        let ready = enabled && why.is_none() && w.selected_visible_count() > 0;
+        let add = ready.then(|| candidate(CandidateAction::StageSelected));
+        let add = line(kit, words, add);
+        let add = match why {
+            Some(why) => add.remark(why),
+            None => add,
+        };
+        let back = candidate(CandidateAction::Back);
+        return menu
+            .then([add, line(kit, "Back to collection", Some(back))])
+            .then(original);
+    }
+    let changed = w.draft.as_ref().is_some_and(|d| !d.actions.is_empty());
+    let selected = w.selected_member();
+    let moves = [(true, "Move earlier"), (false, "Move later")];
+    let moves = moves.map(|(earlier, words)| {
+        let message = movable(w, earlier).filter(|_| enabled).map(
+            |(command, hidden, _)| {
+                if hidden {
+                    opens(P::Move { earlier })
                 } else {
-                    "Remove selected"
-                },
-                false,
-                (enabled && w.selected_visible_count() > 0)
-                    .then(|| intent(id, C::RemoveSelected)),
-                paint,
-            ))
-            .push(menu_item(
-                "Rename",
-                false,
-                enabled.then(|| action(id, A::Open(P::Rename))),
-                paint,
-            ));
-    }
-    if w.write.is_some() {
-        body = body.push(menu_item(
-            "Original Save",
-            false,
-            Some(action(id, A::Open(P::OriginalSave))),
-            paint,
-        ));
-    }
-    body
-}
-pub(super) fn panel_name(panel: P, w: &CollectionWorkspace) -> Option<String> {
-    match panel {
-        P::Changes => Some("Staged changes".into()),
-        P::Overlays => Some(
-            w.selected_member()
-                .map_or("Pins and exclusions", |m| m.title.as_str())
-                .into(),
+                    intent(id, command)
+                }
+            },
+        );
+        line(kit, words, message)
+    });
+    let unmoved = if w.view.permits_reorder() {
+        selected.and_then(|title| w.move_target(&title.item_key, true).err())
+    } else {
+        Some("Use Saved order without a title filter.")
+    };
+    let menu = menu
+        .then([
+            line(
+                kit,
+                "Add titles",
+                enabled.then(|| candidate(CandidateAction::Open)),
+            ),
+            line(kit, "Staged changes", Some(opens(P::Changes))),
+            line(
+                kit,
+                "Undo last change",
+                (enabled && changed).then(|| intent(id, C::Undo)),
+            ),
+        ])
+        .then(moves);
+    let menu = match unmoved {
+        Some(why) => menu.push(note(kit, why)),
+        None => menu,
+    };
+    let remove = if live {
+        "Exclude selected"
+    } else {
+        "Remove selected"
+    };
+    let rename = enabled.then(|| opens(P::Rename));
+    menu.then([
+        line(
+            kit,
+            "Pins and exclusions",
+            (enabled && live && selected.is_some()).then(|| opens(P::Overlays)),
         ),
-        P::Move { .. } => Some(format!(
-            "Move {}",
-            w.selected_member().map_or("title", |m| m.title.as_str())
-        )),
-        _ => None,
-    }
+        line(
+            kit,
+            "Select visible",
+            enabled.then(|| intent(id, C::SelectVisible)),
+        ),
+        line(
+            kit,
+            "Clear selection",
+            (!w.selected.is_empty()).then(|| intent(id, C::ClearSelection)),
+        ),
+        line(
+            kit,
+            remove,
+            (enabled && w.selected_visible_count() > 0)
+                .then(|| intent(id, C::RemoveSelected)),
+        ),
+    ])
+    .then([line(kit, "Rename", rename)].into_iter().chain(original))
 }
-pub(super) fn panel<'a>(
-    mut body: Column<'a, UiMessage>,
+
+/// Everything the draft changes, newest last.
+pub(super) fn changes<'a>(
+    menu: Menu<'a, UiMessage>,
+    kit: &Kit,
     id: CollectionId,
-    w: &CollectionWorkspace,
-    panel: P,
-    paint: SourceControlPaint,
-) -> Column<'a, UiMessage> {
-    let enabled = !busy(Some(w)) && !w.draft_is_stale();
-    let s = paint.scale;
-    match panel {
-        P::Changes => {
-            if let Some(draft) = &w.draft {
-                if draft.actions.is_empty() {
-                    body = body.push(text("No local changes.").size(16.0 * s));
-                }
-                for a in &draft.actions {
-                    body = body
-                        .push(text(draft.action_label(a)).size(16.0 * s))
-                        .push(text("Not saved").size(13.0 * s));
-                }
-                body = body.push(menu_item(
-                    "Undo last change",
-                    false,
-                    (enabled && !draft.actions.is_empty())
-                        .then(|| intent(id, C::Undo)),
-                    paint,
-                ));
-            }
+    w: &'a CollectionWorkspace,
+) -> Menu<'a, UiMessage> {
+    let Some(draft) = &w.draft else {
+        return menu;
+    };
+    let none = draft.actions.is_empty();
+    let menu = if none {
+        menu.push(note(kit, "Nothing has changed yet."))
+    } else {
+        let changes = draft.actions.iter().map(|change| {
+            label(kit, draft.action_label(change))
+                .lines(3)
+                .fill()
+                .into()
+        });
+        let changes = Column::with_children(changes);
+        menu.push(changes.spacing(kit.px(space::SMALL)))
+    };
+    let undo = (enabled(w) && !none).then(|| intent(id, C::Undo));
+    menu.then([line(kit, "Undo last change", undo)])
+}
+
+/// Whether the selected title is always in the collection, or never.
+pub(super) fn overlays<'a>(
+    menu: Menu<'a, UiMessage>,
+    kit: &Kit,
+    id: CollectionId,
+    w: &'a CollectionWorkspace,
+) -> Menu<'a, UiMessage> {
+    let (Some(draft), Some(title)) = (&w.draft, w.selected_member()) else {
+        return menu;
+    };
+    let enabled = enabled(w);
+    let overlay = draft.overlay(title.media_id);
+    let clear = |words| {
+        let clear = C::ClearOverlay(title.media_id);
+        [line(kit, words, enabled.then(|| intent(id, clear)))]
+    };
+    let menu = match overlay {
+        Some(Overlay::Pin) => menu.then(clear("Clear pin")),
+        Some(Overlay::Exclude) => menu.then(clear("Clear exclusion")),
+        Some(Overlay::Clear) => {
+            menu.push(note(kit, "Cleared. The titles change when you save."))
         }
-        P::Overlays => {
-            if let (Some(draft), Some(member)) = (&w.draft, w.selected_member())
-            {
-                let overlay = draft.overlay(member.media_id);
-                body = match overlay {
-                    Some(Overlay::Pin | Overlay::Exclude) => {
-                        body.push(menu_item(
-                            if overlay == Some(Overlay::Pin) {
-                                "Clear pin"
-                            } else {
-                                "Clear exclusion"
-                            },
-                            false,
-                            enabled.then(|| {
-                                intent(id, C::ClearOverlay(member.media_id))
-                            }),
-                            paint,
-                        ))
-                    }
-                    Some(Overlay::Clear) => body.push(
-                        text("Clear staged. Titles update after Save.")
-                            .size(16.0 * s),
-                    ),
-                    None => {
-                        body.push(text("No pin or exclusion.").size(16.0 * s))
-                    }
-                };
-                body = body.push(menu_item(
-                    "Exclude selected",
-                    false,
-                    (enabled
-                        && overlay != Some(Overlay::Exclude)
-                        && w.base_contains(&member.item_key))
-                    .then(|| intent(id, C::Remove(member.item_key.clone()))),
-                    paint,
-                ));
-            }
-        }
-        P::Move { earlier } => {
-            body = body.push(
-                text("Hidden titles keep their positions.").size(16.0 * s),
-            );
-            if let Some((command, _, title)) = movable(w, earlier) {
-                body = body.push(menu_item(
-                    &format!(
-                        "Move {} {title}",
-                        if earlier { "before" } else { "after" }
-                    ),
-                    false,
-                    enabled.then(|| intent(id, command)),
-                    paint,
-                ));
-            }
-        }
-        _ => {}
-    }
-    body
+        None => menu.push(note(kit, "It is neither pinned nor excluded.")),
+    };
+    let exclude = enabled
+        && overlay != Some(Overlay::Exclude)
+        && w.base_contains(&title.item_key);
+    let exclude =
+        exclude.then(|| intent(id, C::Remove(title.item_key.clone())));
+    menu.then([line(kit, "Exclude selected", exclude)])
+}
+
+/// Asks before a title moves past others that are hidden now.
+pub(super) fn moves<'a>(
+    menu: Menu<'a, UiMessage>,
+    kit: &Kit,
+    id: CollectionId,
+    w: &'a CollectionWorkspace,
+    earlier: bool,
+) -> Menu<'a, UiMessage> {
+    let menu = menu.push(note(kit, "Hidden titles keep their positions."));
+    let Some((command, _, title)) = movable(w, earlier) else {
+        return menu;
+    };
+    let side = if earlier { "before" } else { "after" };
+    let message = enabled(w).then(|| intent(id, command));
+    // It names the next one afterwards and keeps the keyboard, so that a title
+    // can pass several of them.
+    let past = line(kit, &format!("Move {side} {title}"), message);
+    menu.then([past.id("collection-toolbar-move-past")])
 }

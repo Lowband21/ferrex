@@ -1,46 +1,52 @@
-//! Approved 057 card corners and a feature-local, content-sized Why overlay.
-use crate::domains::ui::views::components::primitives::hint_tooltip;
+//! Why a title was picked. The reasons open over its card, from a corner of
+//! the artwork, as long as the pointer or the keyboard stays with them. They
+//! can be pinned.
 mod focus;
 mod overlay;
 
-use super::{FOCUS, INK, MUTED, WHITE, text};
 use crate::{
-    common::{messages::DomainMessage, ui_utils::icon_text_with_size},
-    domains::ui::{
-        exploration::{
+    common::messages::DomainMessage,
+    domains::ui::exploration::{
+        self,
+        presentation::{
             self,
-            presentation::{
-                self,
-                why::{self, WhyAction, WhySurface, WhyTarget},
-            },
+            why::{self, WhyAction, WhySurface, WhyTarget},
         },
-        views::components::primitives::PinnedPanel,
-        widgets::keyboard_action::keyboard_action_with_id,
     },
-    infra::design_tokens::SurfaceTokens,
     state::State,
 };
+use ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis;
 use ferrex_model::MediaID;
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, bar, height, label,
+    paint::{Edges, Paint, Side},
+    prose, scroll, space, surface, tone,
+};
 use iced::{
-    Alignment, Border, Color, Element, Length, Shadow, Vector,
+    Alignment, Element, Length, Padding, Size,
     widget::{
-        Space, button, column, container, mouse_area, responsive, row,
-        scrollable, stack, tooltip,
+        Column, Id, Row, Space, column, container, mouse_area, responsive,
+        stack,
     },
 };
-use lucide_icons::Icon;
 
-pub fn trigger_id(target: &WhyTarget) -> iced::widget::Id {
+/// The most room in units that the reasons take. What is longer scrolls.
+const PANEL: Size = Size::new(390.0, 430.0);
+
+pub fn trigger_id(target: &WhyTarget) -> Id {
     native_id(target, "trigger")
 }
-pub fn panel_id(target: &WhyTarget) -> iced::widget::Id {
+
+pub fn panel_id(target: &WhyTarget) -> Id {
     native_id(target, "panel")
 }
-pub fn close_id(target: &WhyTarget) -> iced::widget::Id {
+
+pub fn close_id(target: &WhyTarget) -> Id {
     native_id(target, "close")
 }
-fn native_id(target: &WhyTarget, suffix: &str) -> iced::widget::Id {
-    iced::widget::Id::from(format!(
+
+fn native_id(target: &WhyTarget, suffix: &str) -> Id {
+    Id::from(format!(
         "discovery-why:{suffix}:{}:{}:{}:{}:{:?}",
         target.binding.run.session.session_id,
         target.binding.run.run_id,
@@ -49,6 +55,7 @@ fn native_id(target: &WhyTarget, suffix: &str) -> iced::widget::Id {
         target.binding.evidence_revision
     ))
 }
+
 fn intent(target: &WhyTarget, action: WhyAction) -> DomainMessage {
     exploration::message(exploration::Message::Presentation(
         presentation::Message::Why {
@@ -58,7 +65,23 @@ fn intent(target: &WhyTarget, action: WhyAction) -> DomainMessage {
     ))
 }
 
-/// Foundation calls this only for the approved desktop Discovery card branch.
+/// Tells whether the pointer or the keyboard is on the way to the reasons or
+/// inside them. They stay open while it is on either.
+fn watched<'a>(
+    content: impl Into<Element<'a, DomainMessage>>,
+    target: &WhyTarget,
+    surface: WhySurface,
+) -> Element<'a, DomainMessage> {
+    let pointer =
+        |inside| intent(target, WhyAction::Pointer { surface, inside });
+    mouse_area(focus::probe(content.into(), target, surface))
+        .on_enter(pointer(true))
+        .on_exit(pointer(false))
+        .into()
+}
+
+/// A card of a title, with the way to its reasons in a corner. A pick has the
+/// estimate of the model in the other one.
 pub fn card<'a>(
     state: &'a State,
     media_id: MediaID,
@@ -68,66 +91,37 @@ pub fn card<'a>(
     let Some(target) = why::target(state, media_id) else {
         return content;
     };
-    let surfaces =
-        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
+    let kit = Kit::new(scale);
     let evidence = why::evidence_for_target(state, &target);
     let estimate = evidence
-        .filter(|e| e.primary_choice)
-        .and_then(|e| e.estimated_fit);
+        .filter(|evidence| evidence.primary_choice)
+        .and_then(|evidence| evidence.estimated_fit);
+    let estimate = estimate.map(|fit| {
+        // An artwork may lie behind it.
+        let paint =
+            Paint::fill(tone::CANVAS).edges(Edges::all(tone::SEAM_STRONG));
+        let words = label(&kit, estimated(fit)).size(Type::Small);
+        surface(paint, words.ink(Ink::Live))
+            .height(kit.px(height::CONTROL))
+            .padding(kit.pad(0.0, space::GAP))
+            .align_y(Alignment::Center)
+    });
     let title = title(state, &target);
-    let action = intent(&target, WhyAction::TogglePinned);
-    let trigger = control(
-        state,
-        &target,
-        Icon::CircleQuestionMark,
-        None,
-        format!("Why {title}?"),
-        trigger_id(&target),
-        action,
-        scale,
-    );
-    let trigger = focus::probe(trigger, &target, WhySurface::Trigger);
-    let trigger = mouse_area(trigger)
-        .on_enter(intent(
-            &target,
-            WhyAction::Pointer {
-                surface: WhySurface::Trigger,
-                inside: true,
-            },
-        ))
-        .on_exit(intent(
-            &target,
-            WhyAction::Pointer {
-                surface: WhySurface::Trigger,
-                inside: false,
-            },
-        ));
-    let mut corners = row![];
-    if let Some(probability) = estimate {
-        let fit = format!("{:.0}% estimated fit", probability * 100.0);
-        corners = corners.push(
-            container(
-                row![
-                    icon_text_with_size(Icon::Info, 16.0 * scale),
-                    text(fit).size(14.0 * scale)
-                ]
-                .spacing(8.0 * scale)
-                .align_y(Alignment::Center),
-            )
-            .padding([0.0, 12.0 * scale])
-            .height(44.0 * scale)
-            .center_y(44.0 * scale)
-            .style(move |_| corner(surfaces, scale)),
-        );
-    }
-    let corners =
-        container(corners.push(Space::new().width(Length::Fill)).push(trigger))
-            .padding(16.0 * scale)
-            .width(Length::Fill);
+    let trigger = action(&kit, format!("Why {title}?"))
+        .only_icon(Icon::CircleQuestionMark)
+        // The reasons open there, and begin with these words.
+        .explained("")
+        .id(trigger_id(&target))
+        .on_press(intent(&target, WhyAction::TogglePinned));
+    let corners = Row::new()
+        .push(estimate)
+        .push(Space::new().width(Length::Fill))
+        .push(watched(trigger, &target, WhySurface::Trigger))
+        .padding(kit.px(space::GAP));
     let underlay = stack![content, corners].into();
-    let active = state.domains.ui.state.exploration.presentation.why.target()
+    let open = state.domains.ui.state.exploration.presentation.why.target()
         == Some(&target);
-    let popup = active.then(|| panel(state, &target, scale));
+    let popup = open.then(|| panel(state, &target, &kit));
     Element::new(overlay::CardWhy {
         underlay,
         popup,
@@ -136,307 +130,183 @@ pub fn card<'a>(
     })
 }
 
-fn corner(surfaces: SurfaceTokens, scale: f32) -> container::Style {
-    container::Style {
-        background: Some(
-            surfaces.surface(Color::from_rgba8(10, 23, 30, 0.91)).into(),
-        ),
-        text_color: Some(surfaces.secondary(MUTED)),
-        border: Border {
-            color: surfaces.border(Color::from_rgb8(56, 80, 90)),
-            width: scale,
-            radius: (4.0 * scale).into(),
-        },
-        ..Default::default()
-    }
+fn estimated(fit: f64) -> String {
+    format!("{:.0}% estimated fit", fit * 100.0)
 }
-fn control<'a>(
-    state: &State,
-    target: &WhyTarget,
-    icon: Icon,
-    label: Option<&str>,
-    accessible: String,
-    id: iced::widget::Id,
-    action: DomainMessage,
-    scale: f32,
-) -> Element<'a, DomainMessage> {
-    let surfaces =
-        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
-    let mut copy = row![icon_text_with_size(icon, 20.0 * scale)]
-        .spacing(8.0 * scale)
-        .align_y(Alignment::Center);
-    if let Some(label) = label {
-        copy = copy.push(text(label.to_owned()).size(14.0 * scale));
-    }
-    let selected = state.domains.ui.state.exploration.presentation.why.target()
-        == Some(target)
-        && state.domains.ui.state.exploration.presentation.why.pinned()
-        && !matches!(icon, Icon::X);
-    let button = button(container(copy).center_y(44.0 * scale))
-        .padding([0.0, 12.0 * scale])
-        .height(44.0 * scale)
-        .on_press(action.clone())
-        .style(move |_, status| {
-            let hot = matches!(
-                status,
-                button::Status::Hovered | button::Status::Pressed
-            );
-            button::Style {
-                background: Some(
-                    surfaces
-                        .surface(if hot || selected {
-                            Color::from_rgb8(26, 53, 63)
-                        } else {
-                            Color::from_rgba8(10, 23, 30, 0.91)
-                        })
-                        .into(),
-                ),
-                text_color: surfaces.primary(WHITE),
-                border: Border {
-                    color: surfaces.border(Color::from_rgb8(56, 80, 90)),
-                    width: scale,
-                    radius: (4.0 * scale).into(),
-                },
-                ..Default::default()
-            }
-        });
-    hint_tooltip(
-        keyboard_action_with_id(button, action, scale, id),
-        text(accessible).size(13.0 * scale),
-        tooltip::Position::Bottom,
-        scale,
-    )
-    .into()
-}
+
 fn title(state: &State, target: &WhyTarget) -> String {
-    state
-        .domains
-        .ui
-        .state
-        .exploration
-        .displayed()
-        .and_then(|op| op.record.proposal.as_ref())
-        .and_then(|p| p.choices.iter().find(|c| c.media_id == target.media_id))
-        .map(|c| c.title.clone())
-        .or_else(|| {
-            state
-                .domains
-                .ui
-                .state
-                .exploration
-                .displayed_considered_card(target.media_id)
-                .map(|c| c.title.clone())
-        })
+    let e = &state.domains.ui.state.exploration;
+    let proposal = e.displayed().and_then(|op| op.record.proposal.as_ref());
+    let pick = proposal.and_then(|proposal| {
+        let mut choices = proposal.choices.iter();
+        choices.find(|choice| choice.media_id == target.media_id)
+    });
+    let other = || {
+        e.displayed_considered_card(target.media_id)
+            .map(|card| card.title.clone())
+    };
+    pick.map(|choice| choice.title.clone())
+        .or_else(other)
         .unwrap_or_else(|| "this title".into())
 }
+
 fn panel<'a>(
     state: &'a State,
     target: &WhyTarget,
-    scale: f32,
+    kit: &Kit,
 ) -> Element<'a, DomainMessage> {
-    let target = target.clone();
-    responsive(move |bounds| {
-        let compact = bounds.width < 340.0 * scale
-            || title(state, &target).chars().count() > 24;
-        panel_content(state, &target, scale, compact)
+    let (target, kit) = (target.clone(), *kit);
+    responsive(move |room| {
+        let title = title(state, &target);
+        // A bar has room for a short name only.
+        let short = room.width >= kit.px(340.0) && title.chars().count() <= 24;
+        reasons(state, &target, &kit, title, short)
     })
-    .width(390.0 * scale)
+    .width(kit.px(PANEL.width))
     .height(Length::Shrink)
     .into()
 }
-fn panel_content<'a>(
+
+fn reasons<'a>(
     state: &State,
     target: &WhyTarget,
-    scale: f32,
-    compact: bool,
+    kit: &Kit,
+    title: String,
+    short: bool,
 ) -> Element<'a, DomainMessage> {
-    let evidence = why::evidence_for_target(state, target)
-        .expect("qualified active target");
-    let surfaces =
-        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
     let pinned = state.domains.ui.state.exploration.presentation.why.pinned();
-    let title = title(state, target);
-    let pin = control(
-        state,
-        target,
-        Icon::Pin,
-        Some(if pinned { "Unpin" } else { "Pin" }),
-        if pinned {
-            "Unpin explanation"
-        } else {
-            "Pin explanation"
-        }
-        .into(),
-        native_id(target, "pin"),
-        intent(target, WhyAction::TogglePinned),
-        scale,
-    );
-    let close = control(
-        state,
-        target,
-        Icon::X,
-        None,
-        "Close explanation".into(),
-        close_id(target),
-        intent(target, WhyAction::Close),
-        scale,
-    );
-    let header = row![
-        text(if compact {
-            "Why".into()
-        } else {
-            format!("Why {title}?")
-        })
-        .size(20.0 * scale)
-        .width(Length::Fill),
-        pin,
-        close
-    ]
-    .spacing(8.0 * scale)
-    .align_y(Alignment::Center);
-    let mut body = column![].spacing(14.0 * scale).width(Length::Fill);
-    if compact {
-        body = body.push(text(title).size(20.0 * scale));
-    }
+    let (word, does, sign) = if pinned {
+        ("Unpin", "Unpin explanation", Icon::PinOff)
+    } else {
+        ("Pin", "Pin explanation", Icon::Pin)
+    };
+    let pin = action(kit, word)
+        .icon(sign)
+        .named(does)
+        .explained(does)
+        .id(native_id(target, "pin"))
+        .on_press(intent(target, WhyAction::TogglePinned));
+    let close = action(kit, "Close explanation")
+        .only_icon(Icon::X)
+        .id(close_id(target))
+        .on_press(intent(target, WhyAction::Close));
+    let (name, above) = if short {
+        (format!("Why {title}?"), None)
+    } else {
+        ("Why".to_owned(), Some(title))
+    };
+    let above = above.map(|title| prose(kit, title, Type::Heading, Ink::Text));
+    let head = bar(kit, name).action(pin).action(close);
+    let words = Column::new()
+        .push(above)
+        .extend(evidence(state, target, kit))
+        .width(Length::Fill)
+        .spacing(kit.px(space::GAP))
+        .padding(kit.pad(14.0, space::EDGE));
+    let words = scroll(kit, words).height(Length::Shrink);
+    let line = if pinned {
+        kit.mark()
+    } else {
+        tone::SEAM_STRONG
+    };
+    let paint = Paint::fill(tone::RAISED).text(kit.ink(Ink::Text));
+    let panel = surface(paint, column![head, words])
+        .width(Length::Fill)
+        .padding(1.0)
+        .outline(line)
+        .floats(kit.px(12.0));
+    let panel = container(panel)
+        .width(kit.px(PANEL.width))
+        .max_height(kit.px(PANEL.height))
+        .id(panel_id(target));
+    watched(panel, target, WhySurface::Popover)
+}
+
+/// What is known about the choice: what the model says, what the catalog
+/// says, and how certain it is.
+fn evidence<'a>(
+    state: &State,
+    target: &WhyTarget,
+    kit: &Kit,
+) -> Vec<Element<'a, DomainMessage>> {
+    let Some(evidence) = why::evidence_for_target(state, target) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<Element<'a, DomainMessage>> = Vec::new();
     if let Some(rationale) = evidence.rationale {
-        body = body.push(text(rationale.text.clone()).size(15.0 * scale));
-        if rationale.basis.contains(&ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis::ModelKnowledge) {
-            body = body.push(text("Includes model knowledge").size(14.0 * scale).color(surfaces.secondary(MUTED)));
+        let words = rationale.text.clone();
+        lines.push(prose(kit, words, Type::Body, Ink::Text).into());
+        let known = DiscoveryRationaleBasis::ModelKnowledge;
+        if rationale.basis.contains(&known) {
+            let words = "Includes model knowledge";
+            lines.push(prose(kit, words, Type::Small, Ink::Dim).into());
         }
     } else if evidence.estimated_fit.is_none()
         && evidence.catalog_facts.is_empty()
     {
-        body = body.push(
-            text("No explanation was supplied for this title.")
-                .size(15.0 * scale)
-                .color(surfaces.secondary(MUTED)),
-        );
+        let words = "No explanation was supplied for this title.";
+        lines.push(prose(kit, words, Type::Body, Ink::Soft).into());
     }
-    let row = state
-        .domains
-        .search
-        .state
-        .results
-        .iter()
-        .find(|r| exploration::row_id(state, r) == Some(target.media_id));
+    let facts = catalog(state, target, evidence.catalog_facts);
+    lines.push(section(kit, "Catalog", facts));
+    let caveat = evidence
+        .rationale
+        .and_then(|rationale| rationale.caveat.clone())
+        .filter(|caveat| !caveat.trim().is_empty());
+    let caveat = caveat.or_else(|| {
+        let words = "The available evidence is uncertain.";
+        (evidence.uncertain == Some(true)).then(|| words.to_owned())
+    });
+    if let Some(caveat) = caveat {
+        lines.push(section(kit, "Uncertainty", caveat));
+    }
+    if let Some(fit) = evidence.estimated_fit {
+        let words = estimated(fit);
+        lines.push(prose(kit, words, Type::Small, Ink::Live).into());
+    }
+    lines
+}
+
+/// What the catalog knows about the title, beginning with its kind.
+fn catalog(state: &State, target: &WhyTarget, facts: &[String]) -> String {
     let kind = match target.media_id {
         MediaID::Movie(_) => "Movie",
         MediaID::Series(_) => "Series",
         _ => "Title",
     };
-    let mut catalog = kind.to_owned();
-    if let Some(subtitle) = row
-        .and_then(|r| r.subtitle.as_deref())
+    let mut results = state.domains.search.state.results.iter();
+    let row = results
+        .find(|row| exploration::row_id(state, row) == Some(target.media_id));
+    let subtitle = row
+        .and_then(|row| row.subtitle.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(kind))
-    {
-        catalog.push_str(" · ");
-        catalog.push_str(subtitle);
-    } else if let Some(year) = row.and_then(|r| r.year)
-        && !evidence.catalog_facts.iter().any(|fact| {
-            fact.strip_prefix("Year: ").and_then(|s| s.parse().ok())
-                == Some(year)
-        })
-    {
-        catalog.push_str(&format!(" · {year}"));
-    }
-    if !evidence.catalog_facts.is_empty() {
-        catalog.push_str(" · ");
-        catalog.push_str(&evidence.catalog_facts.join(" · "));
-    }
-    body = body.push(section("Catalog", catalog, scale, surfaces));
-    if let Some(caveat) = evidence
-        .rationale
-        .and_then(|r| r.caveat.as_deref())
-        .filter(|c| !c.trim().is_empty())
-    {
-        body = body.push(section(
-            "Uncertainty",
-            caveat.to_owned(),
-            scale,
-            surfaces,
-        ));
-    } else if evidence.uncertain == Some(true) {
-        body = body.push(section(
-            "Uncertainty",
-            "The available evidence is uncertain.".into(),
-            scale,
-            surfaces,
-        ));
-    }
-    if let Some(fit) = evidence.estimated_fit {
-        body = body.push(
-            text(format!("{:.0}% estimated fit", fit * 100.0))
-                .size(14.0 * scale)
-                .color(surfaces.focus(FOCUS)),
-        );
-    }
-    let panel = container(
-        PinnedPanel::new(
-            scrollable(body).height(Length::Shrink),
-            Space::new().height(0),
-        )
-        .header(
-            container(header).padding(iced::Padding::ZERO.bottom(14.0 * scale)),
-        ),
-    )
-    .padding(18.0 * scale)
-    .width(390.0 * scale)
-    .max_height(430.0 * scale)
-    .id(panel_id(target))
-    .style(move |_| container::Style {
-        background: Some(surfaces.surface(Color::from_rgb8(19, 33, 40)).into()),
-        text_color: Some(surfaces.primary(WHITE)),
-        border: Border {
-            color: surfaces.focus(FOCUS),
-            width: scale,
-            radius: (4.0 * scale).into(),
-        },
-        shadow: Shadow {
-            color: INK.scale_alpha(0.6),
-            offset: Vector::new(0.0, 12.0 * scale),
-            blur_radius: 40.0 * scale,
-        },
-        ..Default::default()
-    });
-    let panel = focus::probe(panel.into(), target, WhySurface::Popover);
-    mouse_area(panel)
-        .on_enter(intent(
-            target,
-            WhyAction::Pointer {
-                surface: WhySurface::Popover,
-                inside: true,
-            },
-        ))
-        .on_exit(intent(
-            target,
-            WhyAction::Pointer {
-                surface: WhySurface::Popover,
-                inside: false,
-            },
-        ))
-        .into()
+        .filter(|words| !words.is_empty() && !words.eq_ignore_ascii_case(kind));
+    let named = |fact: &String| -> Option<i32> {
+        fact.strip_prefix("Year: ")?.parse().ok()
+    };
+    let year = row
+        .and_then(|row| row.year)
+        .filter(|_| subtitle.is_none())
+        .filter(|year| !facts.iter().any(|fact| named(fact) == Some(*year)));
+    let mut words = vec![kind.to_owned()];
+    words.extend(subtitle.map(str::to_owned));
+    words.extend(year.map(|year| year.to_string()));
+    words.extend(facts.iter().cloned());
+    words.join(" · ")
 }
+
 fn section<'a>(
-    label: &str,
-    copy: String,
-    scale: f32,
-    surfaces: SurfaceTokens,
+    kit: &Kit,
+    name: &'static str,
+    words: String,
 ) -> Element<'a, DomainMessage> {
-    column![
-        container(Space::new().height(scale))
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(
-                    surfaces.border(Color::from_rgb8(56, 80, 90)).into()
-                ),
-                ..Default::default()
-            }),
-        text(label.to_owned())
-            .size(14.0 * scale)
-            .color(surfaces.secondary(MUTED)),
-        text(copy).size(15.0 * scale)
-    ]
-    .spacing(8.0 * scale)
-    .into()
+    let words = column![
+        label(kit, name).size(Type::Small).ink(Ink::Dim),
+        prose(kit, words, Type::Body, Ink::Soft),
+    ];
+    surface(Paint::none(), words.spacing(kit.px(space::TINY)))
+        .width(Length::Fill)
+        .padding(Padding::ZERO.top(kit.px(space::GAP)))
+        .edge(Side::Top, tone::SEAM)
+        .into()
 }

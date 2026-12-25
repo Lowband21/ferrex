@@ -22,7 +22,7 @@ use crate::{
         collections::{
             self, CollectionsMessage as M,
             commands::CollectionWorkspaceCommand as Command,
-            model::CollectionViewOrder,
+            model::CollectionViewOrder, retry_items,
         },
         library_ui::LibraryUiMessage,
         menu::{MenuButton, PosterMenuMessage},
@@ -212,13 +212,6 @@ fn has_more_action(items: &CollectionItemsState) -> bool {
     items.has_more()
         && !items.load_state.is_loading()
         && !matches!(items.load_state, CollectionItemsLoadState::Error(_))
-}
-fn retry_items(id: CollectionId, items: &CollectionItemsState) -> UiMessage {
-    if items.has_more() && !items.items.is_empty() {
-        M::LoadMoreItems(id).into()
-    } else {
-        M::RetryDetailItems(id).into()
-    }
 }
 pub fn viewport_height(state: &State, surface: SurfaceId) -> f32 {
     let scale = state.domains.ui.state.size_provider.scale;

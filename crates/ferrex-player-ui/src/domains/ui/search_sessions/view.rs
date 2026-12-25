@@ -1,71 +1,72 @@
-//! Each editor has its own instructions, submit action, and slice of history.
-use super::{Focus, Message as Session, Route, message};
+//! Where a search or a draft starts: what is typed, what can be tried, and what
+//! was looked for before. The whole history has the same rows on its own page.
+use super::{
+    Focus, Message as Session, PAGE_SIZE, Route, history::Summary, input,
+    message,
+};
 use crate::{
-    common::{messages::DomainMessage, ui_utils::icon_text_with_size},
+    common::messages::DomainMessage,
     domains::{
         search::SearchMessage,
         ui::{
+            exploration,
             types::ViewState,
-            views::components::{
-                primitives::{
-                    ControlRole, ControlState, ControlStyle, action_row,
-                    icon_action, material_surface,
-                },
-                search_workspace,
-            },
+            views::components::{search_dropdown, search_workspace},
         },
-    },
-    infra::shader_widgets::material::{
-        AtmosphereMaterial, AtmosphereSource, MaterialStyle,
     },
     state::State,
 };
-use iced::{
-    Alignment, Color, Element, Length, Rectangle, Size,
-    widget::{self, Space, column, container, responsive, row, scrollable},
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, actions, attention, bar, dialog, empty, ends,
+    field, height, icon, label,
+    notice::working,
+    over,
+    paint::{Paint, Side},
+    prose, ruled, scroll, space, surface, tone,
 };
-use lucide_icons::Icon;
-use std::sync::OnceLock;
-const PAGE_SIZE: usize = 20;
-fn text<'a>(value: impl widget::text::IntoFragment<'a>) -> widget::Text<'a> {
-    widget::text(value).font(iced::Font::with_name("Inter"))
-}
-fn source() -> Option<AtmosphereSource> {
-    static SOURCE: OnceLock<Option<AtmosphereSource>> = OnceLock::new();
-    SOURCE
-        .get_or_init(|| {
-            AtmosphereSource::from_encoded(include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../design/assets/atmosphere-001/teal.png"
-            )))
-        })
-        .clone()
-}
+use iced::{
+    Alignment, Element, Length, Padding, Size,
+    widget::{self, Column, Row, column, container, responsive, row},
+};
+
+pub(crate) const IDEAS: [&str; 3] = [
+    "Quiet mysteries set by the sea",
+    "Fast, funny movies for a Friday night",
+    "Short series about people starting over",
+];
+
+/// Whether the whole history is shown, and not only its newest rows.
 fn full(state: &State) -> bool {
     matches!(
         state.domains.ui.state.view,
         ViewState::Search(Route::History)
     )
 }
-pub(crate) const IDEAS: [&str; 3] = [
-    "Quiet mysteries set by the sea",
-    "Fast, funny movies for a Friday night",
-    "Short series about people starting over",
-];
-fn rows(state: &State) -> impl Iterator<Item = &super::history::Summary> {
+
+fn rows(state: &State) -> impl Iterator<Item = &Summary> {
     let s = &state.domains.ui.state.search_sessions;
     let (start, count) = if full(state) {
-        (s.page * PAGE_SIZE, PAGE_SIZE)
+        (s.page() * PAGE_SIZE, PAGE_SIZE)
     } else {
         (0, 5)
     };
     s.visible_rows().skip(start).take(count)
 }
+
 fn examples(state: &State) -> bool {
     !full(state)
         && state.domains.ui.state.search_sessions.workspace.builder()
         && state.domains.search.state.query.is_empty()
 }
+
+/// Whether what is typed can be sent.
+fn ready(state: &State) -> bool {
+    !state.domains.search.state.query.trim().is_empty()
+        && super::editor_submit(state).is_some()
+}
+
+/// What Tab walks through. The input comes first, because the page is about
+/// what is typed there.
 pub(super) fn focus_order(
     state: &State,
     controls: &[widget::Id],
@@ -81,47 +82,45 @@ pub(super) fn focus_order(
         }
         return order;
     }
-    let mut items = if full(state) {
+    let full = full(state);
+    let builder = s.workspace.builder();
+    let mut items = if full {
         vec![Focus::Back, Focus::New]
     } else {
-        let mut v = vec![Focus::Query, Focus::Back];
-        if !state.domains.search.state.query.trim().is_empty()
-            && super::editor_submit(state).is_some()
-        {
-            v.push(if s.workspace.builder() {
-                Focus::Discover
-            } else {
-                Focus::Lookup
-            });
-        }
-        if s.workspace.builder() {
-            v.extend(controls.iter().cloned().map(Focus::BuilderControl));
-        }
-        if examples(state) {
-            v.extend((0..IDEAS.len()).map(Focus::Example));
-        }
-        v
+        vec![Focus::Query, Focus::Back]
     };
-    if full(state) && s.can_clear() {
+    if full && s.can_clear() {
         items.push(Focus::Clear);
+    } else if !full && ready(state) {
+        items.push(if builder {
+            Focus::Discover
+        } else {
+            Focus::Lookup
+        });
     }
     if s.history_problem().is_some() && !s.loading {
         items.push(Focus::Retry);
     }
+    if !full && builder {
+        items.extend(controls.iter().cloned().map(Focus::BuilderControl));
+    }
+    if examples(state) {
+        items.extend((0..IDEAS.len()).map(Focus::Example));
+    }
     for entry in rows(state) {
         items.push(Focus::Open(entry.id));
-        if full(state) {
+        if full {
             items.push(Focus::Rename(entry.id));
         }
         if !entry.pending() {
             items.push(Focus::Delete(entry.id));
         }
     }
-    if full(state) {
-        if s.page > 0 {
+    if full {
+        if s.page() > 0 {
             items.push(Focus::Previous);
         }
-        if (s.page + 1) * PAGE_SIZE < s.row_count() {
+        if (s.page() + 1) * PAGE_SIZE < s.row_count() {
             items.push(Focus::Next);
         }
     } else if s.row_count() > 0 {
@@ -129,6 +128,7 @@ pub(super) fn focus_order(
     }
     items
 }
+
 pub(super) fn activation(f: &Focus) -> Option<DomainMessage> {
     Some(match f {
         Focus::Query | Focus::RenameQuery | Focus::BuilderControl(_) => {
@@ -154,498 +154,430 @@ pub(super) fn activation(f: &Focus) -> Option<DomainMessage> {
         Focus::Previous | Focus::Next => return None,
     })
 }
-fn control(state: &State, f: &Focus) -> ControlState {
-    ControlState {
-        focused: state.domains.ui.state.search_sessions.focused.as_ref()
-            == Some(f),
-        selected: false,
-    }
-}
-fn icon<'a>(
-    state: &State,
-    f: Focus,
-    glyph: Icon,
-    label: &str,
-    action: Option<DomainMessage>,
-) -> Element<'a, DomainMessage> {
-    icon_action(
-        glyph,
-        label,
-        f.id(),
-        action,
-        control(state, &f),
-        &state.domains.ui.state.size_provider,
-    )
-}
+
 pub fn view(state: &State) -> Element<'_, DomainMessage> {
-    if matches!(state.domains.ui.state.view,ViewState::Search(Route::Results(id)) if id==state.domains.ui.state.search_sessions.active)
-        && !state.domains.ui.state.search_sessions.loading
-    {
-        return crate::domains::ui::views::components::search_dropdown::desktop_scope(state,search_workspace::view(state,false));
-    }
-    responsive(move |bounds| entry(state, bounds)).into()
-}
-fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let scale = sizes.scale;
     let s = &state.domains.ui.state.search_sessions;
-    let scene = Rectangle {
-        x: 0.0,
-        y: crate::domains::ui::views::header::actual_height(state),
-        width: bounds.width,
-        height: bounds.height,
+    let answered = matches!(
+        state.domains.ui.state.view,
+        ViewState::Search(Route::Results(id)) if id == s.active
+    );
+    if answered && !s.loading {
+        let results = search_workspace::view(state, false);
+        return search_dropdown::desktop_scope(state, results);
+    }
+    responsive(move |room| page(state, room)).into()
+}
+
+fn page(state: &State, room: Size) -> Element<'_, DomainMessage> {
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let (top, sheets) = if full(state) {
+        (above_history(state, kit, room.width), history(state, kit))
+    } else {
+        (above_entry(state, kit, room.width), start(state, kit))
     };
-    let material = |style| AtmosphereMaterial {
-        source: source(),
-        scene,
-        style,
+    let side = kit.px(space::WIDE);
+    let gap = if room.width < kit.px(680.0) {
+        side
+    } else {
+        (room.height * 0.075).min(kit.px(64.0)).round()
     };
-    let mut entries = column![].spacing(12.0 * scale);
-    for entry in rows(state) {
-        let open = Focus::Open(entry.id);
-        let delete = Focus::Delete(entry.id);
-        let date = chrono::DateTime::from_timestamp_millis(entry.timestamp())
-            .map(|d| {
-                d.with_timezone(&chrono::Local)
-                    .format("%b %-d · %-I:%M %p")
-                    .to_string()
-            })
-            .unwrap_or_default();
-        let card = action_row(
-            entry.label().as_ref(),
-            Some(format!(
-                "{} · {date}",
-                if entry.pending() {
-                    "Check status"
-                } else if entry.discover {
-                    "Draft"
-                } else {
-                    "Search"
-                }
-            )),
-            if entry.discover {
-                Icon::Sparkles
-            } else {
-                Icon::Search
-            },
-            open.id(),
-            activation(&open),
-            Some({
-                let mut actions = row![].spacing(4.0 * scale);
-                if full(state) {
-                    let rename = Focus::Rename(entry.id);
-                    actions = actions.push(icon(
-                        state,
-                        rename.clone(),
-                        Icon::Pencil,
-                        "Rename on this device",
-                        activation(&rename),
-                    ));
-                }
-                if !entry.pending() {
-                    actions = actions.push(icon(
-                        state,
-                        delete.clone(),
-                        Icon::X,
-                        &format!("Delete {} from history", entry.label()),
-                        activation(&delete),
-                    ));
-                }
-                actions.into()
-            }),
-            control(state, &open),
-            sizes,
-        );
-        entries = entries.push(material_surface(
-            card,
-            material(MaterialStyle::history(scale)),
-        ));
-    }
-    if !full(state) {
-        entries = entries.push(material_surface(
-            action_row(
-                if s.workspace.builder() {
-                    "All drafts"
-                } else {
-                    "All searches"
-                },
-                None,
-                Icon::History,
-                Focus::History.id(),
-                activation(&Focus::History),
-                None,
-                control(state, &Focus::History),
-                sizes,
-            ),
-            material(MaterialStyle::history(scale)),
-        ));
-    }
-    let title = s.workspace.history_title(full(state));
-    let mut heading =
-        row![text(title).size(23.0 * scale)].align_y(Alignment::Center);
-    if full(state) {
-        heading = heading.push(Space::new().width(Length::Fill)).push(icon(
-            state,
-            Focus::Clear,
-            Icon::Trash2,
-            "Clear history",
-            s.can_clear().then(|| message(Session::AskClear)),
-        ));
-    }
-    let mut copy = column![].spacing(12.0 * scale);
-    if s.loading {
-        copy = copy.push(text(s.history_loading_label()).size(16.0 * scale));
-    }
-    if let Some(error) = s.history_problem() {
-        copy = copy.push(material_surface(
-            action_row(
-                if s.restore_failure.is_some() {
-                    "Try opening again"
-                } else {
-                    "Retry history storage"
-                },
-                Some(error.to_owned()),
-                Icon::RotateCcw,
-                Focus::Retry.id(),
-                (!s.loading).then(|| message(Session::Retry)),
-                None,
-                control(state, &Focus::Retry),
-                sizes,
-            ),
-            material(MaterialStyle::history(scale)),
-        ));
-    }
-    if !full(state) {
-        copy = copy.push(text(if s.workspace.builder() {
-            "Build a collection"
-        } else {
-            "Search your library"
-        }).size(30.0 * scale))
-        .push(text(if s.workspace.builder() {
-            "Describe what belongs together. Review the picks from your library, refine the list and save when you’re ready."
-        } else {
-            "Enter a title or a person’s name. Choose Series in the results to find episodes."
-        }).size(16.0 * scale));
-        if s.workspace.builder() {
-            let e = &state.domains.ui.state.exploration;
-            copy = copy.push(
-                text("Uses your movies and series. Watch history is excluded.")
-                    .size(14.0 * scale)
-                    .color(Color::from_rgb8(179, 192, 194)),
-            );
-            if let Some(options) =
-                crate::domains::ui::exploration::view::controls(state, scale)
-            {
-                copy = copy.push(options);
-            }
-            if (e.blocked || e.quarantined.is_some() || e.error.is_some())
-                && let Some(status) =
-                    crate::domains::ui::exploration::view::status(state, scale)
-            {
-                copy = copy.push(status);
-            }
-        }
-        if examples(state) {
-            copy = copy
-                .push(Space::new().height(4.0 * scale))
-                .push(text("Try an idea").size(20.0 * scale));
-            for (index, idea) in IDEAS.into_iter().enumerate() {
-                let focus = Focus::Example(index);
-                copy = copy.push(material_surface(
-                    container(
-                        widget::button(
-                            row![
-                                text(idea)
-                                    .size(16.0 * scale)
-                                    .width(Length::Fill),
-                                icon_text_with_size(
-                                    Icon::ArrowUpLeft,
-                                    20.0 * scale
-                                )
-                            ]
-                            .align_y(Alignment::Center)
-                            .spacing(12.0 * scale),
-                        )
-                        .padding([14.0 * scale, 18.0 * scale])
-                        .width(Length::Fill)
-                        .on_press_maybe(activation(&focus))
-                        .style(
-                            ControlStyle::desktop(sizes).button(
-                                ControlRole::Quiet,
-                                control(state, &focus),
-                            ),
-                        ),
-                    )
-                    .id(focus.id())
-                    .width(Length::Fill),
-                    material(MaterialStyle::history(scale)),
-                ));
-            }
-        }
-        copy = copy.push(Space::new().height(8.0 * scale));
-    }
-    if full(state) || s.row_count() > 0 {
-        copy = copy.push(heading);
-    }
-    if full(state) && s.row_count() == 0 && !s.loading {
-        copy = copy.push(text(s.workspace.empty()).size(16.0 * scale));
-    }
-    if full(state) || s.row_count() > 0 {
-        copy = copy.push(entries);
-    }
-    if full(state) {
-        let pages = s.row_count().div_ceil(PAGE_SIZE).max(1);
-        copy = copy.push(
-            row![
-                icon(
-                    state,
-                    Focus::Previous,
-                    Icon::ChevronLeft,
-                    "Previous page",
-                    (s.page > 0).then(|| message(Session::Page(
-                        s.page.saturating_sub(1)
-                    )))
-                ),
-                text(format!("{} / {pages}", s.page + 1)).size(14.0 * scale),
-                icon(
-                    state,
-                    Focus::Next,
-                    Icon::ChevronRight,
-                    "Next page",
-                    (s.page + 1 < pages)
-                        .then(|| message(Session::Page(s.page + 1)))
-                )
-            ]
-            .align_y(Alignment::Center),
-        );
-    }
-    let body = scrollable(
-        container(container(copy).width(Length::Fill).max_width(620.0 * scale))
-            .padding(
-                iced::Padding::ZERO
-                    .top(if bounds.width < 680.0 * scale {
-                        24.0 * scale
-                    } else {
-                        (bounds.height * 0.075).min(64.0 * scale)
-                    })
-                    .bottom(24.0 * scale)
-                    .left(24.0 * scale)
-                    .right(24.0 * scale),
-            )
-            .center_x(Length::Fill),
-    )
-    .height(Length::Fill)
-    .id("history-scroll");
-    let toolbar: Element<'_, DomainMessage> = if full(state) {
-        container(
-            row![
-                icon(
-                    state,
-                    Focus::Back,
-                    Icon::ArrowLeft,
-                    "Back",
-                    activation(&Focus::Back)
-                ),
-                container(
-                    widget::button(
-                        text(s.workspace.new_label()).size(16.0 * scale)
-                    )
-                    .on_press(message(Session::New))
-                    .style(
-                        ControlStyle::desktop(sizes).button(
-                            ControlRole::Quiet,
-                            control(state, &Focus::New)
-                        )
-                    )
-                )
-                .id(Focus::New.id())
-            ]
-            .align_y(Alignment::Center),
-        )
-        .padding([12.0 * scale, 24.0 * scale])
+    let sheets = container(sheets)
         .width(Length::Fill)
+        .max_width(kit.px(760.0));
+    let sheets = container(sheets).center_x(Length::Fill).padding(Padding {
+        top: gap,
+        right: side,
+        bottom: side,
+        left: side,
+    });
+    let below = scroll(kit, sheets)
+        .id("history-scroll")
+        .height(Length::Fill);
+    // The list keeps its place when a problem comes or goes.
+    let page = column![top, Column::new().push(problem(state, kit)), below]
+        .height(Length::Fill);
+    input::scope(over(page, question(state, kit)), state)
+}
+
+/// The input that all of this is about, the way back, and the way on.
+fn above_entry<'a>(
+    state: &'a State,
+    kit: &Kit,
+    room: f32,
+) -> Element<'a, DomainMessage> {
+    let workspace = state.domains.ui.state.search_sessions.workspace;
+    let (focus, word, sign) = if workspace.builder() {
+        (Focus::Discover, "Build draft", Icon::Sparkles)
+    } else {
+        (Focus::Lookup, "Search", Icon::Search)
+    };
+    let sends = ready(state).then(|| DomainMessage::Search(workspace.submit()));
+    let submit = action(kit, word)
+        .lead()
+        .id(focus.id())
+        .on_press_maybe(sends);
+    let submit = if room < kit.px(425.0) {
+        submit.only_icon(sign)
+    } else {
+        submit
+    };
+    bar(kit, "")
+        .back(back(kit))
+        .asks(search_workspace::query(state, kit, room))
+        .action(submit)
         .into()
+}
+
+fn back<'a>(kit: &Kit) -> action::Action<'a, DomainMessage> {
+    action(kit, "Back")
+        .only_icon(Icon::ArrowLeft)
+        .explained("Back · Esc")
+        .id(Focus::Back.id())
+        .on_press(message(Session::Back))
+}
+
+/// The name of the whole history, and what can be done with all of it.
+fn above_history<'a>(
+    state: &'a State,
+    kit: &Kit,
+    room: f32,
+) -> Element<'a, DomainMessage> {
+    let s = &state.domains.ui.state.search_sessions;
+    let new = action(kit, s.workspace.new_label())
+        .id(Focus::New.id())
+        .on_press(message(Session::New));
+    let clear = action(kit, "Clear history")
+        .danger()
+        .id(Focus::Clear.id())
+        .on_press(message(Session::AskClear));
+    let (new, clear) = if room < kit.px(560.0) {
+        (new.only_icon(Icon::Plus), clear.only_icon(Icon::Trash2))
     } else {
-        let available = !state.domains.search.state.query.trim().is_empty()
-            && super::editor_submit(state).is_some();
-        search_workspace::query_strip(
-            state,
-            bounds.width,
-            icon(
-                state,
-                Focus::Back,
-                Icon::ArrowLeft,
-                "Back",
-                activation(&Focus::Back),
-            ),
-            {
-                let (focus, label) = if s.workspace.builder() {
-                    (Focus::Discover, "Build draft")
-                } else {
-                    (Focus::Lookup, "Search")
-                };
-                container(
-                    widget::button(text(label).size(16.0 * scale))
-                        .padding([10.0 * scale, 16.0 * scale])
-                        .on_press_maybe(available.then(|| {
-                            DomainMessage::Search(s.workspace.submit())
-                        }))
-                        .style(ControlStyle::desktop(sizes).button(
-                            ControlRole::Primary,
-                            control(state, &focus),
-                        )),
-                )
-                .id(focus.id())
-                .into()
-            },
+        (new, clear)
+    };
+    bar(kit, s.workspace.history_title(true))
+        .tall()
+        .back(back(kit))
+        .action(new)
+        .action(s.can_clear().then_some(clear))
+        .into()
+}
+
+/// What did not work, and the way on from there.
+fn problem<'a>(
+    state: &'a State,
+    kit: &Kit,
+) -> Option<Element<'a, DomainMessage>> {
+    let s = &state.domains.ui.state.search_sessions;
+    if s.rename.is_some() && s.restore_failure.is_none() {
+        // The question says itself why the name was not saved.
+        return None;
+    }
+    let why = s.history_problem()?;
+    let what = match (&s.restore_failure, s.workspace.builder()) {
+        (None, _) => "There is a problem with the history",
+        (Some(_), true) => "The draft did not open",
+        (Some(_), false) => "The search did not open",
+    };
+    let again = action(kit, s.retry_label())
+        .id(Focus::Retry.id())
+        .on_press_maybe((!s.loading).then(|| message(Session::Retry)));
+    Some(attention(kit, what, why).action(again).into())
+}
+
+/// What belongs together, on a surface of its own.
+pub(crate) fn sheet<'a>(
+    content: impl Into<Element<'a, DomainMessage>>,
+) -> Element<'a, DomainMessage> {
+    surface(Paint::fill(tone::PANEL), content)
+        .width(Length::Fill)
+        .padding(1.0)
+        .outline(tone::SEAM_STRONG)
+        .into()
+}
+
+/// What is being fetched, if anything.
+fn waits<'a>(state: &State, kit: &Kit) -> Option<Element<'a, DomainMessage>> {
+    let s = &state.domains.ui.state.search_sessions;
+    s.loading.then(|| {
+        let words = label(kit, s.history_loading_label())
+            .size(Type::Small)
+            .ink(Ink::Soft);
+        row![working(kit), words]
+            .spacing(kit.px(space::SMALL))
+            .align_y(Alignment::Center)
+            .into()
+    })
+}
+
+/// What this page is for, what it starts with, and the newest rows.
+fn start<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
+    let s = &state.domains.ui.state.search_sessions;
+    let builder = s.workspace.builder();
+    let (title, words) = if builder {
+        (
+            "Build a collection",
+            "Describe what belongs together. Review the picks from your \
+             library, refine the list and save when you’re ready.",
+        )
+    } else {
+        (
+            "Search your library",
+            "Enter a title or a person’s name. Choose Series in the results \
+             to find episodes.",
         )
     };
-    let content = column![
-        material_surface(toolbar, material(MaterialStyle::search(scale))),
-        body
+    let title = label(kit, title)
+        .size(Type::Statement)
+        .strong()
+        .lines(2)
+        .fill();
+    let about = column![title, prose(kit, words, Type::Body, Ink::Soft)]
+        .push(builder.then(|| {
+            let words =
+                "Uses your movies and series. Watch history is excluded.";
+            prose(kit, words, Type::Small, Ink::Dim)
+        }))
+        .spacing(kit.px(space::SMALL));
+    let mut sheets = column![about].spacing(kit.px(space::WIDE));
+    if builder {
+        let draft = &state.domains.ui.state.exploration;
+        let stopped = draft.blocked
+            || draft.quarantined.is_some()
+            || draft.error.is_some();
+        let status = stopped
+            .then(|| exploration::view::status(state, kit.scale()))
+            .flatten();
+        sheets = sheets
+            .push(exploration::view::controls(state, kit.scale()))
+            .push(status);
+    }
+    if examples(state) {
+        sheets = sheets.push(ideas(kit));
+    }
+    if s.row_count() == 0 {
+        return sheets.push(waits(state, kit)).into();
+    }
+    let head = bar(kit, s.workspace.history_title(false));
+    let head = match waits(state, kit) {
+        Some(words) => head.trail(words),
+        None => head,
+    };
+    let newest = rows(state).enumerate();
+    let newest = newest.map(|(at, entry)| past(kit, entry, at == 0, false));
+    let all = if builder {
+        "All drafts"
+    } else {
+        "All searches"
+    };
+    let all = row![
+        label(kit, all).ink(Ink::Soft).fill(),
+        icon(kit, Icon::ChevronRight).ink(Ink::Dim),
     ]
-    .height(Length::Fill);
-    // The authenticated primary desktop route shares the root's selected B.
-    // Keep the existing atmosphere on other presentations.
-    let content: Element<'_, DomainMessage> =
-        if !state.interface_mode.is_tenfoot()
-            && state.domains.search.state.presentation
-                == crate::domains::search::types::SearchPresentation::Page
-        {
-            content.into()
-        } else {
-            material_surface(content, material(MaterialStyle::atmosphere()))
-        };
-    let modal: Option<Element<'_, DomainMessage>> = if let Some(rename) =
-        &s.rename
-    {
-        let input = widget::text_input(
-            if s.workspace.builder() {
-                "Draft name"
-            } else {
-                "Search name"
-            },
-            &rename.draft,
-        )
-        .id("history-rename-input")
-        .font(iced::Font::with_name("Inter"))
-        .size(18.0 * scale)
-        .padding(12.0 * scale)
-        .on_input(|value| message(Session::RenameDraft(value)))
-        .on_submit(message(Session::RenameSave));
-        let input = crate::common::editable_input::editable(
-            input,
-            &rename.draft,
-            widget::Id::from("history-rename-input"),
-        );
-        let mut panel =
-            column![text("Name on this device").size(23.0 * scale), input,]
-                .spacing(16.0 * scale);
-        if let Some(error) = &s.error {
-            panel = panel.push(
-                text(error)
-                    .size(14.0 * scale)
-                    .color(Color::from_rgb8(225, 166, 144)),
-            );
+    .align_y(Alignment::Center);
+    let all = ruled(kit, all)
+        .id(Focus::History.id())
+        .on_press_maybe(activation(&Focus::History));
+    sheets
+        .push(sheet(column![head].extend(newest).push(all)))
+        .into()
+}
+
+/// Ideas to start with. A press puts one into the input.
+fn ideas<'a>(kit: &Kit) -> Element<'a, DomainMessage> {
+    let lines = IDEAS.into_iter().enumerate().map(|(at, idea)| {
+        let focus = Focus::Example(at);
+        let words = row![
+            label(kit, idea).fill(),
+            icon(kit, Icon::ArrowUpLeft).ink(Ink::Dim),
+        ]
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+        let line = ruled(kit, words)
+            .id(focus.id())
+            .on_press_maybe(activation(&focus));
+        let line = if at == 0 { line.first() } else { line };
+        line.into()
+    });
+    sheet(column![bar(kit, "Try an idea")].extend(lines))
+}
+
+/// One page of the whole history.
+fn history<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
+    let s = &state.domains.ui.state.search_sessions;
+    let count = s.row_count();
+    let waits = waits(state, kit);
+    if count == 0 {
+        if let Some(waits) = waits {
+            return waits;
         }
-        panel = panel.push(
-            row![
-                icon(
-                    state,
-                    Focus::RenameCancel,
-                    Icon::X,
-                    "Cancel rename",
-                    Some(message(Session::RenameCancel))
-                ),
-                Space::new().width(Length::Fill),
-                icon(
-                    state,
-                    Focus::RenameSave,
-                    Icon::Check,
-                    if rename.saving {
-                        "Saving…"
-                    } else {
-                        "Save name"
-                    },
-                    (!rename.saving && !rename.draft.trim().is_empty())
-                        .then(|| message(Session::RenameSave))
-                ),
-            ]
-            .align_y(Alignment::Center),
-        );
-        let dialog = container(scrollable(panel).height(Length::Shrink))
-            .padding(24.0 * scale)
-            .width(Length::Fill)
-            .max_width(560.0 * scale)
-            .max_height((bounds.height - 32.0 * scale).max(1.0))
-            .style(|_| container::Style {
-                background: Some(Color::from_rgb8(17, 27, 35).into()),
-                border: iced::Border {
-                    color: Color::from_rgb8(56, 80, 90),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            });
-        Some(
-            widget::mouse_area(
-                container(dialog)
-                    .padding(16.0 * scale)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Color::BLACK.scale_alpha(0.6).into()),
-                        ..Default::default()
-                    }),
-            )
-            .on_press(message(Session::RenameCancel))
-            .into(),
-        )
-    } else if s.confirm_clear {
-        use crate::domains::ui::views::components::primitives::{
-            ConfirmationAction, confirmation_panel,
+        let words = if s.workspace.builder() {
+            "The ideas you build from are listed here."
+        } else {
+            "What you search for is listed here."
         };
-        let dialog = confirmation_panel(
-            s.workspace.confirmation(),
-            s.workspace.clear_detail(),
-            ConfirmationAction {
-                id: Focus::Cancel.id(),
-                label: "Cancel".into(),
-                message: message(Session::CancelClear),
-                focused: control(state, &Focus::Cancel).focused,
-            },
-            ConfirmationAction {
-                id: Focus::Confirm.id(),
-                label: "Clear history".into(),
-                message: message(Session::Clear),
-                focused: control(state, &Focus::Confirm).focused,
-            },
-            sizes,
-        );
-        Some(
-            widget::mouse_area(
-                container(dialog)
-                    .padding(24.0 * scale)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Color::BLACK.scale_alpha(0.6).into()),
-                        ..Default::default()
-                    }),
-            )
-            .on_press(message(Session::CancelClear))
-            .into(),
-        )
-    } else {
-        None
+        let title = s.workspace.empty().trim_end_matches('.');
+        let nothing = empty(kit, Icon::History, title, words);
+        return sheet(container(nothing).height(kit.px(260.0)));
+    }
+    let entries = rows(state).enumerate();
+    let entries = entries.map(|(at, entry)| past(kit, entry, at == 0, true));
+    let list = Column::new()
+        .extend(entries)
+        .push((count > PAGE_SIZE).then(|| turn(kit, s.page(), count)));
+    Column::new()
+        .push(waits)
+        .push(sheet(list))
+        .spacing(kit.px(space::GAP))
+        .into()
+}
+
+/// The way to newer and older rows.
+fn turn<'a>(
+    kit: &Kit,
+    page: usize,
+    count: usize,
+) -> Element<'a, DomainMessage> {
+    let pages = count.div_ceil(PAGE_SIZE);
+    let words = label(kit, format!("Page {} of {pages}", page + 1))
+        .size(Type::Small)
+        .ink(Ink::Dim);
+    let step = |focus: Focus, word: &'static str, sign, to: Option<usize>| {
+        action(kit, word)
+            .only_icon(sign)
+            .id(focus.id())
+            .on_press_maybe(to.map(|to| message(Session::Page(to))))
     };
-    // Keep the history tree and scroll anchor, but suppress its input and
-    // tooltip overlays for the lifetime of either dialog.
-    let content =
-        crate::domains::ui::widgets::modal_scope::optional_modal_scope(
-            content,
-            modal,
-            |_, _, _, _| None,
-        );
-    super::input::scope(content, state)
+    let newer = page.checked_sub(1);
+    let older = Some(page + 1).filter(|next| *next < pages);
+    let steps = actions(
+        kit,
+        [
+            step(Focus::Previous, "Previous page", Icon::ChevronLeft, newer),
+            step(Focus::Next, "Next page", Icon::ChevronRight, older),
+        ],
+    );
+    surface(Paint::none(), ends(words, steps))
+        .width(Length::Fill)
+        .padding(kit.pad(space::SMALL, space::EDGE))
+        .edge(Side::Top, tone::SEAM)
+        .into()
+}
+
+/// What somebody looked for, and beside it what can be done with it.
+fn past<'a>(
+    kit: &Kit,
+    entry: &'a Summary,
+    first: bool,
+    full: bool,
+) -> Element<'a, DomainMessage> {
+    let name = entry.label();
+    let delete = format!("Delete {name} from history");
+    let when = chrono::DateTime::from_timestamp_millis(entry.timestamp());
+    let when = when.map(|at| {
+        let at = at.with_timezone(&chrono::Local);
+        let at = at.format("%b %-d · %-I:%M %p").to_string();
+        label(kit, at).size(Type::Small).ink(Ink::Dim)
+    });
+    let pending = entry
+        .pending()
+        .then(|| label(kit, "Check status").size(Type::Small).ink(Ink::Live));
+    let words = Row::new()
+        .push(label(kit, name).fill())
+        .push(pending)
+        .push(when)
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    let open = Focus::Open(entry.id);
+    let open = ruled(kit, words)
+        .first()
+        .id(open.id())
+        .on_press_maybe(activation(&open));
+    let step = |focus: Focus, word: &'static str, sign| {
+        action(kit, word)
+            .quiet()
+            .only_icon(sign)
+            .id(focus.id())
+            .on_press_maybe(activation(&focus))
+    };
+    // The action beside it deletes without a question.
+    let apart = Padding::ZERO.right(kit.px(space::GAP));
+    let rename = full.then(|| {
+        let focus = Focus::Rename(entry.id);
+        let rename = step(focus, "Rename on this device", Icon::Pencil);
+        container(rename).padding(apart)
+    });
+    let delete = (!entry.pending()).then(|| {
+        let focus = Focus::Delete(entry.id);
+        step(focus, "Delete from history", Icon::X).named(delete)
+    });
+    // Without it the date still stands below the others.
+    let delete =
+        container(Row::new().push(delete)).width(kit.px(height::CONTROL));
+    let line = Row::new()
+        .push(open)
+        .push(rename)
+        .push(delete)
+        .align_y(Alignment::Center);
+    let line = surface(Paint::none(), line)
+        .width(Length::Fill)
+        .at_least(kit.px(height::ROW))
+        .padding(Padding {
+            top: if first { 0.0 } else { 1.0 },
+            right: kit.px(space::SMALL),
+            ..Padding::ZERO
+        });
+    if first {
+        line.into()
+    } else {
+        line.edge(Side::Top, tone::SEAM).into()
+    }
+}
+
+/// What has to be answered first, if anything.
+fn question<'a>(
+    state: &'a State,
+    kit: &Kit,
+) -> Option<dialog::Dialog<'a, DomainMessage>> {
+    let s = &state.domains.ui.state.search_sessions;
+    let answer =
+        |word: &'static str, focus: Focus| action(kit, word).id(focus.id());
+    if let Some(rename) = &s.rename {
+        let hint = if s.workspace.builder() {
+            "Draft name"
+        } else {
+            "Search name"
+        };
+        let name = field::text(kit, &rename.draft)
+            .id("history-rename-input")
+            .placeholder(hint)
+            .on_input(|name| message(Session::RenameDraft(name)))
+            .on_submit(message(Session::RenameSave));
+        let save = (!rename.draft.trim().is_empty())
+            .then(|| message(Session::RenameSave));
+        let cancel = message(Session::RenameCancel);
+        let ask = dialog(kit, "Name on this device", cancel.clone())
+            .push(name)
+            .problem(s.error.as_deref())
+            .action(answer("Cancel", Focus::RenameCancel).on_press(cancel))
+            .action(
+                answer("Save name", Focus::RenameSave)
+                    .lead()
+                    .busy(rename.saving)
+                    .on_press_maybe(save),
+            );
+        return Some(ask);
+    }
+    s.confirm_clear.then(|| {
+        let cancel = message(Session::CancelClear);
+        dialog(kit, s.workspace.confirmation(), cancel.clone())
+            .cancels_beside()
+            .say(s.workspace.clear_detail())
+            .action(answer("Cancel", Focus::Cancel).on_press(cancel))
+            .action(
+                answer("Clear history", Focus::Confirm)
+                    .danger()
+                    .on_press(message(Session::Clear)),
+            )
+    })
 }

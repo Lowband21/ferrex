@@ -1,15 +1,14 @@
-//! Native controls, menu rows and the accepted single-row toolbar assembly.
-use super::super::SourceControlPaint;
+//! The controls in the row, and the lines that stand for them in a menu.
 use super::{
-    action, busy, intent,
-    layout::{elide, fit, toolbar_focus_fallback},
-    unknown,
+    busy, intent,
+    layout::{Words, fit, toolbar_focus_fallback},
+    toolbar, unknown,
 };
-use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     domains::ui::{
         collections::{
             self, CollectionsMessage,
+            candidates::{CandidateAction, CandidateMediaType},
             commands::CollectionWorkspaceCommand as C,
             model::CollectionViewOrder as O,
             state::{
@@ -19,597 +18,317 @@ use crate::{
         },
         messages::UiMessage,
         views::library_surface::{self, SurfaceId, ViewMode},
-        widgets::keyboard_action::{keyboard_action_with_id, keyed_action_row},
+        widgets::keyboard_action::keyed_action_row,
     },
     state::State,
 };
 use ferrex_core::api::types::collections::{CollectionDetail, CollectionId};
-use iced::{
-    Alignment, Element, Length, Size,
-    widget::{
-        Space, button, column, container, row, text::Wrapping, text_input,
-        tooltip,
-    },
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, action::Action, cell, field, height, item,
+    joined, label, menu::Item, space, tone,
 };
+use iced::{Alignment, Element, Length, widget::row};
 
-pub(super) fn text<'a>(
-    value: impl iced::widget::text::IntoFragment<'a>,
-) -> iced::widget::Text<'a> {
-    iced::widget::text(value).font(iced::Font::with_name("Inter"))
-}
+/// The width in units of the input that filters by title.
+pub(super) const QUERY: f32 = 260.0;
 
-pub(super) fn control<'a>(
-    name: &'static str,
-    label: &str,
-    icon: Option<lucide_icons::Icon>,
-    compact: bool,
-    message: Option<UiMessage>,
-    paint: SourceControlPaint,
-    focus_id: &'static str,
-    primary: bool,
-) -> Element<'a, UiMessage> {
-    let s = paint.scale;
-    let copy: Element<'a, _> = if compact {
-        // Popup marks are painted in the pinned header plane; buttons own input.
-        let glyph: Element<'a, UiMessage> = match focus_id {
-            "collection-toolbar-panel-close"
-            | "collection-toolbar-panel-back" => {
-                Space::new().width(24.0 * s).height(24.0 * s).into()
-            }
-            _ => text(icon.unwrap_or(lucide_icons::Icon::Ellipsis).unicode())
-                .font(iced::Font::with_name("lucide"))
-                .size(20.0 * s)
-                .into(),
-        };
-        container(glyph)
-            .center_x(44.0 * s)
-            .center_y(44.0 * s)
-            .into()
-    } else {
-        let mut content = row![].spacing(8.0 * s).align_y(Alignment::Center);
-        if let Some(icon) = icon {
-            content = content.push(
-                text(icon.unicode())
-                    .font(iced::Font::with_name("lucide"))
-                    .size(16.0 * s),
-            );
-        }
-        content
-            .push(
-                text(label.to_owned())
-                    .size(16.0 * s)
-                    .shaping(iced::widget::text::Shaping::Advanced),
-            )
-            .into()
-    };
-    let button = button(copy)
-        .height(44.0 * s)
-        .padding(if compact {
-            iced::Padding::ZERO
-        } else {
-            iced::Padding::from([8.0 * s, 12.0 * s])
-        })
-        .style(move |theme, status| {
-            if primary {
-                return paint.dialog_action(true)(theme, status);
-            }
-            let mut style = paint.menu_heading()(theme, status);
-            if status == iced::widget::button::Status::Disabled {
-                style.text_color = style.text_color.scale_alpha(0.4);
-            }
-            style
-        })
-        .on_press_maybe(message.clone());
-    let button: Element<'a, _> = if let Some(message) = message {
-        keyboard_action_with_id(button, message, s, focus_id)
-    } else {
-        button.into()
-    };
-    container(hint_tooltip(
-        button,
-        text(name).size(13.0 * s),
-        tooltip::Position::Bottom,
-        s,
-    ))
-    .id(focus_id)
+/// The ways to show the titles, with their controls in the row.
+pub(super) const MODES: [(ViewMode, &str, &str); 2] = [
+    (ViewMode::Wide, "Wide", "collection-toolbar-wide"),
+    (ViewMode::Posters, "Posters", "collection-toolbar-posters"),
+];
+const ORDERS: [(O, &str); 3] = [
+    (O::Saved, "Saved order"),
+    (O::TitleAscending, "Title A–Z"),
+    (O::TitleDescending, "Title Z–A"),
+];
+
+fn show(id: CollectionId, mode: ViewMode) -> UiMessage {
+    CollectionsMessage::ChangeViewMode {
+        collection_id: id,
+        mode,
+    }
     .into()
 }
-fn heading(
+
+/// An action that opens a panel below itself.
+fn opens<'a>(
+    kit: &Kit,
     id: CollectionId,
     panel: P,
-    label: &'static str,
-    icon: lucide_icons::Icon,
-    compact: bool,
-    paint: SourceControlPaint,
-) -> Element<'static, UiMessage> {
-    control(
-        label,
-        label,
-        if matches!(panel, P::Actions | P::More) && !compact {
-            None
-        } else {
-            Some(icon)
-        },
-        compact,
-        Some(action(id, A::Open(panel))),
-        paint,
-        panel.trigger(),
-        false,
-    )
+    word: &'static str,
+) -> Action<'a, UiMessage> {
+    action(kit, word)
+        .id(panel.trigger())
+        .on_press(toolbar(id, A::Open(panel)))
 }
-pub(super) fn query(
+
+/// The input that filters the titles, or searches the library for more.
+pub(super) fn query<'a>(
+    kit: &Kit,
     id: CollectionId,
-    value: &str,
-    placeholder: &'static str,
-    width: Length,
-    paint: SourceControlPaint,
-) -> Element<'static, UiMessage> {
-    text_input(placeholder, value)
-        .font(iced::Font::with_name("Inter"))
+    workspace: Option<&'a CollectionWorkspace>,
+) -> field::Field<'a, UiMessage> {
+    field::text(kit, workspace.map_or("", |w| w.active_query()))
+        .icon(Icon::Search)
+        .placeholder(query_name(workspace))
         .id("collection-title-filter")
-        .size(16.0 * paint.scale)
-        .padding([10.0 * paint.scale, 12.0 * paint.scale])
-        .style(paint.filter_input())
-        .width(width)
         .on_input(move |value| intent(id, C::Query(value)))
+}
+pub(super) fn query_name(
+    workspace: Option<&CollectionWorkspace>,
+) -> &'static str {
+    if workspace.is_some_and(|w| w.candidates.is_some()) {
+        "Search library titles"
+    } else {
+        "Filter titles"
+    }
+}
+
+/// The name of the collection, or the way back to it while titles are added.
+fn title<'a>(
+    kit: &Kit,
+    detail: &'a CollectionDetail,
+    workspace: Option<&'a CollectionWorkspace>,
+) -> Element<'a, UiMessage> {
+    let big = |words: &'a str| {
+        label(kit, words)
+            .size(Type::Title)
+            .ink(Ink::Text)
+            .strong()
+            .fill()
+    };
+    if workspace.is_none_or(|w| w.candidates.is_none()) {
+        return big(collection_title(detail, workspace)).into();
+    }
+    let back = CollectionsMessage::Candidates {
+        collection_id: detail.summary.identity.id,
+        action: CandidateAction::Back,
+    };
+    let back = action(kit, "Back to the collection")
+        .only_icon(Icon::ChevronLeft)
+        .id("collection-candidate-back")
+        .on_press(back.into());
+    row![back, big("Add titles")]
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center)
         .into()
 }
-fn order_label(order: O) -> &'static str {
-    match order {
-        O::Saved => "Saved order",
-        O::TitleAscending => "Title A–Z",
-        O::TitleDescending => "Title Z–A",
-    }
-}
-fn mode_label(mode: ViewMode) -> &'static str {
-    match mode {
-        ViewMode::Wide => "Wide",
-        ViewMode::Posters => "Posters",
-    }
+/// The name it gets when the draft is saved, or the one it has.
+pub(super) fn collection_title<'a>(
+    detail: &'a CollectionDetail,
+    workspace: Option<&'a CollectionWorkspace>,
+) -> &'a str {
+    workspace
+        .and_then(|w| w.draft.as_ref())
+        .map_or(detail.summary.title.as_str(), |draft| {
+            draft.definition.summary.title.as_str()
+        })
 }
 
 pub(super) fn bar<'a>(
     state: &'a State,
     detail: &'a CollectionDetail,
     workspace: Option<&'a CollectionWorkspace>,
-    bounds: Size,
+    width: f32,
 ) -> Element<'a, UiMessage> {
-    let paint = collections::view::source_control_paint(state);
-    let s = paint.scale;
+    let kit = &state.domains.ui.state.size_provider.kit();
     let id = detail.summary.identity.id;
     let editing = workspace.is_some_and(|w| w.is_editing());
     let mode = library_surface::retained(state)
         .preferences
         .mode(SurfaceId::Collection(id));
     let order = workspace.map_or(O::Saved, |w| w.active_order());
-    let primary = if editing {
-        if unknown(workspace) {
-            "Check result"
-        } else if busy(workspace) {
-            "Saving…"
-        } else {
-            "Save changes"
-        }
-    } else if workspace.is_some_and(|w| w.edit_loading) {
-        "Loading…"
+    let working = if editing {
+        busy(workspace) && !unknown(workspace)
     } else {
-        "Edit"
+        workspace.is_some_and(|w| w.edit_loading)
     };
-    let plan = fit(
-        bounds.width,
-        s,
+    let words = Words {
         editing,
-        primary,
-        order_label(order),
-        mode_label(mode),
-    );
-    let title_width = (bounds.width
-        - plan.controls_width(
-            s,
-            editing,
-            primary,
-            order_label(order),
-            mode_label(mode),
-        ))
-    .max(0.0);
-    let candidate = workspace.is_some_and(|w| w.candidates.is_some());
-    let title = workspace
-        .and_then(|w| w.draft.as_ref())
-        .map_or(detail.summary.title.as_str(), |d| {
-            d.definition.summary.title.as_str()
-        });
-    let title = if candidate { "‹ Add titles" } else { title };
-    let title = hint_tooltip(
-        container(
-            text(elide(
-                title,
-                title_width,
-                state.domains.ui.state.size_provider.font.title,
-            ))
-            .size(state.domains.ui.state.size_provider.font.title)
-            .shaping(iced::widget::text::Shaping::Advanced)
-            .wrapping(Wrapping::None),
-        )
-        .width(Length::Fill)
-        .clip(true),
-        text(title.to_owned()).size(16.0 * s),
-        tooltip::Position::Bottom,
-        s,
-    );
-    let title: Element<'a, UiMessage> = if candidate {
-        let message: UiMessage = CollectionsMessage::Candidates {
-            collection_id: id,
-            action: collections::candidates::CandidateAction::Back,
-        }
-        .into();
-        container(keyboard_action_with_id(
-            button(title)
-                .height(44.0 * s)
-                .padding(0)
-                .style(paint.menu_heading())
-                .on_press(message.clone()),
-            message,
-            s,
-            "collection-candidate-back",
-        ))
-        .width(Length::Fill)
-        .id("collection-candidate-back")
-        .into()
-    } else {
-        title.into()
+        lead: match (editing, unknown(workspace), working) {
+            (true, true, _) => ["Check result", "Check"],
+            (true, false, true) => ["Saving…"; 2],
+            (true, false, false) => ["Save changes", "Save"],
+            (false, _, true) => ["Loading…"; 2],
+            (false, _, false) => ["Edit"; 2],
+        },
+        order: ORDERS
+            .iter()
+            .find(|(one, _)| *one == order)
+            .map_or("", |o| o.1),
+        mode: MODES
+            .iter()
+            .find(|(one, ..)| *one == mode)
+            .map_or("", |m| m.1),
     };
+    let plan = fit(kit, width, &words);
     let mut bar: Vec<(&'static str, Element<'a, UiMessage>)> =
-        vec![("collection-toolbar-title", title)];
-    if plan.query {
-        bar.push((
-            if plan.query_inline {
-                "collection-title-filter"
-            } else {
-                "collection-toolbar-query"
-            },
-            (if plan.query_inline {
-                query(
-                    id,
-                    workspace.map_or("", |w| w.active_query()),
-                    if candidate {
-                        "Search library titles"
-                    } else {
-                        "Filter titles"
-                    },
-                    Length::Fixed(260.0 * s),
-                    paint,
-                )
-            } else {
-                heading(
-                    id,
-                    P::Query,
-                    "Filter titles",
-                    lucide_icons::Icon::Search,
-                    true,
-                    paint,
-                )
-            })
-            .into(),
-        ));
+        vec![("collection-toolbar-title", title(kit, detail, workspace))];
+    if plan.query_inline {
+        let query = query(kit, id, workspace).width(kit.px(QUERY));
+        bar.push(("collection-title-filter", query.into()));
+    } else if plan.query {
+        let query = opens(kit, id, P::Query, query_name(workspace))
+            .only_icon(Icon::Search);
+        bar.push(("collection-toolbar-query", query.into()));
     }
     if plan.filters {
-        bar.push((
-            "collection-toolbar-filters",
-            (heading(
-                id,
-                P::Filters,
-                "Filters",
-                lucide_icons::Icon::ListFilter,
-                false,
-                paint,
-            ))
-            .into(),
-        ));
+        let filters =
+            opens(kit, id, P::Filters, "Filters").icon(Icon::ListFilter);
+        bar.push(("collection-toolbar-filters", filters.into()));
     }
     if plan.sort {
-        bar.push((
-            "collection-toolbar-sort",
-            (heading(
-                id,
-                P::Sort,
-                order_label(order),
-                lucide_icons::Icon::ArrowUpDown,
-                false,
-                paint,
-            ))
-            .into(),
-        ));
+        let sort = opens(kit, id, P::Sort, words.order).icon(Icon::ArrowUpDown);
+        bar.push(("collection-toolbar-sort", sort.into()));
     }
-    if plan.mode {
-        if plan.pair {
-            let mut modes = row![].spacing(4.0 * s).width(Length::Shrink);
-            for (value, label) in
-                [(ViewMode::Wide, "Wide"), (ViewMode::Posters, "Posters")]
-            {
-                let message: UiMessage = CollectionsMessage::ChangeViewMode {
-                    collection_id: id,
-                    mode: value,
-                }
-                .into();
-                let copy = column![
-                    text(label).size(16.0 * s),
-                    container(Space::new().height(2.0 * s))
-                        .width(Length::Fill)
-                        .style(move |_| iced::widget::container::Style {
-                            background: Some(
-                                if mode == value {
-                                    paint.focus_accent
-                                } else {
-                                    iced::Color::TRANSPARENT
-                                }
-                                .into()
-                            ),
-                            ..Default::default()
-                        })
-                ]
-                .width(Length::Shrink);
-                modes = modes.push(keyboard_action_with_id(
-                    button(copy)
-                        .width(Length::Shrink)
-                        .height(44.0 * s)
-                        .padding([8.0 * s, 12.0 * s])
-                        .style(paint.menu_heading())
-                        .on_press(message.clone()),
-                    message,
-                    s,
-                    if value == ViewMode::Wide {
-                        "collection-toolbar-wide"
-                    } else {
-                        "collection-toolbar-posters"
-                    },
-                ));
-            }
-            bar.push(("collection-toolbar-mode-pair", (modes).into()));
-        } else {
-            bar.push((
-                "collection-toolbar-mode",
-                (heading(
-                    id,
-                    P::Mode,
-                    mode_label(mode),
-                    lucide_icons::Icon::ChevronDown,
-                    false,
-                    paint,
-                ))
-                .into(),
-            ));
-        }
+    if plan.mode && plan.pair {
+        let pair = MODES.map(|(value, word, control)| {
+            cell(kit, word)
+                .selected(mode == value)
+                .id(control)
+                .on_press(show(id, value))
+                .into()
+        });
+        let pair = joined(pair)
+            .line(tone::SEAM_STRONG)
+            .around()
+            .height(kit.px(height::CONTROL));
+        bar.push(("collection-toolbar-mode-pair", pair.into()));
+    } else if plan.mode {
+        let modes = opens(kit, id, P::Mode, words.mode).icon(Icon::ChevronDown);
+        bar.push(("collection-toolbar-mode", modes.into()));
     }
     if plan.more(editing) {
-        bar.push((
-            if editing {
-                "collection-toolbar-actions"
-            } else {
-                "collection-toolbar-more"
-            },
-            (heading(
-                id,
-                if editing { P::Actions } else { P::More },
-                if editing { "Actions" } else { "More" },
-                lucide_icons::Icon::Ellipsis,
-                plan.compact,
-                paint,
-            ))
-            .into(),
-        ));
+        let (panel, word) = if editing {
+            (P::Actions, "Actions")
+        } else {
+            (P::More, "More")
+        };
+        let more = opens(kit, id, panel, word);
+        let more = if plan.compact {
+            more.only_icon(Icon::Ellipsis)
+        } else {
+            more
+        };
+        bar.push((panel.trigger(), more.into()));
     }
     if editing {
-        bar.push((
-            "collection-toolbar-cancel",
-            (control(
-                "Cancel",
-                "Cancel",
-                plan.compact.then_some(lucide_icons::Icon::X),
-                plan.compact,
+        let cancel = action(kit, "Cancel")
+            .id("collection-toolbar-cancel")
+            .on_press_maybe(
                 (!busy(workspace)).then(|| intent(id, C::CancelEdit)),
-                paint,
-                "collection-toolbar-cancel",
-                false,
-            ))
-            .into(),
-        ));
-        let message = if unknown(workspace) {
-            Some(action(id, A::CheckOriginal))
+            );
+        let cancel = if plan.compact {
+            cancel.only_icon(Icon::X)
         } else {
-            workspace
-                .filter(|w| {
-                    !busy(Some(w))
-                        && !w.draft_is_stale()
-                        && w.authoring_session
-                            .as_ref()
-                            .is_some_and(|s| s.capabilities().atomic_edit_v1)
-                })
-                .map(|_| CollectionsMessage::SubmitEdits(id).into())
+            cancel
         };
-        let visible = if plan.compact {
-            if primary == "Check result" {
-                "Check"
-            } else if primary == "Save changes" {
-                "Save"
-            } else {
-                primary
-            }
+        bar.push(("collection-toolbar-cancel", cancel.into()));
+        let (control, message) = if unknown(workspace) {
+            let check = toolbar(id, A::CheckOriginal);
+            ("collection-toolbar-check", Some(check))
         } else {
-            primary
+            let save = CollectionsMessage::SubmitEdits(id);
+            let ready = workspace.is_some_and(|w| {
+                !busy(Some(w))
+                    && !w.draft_is_stale()
+                    && w.authoring_session
+                        .as_ref()
+                        .is_some_and(|s| s.capabilities().atomic_edit_v1)
+            });
+            ("collection-toolbar-save", ready.then(|| save.into()))
         };
-        bar.push((
-            if unknown(workspace) {
-                "collection-toolbar-check"
-            } else {
-                "collection-toolbar-save"
-            },
-            (control(
-                primary,
-                visible,
-                None,
-                false,
-                message,
-                paint,
-                if unknown(workspace) {
-                    "collection-toolbar-check"
-                } else {
-                    "collection-toolbar-save"
-                },
-                true,
-            ))
-            .into(),
-        ));
+        let lead = action(kit, words.lead[usize::from(plan.compact)])
+            .lead()
+            .busy(working)
+            .id(control)
+            .on_press_maybe(message);
+        bar.push((control, lead.into()));
     } else {
-        let enabled = collections::can_edit_collection(state, &detail.summary)
-            && !workspace.is_some_and(|w| w.edit_loading);
-        bar.push((
-            "collection-toolbar-edit",
-            (control(
-                "Edit",
-                primary,
-                Some(lucide_icons::Icon::Pencil),
-                plan.compact,
-                enabled
-                    .then(|| CollectionsMessage::LoadEditSnapshot(id).into()),
-                paint,
-                "collection-toolbar-edit",
-                false,
-            ))
-            .into(),
-        ));
+        let edit = CollectionsMessage::LoadEditSnapshot(id);
+        let edit = action(kit, words.lead[0])
+            .busy(working)
+            .id("collection-toolbar-edit")
+            .on_press_maybe(
+                collections::can_edit_collection(state, &detail.summary)
+                    .then(|| edit.into()),
+            );
+        let edit = if plan.compact {
+            edit.only_icon(Icon::Pencil)
+        } else {
+            edit.icon(Icon::Pencil)
+        };
+        bar.push(("collection-toolbar-edit", edit.into()));
     }
     if plan.details {
-        bar.push((
-            "collection-toolbar-details",
-            (control(
-                "Collection Details",
-                "Details ▾",
-                Some(lucide_icons::Icon::Info),
-                false,
-                Some(CollectionsMessage::ToggleDetails(id).into()),
-                paint,
-                "collection-toolbar-details",
-                false,
-            ))
-            .into(),
-        ));
+        let details = action(kit, "Details")
+            .icon(Icon::Info)
+            .id("collection-toolbar-details")
+            .on_press(CollectionsMessage::ToggleDetails(id).into());
+        bar.push(("collection-toolbar-details", details.into()));
     }
     keyed_action_row(bar)
-        .spacing(12.0 * s)
+        .spacing(kit.px(space::SMALL))
         .align_y(Alignment::Center)
-        .height(44.0 * s)
+        .width(Length::Fill)
+        .height(kit.px(height::CONTROL))
         .focus_fallback(move |old| {
             toolbar_focus_fallback(old, plan, editing, mode)
         })
         .into()
 }
 
-pub(super) fn menu_item<'a>(
-    label: &str,
-    selected: bool,
+/// A line of a menu. The keyboard and the tests find it by its words.
+pub(super) fn line<'a>(
+    kit: &Kit,
+    words: &str,
     message: Option<UiMessage>,
-    paint: SourceControlPaint,
-) -> Element<'a, UiMessage> {
-    let s = paint.scale;
-    let focus_id =
-        iced::widget::Id::from(format!("collection-toolbar-menu-{label}"));
-    let label = row![
-        text(if selected { "✓" } else { " " }).size(16.0 * s),
-        text(label.to_owned()).size(16.0 * s)
-    ]
-    .spacing(8.0 * s)
-    .align_y(Alignment::Center);
-    let button = button(label)
-        .width(Length::Fill)
-        .height(44.0 * s)
-        .padding([8.0 * s, 12.0 * s])
-        .style(move |theme, status| {
-            let mut style = paint.menu_heading()(theme, status);
-            if status == iced::widget::button::Status::Disabled {
-                style.text_color = style.text_color.scale_alpha(0.4);
-            }
-            style
-        })
-        .on_press_maybe(message.clone());
-    if let Some(message) = message {
-        keyboard_action_with_id(button, message, s, focus_id)
-    } else {
-        button.into()
-    }
+) -> Item<'a, UiMessage> {
+    item(kit, words.to_owned())
+        .id(format!("collection-toolbar-menu-{words}"))
+        .on_press_maybe(message)
 }
-pub(super) fn view_options<'a>(
-    mut body: iced::widget::Column<'a, UiMessage>,
+
+/// The orders the titles can be shown in.
+pub(super) fn orders<'a>(
+    kit: &Kit,
     id: CollectionId,
     workspace: &CollectionWorkspace,
+) -> [Item<'a, UiMessage>; 3] {
+    ORDERS.map(|(order, words)| {
+        line(kit, words, Some(intent(id, C::Order(order))))
+            .selected(order == workspace.active_order())
+    })
+}
+
+/// The ways to show the titles.
+pub(super) fn modes<'a>(
+    kit: &Kit,
+    id: CollectionId,
     mode: ViewMode,
-    details_open: bool,
-    paint: SourceControlPaint,
-) -> iced::widget::Column<'a, UiMessage> {
-    body = body.push(menu_item(
-        "Filter titles",
-        false,
-        Some(action(id, A::Open(P::Query))),
-        paint,
-    ));
-    if workspace.candidates.is_some() {
-        body = body.push(menu_item(
-            "Filters",
-            false,
-            Some(action(id, A::Open(P::Filters))),
-            paint,
-        ));
-    }
-    body = body.push(menu_item(
-            "Clear title filter",
-            false,
-            (!workspace.active_query().is_empty())
-                .then(|| intent(id, C::Query(String::new()))),
-            paint,
-        ))
-        .push(menu_item(
-            "Reset view",
-            false,
-            (!workspace.active_query().is_empty()
-                || workspace.active_order() != Default::default()
-                || workspace.candidates.as_ref().is_some_and(|c| {
-                    c.media_type
-                        != collections::candidates::CandidateMediaType::AllAllowed
-                }))
-            .then(|| intent(id, C::ResetView)),
-            paint,
-        ));
-    for (order, label) in [
-        (O::Saved, "Saved order"),
-        (O::TitleAscending, "Title A–Z"),
-        (O::TitleDescending, "Title Z–A"),
-    ] {
-        body = body.push(menu_item(
-            label,
-            order == workspace.active_order(),
-            Some(intent(id, C::Order(order))),
-            paint,
-        ));
-    }
-    for (value, label) in
-        [(ViewMode::Wide, "Wide"), (ViewMode::Posters, "Posters")]
-    {
-        body = body.push(menu_item(
-            label,
-            value == mode,
-            Some(
-                CollectionsMessage::ChangeViewMode {
-                    collection_id: id,
-                    mode: value,
-                }
-                .into(),
-            ),
-            paint,
-        ));
-    }
-    body.push(menu_item(
-        "Collection Details",
-        details_open,
-        Some(CollectionsMessage::ToggleDetails(id).into()),
-        paint,
-    ))
+) -> [Item<'a, UiMessage>; 2] {
+    MODES.map(|(value, words, _)| {
+        line(kit, words, Some(show(id, value))).selected(value == mode)
+    })
+}
+
+/// What brings back the titles that are not shown.
+pub(super) fn resets<'a>(
+    kit: &Kit,
+    id: CollectionId,
+    workspace: &CollectionWorkspace,
+) -> [Item<'a, UiMessage>; 2] {
+    let filtered = !workspace.active_query().is_empty();
+    let changed = filtered
+        || workspace.active_order() != Default::default()
+        || workspace
+            .candidates
+            .as_ref()
+            .is_some_and(|c| c.media_type != CandidateMediaType::AllAllowed);
+    let clear = filtered.then(|| intent(id, C::Query(String::new())));
+    [
+        line(kit, "Clear title filter", clear),
+        line(kit, "Reset view", changed.then(|| intent(id, C::ResetView))),
+    ]
 }

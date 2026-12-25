@@ -21,4 +21,8 @@ pub enum SearchError {
     Server(String),
     #[error("No matches found: {0}")]
     NotFound(String),
+    /// The server refuses a further page for good: what it searches has
+    /// changed since the first one.
+    #[error("The results have changed since the first page")]
+    Outdated,
 }

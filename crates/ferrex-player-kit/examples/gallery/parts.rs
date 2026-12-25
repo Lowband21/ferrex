@@ -494,7 +494,8 @@ fn states(kit: &Kit) -> Element<'_, Message> {
     let nothing = Message::Nothing;
     panel(column![
         bar(kit, "Nothing, not yet, no longer"),
-        done(kit, "The other devices are signed out."),
+        done(kit, "Road trips was saved with 12 titles.")
+            .action(action(kit, "Open collection").on_press(nothing.clone())),
         place(Element::from(
             empty(
                 kit,

@@ -1331,7 +1331,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .global_search(request)
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            .map_err(map_query_with_status)
     }
 
     async fn query_media(

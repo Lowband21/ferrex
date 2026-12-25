@@ -4,6 +4,7 @@
 use crate::focus::{complete, holder, next, step};
 use crate::label::{icon, label, prose};
 use crate::paint::{Edges, Mark, Paint, Side};
+use crate::pinned::PinnedPanel;
 use crate::press::press;
 use crate::scroll::scroll;
 use crate::surface::{rule, surface};
@@ -23,8 +24,8 @@ use iced::{
 use lucide_icons::Icon;
 use std::borrow::Cow;
 
-/// The height of a line in units.
-const LINE: f32 = 36.0;
+/// The least height of a line in units.
+pub const LINE: f32 = 36.0;
 /// The most room a menu takes in units. A longer one scrolls, and so does one
 /// that is longer than the window has room for.
 const MOST: f32 = 620.0;
@@ -177,7 +178,7 @@ impl<'a, Message: Clone + 'static> From<Item<'a, Message>>
             }
         })
         .named(item.words)
-        .padding(kit.pad(around, 14.0))
+        .padding(kit.pad(around, space::EDGE))
         .width(Length::Fill)
         .at_least(kit.px(LINE))
         .on_press_maybe(item.on_press);
@@ -196,6 +197,7 @@ pub fn menu<'a, Message: Clone + 'static>(
 ) -> Menu<'a, Message> {
     Menu {
         kit: *kit,
+        header: None,
         lines: Vec::new(),
         width: 240.0,
         id: None,
@@ -206,6 +208,7 @@ pub fn menu<'a, Message: Clone + 'static>(
 /// See [`menu`].
 pub struct Menu<'a, Message> {
     kit: Kit,
+    header: Option<Element<'a, Message>>,
     lines: Vec<Element<'a, Message>>,
     width: f32,
     id: Option<Id>,
@@ -228,6 +231,26 @@ impl<'a, Message: Clone + 'static> Menu<'a, Message> {
         }
         self.lines.extend(items);
         self
+    }
+
+    /// Adds something else than a line, such as an input or a remark.
+    #[must_use]
+    pub fn push(mut self, content: impl Into<Element<'a, Message>>) -> Self {
+        let content = surface(Paint::none(), content)
+            .width(Length::Fill)
+            .padding(self.kit.pad(space::SMALL, space::EDGE));
+        self.lines.push(content.into());
+        self
+    }
+
+    /// Puts something above the lines that stays there while they scroll,
+    /// such as the [`bar`](crate::bar()) of a menu that opens others.
+    #[must_use]
+    pub fn header(self, header: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            header: Some(header.into()),
+            ..self
+        }
     }
 
     /// Its width in units. The default is 240.
@@ -260,10 +283,16 @@ impl<'a, Message: Clone + 'static> From<Menu<'a, Message>>
             Some(id) => lines.id(id),
             None => lines,
         };
-        let lines = iced::widget::container(lines).max_height(kit.px(MOST));
+        let content: Element<'a, Message> = match menu.header {
+            Some(header) => PinnedPanel::new(lines, Space::new().height(0.0))
+                .header(header)
+                .into(),
+            None => lines.into(),
+        };
+        let content = iced::widget::container(content).max_height(kit.px(MOST));
         let paint =
             Paint::fill(tone::RAISED).edges(Edges::all(tone::SEAM_STRONG));
-        surface(paint, lines)
+        surface(paint, content)
             .width(kit.px(menu.width))
             .padding(1.0)
             .floats(kit.px(12.0))
@@ -288,7 +317,7 @@ pub fn popup<'a, Message: 'a>(
         open: open.is_some(),
         children: [control.into(), open.unwrap_or_else(|| Space::new().into())],
         on_close,
-        below: None,
+        below: Vec::new(),
     }
 }
 
@@ -299,31 +328,33 @@ pub struct Popup<'a, Message> {
     children: [Element<'a, Message>; 2],
     open: bool,
     on_close: Message,
-    below: Option<Id>,
+    below: Vec<Id>,
 }
 
 crate::opaque_debug!(Popup);
 
 impl<Message> Popup<'_, Message> {
     /// Opens it below one control among several, the one with this ID.
+    ///
+    /// A bar that got too narrow for all of its controls may have hidden that
+    /// one. So more can be named, and the first that is there counts.
     #[must_use]
-    pub fn below(self, id: impl Into<Id>) -> Self {
-        Self {
-            below: Some(id.into()),
-            ..self
-        }
+    pub fn below(mut self, id: impl Into<Id>) -> Self {
+        self.below.push(id.into());
+        self
     }
 }
 
-/// Looks for a control and where it appears in the areas that scroll it.
-struct Seek {
-    id: Id,
+/// Looks for the first of some controls that is there, and where it appears
+/// in the areas that scroll it.
+struct Seek<'a> {
+    ids: &'a [Id],
     moved: Vector,
     entering: Option<Vector>,
-    found: Option<Rectangle>,
+    found: Option<(usize, Rectangle)>,
 }
 
-impl Operation for Seek {
+impl Operation for Seek<'_> {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         // An area announces itself right before it lets us into its content.
         let entered = self.entering.take().unwrap_or(Vector::ZERO);
@@ -349,8 +380,10 @@ impl Operation for Seek {
         bounds: Rectangle,
         _state: &mut dyn operation::Focusable,
     ) {
-        if id == Some(&self.id) {
-            self.found = Some(bounds - self.moved);
+        let first = self.found.map_or(self.ids.len(), |(first, _)| first);
+        let sooner = self.ids[..first].iter().position(|one| Some(one) == id);
+        if let Some(place) = sooner {
+            self.found = Some((place, bounds - self.moved));
         }
     }
 }
@@ -487,23 +520,23 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer>
                 translation,
             );
         }
-        let anchor = self.below.clone().and_then(|id| {
-            let mut seek = Seek {
-                id,
-                moved: Vector::ZERO,
-                entering: None,
-                found: None,
-            };
+        let mut seek = Seek {
+            ids: &self.below,
+            moved: Vector::ZERO,
+            entering: None,
+            found: None,
+        };
+        if !self.below.is_empty() {
             control.as_widget_mut().operate(
                 control_tree,
                 layout,
                 renderer,
                 &mut seek,
             );
-            seek.found
-        });
+        }
+        let anchor = seek.found.map_or(layout.bounds(), |(_, bounds)| bounds);
         Some(overlay::Element::new(Box::new(Open {
-            anchor: anchor.unwrap_or(layout.bounds()) + translation,
+            anchor: anchor + translation,
             gap: self.kit.px(space::TINY),
             least: self.kit.px(3.0 * LINE),
             content,
@@ -634,8 +667,10 @@ impl<Message: Clone> Overlay<Message, Theme, Renderer>
             Some((Named::End, _)) => Some((isize::MAX / 2, false)),
             _ => None,
         };
-        // An input moves its cursor with these two.
-        let own = matches!(key, Some((Named::Home | Named::End, _)));
+        // A scope around the content may want to move the keyboard by Tab
+        // itself, and an input moves its cursor with the other two.
+        let own =
+            matches!(key, Some((Named::Tab | Named::Home | Named::End, _)));
         if far.is_none() || own {
             self.content.as_widget_mut().update(
                 self.tree,

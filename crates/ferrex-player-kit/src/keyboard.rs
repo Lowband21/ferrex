@@ -10,30 +10,14 @@ use crate::tokens::Kit;
 /// replacing its drawing or pointer behavior. Pass the same UI scale as the
 /// wrapped button. The caller owns the action message and enabled state; wrap
 /// enabled buttons only. The ring is the one that the controls of this crate
-/// draw, which stays visible on any fill.
-pub fn keyboard_action<'a, Message: Clone + 'a + 'static>(
-    content: impl Into<iced::Element<'a, Message>>,
-    message: Message,
-    scale: f32,
-) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, None, Ring::Inside, None)
-}
-
-/// The existing action/focus paint with a stable native focus target.
+/// draw, which stays visible on any fill. The focus follows the ID.
 pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(
-        content,
-        message,
-        scale,
-        Some(id.into()),
-        Ring::Inside,
-        None,
-    )
+    keyboard_action_inner(content, message, scale, id, Ring::Inside, None)
 }
 
 /// A ring that a control chooses itself, as on television.
@@ -89,7 +73,7 @@ pub fn keyboard_action_with_ring<'a, Message: Clone + 'a + 'static>(
     id: impl Into<iced::advanced::widget::Id>,
     ring: Ring,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, Some(id.into()), ring, None)
+    keyboard_action_inner(content, message, scale, id, ring, None)
 }
 
 /// Extra keys that a focused action answers.
@@ -124,26 +108,19 @@ pub fn artwork_action<'a, Message: Clone + 'a + 'static>(
     ring: Ring,
     binding: ArtworkBinding<Message>,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(
-        content,
-        message,
-        scale,
-        Some(id.into()),
-        ring,
-        Some(binding),
-    )
+    keyboard_action_inner(content, message, scale, id, ring, Some(binding))
 }
 
 fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
-    id: Option<iced::advanced::widget::Id>,
+    id: impl Into<iced::advanced::widget::Id>,
     ring: Ring,
     media: Option<ArtworkBinding<Message>>,
 ) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
-        id,
+        id: id.into(),
         content: content.into(),
         message,
         ring,
@@ -156,7 +133,7 @@ fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     })
 }
 struct KeyboardAction<'a, Message> {
-    id: Option<iced::advanced::widget::Id>,
+    id: iced::advanced::widget::Id,
     content: iced::Element<'a, Message>,
     message: Message,
     scale: f32,
@@ -202,7 +179,7 @@ impl<Message: Clone + 'static>
     }
     fn state(&self) -> iced::advanced::widget::tree::State {
         iced::advanced::widget::tree::State::new(ActionFocus {
-            identity: self.id.clone(),
+            identity: Some(self.id.clone()),
             ..ActionFocus::default()
         })
     }
@@ -211,11 +188,11 @@ impl<Message: Clone + 'static>
     }
     fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
         let focus = tree.state.downcast_mut::<ActionFocus>();
-        if focus.identity != self.id {
+        if focus.identity.as_ref() != Some(&self.id) {
             // A native Row may reuse a sibling slot for a different action.
             // Never let that action inherit focus or pointer interaction state.
             *focus = ActionFocus {
-                identity: self.id.clone(),
+                identity: Some(self.id.clone()),
                 ..ActionFocus::default()
             };
             tree.children.clear();
@@ -245,12 +222,12 @@ impl<Message: Clone + 'static>
         operation: &mut dyn iced::advanced::widget::Operation,
     ) {
         operation.focusable(
-            self.id.as_ref(),
+            Some(&self.id),
             layout.bounds(),
             tree.state.downcast_mut::<ActionFocus>(),
         );
         operation.custom(
-            self.id.as_ref(),
+            Some(&self.id),
             layout.bounds(),
             &mut NativeAction {
                 message: self.message.clone(),
@@ -276,10 +253,8 @@ impl<Message: Clone + 'static>
         viewport: &iced::Rectangle,
     ) {
         let remember = |shell: &mut iced::advanced::Shell<'_, Message>| {
-            if let (Some(target), Some(id)) =
-                (self.media.as_ref(), self.id.as_ref())
-            {
-                shell.publish((target.remember)(id.clone()));
+            if let Some(target) = &self.media {
+                shell.publish((target.remember)(self.id.clone()));
             }
         };
         let shortcut = self
@@ -449,7 +424,7 @@ impl<Message: Clone + 'static>
 /// Keys must be unique within this row. Surviving children retain focus and
 /// pointer/overlay state across reordering; removed children are dropped. The
 /// owner chooses any focus fallback for a removed action via its current scene.
-/// Anonymous keyboard_action callers and ordinary Row callers are unchanged.
+/// Ordinary Row callers are unchanged.
 pub fn keyed_action_row<
     'a,
     Message: 'a,

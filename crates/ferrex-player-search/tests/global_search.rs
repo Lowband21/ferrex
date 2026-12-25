@@ -275,6 +275,89 @@ async fn viewport_prefetch_keeps_position_retries_explicitly_and_rejects_duplica
     );
 }
 
+/// Lets the message ask the server, and takes the answer in.
+async fn asks(context: &mut Context, message: SearchMessage) {
+    let DomainTask::Future(answer) = update::update(context, message).task
+    else {
+        panic!("the server is not asked");
+    };
+    update::update(context, answer.await);
+}
+
+/// A search that found three titles, of which the first is there.
+async fn first_of_three(api: &Arc<TestApiService>) -> Context {
+    let mut page = api_page(Some("next".into()));
+    page.total_groups = 3;
+    api.set_global_search_response(page);
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(SearchService::new(Some(api.clone()), None)),
+        scope: "account-A".into(),
+    };
+    context.state.query = "Signal".into();
+    asks(&mut context, SearchMessage::ExecuteSearch).await;
+    assert_eq!(context.state.results.len(), 1);
+    context
+}
+
+#[tokio::test]
+async fn a_failure_says_whether_the_search_or_only_a_page_did_not_get_through()
+{
+    use ferrex_player_search::types::Attempt;
+    let api = Arc::new(TestApiService::default());
+    let mut context = first_of_three(&api).await;
+    api.fail_next_global_search("offline");
+    asks(&mut context, SearchMessage::LoadMore).await;
+    assert!(context.state.lacks_page());
+    assert_eq!(context.state.next_cursor.as_deref(), Some("next"));
+
+    // The same words again, over titles that have more pages.
+    api.fail_next_global_search("offline");
+    asks(&mut context, SearchMessage::ExecuteSearch).await;
+    assert!(context.state.error.is_some());
+    assert_eq!(context.state.failed, Attempt::Search);
+    assert!(!context.state.lacks_page());
+    assert_eq!(context.state.results.len(), 1);
+}
+
+#[tokio::test]
+async fn results_that_changed_meanwhile_can_only_be_searched_again() {
+    use ferrex_player_search::types::{Attempt, SearchMediaTab};
+    for refused in [None, Some(409), Some(400)] {
+        let api = Arc::new(TestApiService::default());
+        let mut context = first_of_three(&api).await;
+        match refused {
+            Some(status) => api.refuse_next_global_search(status),
+            // Another number of titles than before.
+            None => api.set_global_search_response(api_page(None)),
+        }
+        asks(&mut context, SearchMessage::LoadMore).await;
+        assert!(context.state.error.is_some(), "{refused:?}");
+        assert_eq!(context.state.failed, Attempt::Search, "{refused:?}");
+        assert_eq!(context.state.results.len(), 1, "the titles stay");
+        assert!(
+            context.state.next_cursor.is_none(),
+            "{refused:?}: that page would fail every time"
+        );
+
+        // The other kind of titles and back is no way around it either.
+        api.set_global_search_response(series_page());
+        let series = SearchMessage::SetMediaTab(SearchMediaTab::Series);
+        asks(&mut context, series).await;
+        api.set_global_search_response(api_page(None));
+        let movies = SearchMessage::SetMediaTab(SearchMediaTab::Movies);
+        asks(&mut context, movies).await;
+        assert_eq!(context.state.total_results, 2, "{refused:?}");
+        assert!(context.state.error.is_none());
+    }
+    // Any other answer may be another one the next time.
+    let api = Arc::new(TestApiService::default());
+    let mut context = first_of_three(&api).await;
+    api.refuse_next_global_search(503);
+    asks(&mut context, SearchMessage::LoadMore).await;
+    assert!(context.state.lacks_page());
+}
+
 #[tokio::test]
 async fn media_tabs_fetch_scoped_pages_and_restore_their_own_results_and_position()
  {

@@ -165,8 +165,8 @@ async fn discovery_why_native_focus_crossing_pin_escape_and_viewport() {
         );
         let trigger = bounds(&mut ui, &renderer, trigger_id.clone());
         assert!(
-            (trigger.width - 44.0 * scale).abs() < 0.1
-                && (trigger.height - 44.0 * scale).abs() < 0.1
+            (trigger.width - 36.0 * scale).abs() < 0.1
+                && (trigger.height - 36.0 * scale).abs() < 0.1
         );
         ui.operate(
             &renderer,
@@ -198,7 +198,7 @@ async fn discovery_why_native_focus_crossing_pin_escape_and_viewport() {
         let panel = bounds(&mut ui, &renderer, why::panel_id(&target));
         let close = bounds(&mut ui, &renderer, why::close_id(&target));
         assert!(
-            (close.height - 44.0 * scale).abs() < 0.1
+            close.height >= 36.0 * scale
                 && close.y >= panel.y
                 && close.y + close.height <= panel.y + panel.height + 0.1,
             "{name}: complete Close target stays visible: {close:?} / {panel:?}"

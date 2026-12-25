@@ -62,7 +62,7 @@ fn said<'a>(
         );
     }
     let notice = workspace.notice.as_deref();
-    notice.map(|notice| done(kit, notice))
+    notice.map(|notice| done(kit, notice).into())
 }
 
 /// A page with what the server said above it.

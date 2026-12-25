@@ -1,10 +1,14 @@
 //! Lightweight, non-interactive stand-ins for the first screenful.
 //! No subscriptions, network work, synthetic progress or extra focus targets.
-use super::library_surface::{self, SurfaceGeometry, ViewMode};
+use super::{
+    collections::Cards,
+    library_surface::{self, SurfaceGeometry, ViewMode},
+};
 use crate::{
     domains::ui::theme::MediaServerTheme,
     infra::design_tokens::surfaces::SurfaceTokens, state::State,
 };
+use ferrex_player_kit::{Kit, space, tone};
 use iced::{
     Color, Element, Length, Point, Size,
     widget::{canvas, column, container, text},
@@ -22,7 +26,6 @@ pub(crate) fn library<'a, M: 'a>(state: &State) -> Element<'a, M> {
     use crate::domains::ui::shell_ui::Scope;
     let page = match state.domains.ui.state.scope {
         Scope::Home => Page::Home,
-        Scope::Collections => Page::Collections,
         _ => {
             let mode = library_surface::current_surface(state)
                 .map(|id| library_surface::retained(state).preferences.mode(id))
@@ -37,49 +40,43 @@ pub(crate) fn page_view<'a, M: 'a>(
     state: &State,
     page: Page,
 ) -> Element<'a, M> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let drawing = canvas(Preview::new(state, page, None))
+        .width(Length::Fill)
+        .height(Length::Fill);
     let label = match page {
         Page::Home => "Loading Home…",
         Page::Browse(_) => "Loading library…",
-        Page::Collections => "Loading collections…",
         Page::Channels => "Loading channels…",
+        // The line with its name says it already.
+        Page::Collections => {
+            let edge = sizes.kit().px(space::EDGE);
+            return container(drawing).padding([0., edge]).into();
+        }
     };
-    let sizes = &state.domains.ui.state.size_provider;
     let tokens = SurfaceTokens::from_sizes(sizes);
     let status = text(label)
         .size(sizes.font.body)
         .color(tokens.secondary(MediaServerTheme::TEXT_SECONDARY));
-    // The two directories live inside a scrollable column. Give them a
-    // finite screenful even when their parent offers infinite vertical space.
-    let height = match page {
-        Page::Collections | Page::Channels => {
-            Length::Fixed((state.window_size.height - sizes.scale(200.)).max(
-                sizes.scale(if matches!(page, Page::Collections) {
-                    160.
-                } else {
-                    104.
-                }),
-            ))
-        }
-        _ => Length::Fill,
+    // The channels live inside a scrollable column. Give them a finite
+    // screenful even when their parent offers infinite vertical space.
+    let drawing = if matches!(page, Page::Channels) {
+        let rest = state.window_size.height - sizes.scale(200.);
+        drawing.height(rest.max(sizes.scale(104.)))
+    } else {
+        drawing
     };
-    let body = column![
-        status,
-        canvas(Preview::new(state, page, None))
-            .width(Length::Fill)
-            .height(height)
-    ]
-    .spacing(sizes.scale(16.))
-    .width(Length::Fill);
-    match page {
-        Page::Home | Page::Browse(_) => {
-            let inset = library_surface::view::content_inset(
-                state.window_size.width,
-                sizes.scale,
-            );
-            container(body).padding([sizes.scale(20.), inset]).into()
-        }
-        Page::Collections | Page::Channels => body.into(),
+    let body = column![status, drawing]
+        .spacing(sizes.scale(16.))
+        .width(Length::Fill);
+    if matches!(page, Page::Channels) {
+        return body.into();
     }
+    let inset = library_surface::view::content_inset(
+        state.window_size.width,
+        sizes.scale,
+    );
+    container(body).padding([sizes.scale(20.), inset]).into()
 }
 
 pub(crate) fn card<'a, M: 'a>(
@@ -96,6 +93,7 @@ pub(crate) fn card<'a, M: 'a>(
 struct Preview {
     page: Page,
     tile: Option<SurfaceGeometry>,
+    kit: Kit,
     scale: f32,
     poster_slot: Size,
     poster: Size,
@@ -117,6 +115,7 @@ impl Preview {
         Self {
             page,
             tile,
+            kit: sizes.kit(),
             scale: sizes.scale,
             poster_slot: Size::new(
                 layout.container_width,
@@ -171,23 +170,12 @@ impl<M> canvas::Program<M> for Preview {
             }
         };
         match self.page {
-            Page::Channels | Page::Collections => {
-                let collection = matches!(self.page, Page::Collections);
-                let compact = !collection && bounds.width < 540. * scale;
-                let pad = if collection { 14. } else { 12. } * scale;
-                let cover = if collection {
-                    if bounds.width >= 560. * scale {
-                        120.
-                    } else {
-                        80.
-                    }
-                } else if compact {
-                    0.
-                } else {
-                    112.
-                } * scale;
+            Page::Channels => {
+                let compact = bounds.width < 540. * scale;
+                let pad = 12. * scale;
+                let cover = if compact { 0. } else { 112. * scale };
                 let cover = cover.min(bounds.width * 0.32);
-                let height = if collection { cover * 1.5 } else { 76. * scale };
+                let height = 76. * scale;
                 let x = if compact { pad } else { pad + cover + gap };
                 let w = (bounds.width - x - pad).min(560. * scale);
                 for i in 0..10 {
@@ -198,8 +186,7 @@ impl<M> canvas::Program<M> for Preview {
                         break;
                     }
                     block(pad, y, cover, height, self.fill);
-                    let lines = if collection { 74. } else { 36. } * scale;
-                    let start = y + ((height - lines) * 0.5).max(0.);
+                    let start = y + ((height - 36. * scale) * 0.5).max(0.);
                     block(
                         x,
                         start,
@@ -214,15 +201,28 @@ impl<M> canvas::Program<M> for Preview {
                         9. * scale,
                         self.fill,
                     );
-                    if collection {
-                        block(
-                            x,
-                            start + 58. * scale,
-                            w * 0.82,
-                            9. * scale,
-                            self.fill,
-                        );
-                    }
+                }
+            }
+            Page::Collections => {
+                let cards = Cards::new(&self.kit, bounds.width);
+                let (size, cover) = (cards.size, cards.cover);
+                let pad = self.kit.px(space::GAP);
+                let words = size.width - cover.width - 2. * pad;
+                let across = size.width + cards.gap;
+                let down = size.height + cards.gap;
+                let rows = (bounds.height / down).ceil().min(12.) as usize;
+                for i in 0..rows * cards.columns {
+                    let x = (i % cards.columns) as f32 * across;
+                    let y = (i / cards.columns) as f32 * down;
+                    block(x, y, size.width, size.height, tone::PANEL);
+                    block(x, y, cover.width, size.height, self.fill);
+                    let x = x + cover.width + pad;
+                    // The name, and below it how many titles there are.
+                    let name = words * [0.62, 0.48, 0.7][i % 3];
+                    let (top, line) = (y + pad + 5. * scale, 13. * scale);
+                    block(x, top, name, line, self.ink);
+                    let (top, line) = (top + 26. * scale, 9. * scale);
+                    block(x, top, words * 0.36, line, self.fill);
                 }
             }
             Page::Home | Page::Browse(_) => {

@@ -541,14 +541,14 @@ pub fn update_browse(
             );
         }
         M::BrowseSaveFocusNext(backwards) => {
-            if browse_save_visible(state) {
-                if backwards {
-                    iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-browse-modal-content"),iced::advanced::widget::operation::focusable::focus_previous()))
-                } else {
-                    iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-browse-modal-content"),iced::advanced::widget::operation::focusable::focus_next()))
-                }
-            } else {
-                Task::none()
+            use ferrex_player_kit::focus::{next, previous};
+            use iced::advanced::widget::{operate, operation::scope};
+            let dialog =
+                iced::widget::Id::new("collection-browse-modal-content");
+            match (browse_save_visible(state), backwards) {
+                (false, _) => Task::none(),
+                (true, true) => operate(scope(dialog, previous())),
+                (true, false) => operate(scope(dialog, next())),
             }
         }
         _ => Task::none(),

@@ -394,7 +394,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer>
         if let Some(name) = &self.name {
             operation.text(self.id.as_ref(), bounds, name);
         }
-        operation.container(None, bounds);
+        operation.container(self.id.as_ref(), bounds);
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],

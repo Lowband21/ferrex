@@ -114,6 +114,12 @@ pub enum SearchMessage {
         identity: SearchRequestIdentity,
         error: String,
     },
+    /// A further page did not arrive. Without a reason the server refused it,
+    /// because the results have changed since the first one.
+    PageError {
+        identity: SearchRequestIdentity,
+        error: Option<String>,
+    },
     /// Set searching state
     SetSearching(bool),
     /// Record search performance metrics
@@ -202,6 +208,9 @@ impl std::fmt::Debug for SearchMessage {
             Self::SearchError { error, .. } => {
                 write!(f, "SearchError({})", error)
             }
+            Self::PageError { error, .. } => {
+                write!(f, "PageError({:?})", error)
+            }
             Self::SetSearching(searching) => {
                 write!(f, "SetSearching({})", searching)
             }
@@ -277,6 +286,7 @@ impl SearchMessage {
             Self::SearchDebounced(_) => "SearchDebounced",
             Self::ResultsReceived { .. } => "ResultsReceived",
             Self::SearchError { .. } => "SearchError",
+            Self::PageError { .. } => "PageError",
             Self::SetSearching(_) => "SetSearching",
             Self::RecordMetrics(_) => "RecordMetrics",
             Self::RequestMediaDetails(_) => "RequestMediaDetails",

@@ -51,8 +51,9 @@ use crate::{
         tabs::{
             CollectionDetailLoadState, CollectionEditFormState,
             CollectionItemMutationKind, CollectionItemsLoadState,
-            CollectionMediaScopeChoice, CollectionPickerItem,
-            CollectionsLoadState, CollectionsTabState, TabId, TabState,
+            CollectionItemsState, CollectionMediaScopeChoice,
+            CollectionPickerItem, CollectionsLoadState, CollectionsTabState,
+            TabId, TabState,
         },
         types::ViewState,
     },
@@ -274,6 +275,8 @@ pub enum CollectionsMessage {
     CandidatesLoaded {collection_id:CollectionId,generation:Uuid,query:String,result:Result<Vec<CollectionPickerItem>,String>},
     QualifiedEditSnapshotLoaded {collection_id:CollectionId,generation:Uuid,result:Result<(ferrex_player_api::collection_authoring::CollectionAuthoringSession,ferrex_player_api::collection_authoring::QualifiedCollectionEditSnapshot,Option<ferrex_player_api::collection_authoring::StoredAuthoringWrite>),String>},
     EditsReadbackLoaded {collection_id:CollectionId,generation:Uuid,operation:Uuid,result:Result<readback::Readback,String>},
+    /// Asks once more for the titles of the last save.
+    ReadSavedTitles(CollectionId),
     SubmitEdits(CollectionId),
     CheckEditsResult(CollectionId),
     RetryEditsOriginal(CollectionId),
@@ -399,6 +402,7 @@ impl CollectionsMessage {
                 "UI::CollectionQualifiedEditSnapshot"
             }
             Self::EditsReadbackLoaded { .. } => "UI::CollectionSaveReadback",
+            Self::ReadSavedTitles(_) => "UI::CollectionReadSavedTitles",
             Self::Toolbar { .. } => "UI::CollectionToolbar",
             Self::SubmitEdits(_)
             | Self::CheckEditsResult(_)
@@ -802,29 +806,18 @@ pub fn update_collections_ui(
                             },
                         ))
                     } else {
-                        focus("collection-toolbar-panel-body")
+                        focus("collection-toolbar-panel-scroll")
                     };
-                    initial.chain(
-                        iced::advanced::widget::operate(
-                            RevealToolbarFocus::default(),
-                        )
-                        .map(|_| DomainMessage::NoOp),
-                    )
+                    initial.chain(iced::advanced::widget::operate(
+                        ferrex_player_kit::focus::reveal(),
+                    ))
                 }
                 A::Close => {
                     workspace.toolbar_panel = None;
                     let origin =
                         workspace.toolbar_origin.take().unwrap_or(P::More);
-                    let mut preferred = vec![origin.trigger()];
-                    if origin == P::Mode {
-                        preferred.push(if mode==crate::domains::ui::views::library_surface::ViewMode::Wide {"collection-toolbar-wide"} else {"collection-toolbar-posters"});
-                    }
-                    if origin == P::Query {
-                        preferred.push("collection-title-filter");
-                    }
+                    let mut preferred = origin.triggers(mode);
                     preferred.extend([
-                        "collection-toolbar-actions",
-                        "collection-toolbar-more",
                         "collection-toolbar-query",
                         "collection-title-filter",
                         "collection-toolbar-edit",
@@ -840,20 +833,14 @@ pub fn update_collections_ui(
                     .map(|_| DomainMessage::NoOp)
                 }
                 A::FocusNext(backwards) => {
-                    if workspace.toolbar_panel.is_none() {
-                        Task::none()
-                    } else {
-                        let traversal = if backwards {
-                            iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-toolbar-panel"),iced::advanced::widget::operation::focusable::focus_previous()))
-                        } else {
-                            iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-toolbar-panel"),iced::advanced::widget::operation::focusable::focus_next()))
-                        };
-                        traversal.chain(
-                            iced::advanced::widget::operate(
-                                RevealToolbarFocus::default(),
-                            )
-                            .map(|_| DomainMessage::NoOp),
-                        )
+                    use ferrex_player_kit::focus::{next, previous};
+                    use iced::advanced::widget::{operate, operation::scope};
+                    let panel =
+                        iced::widget::Id::new("collection-toolbar-panel");
+                    match (workspace.toolbar_panel, backwards) {
+                        (None, _) => Task::none(),
+                        (Some(_), true) => operate(scope(panel, previous())),
+                        (Some(_), false) => operate(scope(panel, next())),
                     }
                 }
                 A::CheckOriginal => {
@@ -911,6 +898,7 @@ pub fn update_collections_ui(
             operation,
             result,
         ),
+        CollectionsMessage::ReadSavedTitles(id) => readback::again(state, id),
         CollectionsMessage::QualifiedEditSnapshotLoaded {
             collection_id,
             generation,
@@ -1115,25 +1103,15 @@ pub fn update_collections_ui(
         } => {
             use crate::domains::ui::{
                 library_ui::{LibraryUiMessage, update_library_ui},
-                views::library_surface::{
-                    self, ItemKey, SurfaceGeometry, SurfaceId,
+                views::{
+                    collections::geometry,
+                    library_surface::{self, ItemKey, SurfaceId},
                 },
             };
             let id = SurfaceId::Collection(collection_id);
-            let layout = &state.domains.ui.state.scaled_layout;
-            let geometry = |mode| {
-                SurfaceGeometry::new(
-                    mode,
-                    state.window_size.width - 32.0,
-                    layout.scale,
-                    layout.container_width,
-                    layout.poster_total_height
-                        + 2.0 * layout.v_animation_padding,
-                )
-            };
-            let old =
-                geometry(library_surface::retained(state).preferences.mode(id));
-            let new = geometry(mode);
+            let shown = library_surface::retained(state).preferences.mode(id);
+            let old = geometry(state, shown);
+            let new = geometry(state, mode);
             let scroll_y = library_surface::retained(state)
                 .surfaces
                 .get(&id)
@@ -1847,7 +1825,7 @@ fn submit_create(state: &mut State) -> DomainUpdateResult {
         }
         let title = form.title.trim().to_string();
         if title.is_empty() {
-            form.error = Some("A title is required.".to_string());
+            form.error = Some("Give the collection a name.".to_string());
             return DomainUpdateResult::task(Task::none());
         }
 
@@ -1961,7 +1939,7 @@ fn submit_metadata_save(
         }
         let title = form.title.trim().to_string();
         if title.is_empty() {
-            form.error = Some("A title is required.".to_string());
+            form.error = Some("Give the collection a name.".to_string());
             return DomainUpdateResult::task(Task::none());
         }
 
@@ -2665,6 +2643,19 @@ pub fn start_collection_items_load_more(
     }
 }
 
+/// What loads titles that did not come. If only the next ones are missing,
+/// the others stay.
+pub(crate) fn retry_items(
+    id: CollectionId,
+    items: &CollectionItemsState,
+) -> UiMessage {
+    if items.has_more() && !items.items.is_empty() {
+        CollectionsMessage::LoadMoreItems(id).into()
+    } else {
+        CollectionsMessage::RetryDetailItems(id).into()
+    }
+}
+
 pub fn start_collection_materialization_refresh(
     state: &mut State,
     collection_id: CollectionId,
@@ -3115,7 +3106,9 @@ pub fn collections_tab(state: &State) -> Option<&CollectionsTabState> {
     }
 }
 
-fn collections_tab_mut(state: &mut State) -> &mut CollectionsTabState {
+pub(crate) fn collections_tab_mut(
+    state: &mut State,
+) -> &mut CollectionsTabState {
     match state.tab_manager.get_or_create_tab(TabId::Collections) {
         TabState::Collections(tab) => tab,
         _ => {
@@ -3307,6 +3300,27 @@ mod landing_tests {
             base,
             "ack is not current-row evidence"
         );
+        // Asking again waits until an answer did not come.
+        let read = || CollectionsMessage::ReadSavedTitles(id);
+        let again = update_collections_ui(&mut state, read());
+        assert_eq!(again.task.units(), 0);
+        let failed = CollectionsMessage::EditsReadbackLoaded {
+            collection_id: id,
+            generation,
+            operation,
+            result: Err("No answer".into()),
+        };
+        let _ = update_collections_ui(&mut state, failed);
+        let w = &collections_tab(&state).unwrap().workspaces[&id];
+        assert_eq!(w.error.as_deref(), Some("No answer"));
+        assert!(w.lacks_saved_titles());
+        let again = update_collections_ui(&mut state, read());
+        assert_eq!(again.task.units(), 1);
+        let w = collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap();
+        assert!(w.error.is_none());
         w.edit_generation = Some(Uuid::new_v4());
         w.begin_edit().unwrap();
         w.stage_title("Newer local draft".into()).unwrap();
@@ -4239,6 +4253,16 @@ impl iced::advanced::widget::Operation for FocusCollectionMember {
     fn container(&mut self, id: Option<&iced::widget::Id>, _: iced::Rectangle) {
         self.entering = id == Some(&self.target);
     }
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _: iced::Rectangle,
+        _: iced::Rectangle,
+        _: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.entering = id == Some(&self.target);
+    }
     fn traverse(
         &mut self,
         operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
@@ -4260,80 +4284,6 @@ impl iced::advanced::widget::Operation for FocusCollectionMember {
         } else {
             state.unfocus()
         }
-    }
-}
-
-/// Reveal the native focused menu/input from its measured bounds, not an
-/// estimated row index. The second pass uses Iced's existing scroll operation.
-#[derive(Default)]
-struct RevealToolbarFocus {
-    entering: bool,
-    inside: bool,
-    viewport: Option<(iced::Rectangle, iced::Vector)>,
-    focused: Option<iced::Rectangle>,
-}
-impl iced::advanced::widget::Operation for RevealToolbarFocus {
-    fn traverse(
-        &mut self,
-        children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
-    ) {
-        let previous = self.inside;
-        self.inside |= std::mem::take(&mut self.entering);
-        children(self);
-        self.inside = previous;
-    }
-    fn scrollable(
-        &mut self,
-        id: Option<&iced::widget::Id>,
-        bounds: iced::Rectangle,
-        _: iced::Rectangle,
-        translation: iced::Vector,
-        _: &mut dyn iced::advanced::widget::operation::Scrollable,
-    ) {
-        if id == Some(&iced::widget::Id::new("collection-toolbar-panel-scroll"))
-        {
-            self.entering = true;
-            self.viewport = Some((bounds, translation));
-        }
-    }
-    fn focusable(
-        &mut self,
-        _: Option<&iced::widget::Id>,
-        bounds: iced::Rectangle,
-        state: &mut dyn iced::advanced::widget::operation::Focusable,
-    ) {
-        if self.inside && state.is_focused() {
-            self.focused = Some(bounds);
-        }
-    }
-    fn finish(&self) -> iced::advanced::widget::operation::Outcome<()> {
-        use iced::advanced::widget::operation::{
-            Outcome,
-            scrollable::{self, AbsoluteOffset},
-        };
-        let (Some((viewport, offset)), Some(focus)) =
-            (self.viewport, self.focused)
-        else {
-            return Outcome::None;
-        };
-        let y = if focus.height > viewport.height {
-            focus.center_y() - viewport.center_y()
-        } else if focus.y - offset.y < viewport.y {
-            focus.y - viewport.y
-        } else if focus.y + focus.height - offset.y
-            > viewport.y + viewport.height
-        {
-            focus.y + focus.height - viewport.y - viewport.height
-        } else {
-            return Outcome::None;
-        };
-        Outcome::Chain(Box::new(scrollable::scroll_to(
-            iced::widget::Id::new("collection-toolbar-panel-scroll"),
-            AbsoluteOffset {
-                x: None,
-                y: Some(y.max(0.0)),
-            },
-        )))
     }
 }
 

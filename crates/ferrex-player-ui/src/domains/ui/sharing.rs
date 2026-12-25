@@ -18,8 +18,8 @@ use ferrex_player_api::{
     sharing::*,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, alone, dialog::Dialog, field, notice::working, prose,
-    ruled, segments, space, switch,
+    Icon, Ink, Kit, Type, alone, dialog::Dialog, field, prose, ruled, segments,
+    space, switch,
 };
 use iced::{
     Alignment, Element, Length, Task,
@@ -557,16 +557,9 @@ fn desktop<'a>(state: &'a State, editor: &'a Editor) -> Dialog<'a, UiMessage> {
             .action(action(kit, "Close").id("sharing-Close").on_press_maybe(
                 (!editor.saving).then(|| Message::Close.into()),
             ));
-    let waiting = |words: &'static str| {
-        Row::new()
-            .push(working(kit))
-            .push(prose(kit, words, Type::Body, Ink::Soft).width(Length::Fill))
-            .spacing(kit.px(space::GAP))
-            .align_y(Alignment::Center)
-    };
     let Some(draft) = &editor.draft else {
         let Some(error) = editor.error else {
-            return panel.push(waiting("Loading visibility…"));
+            return panel.waits("Loading visibility…");
         };
         let again = action(kit, "Reload").id("sharing-Reload");
         let again = again.on_press_maybe(idle.then(|| Message::Reload.into()));
@@ -611,7 +604,7 @@ fn desktop<'a>(state: &'a State, editor: &'a Editor) -> Dialog<'a, UiMessage> {
                 .align_y(Alignment::Center);
             panel.push(head).push(people(kit, editor, draft, users))
         }
-        None if chooses => panel.push(waiting("Loading people…")),
+        None if chooses => panel.waits("Loading people…"),
         _ => panel,
     };
     panel = panel.push(prose(kit, help(editor.target), Type::Small, Ink::Dim));

@@ -4,7 +4,7 @@ use crate::{
     common::messages::DomainMessage,
     domains::ui::{
         messages::UiMessage,
-        search_sessions::{Focus, Message, Route},
+        search_sessions::{Focus, Message, PAGE_SIZE, Route},
         types::ViewState,
     },
     state::State,
@@ -13,9 +13,6 @@ use iced::{
     Alignment, Element, Length,
     widget::{column, container, row, scrollable},
 };
-
-// Same page contract as the existing session controller and focus order.
-const PAGE_SIZE: usize = 20;
 
 pub(super) fn message(message: Message) -> DomainMessage {
     DomainMessage::Ui(UiMessage::SearchSession(message))
@@ -32,11 +29,8 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let sessions = &state.domains.ui.state.search_sessions;
     let full = is_full(state);
-    let start = if full {
-        (sessions.page * PAGE_SIZE).min(sessions.row_count())
-    } else {
-        0
-    };
+    let page = sessions.page();
+    let start = if full { page * PAGE_SIZE } else { 0 };
     let end =
         (start + if full { PAGE_SIZE } else { 5 }).min(sessions.row_count());
     let mut content = column![controls::label(
@@ -64,7 +58,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             .push(controls::action(
                 state,
                 Focus::Retry.id(),
-                "Try again",
+                sessions.retry_label(),
                 (!sessions.loading).then(|| message(Message::Retry)),
                 false,
             ));
@@ -176,14 +170,12 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                     state,
                     Focus::Previous.id(),
                     "Previous",
-                    (sessions.page > 0).then(|| message(Message::Page(
-                        sessions.page.saturating_sub(1)
-                    ))),
+                    page.checked_sub(1).map(|to| message(Message::Page(to))),
                     false
                 ),
                 controls::label(
                     state,
-                    format!("{} / {pages}", sessions.page + 1),
+                    format!("{} / {pages}", page + 1),
                     22.0,
                     true
                 ),
@@ -191,8 +183,8 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                     state,
                     Focus::Next.id(),
                     "Next",
-                    (sessions.page + 1 < pages)
-                        .then(|| message(Message::Page(sessions.page + 1))),
+                    (page + 1 < pages)
+                        .then(|| message(Message::Page(page + 1))),
                     false
                 ),
             ]

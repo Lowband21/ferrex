@@ -114,6 +114,7 @@ struct InnerApiState {
     global_search_fixture:
         Vec<ferrex_core::api::types::search::GlobalSearchCard>,
     global_search_error: Option<String>,
+    global_search_refusal: Option<u16>,
     filtered_indices_requests: Vec<(Uuid, FilterIndicesRequest)>,
     filtered_indices_response: Vec<u32>,
     all_library_indices_fixture: Option<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>,
@@ -205,6 +206,7 @@ impl TestApiService {
                 global_search_response: None,
                 global_search_fixture: Vec::new(),
                 global_search_error: None,
+                global_search_refusal: None,
                 filtered_indices_requests: Vec::new(),
                 filtered_indices_response: Vec::new(),
                 all_library_indices_fixture: None,
@@ -392,6 +394,10 @@ impl TestApiService {
     }
     pub fn fail_next_global_search(&self, error: impl Into<String>) {
         self.inner.write().unwrap().global_search_error = Some(error.into());
+    }
+    /// Answers the next search with this HTTP status.
+    pub fn refuse_next_global_search(&self, status: u16) {
+        self.inner.write().unwrap().global_search_refusal = Some(status);
     }
     pub fn global_search_requests(
         &self,
@@ -1735,6 +1741,10 @@ impl ApiService for TestApiService {
         state.global_search_requests.push(request.clone());
         if let Some(error) = state.global_search_error.take() {
             return Err(RepositoryError::QueryFailed(error));
+        }
+        if let Some(status) = state.global_search_refusal.take() {
+            let detail = "refused".into();
+            return Err(RepositoryError::HttpStatus { status, detail });
         }
         if let Some(response) = &state.global_search_response {
             return Ok(response.clone());

@@ -1,4 +1,21 @@
-use super::{model::CollectionLibraryInput, state::CollectionWorkspace};
+//! What a collection says about itself, and the dialogs for making one.
+use super::{
+    CollectionsMessage as M,
+    model::CollectionLibraryInput,
+    state::{BrowseSaveDraft, BrowseSavePhase as P, CollectionWorkspace},
+};
+use crate::{
+    common::messages::DomainMessage,
+    domains::ui::{
+        messages::UiMessage, shell_ui::Scope, tabs::CollectionMediaScopeChoice,
+        types::ViewState, widgets::optional_modal_scope,
+    },
+    state::State,
+};
+use ferrex_player_kit::{
+    Kit, action, choice, dialog, dialog::Dialog, field, over,
+};
+use iced::{Element, Length, widget::container};
 
 impl CollectionWorkspace {
     /// Local view changes perform no reads, inference or membership mutation.
@@ -96,215 +113,187 @@ impl CollectionWorkspace {
     }
 }
 
-pub use crate::domains::ui::widgets::keyboard_action::keyboard_action;
+/// Shows what has to be dealt with first over the page: saving what Browse or
+/// Search shows as a collection, or making an empty one. The page keeps its
+/// place and the keyboard while a dialog comes and goes.
+pub(crate) fn compose<'a>(
+    state: &'a State,
+    page: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let save = browse_save_view(state);
+    let page = optional_modal_scope(
+        page,
+        save.map(|dialog| dialog.map(DomainMessage::Ui)),
+        move |key, modifiers, repeat, composing| {
+            browse_save_key(state, key, modifiers, repeat, composing)
+                .map(|message| DomainMessage::Ui(message.into()))
+        },
+    );
+    over(page, new_collection(state))
+}
 
-/// Root supplies the modal backdrop and traps pointer input; this is its content.
-pub fn browse_save_view(
-    state: &crate::state::State,
-) -> Option<iced::Element<'_, crate::domains::ui::messages::UiMessage>> {
-    use super::{CollectionsMessage as M, state::BrowseSavePhase as P};
-    use iced::widget::{
-        button, column, container, row, scrollable, text, text_input,
-    };
+/// The dialog that saves what Browse or Search shows. Tab and the remote
+/// control find what can be pressed in it by its name.
+pub fn browse_save_view(state: &State) -> Option<Element<'_, UiMessage>> {
     if !super::authoring::browse_save_visible(state) {
         return None;
     }
     let draft = super::collections_tab(state)?.browse_save.as_ref()?;
-    let scale = state.domains.ui.state.size_provider.scale;
-    let paint = source_control_paint(state);
-    let close = keyboard_action(
-        button(if matches!(draft.phase, P::Ready { .. }) {
-            "Cancel"
-        } else {
-            "Close"
-        })
-        .style(paint.dialog_action(false))
-        .padding([9.0 * scale, 14.0 * scale])
-        .on_press(M::CancelBrowseSave.into()),
-        M::CancelBrowseSave.into(),
-        state.domains.ui.state.size_provider.scale,
-    );
-    let mut content =
-        column![text("Save as collection").size(22.0 * scale)].spacing(16);
-    if let Some(error) = &draft.error {
-        content = content.push(text(error));
-    }
-    match &draft.phase {
-        P::Loading => {
-            content =
-                content.push(text("Checking this collection…")).push(close)
-        }
-        P::Ready { .. } => {
-            let mut save = button("Save collection")
-                .style(paint.dialog_action(true))
-                .padding([9.0 * scale, 14.0 * scale]);
-            if !draft.title.trim().is_empty() {
-                save = save.on_press(M::SubmitBrowseSave.into());
-            }
-            let save: iced::Element<'_, _> = if draft.title.trim().is_empty() {
-                save.into()
-            } else {
-                keyboard_action(
-                    save,
-                    M::SubmitBrowseSave.into(),
-                    state.domains.ui.state.size_provider.scale,
-                )
-            };
-            content = content
-                .push(
-                    text(format!(
-                        "{}\nUpdates as library matches change.",
-                        browse_scope_summary(&draft.input)
-                    ))
-                    .size(14.0 * scale)
-                    .color(iced::Color::from_rgb8(179, 192, 194))
-                    .line_height(1.45),
-                )
-                .push(
-                    column![
-                        text("Name").size(16.0 * scale),
-                        text_input("Name", &draft.title)
-                            .id("collection-browse-name")
-                            .style(paint.dialog_input())
-                            .padding(11.0 * scale)
-                            .size(16.0 * scale)
-                            .on_input(
-                                |value| M::BrowseSaveTitleChanged(value).into()
-                            )
-                            .on_submit(M::SubmitBrowseSave.into())
-                    ]
-                    .spacing(8.0 * scale),
-                )
-                .push(
-                    row![
-                        iced::widget::Space::new().width(iced::Length::Fill),
-                        close,
-                        save
-                    ]
-                    .spacing(12),
-                );
-        }
-        P::Submitting { .. } => {
-            content = content
-                .push(text(draft.title.clone()).size(19))
-                .push(
-                    text(format!(
-                        "{}\nUpdates as library matches change.",
-                        browse_scope_summary(&draft.input)
-                    ))
-                    .size(14.0 * scale)
-                    .color(iced::Color::from_rgb8(179, 192, 194))
-                    .line_height(1.45),
-                )
-                .push(text(if draft.checking_result {
-                    "Checking result…"
-                } else {
-                    "Saving…"
-                }))
-                .push(
-                    text(
-                        "You can close this window and check the result later.",
-                    )
-                    .size(14.0 * scale)
-                    .color(iced::Color::from_rgb8(179, 192, 194)),
-                )
-                .push(row![
-                    iced::widget::Space::new().width(iced::Length::Fill),
-                    close
-                ])
-        }
-        P::Unknown { .. } => {
-            content = content
-                .push(text(draft.title.clone()).size(19))
-                .push(
-                    text(format!(
-                        "{}\nUpdates as library matches change.",
-                        browse_scope_summary(&draft.input)
-                    ))
-                    .size(14.0 * scale)
-                    .color(iced::Color::from_rgb8(179, 192, 194))
-                    .line_height(1.45),
-                )
-                .push(text("Save still isn’t confirmed."));
-            let mut actions = row![
-                iced::widget::Space::new().width(iced::Length::Fill),
-                close,
-                keyboard_action(
-                    button("Check result")
-                        .style(paint.dialog_action(false))
-                        .padding([9.0 * scale, 14.0 * scale])
-                        .on_press(M::CheckBrowseSaveResult.into()),
-                    M::CheckBrowseSaveResult.into(),
-                    state.domains.ui.state.size_provider.scale
-                )
-            ]
-            .spacing(12);
-            if draft.result_checked {
-                content = content.push(
-                    text("Retry the original Save, or check its result again.")
-                        .size(14.0 * scale)
-                        .color(iced::Color::from_rgb8(179, 192, 194)),
-                );
-                actions = actions.push(keyboard_action(
-                    button("Retry original Save")
-                        .style(paint.dialog_action(true))
-                        .padding([9.0 * scale, 14.0 * scale])
-                        .on_press(M::RetryBrowseSaveOriginal.into()),
-                    M::RetryBrowseSaveOriginal.into(),
-                    state.domains.ui.state.size_provider.scale,
-                ));
-            }
-            content = content.push(actions);
-        }
-        P::Saved(receipt) => {
-            content = content.push(text(if receipt.available {
-                "Collection saved."
-            } else {
-                "Save confirmed. This collection is no longer available."
-            }));
-            if receipt.available {
-                content = content.push(
-                    row![
-                        close,
-                        keyboard_action(
-                            button("View collection")
-                                .style(paint.dialog_action(true))
-                                .padding([9.0 * scale, 14.0 * scale])
-                                .on_press(M::OpenBrowseSaved.into()),
-                            M::OpenBrowseSaved.into(),
-                            state.domains.ui.state.size_provider.scale
-                        )
-                    ]
-                    .spacing(12),
-                );
-            } else {
-                content = content.push(close);
-            }
-        }
-        P::Failed(error) => content = content.push(text(error)).push(close),
-    }
-    Some(
-        container(
-            scrollable(content)
-                .spacing(8.0 * scale)
-                .height(iced::Length::Shrink),
-        )
-        .id("collection-browse-modal-content")
-        .padding(24)
-        .width(510)
-        .max_height((state.window_size.height - 48.0).max(160.0))
-        .into(),
-    )
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let dialog = Element::from(browse_save(kit, draft));
+    let dialog = container(dialog).id("collection-browse-modal-content");
+    Some(dialog.into())
 }
+
+fn browse_save<'a>(
+    kit: &Kit,
+    draft: &'a BrowseSaveDraft,
+) -> Dialog<'a, UiMessage> {
+    let send = |word: &'static str, id: &'static str, message: M| {
+        action(kit, word).id(id).on_press(message.into())
+    };
+    let leave =
+        |word| send(word, "collection-browse-close", M::CancelBrowseSave);
+    let ask = dialog(kit, "Save as collection", M::CancelBrowseSave.into())
+        .problem(draft.error.as_deref())
+        .width(520.0);
+    let what = format!(
+        "{}\nUpdates as library matches change.",
+        browse_scope_summary(&draft.input)
+    );
+    let name = draft.title.as_str();
+    match &draft.phase {
+        P::Loading => ask
+            .waits("Checking this collection…")
+            .action(leave("Close")),
+        P::Ready { .. } => {
+            let input = field::text(kit, name)
+                .id("collection-browse-name")
+                .on_input(|name| M::BrowseSaveTitleChanged(name).into())
+                .on_submit(M::SubmitBrowseSave.into());
+            let named = !name.trim().is_empty();
+            let save = action(kit, "Save collection")
+                .lead()
+                .id("collection-browse-save")
+                .on_press_maybe(named.then(|| M::SubmitBrowseSave.into()));
+            ask.say(what)
+                .push(field::named(kit, "Name", input))
+                .action(leave("Cancel"))
+                .action(save)
+                .starts_on("collection-browse-name")
+        }
+        P::Submitting { .. } => ask
+            .note(name)
+            .say(what)
+            .waits(if draft.checking_result {
+                "Checking result…"
+            } else {
+                "Saving…"
+            })
+            .say("You can close this window and check the result later.")
+            .action(leave("Close")),
+        P::Unknown { .. } => {
+            let check = send(
+                "Check result",
+                "collection-browse-check",
+                M::CheckBrowseSaveResult,
+            );
+            let ask = ask
+                .note(name)
+                .say(what)
+                .say("Save still isn’t confirmed.")
+                .action(leave("Close"))
+                .action(check);
+            // Nobody saves twice before looking whether the first try worked.
+            if !draft.result_checked {
+                return ask;
+            }
+            let again = send(
+                "Retry original Save",
+                "collection-browse-retry",
+                M::RetryBrowseSaveOriginal,
+            );
+            ask.say("Retry the original Save, or check its result again.")
+                .action(again.lead())
+        }
+        P::Saved(receipt) if receipt.available => {
+            let open = send(
+                "View collection",
+                "collection-browse-open",
+                M::OpenBrowseSaved,
+            );
+            ask.note(name)
+                .done("Collection saved.")
+                .action(leave("Close"))
+                .action(open.lead())
+        }
+        P::Saved(_) => ask
+            .note(name)
+            .say("Save confirmed. This collection is no longer available.")
+            .action(leave("Close")),
+        P::Failed(why) => ask
+            .say("Nothing was saved.")
+            .problem(Some(why.as_str()))
+            .action(leave("Close")),
+    }
+}
+
+/// The dialog that makes an empty collection, on the page with all of them.
+/// Couch mode does not offer it.
+fn new_collection(state: &State) -> Option<Dialog<'_, DomainMessage>> {
+    let ui = &state.domains.ui.state;
+    let form = &super::collections_tab(state)?.create_form;
+    let here = !state.interface_mode.is_tenfoot()
+        && matches!(ui.view, ViewState::Library)
+        && matches!(ui.scope, Scope::Collections);
+    if !here || !form.is_open {
+        return None;
+    }
+    let kit = &ui.size_provider.kit();
+    let send = |message: M| DomainMessage::Ui(message.into());
+    let name = field::text(kit, &form.title)
+        .id("collection-title")
+        .on_input(move |name| send(M::CreateTitleChanged(name)))
+        .on_submit(send(M::SubmitCreate));
+    let about = field::text(kit, &form.description)
+        .id("collection-description")
+        .on_input(move |words| send(M::CreateDescriptionChanged(words)))
+        .on_submit(send(M::SubmitCreate));
+    let kinds = CollectionMediaScopeChoice::OPTIONS;
+    let kinds = kinds.map(|kind| (kind, kind.label()));
+    let kinds = choice(kit, kinds, Some(&form.media_scope), move |kind| {
+        send(M::CreateScopeChanged(kind))
+    });
+    let cancel = action(kit, "Cancel")
+        .id("collection-cancel")
+        .on_press(send(M::ToggleCreateForm));
+    let create = action(kit, "Create collection")
+        .lead()
+        .busy(form.submitting)
+        .id("collection-create")
+        .on_press(send(M::SubmitCreate));
+    let kinds = kinds.id("collection-scope").width(Length::Fill);
+    let ask = dialog(kit, "New collection", send(M::ToggleCreateForm))
+        .note("Starts empty")
+        .push(field::named(kit, "Name", name))
+        .push(field::named(kit, "Description, optional", about))
+        .push(field::named(kit, "Include", kinds))
+        .problem(form.error.as_deref())
+        .action(cancel)
+        .action(create)
+        .starts_on("collection-title");
+    Some(ask)
+}
+
 /// Root routes only modal navigation keys here. Text/IME and focused action
 /// activation stay with their native widget; Enter never activates two controls.
 pub fn browse_save_key(
-    state: &crate::state::State,
+    state: &State,
     key: &iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
     repeat: bool,
     composing: bool,
-) -> Option<super::CollectionsMessage> {
+) -> Option<M> {
     use iced::keyboard::{Key, key::Named};
     if !super::authoring::browse_save_visible(state)
         || repeat
@@ -316,12 +305,10 @@ pub fn browse_save_key(
         return None;
     }
     match key {
-        Key::Named(Named::Escape) => {
-            Some(super::CollectionsMessage::CancelBrowseSave)
+        Key::Named(Named::Escape) => Some(M::CancelBrowseSave),
+        Key::Named(Named::Tab) => {
+            Some(M::BrowseSaveFocusNext(modifiers.shift()))
         }
-        Key::Named(Named::Tab) => Some(
-            super::CollectionsMessage::BrowseSaveFocusNext(modifiers.shift()),
-        ),
         _ => None,
     }
 }
@@ -437,13 +424,6 @@ fn browse_scope_summary(
     parts.join(" · ")
 }
 
-/// Resolve the feature's effective control accent; shared primitives own paint.
-pub(crate) fn source_control_paint(
-    state: &crate::state::State,
-) -> crate::domains::ui::views::components::primitives::SourceControlPaint {
-    use crate::domains::ui::views::components::primitives::SourceControlPaint;
-    SourceControlPaint {
-        scale: state.domains.ui.state.size_provider.scale,
-        focus_accent: crate::infra::theme::accent(),
-    }
-}
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

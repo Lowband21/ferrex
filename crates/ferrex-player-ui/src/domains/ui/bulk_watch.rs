@@ -15,16 +15,15 @@ use ferrex_core::domain::watch::*;
 use ferrex_model::{MediaID, SeasonID};
 use ferrex_player_api::channels::{PersonalDelivery, PersonalResult};
 use ferrex_player_kit::{
-    Ink, Kit, action, attention, decision, dialog, dialog::Dialog, label,
-    notice::working, over, space,
+    Kit, action, attention, decision, dialog, dialog::Dialog, framed, over,
 };
 use ferrex_presentation::{
     selection::MultiSelection,
     watch_actions::{self, WatchScopeKind},
 };
 use iced::{
-    Alignment, Element, Length, Task, keyboard,
-    widget::{Row, column, container, row, text},
+    Element, Length, Task, keyboard,
+    widget::{column, container, row, text},
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -943,12 +942,7 @@ fn question<'a>(
     };
     let why = b.error.as_deref();
     let waits = |words: &'static str| {
-        let line = Row::new()
-            .push(working(kit))
-            .push(label(kit, words).ink(Ink::Soft))
-            .spacing(kit.px(space::GAP))
-            .align_y(Alignment::Center);
-        dialog(kit, "Watched or not", close()).push(line)
+        dialog(kit, "Watched or not", close()).waits(words)
     };
     let ask = match &b.phase {
         Phase::Idle => return None,
@@ -1009,7 +1003,7 @@ fn question<'a>(
                 done.unchanged,
             );
             dialog(kit, "Done", close())
-                .say(words)
+                .done(words)
                 .action(leave("Close"))
                 .starts_on("bulk-watch-close")
         }
@@ -1243,24 +1237,14 @@ pub fn compose<'a>(
         },
     )
 }
+/// A card with a frame around it while it is chosen.
 pub fn selected_border<'a>(
     state: &State,
     media: MediaID,
     content: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
-    if !is_selected(state, media) {
-        return content;
-    }
-    container(content)
-        .style(|theme: &iced::Theme| container::Style {
-            border: iced::Border {
-                color: theme.palette().primary,
-                width: 2.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
+    let kit = &state.domains.ui.state.size_provider.kit();
+    framed(kit, is_selected(state, media), content)
 }
 pub fn is_selected(state: &State, media: MediaID) -> bool {
     state

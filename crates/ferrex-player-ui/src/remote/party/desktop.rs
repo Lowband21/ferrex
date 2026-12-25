@@ -265,6 +265,7 @@ fn sections<'a>(
                 .on_press(msg(Input::Queue)),
         ],
     )
+    .into()
 }
 
 /// What plays for everyone, and what can be done with it.

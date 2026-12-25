@@ -202,7 +202,7 @@ impl Operation for Look {
     }
 }
 
-/// Scrolls the first area it meets, which is the one inside [`Paged`].
+/// Scrolls the first area it meets.
 struct Page {
     key: Named,
     /// How far an arrow key goes.
@@ -244,6 +244,31 @@ impl Operation for Page {
         self.moved = true;
         state.scroll_by(AbsoluteOffset { x: 0.0, y }, bounds, content);
     }
+}
+
+/// Scrolls the first area in some content as a key does there, such as Page
+/// Down. Tells whether there was anything to scroll.
+///
+/// Use it for something that is read while a control elsewhere keeps the
+/// keyboard.
+pub fn by_key<Message>(
+    kit: &Kit,
+    key: Named,
+    content: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> bool {
+    let mut page = Page {
+        key,
+        step: kit.px(40.0),
+        done: false,
+        moved: false,
+    };
+    content
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut page);
+    page.moved
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Paged<'_, Message> {
@@ -348,16 +373,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Paged<'_, Message> {
         if !meant {
             return;
         }
-        let mut page = Page {
-            key,
-            step: self.kit.px(40.0),
-            done: false,
-            moved: false,
-        };
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, &mut page);
-        if page.moved {
+        let (kit, content) = (&self.kit, &mut self.content);
+        if by_key(kit, key, content, tree, layout, renderer) {
             shell.capture_event();
             shell.request_redraw();
         }

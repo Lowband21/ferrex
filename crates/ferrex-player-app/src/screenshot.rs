@@ -1708,9 +1708,6 @@ mod tests {
 mod design_primitives_tests;
 
 #[cfg(test)]
-mod discovery_material_tests;
-
-#[cfg(test)]
 mod discovery_history_tests;
 
 #[cfg(test)]

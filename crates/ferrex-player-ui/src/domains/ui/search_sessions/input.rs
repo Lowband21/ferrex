@@ -15,6 +15,8 @@ pub(super) fn scope<'a>(
     state: &State,
 ) -> Element<'a, DomainMessage> {
     let sessions = &state.domains.ui.state.search_sessions;
+    let order = super::view::focus_order(state, &[]);
+    let asks = sessions.asks();
     Element::new(HistoryScope {
         content,
         focus: sessions.focused.clone(),
@@ -27,10 +29,43 @@ pub(super) fn scope<'a>(
                     super::Route::History
                 )
             ),
-        modal: sessions.confirm_clear || sessions.rename.is_some(),
+        question: if asks { order.clone() } else { Vec::new() },
         renaming: sessions.rename.is_some(),
-        page: sessions.page,
+        page: sessions.page(),
+        own: order
+            .into_iter()
+            .chain([
+                Focus::Lookup,
+                Focus::Discover,
+                Focus::Retry,
+                Focus::Previous,
+                Focus::Next,
+                Focus::RenameSave,
+            ])
+            .map(|focus| (focus_id(&focus), focus))
+            .collect(),
     })
+}
+/// Where a key leads inside a question. As in every other dialog the arrows
+/// stop at both ends, so that none of them goes around to the answer that
+/// deletes. Left and right stay below the input for a name.
+fn answer(
+    key: &Key,
+    question: &[Focus],
+    focus: Option<&Focus>,
+) -> Option<Focus> {
+    let at = question.iter().position(|one| Some(one) == focus)?;
+    let first = question.iter().position(|one| *one != Focus::RenameQuery)?;
+    let last = question.len() - 1;
+    let to = match key {
+        Key::Named(Named::ArrowRight | Named::ArrowDown) => (at + 1).min(last),
+        Key::Named(Named::ArrowLeft) => at.saturating_sub(1).max(first),
+        Key::Named(Named::ArrowUp) => at.saturating_sub(1),
+        Key::Named(Named::Home) => first,
+        Key::Named(Named::End) => last,
+        _ => return None,
+    };
+    question.get(to).cloned()
 }
 fn key_message(
     key: &Key,
@@ -38,7 +73,7 @@ fn key_message(
     repeat: bool,
     editing: bool,
     local: &HistoryLocal,
-    modal: bool,
+    question: &[Focus],
     focus: Option<&Focus>,
     page: usize,
 ) -> Option<DomainMessage> {
@@ -55,10 +90,10 @@ fn key_message(
     let action = match key {
         Key::Named(Named::Tab) => step(modifiers.shift()),
         Key::Named(Named::Escape) => {
-            if modal {
-                Message::CancelClear
-            } else {
+            if question.is_empty() {
                 Message::Back
+            } else {
+                Message::CancelClear
             }
         }
         Key::Named(Named::Enter | Named::Space) if !editing => match focus {
@@ -66,8 +101,12 @@ fn key_message(
             Some(Focus::Next) => Message::Page(page + 1),
             _ => Message::Activate,
         },
-        Key::Named(Named::ArrowDown) if !editing => step(false),
-        Key::Named(Named::ArrowUp) if !editing => step(true),
+        _ if editing => return None,
+        key if !question.is_empty() => {
+            Message::Focus(answer(key, question, focus)?)
+        }
+        Key::Named(Named::ArrowDown) => step(false),
+        Key::Named(Named::ArrowUp) => step(true),
         _ => return None,
     };
     Some(message(action))
@@ -76,9 +115,13 @@ struct HistoryScope<'a> {
     content: Element<'a, DomainMessage>,
     focus: Option<Focus>,
     builder: bool,
-    modal: bool,
+    /// What Tab goes through in the question that is open, if there is one.
+    question: Vec<Focus>,
     renaming: bool,
     page: usize,
+    /// The controls of the page itself, also those that cannot be pressed
+    /// right now. What the builder adds is not known before it is laid out.
+    own: Vec<(Id, Focus)>,
 }
 
 fn focus_id(target: &Focus) -> Id {
@@ -101,40 +144,52 @@ struct HistoryLocal {
     reveal_key: Option<(Focus, Rectangle, Rectangle, Rectangle)>,
     composing: bool,
 }
+/// Whether it takes keys itself. All others are pressed by the page, which
+/// then knows where the keyboard goes from there.
+fn takes_keys(target: &Focus) -> bool {
+    matches!(
+        target,
+        Focus::Query | Focus::RenameQuery | Focus::BuilderControl(_)
+    )
+}
 // The title-count editor and build actions are native widgets inside the
 // entry body. Include only the currently rendered, enabled controls in Tab
 // order, keeping text and IME events with exactly one focused field.
-struct EditorFocus {
-    name: Focus,
+struct EditorFocus<'a> {
+    own: &'a [(Id, Focus)],
     builder: bool,
     synchronize: bool,
     desired: Option<Id>,
     focused: Option<Focus>,
     controls: Vec<Id>,
 }
-impl HistoryScope<'_> {
-    fn editor_focus(&self, synchronize: bool) -> EditorFocus {
-        EditorFocus {
-            name: if self.renaming {
-                Focus::RenameQuery
-            } else {
-                Focus::Query
-            },
-            builder: self.builder,
+impl<'a> EditorFocus<'a> {
+    fn new(
+        own: &'a [(Id, Focus)],
+        focus: Option<&Focus>,
+        builder: bool,
+        synchronize: bool,
+    ) -> Self {
+        Self {
+            own,
+            builder,
             synchronize,
-            desired: self.focus.as_ref().map(focus_id),
+            desired: focus.map(focus_id),
             focused: None,
             controls: Vec::new(),
         }
     }
+}
+impl HistoryScope<'_> {
     fn native_focus(&self) -> bool {
-        matches!(
-            self.focus,
-            Some(Focus::Query | Focus::RenameQuery | Focus::BuilderControl(_))
-        )
+        self.focus.as_ref().is_some_and(takes_keys)
+    }
+    /// Whether only a question can be answered right now.
+    fn modal(&self) -> bool {
+        !self.question.is_empty()
     }
 }
-impl Operation for EditorFocus {
+impl Operation for EditorFocus<'_> {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
@@ -147,8 +202,9 @@ impl Operation for EditorFocus {
         let Some(id) = id else {
             return;
         };
-        let target = if *id == focus_id(&self.name) {
-            self.name.clone()
+        let own = self.own.iter().find(|(own, _)| own == id);
+        let target = if let Some((_, target)) = own {
+            target.clone()
         } else if self.builder {
             self.controls.push(id.clone());
             Focus::BuilderControl(id.clone())
@@ -164,7 +220,7 @@ impl Operation for EditorFocus {
                 state.unfocus();
             }
         }
-        if state.is_focused() {
+        if state.is_focused() && takes_keys(&target) {
             self.focused = Some(target);
         }
     }
@@ -235,7 +291,12 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
             renderer,
             limits,
         );
-        let mut editor = self.editor_focus(true);
+        let mut editor = EditorFocus::new(
+            &self.own,
+            self.focus.as_ref(),
+            self.builder,
+            true,
+        );
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
             Layout::new(&node),
@@ -249,7 +310,7 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
         if let Some(target) = self
             .focus
             .as_ref()
-            .filter(|target| !self.modal && **target != Focus::Back)
+            .filter(|target| !self.modal() && **target != Focus::Back)
         {
             let mut measure = MeasureFocus {
                 target: focus_id(target),
@@ -353,7 +414,7 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
         shell: &mut Shell<'_, DomainMessage>,
         viewport: &Rectangle,
     ) {
-        if !self.modal && !tree.state.downcast_ref::<HistoryLocal>().composing && crate::domains::search::messages::subscriptions::is_search_shortcut(event) {
+        if !self.modal() && !tree.state.downcast_ref::<HistoryLocal>().composing && crate::domains::search::messages::subscriptions::is_search_shortcut(event) {
             shell.publish(message(Message::Fresh));shell.capture_event();return;
         }
         let native_focus = self.native_focus();
@@ -378,7 +439,7 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
                 *repeat,
                 native_focus,
                 tree.state.downcast_ref::<HistoryLocal>(),
-                self.modal,
+                &self.question,
                 self.focus.as_ref(),
                 self.page,
             )
@@ -410,7 +471,12 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
             viewport,
         );
         if matches!(event, Event::Mouse(_) | Event::Touch(_)) {
-            let mut focus = self.editor_focus(false);
+            let mut focus = EditorFocus::new(
+                &self.own,
+                self.focus.as_ref(),
+                self.builder,
+                false,
+            );
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
                 layout,
@@ -422,7 +488,7 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
             {
                 shell.publish(message(Message::Focus(target)));
             }
-            if self.modal {
+            if self.modal() {
                 shell.capture_event();
             }
         } else if text_event {

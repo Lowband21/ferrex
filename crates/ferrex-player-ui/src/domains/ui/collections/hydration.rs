@@ -154,15 +154,9 @@ fn start(
         crate::domains::ui::views::library_surface::SurfaceState::default();
     let retained = crate::domains::ui::views::library_surface::retained(state);
     let surface = retained.surfaces.get(&surface_id).unwrap_or(&fallback);
-    let layout = &state.domains.ui.state.scaled_layout;
+    let mode = retained.preferences.mode(surface_id);
     let geometry =
-        crate::domains::ui::views::library_surface::SurfaceGeometry::new(
-            retained.preferences.mode(surface_id),
-            state.window_size.width - 32.0,
-            layout.scale,
-            layout.container_width,
-            layout.poster_total_height + 2.0 * layout.v_animation_padding,
-        );
+        crate::domains::ui::views::collections::geometry(state, mode);
     let visible = geometry.visible(rows.len(), surface);
     let action_key = workspace
         .media_hydration

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const FILE: &str = "preferences.json";
-/// The sizes of the panes of the settings.
+/// The sizes of the panes of the settings and of the search.
 pub const PANES: &str = "panes-settings.json";
 
 #[derive(Serialize, Deserialize)]

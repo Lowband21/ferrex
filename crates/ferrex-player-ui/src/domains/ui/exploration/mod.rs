@@ -79,6 +79,11 @@ impl ConsideredBinding {
             && page.evidence_revision == self.evidence_revision
     }
 }
+
+/// Where a page of considered titles stands: its cursor, and the cursors of
+/// the pages that lead back from it.
+type Place = (Option<String>, Vec<Option<String>>);
+
 #[derive(Debug)]
 struct PreviewConsidered {
     binding: ConsideredBinding,
@@ -87,9 +92,12 @@ struct PreviewConsidered {
     cards: std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
     request: Option<Uuid>,
     loading: bool,
+    failed: bool,
     cursor: Option<String>,
     sort: DiscoveryConsideredSort,
     history: Vec<Option<String>>,
+    /// The place of the page that is shown while another one is asked for.
+    from: Option<Place>,
     skipped: std::collections::HashSet<Option<String>>,
 }
 impl PreviewConsidered {
@@ -101,10 +109,21 @@ impl PreviewConsidered {
             cards: Default::default(),
             request: None,
             loading: false,
+            failed: false,
             cursor: None,
             sort: DiscoveryConsideredSort::Relevance,
             history: vec![],
+            from: None,
             skipped: Default::default(),
+        }
+    }
+    /// The page that was asked for did not come. The one that is shown stays,
+    /// and so does its place.
+    fn stay(&mut self) {
+        self.failed = true;
+        if let Some((cursor, history)) = self.from.take() {
+            self.cursor = cursor;
+            self.history = history;
         }
     }
 }
@@ -136,9 +155,12 @@ pub struct ExplorationState {
     pub considered_results:
         Vec<(MediaID, ferrex_player_search::types::SearchResponse)>,
     pub considered_loading: bool,
+    considered_failed: bool,
     considered_request: Option<Uuid>,
     considered_skipped: std::collections::HashSet<Option<String>>,
     pub considered_history: Vec<Option<String>>,
+    /// The place of the page that is shown while another one is asked for.
+    considered_from: Option<Place>,
     pub considered_cards:
         std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
     pub considered_detail: Option<MediaID>,
@@ -175,9 +197,11 @@ impl Default for ExplorationState {
             considered: None,
             considered_results: vec![],
             considered_loading: false,
+            considered_failed: false,
             considered_request: None,
             considered_skipped: Default::default(),
             considered_history: vec![],
+            considered_from: None,
             considered_cards: Default::default(),
             considered_detail: None,
             preview_considered: None,
@@ -217,25 +241,55 @@ impl ExplorationState {
             && self.pending().is_none()
             && self.preview.is_none()
     }
-    fn failed_retry_available(&self) -> bool {
+    /// Whether nothing was decided since the request that failed, and the
+    /// server would take it once more.
+    fn failed_is_repeatable(&self) -> bool {
         let (Some(failed), Some(operation)) =
             (self.failed_attempt(), self.failed_operation.as_ref())
         else {
             return false;
         };
-        self.failed_actions_ready()
-            && self.failed_binding().as_ref().ok()
-                == Some(&failed.decision_revision)
+        self.failed_binding().as_ref().ok() == Some(&failed.decision_revision)
             && operation
                 .record
                 .failure
                 .as_ref()
                 .is_none_or(|failure| failure.retryable)
-            && self.failed_command_available(&failed.command)
+    }
+    /// Whether that is worth offering, also while its status is being read.
+    fn failed_offers_retry(&self) -> bool {
+        self.failed_is_repeatable()
+            && self.failed_attempt().is_some_and(|failed| {
+                self.failed_command_available(&failed.command)
+            })
+    }
+    fn failed_offers_primary_retry(&self) -> bool {
+        self.failed_is_repeatable() && self.failed_primary_profile().is_some()
+    }
+    /// Whether the words of that request can be changed.
+    fn failed_can_change(&self) -> bool {
+        self.failed_attempt().is_some_and(|failed| {
+            matches!(failed.command, Command::Discover(_) | Command::Refine(_))
+        })
+    }
+    /// Whether the notice about it has the action that leads. Nothing else on
+    /// the page does then. A form that is open has one of its own.
+    pub(crate) fn failed_leads(&self) -> bool {
+        let forms = self.journal.as_ref().is_some_and(|journal| {
+            journal.draft.is_some() || journal.save.is_some()
+        });
+        self.failed_offers_retry()
+            || self.failed_offers_primary_retry()
+            || (self.failed_can_change() && !forms)
+    }
+    fn failed_retry_available(&self) -> bool {
+        self.failed_actions_ready() && self.failed_offers_retry()
     }
     fn failed_command_available(&self, command: &Command) -> bool {
         match command {
-            Command::Compare(request) => self.comparison_ready(request.profile),
+            Command::Compare(request) => {
+                self.comparison_possible(request.profile)
+            }
             Command::Discover(request) => {
                 self.pipeline_capabilities.as_ref().is_some_and(|caps| {
                     pipeline_supported(&request.pipeline, caps)
@@ -265,20 +319,7 @@ impl ExplorationState {
         self.failed_command_available(&candidate).then_some(profile)
     }
     fn failed_primary_retry_available(&self) -> bool {
-        let (Some(failed), Some(operation)) =
-            (self.failed_attempt(), self.failed_operation.as_ref())
-        else {
-            return false;
-        };
-        self.failed_actions_ready()
-            && self.failed_primary_profile().is_some()
-            && self.failed_binding().as_ref().ok()
-                == Some(&failed.decision_revision)
-            && operation
-                .record
-                .failure
-                .as_ref()
-                .is_none_or(|failure| failure.retryable)
+        self.failed_actions_ready() && self.failed_offers_primary_retry()
     }
     fn pipeline_available(&self, options: &DiscoveryPipelineOptions) -> bool {
         self.pipeline_capabilities
@@ -297,15 +338,18 @@ impl ExplorationState {
             && self.journal.is_some()
     }
     pub fn can_continue(&self) -> bool {
-        self.can_edit()
-            && self.current.as_ref().is_some_and(|operation| {
-                self.pipeline_available(&operation.rule.pipeline)
-                    && operation
-                        .record
-                        .proposal
-                        .as_ref()
-                        .is_some_and(DiscoveryProposal::can_continue_evaluation)
-            })
+        self.can_edit() && self.has_more_to_review()
+    }
+    /// Whether the server left titles that it could still look at.
+    fn has_more_to_review(&self) -> bool {
+        self.current.as_ref().is_some_and(|operation| {
+            self.pipeline_available(&operation.rule.pipeline)
+                && operation
+                    .record
+                    .proposal
+                    .as_ref()
+                    .is_some_and(DiscoveryProposal::can_continue_evaluation)
+        })
     }
     /// A cold editor may queue a start while its journal loads. Once we know
     /// the server's capabilities, avoid offering a command it cannot run.
@@ -387,7 +431,12 @@ impl ExplorationState {
         })
     }
     fn comparison_ready(&self, profile: DiscoveryComparisonProfile) -> bool {
-        if !self.can_edit() || !self.comparison_available(profile) {
+        self.can_edit() && self.comparison_possible(profile)
+    }
+    /// Whether the draft could be compared as it is, also while it waits for
+    /// something else.
+    fn comparison_possible(&self, profile: DiscoveryComparisonProfile) -> bool {
+        if self.current.is_none() || !self.comparison_available(profile) {
             return false;
         }
         if profile == DiscoveryComparisonProfile::Hosted
@@ -395,7 +444,9 @@ impl ExplorationState {
         {
             return false;
         }
-        let journal = self.journal.as_ref().unwrap();
+        let Some(journal) = self.journal.as_ref() else {
+            return false;
+        };
         if !journal.additions.is_empty()
             || journal.draft.is_some()
             || journal.save.is_some()
@@ -509,6 +560,14 @@ impl ExplorationState {
             self.considered_loading
         }
     }
+    /// Whether the page that was asked for last did not come.
+    fn displayed_considered_failed(&self) -> bool {
+        if self.preview.is_some() {
+            self.preview_pool().is_some_and(|pool| pool.failed)
+        } else {
+            self.considered_failed
+        }
+    }
     pub fn displayed_considered_cursor(&self) -> Option<String> {
         if self.preview.is_some() {
             self.preview_pool().and_then(|pool| pool.cursor.clone())
@@ -537,6 +596,33 @@ impl ExplorationState {
                 .unwrap_or_default()
         } else {
             &self.considered_history
+        }
+    }
+    fn displayed_considered_place(&self) -> Place {
+        (
+            self.displayed_considered_cursor(),
+            self.displayed_considered_history().to_vec(),
+        )
+    }
+    /// The page that was asked for did not come. The one that is shown stays,
+    /// and so does its place.
+    fn stay_on_considered(&mut self) {
+        self.considered_failed = true;
+        let Some((cursor, history)) = self.considered_from.take() else {
+            return;
+        };
+        self.considered_history = history;
+        if let Some(journal) = self.journal.as_mut() {
+            journal.considered_cursor = cursor;
+        }
+    }
+    /// Pages without anything to show are passed once. Whoever turns a page
+    /// may come by them again.
+    fn forget_skipped(&mut self) {
+        if self.preview.is_none() {
+            self.considered_skipped.clear();
+        } else if let Some(pool) = self.preview_considered.as_mut() {
+            pool.skipped.clear();
         }
     }
     pub fn displayed_considered_excludes(&self, id: MediaID) -> bool {
@@ -920,6 +1006,8 @@ pub enum Message {
     SavePin(MediaID),
     Automatic(bool),
     Create,
+    /// Somebody moved the seam beside the form.
+    Pane(ferrex_player_kit::Change),
 }
 impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1918,12 +2006,14 @@ fn included_ids(e: &ExplorationState) -> impl Iterator<Item = MediaID> + '_ {
     current_ids(e).into_iter().filter(|id| !e.is_excluded(*id))
 }
 
+/// Asks for the page of considered titles at this place. What is shown keeps
+/// its own place until that page is there.
 fn browse_considered(
     state: &mut State,
-    cursor: Option<String>,
+    (cursor, history): Place,
 ) -> Task<DomainMessage> {
     if state.domains.ui.state.exploration.preview.is_some() {
-        return browse_preview_considered(state, cursor);
+        return browse_preview_considered(state, (cursor, history));
     }
     let Some((scope, grant)) = authority(state) else {
         return Task::none();
@@ -1948,6 +2038,10 @@ fn browse_considered(
     let api = state.api_service.clone();
     let epoch = e.epoch;
     let request_id = Uuid::new_v4();
+    let left = e.displayed_considered_place();
+    e.considered_from = e.considered.is_some().then_some(left);
+    e.considered_history = history;
+    e.considered_failed = false;
     e.considered_loading = true;
     e.considered_request = Some(request_id);
     e.error = None;
@@ -1986,7 +2080,7 @@ fn browse_considered(
 }
 fn browse_preview_considered(
     state: &mut State,
-    cursor: Option<String>,
+    (cursor, history): Place,
 ) -> Task<DomainMessage> {
     let Some((scope, grant)) = authority(state) else {
         return Task::none();
@@ -2014,9 +2108,13 @@ fn browse_preview_considered(
         return Task::none();
     }
     let request_id = Uuid::new_v4();
+    let left = (pool.cursor.take(), std::mem::take(&mut pool.history));
+    pool.from = pool.page.is_some().then_some(left);
+    pool.cursor = cursor.clone();
+    pool.history = history;
+    pool.failed = false;
     pool.loading = true;
     pool.request = Some(request_id);
-    pool.cursor = cursor.clone();
     let sort = pool.sort;
     let epoch = e.epoch;
     e.error = None;
@@ -2063,13 +2161,13 @@ fn ensure_considered(state: &mut State) -> Task<DomainMessage> {
             .state
             .exploration
             .pause_current_considered();
-        return browse_preview_considered(state, None);
+        return browse_preview_considered(state, Place::default());
     }
     if e.considered.is_some() || !e.can_edit() || !view::is_showing(state) {
         return Task::none();
     }
-    let cursor = e.journal.as_ref().and_then(|j| j.considered_cursor.clone());
-    browse_considered(state, cursor)
+    let place = e.displayed_considered_place();
+    browse_considered(state, place)
 }
 fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
     if let Some(index) = ids.iter().position(|item| *item == id) {
@@ -2089,6 +2187,10 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         return DomainUpdateResult::task(history_bridge::admit(
             state, authority, fact,
         ));
+    }
+    if let Message::Pane(change) = msg {
+        state.domains.settings.resize(change);
+        return DomainUpdateResult::task(Task::none());
     }
     let save = !matches!(&msg, Message::Persisted { .. });
     let id = state.domains.ui.state.search_sessions.active;
@@ -2139,7 +2241,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             Task::none()
         }
         Message::Presentation(message) => presentation::update(state, message),
-        Message::HistoryRecorded { .. } => Task::none(),
+        Message::HistoryRecorded { .. } | Message::Pane(_) => Task::none(),
         #[cfg(feature = "discovery-diagnostics")]
         Message::Diagnostic(_) => {
             unreachable!("handled before authority fence")
@@ -2240,89 +2342,49 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::BrowseConsidered(cursor) => {
             let e = &mut state.domains.ui.state.exploration;
-            if e.preview.is_some() {
-                if !e.can_browse_considered() {
-                    return Task::none();
-                }
-                if let Some(pool) = e.preview_considered.as_mut() {
-                    if pool.loading {
-                        return Task::none();
-                    }
-                    pool.skipped.clear();
-                    if pool.page.as_ref().is_some_and(|page| {
-                        cursor == page.next_cursor && cursor.is_some()
-                    }) {
-                        pool.history.push(pool.cursor.clone());
-                    }
-                }
-                return browse_preview_considered(state, cursor);
+            if !e.can_browse_considered() || e.displayed_considered_loading() {
+                return Task::none();
             }
-            e.considered_skipped.clear();
-            if e.can_edit()
-                && !e.considered_loading
-                && let Some(page) = &e.considered
-            {
-                if cursor == page.next_cursor && cursor.is_some() {
-                    e.considered_history.push(
-                        e.journal.as_ref().unwrap().considered_cursor.clone(),
-                    );
-                }
+            let (here, mut history) = e.displayed_considered_place();
+            let follows = cursor.is_some()
+                && e.displayed_considered_page()
+                    .is_some_and(|page| page.next_cursor == cursor);
+            if follows {
+                history.push(here);
             }
-            browse_considered(state, cursor)
+            e.forget_skipped();
+            browse_considered(state, (cursor, history))
         }
         Message::PreviousConsidered => {
             let e = &mut state.domains.ui.state.exploration;
-            if e.preview.is_some() {
-                if !e.can_browse_considered() {
-                    return Task::none();
-                }
-                let Some(pool) =
-                    e.preview_considered.as_mut().filter(|pool| !pool.loading)
-                else {
-                    return Task::none();
-                };
-                let Some(cursor) = pool.history.pop() else {
-                    return Task::none();
-                };
-                pool.skipped.clear();
-                return browse_preview_considered(state, cursor);
-            }
-            if !e.can_edit() || e.considered_loading {
+            if !e.can_browse_considered() || e.displayed_considered_loading() {
                 return Task::none();
             }
-            let Some(cursor) = e.considered_history.pop() else {
+            let (_, mut history) = e.displayed_considered_place();
+            let Some(cursor) = history.pop() else {
                 return Task::none();
             };
-            e.considered_skipped.clear();
-            browse_considered(state, cursor)
+            e.forget_skipped();
+            browse_considered(state, (cursor, history))
         }
         Message::ConsideredSort(sort) => {
             let e = &mut state.domains.ui.state.exploration;
-            if e.preview.is_some() {
-                if !e.can_browse_considered() {
-                    return Task::none();
-                }
-                let Some(pool) =
-                    e.preview_considered.as_mut().filter(|pool| !pool.loading)
-                else {
-                    return Task::none();
-                };
-                pool.sort = sort;
-                pool.history.clear();
-                pool.skipped.clear();
-                pool.page = None;
-                pool.results.clear();
-                return browse_preview_considered(state, None);
-            }
-            if !e.can_edit() || e.considered_loading {
+            if !e.can_browse_considered() || e.displayed_considered_loading() {
                 return Task::none();
             }
-            e.journal.as_mut().unwrap().considered_sort = sort;
-            e.considered_history.clear();
-            e.considered_skipped.clear();
-            e.considered = None;
-            e.considered_results.clear();
-            browse_considered(state, None)
+            if e.preview.is_none() {
+                e.journal.as_mut().unwrap().considered_sort = sort;
+                e.considered = None;
+                e.considered_results.clear();
+            } else if let Some(pool) = e.preview_considered.as_mut() {
+                pool.sort = sort;
+                pool.page = None;
+                pool.results.clear();
+            } else {
+                return Task::none();
+            }
+            e.forget_skipped();
+            browse_considered(state, Place::default())
         }
         Message::CloseConsidered => {
             if let Some(journal) =
@@ -2365,7 +2427,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                             })
                     {
                         e.error = Some("These considered titles belong to different results. Reopen the current results.".into());
-                        return Task::none();
+                        e.stay_on_considered();
+                        return persist(state);
                     }
                     let additions = &e.journal.as_ref().unwrap().additions;
                     e.considered_cards.retain(|id, _| additions.contains(id));
@@ -2399,10 +2462,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                             return Task::none();
                         }
                         e.considered_skipped.insert(cursor);
-                        return browse_considered(state, Some(next));
+                        let history = e.considered_history.clone();
+                        return browse_considered(state, (Some(next), history));
                     }
                 }
-                Err(error) => e.error = Some(error),
+                Err(error) => {
+                    e.error = Some(error);
+                    e.stay_on_considered();
+                    return persist(state);
+                }
             }
             Task::none()
         }
@@ -2438,10 +2506,12 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let page = match result {
                 Ok(page) if binding.matches_page(&page) => page,
                 Ok(_) => {
+                    pool.stay();
                     e.error=Some("These considered titles belong to different preview results. Reload the preview.".into());
                     return Task::none();
                 }
                 Err(error) => {
+                    pool.stay();
                     e.error = Some(error);
                     return Task::none();
                 }
@@ -2477,7 +2547,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     return Task::none();
                 }
                 pool.skipped.insert(pool.cursor.clone());
-                return browse_preview_considered(state, Some(next));
+                let place = (Some(next), pool.history.clone());
+                return browse_preview_considered(state, place);
             }
             Task::none()
         }
@@ -2909,7 +2980,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     persist(state),
                     crate::common::input_focus::search(
                         state,
-                        "exploration-failed-prompt",
+                        view::FAILED_INPUT,
                     ),
                 ]);
             }
@@ -3186,11 +3257,20 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if let Some(draft) =
                 e.journal.as_mut().and_then(|j| j.draft.as_mut())
             {
-                draft.scope = if selection {
-                    DiscoveryRefinementScope::Selection { media_ids: vec![] }
-                } else {
-                    DiscoveryRefinementScope::Remaining
-                };
+                let selects = matches!(
+                    draft.scope,
+                    DiscoveryRefinementScope::Selection { .. }
+                );
+                // Another press on the chosen one keeps what was selected.
+                if selects != selection {
+                    draft.scope = if selection {
+                        DiscoveryRefinementScope::Selection {
+                            media_ids: vec![],
+                        }
+                    } else {
+                        DiscoveryRefinementScope::Remaining
+                    };
+                }
             }
             persist(state)
         }
@@ -3436,6 +3516,14 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         Message::CheckStatus => run_pending(state, false, false),
         Message::Retry => run_pending(state, true, false),
         Message::ReviewSave => {
+            let asks = crate::common::input_focus::search(
+                state,
+                view::SAVE_TITLE_INPUT,
+            );
+            if view::hides_save(state) {
+                state.domains.settings.reopen(&view::SAVE_SEAM);
+                return asks;
+            }
             let e = &mut state.domains.ui.state.exploration;
             if !e.can_edit()
                 || e.journal.as_ref().is_some_and(|j| j.save.is_some())
@@ -3463,13 +3551,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 automatic: false,
                 interval_minutes: 1440,
             });
-            Task::batch([
-                persist(state),
-                crate::common::input_focus::search(
-                    state,
-                    view::SAVE_TITLE_INPUT,
-                ),
-            ])
+            // Somebody may have pushed the form of another draft shut.
+            state.domains.settings.reopen(&view::SAVE_SEAM);
+            Task::batch([persist(state), asks])
         }
         Message::CloseSave => {
             if state.domains.ui.state.exploration.can_edit() {
