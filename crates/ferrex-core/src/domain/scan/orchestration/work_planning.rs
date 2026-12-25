@@ -362,8 +362,16 @@ pub async fn plan_fs_event_burst(
         if let Some(target) = target {
             targets.insert(target);
         }
+        // Review can have a line about a film in the wrong place. It has to go
+        // when somebody moves the film.
+        let was_below_film = |old: &Path| {
+            input.library.library_type == crate::types::LibraryType::Movies
+                && *state == EventPathState::Directory
+                && old.parent() != Some(root_path.as_path())
+        };
         if let Some(old) = &event.old_path
             && (is_scan_sidecar(old)
+                || was_below_film(old)
                 || (old.parent() == Some(root_path.as_path())
                     && input.file_filters.is_media_file_path(old)))
             && let Some(target) = scan_target_under_root(&root_path, old, false)
@@ -1113,6 +1121,31 @@ mod tests {
         assert_eq!(jobs[0].scan_reason, ScanReason::HotChange);
         assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&gone)?);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_burst_looks_where_a_film_was_in_the_wrong_place()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().to_path_buf();
+        let (old, new) = (root.join("Kids"), root.join("Movie (2001)"));
+        std::fs::create_dir_all(&old)?;
+        std::fs::create_dir_all(&new)?;
+        let library = test_library(root.clone());
+        let from = old.join("Movie (2001)");
+        let events = vec![moved(from.clone(), from.clone()), moved(new, from)];
+        let plan = plan_watcher_burst(&library, root.clone(), events).await?;
+        let jobs = folder_jobs(&plan);
+        let folders: Vec<_> = jobs
+            .iter()
+            .map(|job| job.context.folder_path_norm())
+            .collect();
+        let root = normalize_path(&root)?;
+        let expected = ["Kids", "Movie (2001)"].map(|one| {
+            Path::new(&root).join(one).to_string_lossy().into_owned()
+        });
+        assert_eq!(folders, expected);
         Ok(())
     }
 

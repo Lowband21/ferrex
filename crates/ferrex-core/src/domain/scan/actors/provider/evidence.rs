@@ -476,7 +476,7 @@ pub(super) fn is_no_name(name: &str) -> bool {
 
 /// Whether a name speaks of an extra, such as `Making Of`. Films can have such
 /// words in their name too, like `The Interview`.
-pub(super) fn is_of_extra(name: &str, film: &str) -> bool {
+pub(in crate::domain::scan) fn is_of_extra(name: &str, film: &str) -> bool {
     let film = Name::new(film).words;
     let mut words = Name::new(name).words.into_iter();
     words.any(|word| EXTRAS.contains(&word.as_str()) && !film.contains(&word))

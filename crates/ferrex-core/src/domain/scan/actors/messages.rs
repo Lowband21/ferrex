@@ -150,6 +150,8 @@ pub enum ScanExclusion {
     Extra,
     IgnoreRule,
     EpisodeInMovieLibrary,
+    /// A folder with a film in it, below the folder of another one.
+    MisplacedFolder,
     Unreadable,
     InvalidSidecar,
     EpisodeAddressMissing,
@@ -157,11 +159,12 @@ pub enum ScanExclusion {
 }
 
 impl ScanExclusion {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Sample,
         Self::Extra,
         Self::IgnoreRule,
         Self::EpisodeInMovieLibrary,
+        Self::MisplacedFolder,
         Self::Unreadable,
         Self::InvalidSidecar,
         Self::EpisodeAddressMissing,
@@ -178,6 +181,7 @@ impl ScanExclusion {
             Self::Extra => "scan_extra",
             Self::IgnoreRule => "scan_ignore_rule",
             Self::EpisodeInMovieLibrary => "scan_episode_in_movie_library",
+            Self::MisplacedFolder => "folder_not_scannable",
             Self::Unreadable => "file_unreadable",
             Self::InvalidSidecar => "sidecar_invalid",
             Self::EpisodeAddressMissing => "episode_address_missing",

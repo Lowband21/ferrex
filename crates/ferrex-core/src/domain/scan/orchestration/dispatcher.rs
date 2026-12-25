@@ -22,7 +22,10 @@ use crate::domain::scan::actors::metadata::{
 use crate::domain::scan::actors::{
     analyze::{AnalysisContext, MediaAnalyzeActor, MediaAnalyzed},
     folder::{DiscoveredMedia, FolderListingPlan, FolderScanActor},
-    messages::{FolderScanOutcome, FolderScanSummary, MediaFileDiscovered},
+    messages::{
+        FolderScanOutcome, FolderScanSummary, MediaFileDiscovered,
+        ScanExclusion,
+    },
 };
 use crate::domain::scan::orchestration::{
     context::FolderScanContext,
@@ -951,9 +954,15 @@ where
             .await?;
 
         let folder = context.folder_path_norm();
-        let mut found: Vec<_> = summary
-            .excluded_paths
+        let left_out = &summary.excluded_paths;
+        let has_video = !plan.media_files.is_empty();
+        let is_misplaced =
+            |reason: &ScanExclusion| *reason == ScanExclusion::MisplacedFolder;
+        let mut found: Vec<_> = left_out
             .iter()
+            // If all films are in folders below this one, it is this one that
+            // is in the wrong place, and not each of them.
+            .filter(|(_, reason)| has_video || !is_misplaced(reason))
             .filter_map(|(path, reason)| {
                 let code = if path == folder {
                     ProblemCode::FolderUnreadable
@@ -965,11 +974,16 @@ where
             .collect();
         // The folder of a library holds folders. Every other one should hold
         // videos, or seasons with videos.
-        if !matches!(context, FolderScanContext::MovieLibraryRoot(_))
+        let should_have_video = match context {
+            FolderScanContext::MovieLibraryRoot(_) => false,
+            FolderScanContext::Movie(_) => true,
+            _ => plan.directories.is_empty(),
+        };
+        let mut reasons = left_out.iter().map(|(_, reason)| reason);
+        if should_have_video
+            && !has_video
             && plan.total_entries > 0
-            && plan.media_files.is_empty()
-            && plan.directories.is_empty()
-            && summary.excluded_paths.is_empty()
+            && (left_out.is_empty() || reasons.any(is_misplaced))
         {
             found.push((folder.to_string(), ProblemCode::FolderWithoutVideo));
         }
@@ -1319,9 +1333,10 @@ where
             // Watcher events and explicit library scans start at the series
             // root. A file or inherited ignore rule can change below an
             // unchanged root listing, so let each season check its cursor.
-            let scan_series_children =
+            // A film can come into a folder below another one in the same way.
+            let look_below =
                 (matches!(context, FolderScanContext::Series(_))
-                    || (matches!(context, FolderScanContext::Season(_)) && !plan.directories.is_empty()))
+                    || (matches!(context, FolderScanContext::Season(_) | FolderScanContext::Movie(_)) && !plan.directories.is_empty()))
                     && matches!(
                         job.scan_reason,
                         ScanReason::HotChange
@@ -1353,7 +1368,7 @@ where
             };
 
             let nothing_new = listing_unchanged
-                && !scan_series_children
+                && !look_below
                 && troubled.is_empty();
             let ignored = if nothing_new {
                 Ignored::new()

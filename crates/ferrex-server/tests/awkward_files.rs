@@ -60,6 +60,7 @@ const TWO_NAMES: Said = Some((Unmatched, "File and folder disagree"));
 
 const FALL: &str = "The Fall/The Fall.mkv";
 const NOTES: &str = "Papers/notes.txt";
+const BELOW: &str = "Old Films/Rocky Set/Rocky.mkv";
 const DAMAGED: &str = "1917 (2019)/1917.mkv";
 const EMPTY: &str = "Rocky (1976)/Rocky.mkv";
 const OFFICE: &str = "The Office/Season 1/The Office S01E01.mkv";
@@ -214,9 +215,27 @@ const FILMS: &[Row] = &[
         Before("Rocky (1976)"),
         TWO_NAMES,
     ),
+    // Nobody looks for films below the folder of a film.
+    (
+        BELOW,
+        Never,
+        Some((Unreadable, "The folder is in the wrong place")),
+    ),
+    (
+        "Rocky Films/Rocky (1976)/Rocky.mkv",
+        Never,
+        Some((Unreadable, "The folder has no video that fits")),
+    ),
+    (
+        "Rocky 1976 Disc/BDMV/STREAM/00001.m2ts",
+        Never,
+        Some((Unreadable, "The folder has no video that fits")),
+    ),
     // What comes along with a film needs no title.
     ("Dune (1984)/Dune (1984)-trailer.mkv", Never, None),
     ("Dune (1984)/sample.mkv", Never, None),
+    ("Dune (1984)/Trailers/Dune.mkv", Never, None),
+    ("Dune (1984)/Making Of/Worms.mkv", Never, None),
     // No film at all.
     (
         "Extras disc 3.mkv",
@@ -443,6 +462,8 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     }
     let mut desk = Scanned::open(&pool, &[]).await?;
     let films = desk.folder.join("Films");
+    // Nothing is in there yet.
+    fs::create_dir_all(films.join("Blade Runner/More/Box"))?;
     for file in [FALL, NOTES, DAMAGED, EMPTY] {
         fs::create_dir_all(films.join(file).parent().context("a folder")?)?;
     }
@@ -487,5 +508,22 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
         (OFFICE, "The Office (2005) S1E1"),
     ];
     assert_eq!(desk.surprises(&chosen).await?, nothing);
+
+    // Somebody puts one film where it belongs, and another one far below the
+    // folder of a film. That one still has the same things in it as before.
+    let below = Path::new(BELOW).parent().context("a folder")?;
+    fs::rename(films.join(below), films.join("Rocky Set"))?;
+    film(&films.join("Blade Runner/More/Box/Rocky.mkv"), 1)?;
+    desk.scan().await?;
+    let listed = desk.listed().await?;
+    let why = |place: &Path| {
+        let item = listed.get(&Path::new("Films").join(place));
+        item.map(|item| item.why.as_str())
+    };
+    assert_eq!(why(below), None);
+    let set = why(Path::new("Rocky Set/Rocky.mkv"));
+    assert_eq!(set, Some("Only the title fits"));
+    let more = why(Path::new("Blade Runner/More"));
+    assert_eq!(more, Some("The folder is in the wrong place"));
     Ok(())
 }

@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use crate::domain::media::extras::ExtrasParser;
+use crate::infra::media::metadata::FilenameParser;
 use regex::Regex;
 use tokio::fs;
 
@@ -15,6 +16,7 @@ use crate::domain::scan::actors::provider::episode_evidence::{
     EpisodeSidecar, embedded_enabled, embedded_episode, episode_sidecar,
     has_descendant_hint, season_hint,
 };
+use crate::domain::scan::actors::provider::evidence::is_of_extra;
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieScanHierarchy, ScanNodeKind, SeasonFolderPath,
     SeasonFolderScanContext, SeasonLink, SeriesFolderScanContext, SeriesHint,
@@ -24,7 +26,7 @@ use crate::error::{MediaError, Result};
 use ferrex_model::{MediaID, VideoMediaType};
 
 pub(in crate::domain::scan) mod ignore_rules;
-use ignore_rules::IgnoreRules;
+use ignore_rules::{IgnoreRules, is_blu_ray};
 pub(in crate::domain::scan) use ignore_rules::{
     is_ignore_marker, is_scan_sidecar,
 };
@@ -54,6 +56,8 @@ impl FolderScanCommand {
 /// Summary of filesystem entries to process.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FolderListingPlan {
+    /// The seasons of a series. Below the folder of a film nothing is scanned,
+    /// so these are folders in which a film could get lost.
     pub directories: Vec<PathBuf>,
     pub media_files: Vec<PathBuf>,
     pub ancillary_files: Vec<PathBuf>,
@@ -228,6 +232,41 @@ fn normalize_extension(ext: &str) -> Option<String> {
     .then_some(normalized)
 }
 
+/// How many folders to read below one that nobody scans. There can be a copy
+/// of a whole disk.
+const MOST_FOLDERS_BELOW: usize = 50;
+
+/// Folders that are often beside a film and have none that is missed.
+const FOLDERS_BESIDE_FILMS: [&str; 5] =
+    ["backdrops", "clips", "sub", "subs", "subtitles"];
+
+/// Why nothing in a folder with this name is scanned.
+fn excluded_folder_reason(name: &str) -> Option<ScanExclusion> {
+    let mut extras = ExtrasParser::extras_folder_patterns().iter();
+    match name.to_ascii_lowercase().as_str() {
+        "sample" | "samples" | "minta" => Some(ScanExclusion::Sample),
+        _ => extras
+            .any(|(_, pattern, _)| pattern.is_match(name))
+            .then_some(ScanExclusion::Extra),
+    }
+}
+
+/// Whether a folder in the one of a film belongs to that film, such as `Subs`
+/// or `Making Of`.
+fn belongs_to_film(name: &str, folder: &Path) -> bool {
+    let film = folder.file_name().unwrap_or_default().to_string_lossy();
+    // Another film can be called `The Interview (2014)`, but what follows the
+    // year is no part of its title.
+    let year = FilenameParser::new().find_year(name);
+    let rest = year.map_or(name, |year| &name[year.end..]);
+    let name = name.to_ascii_lowercase();
+    // A NAS and Jellyfin keep pictures and small copies there.
+    name.starts_with('@')
+        || name.ends_with(".trickplay")
+        || FOLDERS_BESIDE_FILMS.contains(&name.as_str())
+        || is_of_extra(rest, &film)
+}
+
 /// Folder scan actor that performs filesystem operations for one folder per job.
 #[derive(Debug)]
 pub struct DefaultFolderScanActor {
@@ -385,6 +424,57 @@ impl DefaultFolderScanActor {
 
         Ok(entries)
     }
+
+    /// Whether there is a film somewhere in a folder that nobody scans.
+    async fn has_film(&self, root: &Path, folder: &Path) -> bool {
+        let mut below = VecDeque::from([folder.to_owned()]);
+        for _ in 0..MOST_FOLDERS_BELOW {
+            let Some(folder) = below.pop_front() else {
+                break;
+            };
+            match self.look_into(root, &folder, &mut below).await {
+                Ok(false) => {}
+                Ok(true) => return true,
+                Err(error) => {
+                    tracing::warn!(target: "scan::jobs", path = %folder.display(), %error, "skipping unreadable folder below a film");
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether there is a film directly in this folder. Adds the folders in it
+    /// that could have one, too.
+    async fn look_into(
+        &self,
+        root: &Path,
+        folder: &Path,
+        below: &mut VecDeque<PathBuf>,
+    ) -> Result<bool> {
+        let patterns = &self.filters.ignored_path_patterns;
+        let ignore = IgnoreRules::load(root, folder, patterns).await?;
+        let mut entries = fs::read_dir(folder).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let (path, kind) = (entry.path(), entry.file_type().await?);
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.')
+                || ignore.excludes(root, &path, kind.is_dir())
+            {
+                continue;
+            }
+            if kind.is_file() && self.is_media_file(&path) {
+                return Ok(true);
+            }
+            if kind.is_dir()
+                && excluded_folder_reason(&name).is_none()
+                && !belongs_to_film(&name, folder)
+            {
+                below.push_back(path);
+            }
+        }
+        Ok(false)
+    }
 }
 
 #[async_trait]
@@ -453,6 +543,7 @@ impl FolderScanActor for DefaultFolderScanActor {
         let mut directories = Vec::new();
         let mut media_files = Vec::new();
         let mut ancillary_files = Vec::new();
+        let is_film = matches!(context, FolderScanContext::Movie(_));
 
         let stems = entries
             .iter()
@@ -472,7 +563,13 @@ impl FolderScanActor for DefaultFolderScanActor {
                 continue;
             }
             if ignore.excludes(library_root, &entry_path, entry.is_dir) {
-                if entry.is_dir || self.is_media_file(&entry_path) {
+                if is_film
+                    && entry.is_dir
+                    && is_blu_ray(&entry_path)
+                    && !ignore.names(library_root, &entry_path, true)
+                {
+                    directories.push(entry_path);
+                } else if entry.is_dir || self.is_media_file(&entry_path) {
                     excluded_paths.push((
                         entry_path.to_string_lossy().into_owned(),
                         ScanExclusion::IgnoreRule,
@@ -508,24 +605,15 @@ impl FolderScanActor for DefaultFolderScanActor {
                     context,
                     FolderScanContext::MovieLibraryRoot(_)
                 ) {
-                    let reason = if matches!(
-                        entry.name.to_ascii_lowercase().as_str(),
-                        "sample" | "samples" | "minta"
-                    ) {
-                        Some(ScanExclusion::Sample)
-                    } else if ExtrasParser::extras_folder_patterns()
-                        .iter()
-                        .any(|(_, pattern, _)| pattern.is_match(&entry.name))
-                    {
-                        Some(ScanExclusion::Extra)
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = reason {
+                    if let Some(reason) = excluded_folder_reason(&entry.name) {
                         excluded_paths.push((
                             entry_path.to_string_lossy().into_owned(),
                             reason,
                         ));
+                    } else if is_film
+                        && !belongs_to_film(&entry.name, &folder_path)
+                    {
+                        directories.push(entry_path);
                     }
                 }
             } else if self.is_media_file(&entry_path) {
@@ -808,6 +896,25 @@ impl FolderScanActor for DefaultFolderScanActor {
                 context: context.clone(),
                 scan_reason: job.scan_reason,
             });
+        }
+        if matches!(context, FolderScanContext::Movie(_)) {
+            let root = context.library_root_path();
+            let has_video = !plan.media_files.is_empty();
+            for folder in &plan.directories {
+                let is_lost = if is_blu_ray(folder) {
+                    // Nobody misses its film if that is also in a file.
+                    !has_video
+                } else {
+                    self.has_film(root, folder).await
+                };
+                if is_lost {
+                    leave_out(folder, ScanExclusion::MisplacedFolder);
+                    // One is enough to know that all films are too deep.
+                    if !has_video {
+                        break;
+                    }
+                }
+            }
         }
         Ok(DiscoveredMedia {
             files: out,
@@ -1093,6 +1200,71 @@ mod tests {
         assert_eq!(assets.len(), 1);
         assert_eq!(assets[0].variant, VideoMediaType::Episode);
         assert!(assets[0].path_norm.ends_with("Dark S01E01.mkv"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_film_below_the_folder_of_another_gets_lost() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Rocky Films");
+        let add = async |file: &str| -> Result<()> {
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).await?;
+            // An empty `.ignore` hides the folder that it is in.
+            let is_rule = file.ends_with(".ignore");
+            let content: &[u8] = if is_rule { b"" } else { b"fixture" };
+            Ok(fs::write(file, content).await?)
+        };
+        let actor = DefaultFolderScanActor::new();
+        let job = movie_scan_job(temp.path(), &folder);
+        let hash = async || -> Result<String> {
+            Ok(actor.plan_listing(&job).await?.generated_listing_hash)
+        };
+        let lost = async || -> Result<BTreeSet<String>> {
+            let plan = actor.plan_listing(&job).await?;
+            let left_out = actor.sort_media(&plan, &job).await?.excluded_paths;
+            let lost = left_out.iter().filter_map(|(path, reason)| {
+                let path = Path::new(path).strip_prefix(&folder).ok()?;
+                (*reason == ScanExclusion::MisplacedFolder)
+                    .then(|| path.to_string_lossy().into_owned())
+            });
+            Ok(lost.collect())
+        };
+
+        add("BDMV/STREAM/00001.m2ts").await?;
+        assert_eq!(lost().await?, BTreeSet::from(["BDMV".to_owned()]));
+        // Now there is a file that can be played.
+        add("Rocky (1976).mkv").await?;
+        assert_eq!(lost().await?, BTreeSet::new());
+
+        let before = hash().await?;
+        for file in [
+            "Rocky (1976) Bonus Disc/Training.mkv",
+            "Making Of/Training.mkv",
+            "Featurettes/Training.mkv",
+            "Subs/2_English.mkv",
+            "backdrops/theme.mp4",
+            "@eaDir/Rocky (1976).mkv/SYNOPHOTO_FILM.mp4",
+        ] {
+            add(file).await?;
+            assert_eq!(lost().await?, BTreeSet::new(), "{file}");
+        }
+        assert_eq!(hash().await?, before);
+
+        for file in [
+            "Rocky II (1979)/Rocky II.mkv",
+            "The Interview (2014)/film.mkv",
+            "More/Sets/Rocky III/Rocky III.mkv",
+            "Artwork/poster.jpg",
+            "Private/.ignore",
+            "Private/Rocky.mkv",
+        ] {
+            add(file).await?;
+        }
+        let films = ["More", "Rocky II (1979)", "The Interview (2014)"];
+        let films = films.map(str::to_owned);
+        assert_eq!(lost().await?, BTreeSet::from(films));
+        assert_ne!(hash().await?, before);
         Ok(())
     }
 

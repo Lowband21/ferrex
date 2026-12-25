@@ -50,6 +50,13 @@ pub(in crate::domain::scan) fn is_ignore_marker(path: &Path) -> bool {
         })
 }
 
+/// Whether this is the folder of a Blu-ray. It holds its film in pieces, among
+/// trailers and menus. None of the pieces is something to list.
+pub(in crate::domain::scan) fn is_blu_ray(folder: &Path) -> bool {
+    let name = folder.file_name();
+    name.is_some_and(|name| name.eq_ignore_ascii_case("BDMV"))
+}
+
 fn compile_glob(pattern: &str) -> Option<GlobMatcher> {
     match Glob::new(pattern) {
         Ok(glob) => Some(glob.compile_matcher()),
@@ -128,6 +135,18 @@ impl IgnoreRules {
         path: &Path,
         is_dir: bool,
     ) -> bool {
+        let folders = path.ancestors().skip(usize::from(!is_dir));
+        folders.take_while(|folder| *folder != root).any(is_blu_ray)
+            || self.names(root, path, is_dir)
+    }
+
+    /// Whether somebody wrote a rule that leaves this out.
+    pub(in crate::domain::scan) fn names(
+        &self,
+        root: &Path,
+        path: &Path,
+        is_dir: bool,
+    ) -> bool {
         if self.empty_marker {
             return true;
         }
@@ -138,15 +157,6 @@ impl IgnoreRules {
                 break;
             };
             let directory = is_dir || candidate != path;
-            // A Blu-ray's folder holds its film in pieces, among trailers and
-            // menus. None of the pieces is something to list.
-            if directory
-                && candidate
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("BDMV"))
-            {
-                return true;
-            }
             if let Some(ancestor_rules) = self.jellyfin.iter().find(|matcher| {
                 candidate != matcher.path()
                     && candidate.starts_with(matcher.path())

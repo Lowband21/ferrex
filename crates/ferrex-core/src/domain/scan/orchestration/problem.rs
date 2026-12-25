@@ -363,6 +363,7 @@ impl ProblemCode {
             ScanExclusion::EpisodeInMovieLibrary => {
                 Some(Self::EpisodeInMovieLibrary)
             }
+            ScanExclusion::MisplacedFolder => Some(Self::FolderNotScannable),
             ScanExclusion::Unreadable => Some(Self::FileUnreadable),
             ScanExclusion::InvalidSidecar => Some(Self::SidecarInvalid),
             ScanExclusion::EpisodeAddressMissing => {
