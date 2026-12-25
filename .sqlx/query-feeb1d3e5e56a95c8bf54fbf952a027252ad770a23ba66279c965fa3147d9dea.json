@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT mf.id, mf.library_id, mf.media_id,\n                   mf.media_type::text AS \"media_type!\", mf.file_path,\n                   mf.missing_since AS \"missing_since!\", l.paths,\n                   (SELECT mr.id FROM movie_references mr\n                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id\n                    LIMIT 1) AS \"current_file_of_movie?\"\n            FROM media_files mf\n            JOIN libraries l ON l.id = mf.library_id\n            WHERE mf.is_available = TRUE\n              AND mf.missing_since IS NOT NULL\n              AND mf.missing_since <= $1\n              AND ($2::timestamptz IS NULL\n                   OR (mf.missing_since, mf.id) > ($2::timestamptz, $3::uuid))\n              AND ($5 OR NOT EXISTS (\n                  SELECT\n                  FROM library_scan_runs run\n                  WHERE run.library_id = mf.library_id\n                    AND run.mode <> 'scheduled'\n                    AND (\n                        run.status IN ('pending', 'running', 'paused')\n                        OR run.terminal_at > $1\n                           AND run.started_at <= mf.missing_since\n                    )\n              ))\n            ORDER BY mf.missing_since, mf.id\n            LIMIT $4\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "media_type!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "file_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "missing_since!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "paths",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 7,
+        "name": "current_file_of_movie?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "feeb1d3e5e56a95c8bf54fbf952a027252ad770a23ba66279c965fa3147d9dea"
+}

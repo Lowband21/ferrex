@@ -7,24 +7,29 @@
 //! missing after the grace period is tombstoned, unless its library root is
 //! unreachable (an unmounted share must not empty the catalog).
 //!
+//! A file that is on the disk can be missing as well: somebody has moved it
+//! into a recycle bin, or has made a rule that leaves it out.
+//!
 //! A program that manages the files can also say that it has deleted one for
 //! good. Such a file needs no grace period.
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ferrex_model::{MediaID, MovieID};
+use tokio::{task::AbortHandle, time::timeout};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::api::types::MarkSystemCollectionsStaleRequest;
 use crate::database::repository_ports::{
     collections::CollectionRepository, intelligence::IntelligenceRepository,
 };
-use crate::domain::scan::actors::folder::is_hidden_in;
+use crate::domain::scan::actors::folder::ScannerFileFilterPolicy;
 use crate::error::Result;
 use crate::types::ids::LibraryId;
 
@@ -32,6 +37,9 @@ use crate::types::ids::LibraryId;
 pub const MISSING_AFTER_GRACE: &str = "missing_after_grace";
 
 const SETTLE_BATCH: i64 = 256;
+
+/// A disk that takes longer to answer does not answer.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// An available media file that a scan found missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,18 +59,26 @@ pub struct MissingMediaFile {
 pub trait MissingMediaRepository: Send + Sync {
     /// Available files marked missing at or before `cutoff`, ordered by
     /// `(missing_since, id)`, starting after `after`.
+    ///
+    /// Unless this is `despite_scans`, those of a library wait until its scan
+    /// has ended, and what was marked while it ran waits until that is before
+    /// `cutoff` as well. Such a file can have moved to a folder that nobody has
+    /// read yet, and once it has left, nobody recognizes it there.
     async fn list_missing_before(
         &self,
         cutoff: DateTime<Utc>,
         after: Option<(DateTime<Utc>, Uuid)>,
         limit: i64,
+        despite_scans: bool,
     ) -> Result<Vec<MissingMediaFile>>;
 
     /// Tombstone the given files that are still available and missing since
-    /// at or before `cutoff`. Returns the IDs tombstoned.
+    /// at or before `cutoff`. Returns the IDs tombstoned. The next scan reads
+    /// their folders again whatever it remembers of them, because a folder can
+    /// come back as it was.
     async fn tombstone_missing(
         &self,
-        ids: &[Uuid],
+        files: &[MissingMediaFile],
         cutoff: DateTime<Utc>,
         reason: &str,
     ) -> Result<Vec<Uuid>>;
@@ -96,7 +112,12 @@ pub struct MissingMediaSettler {
     files: Arc<dyn MissingMediaRepository>,
     intelligence: Option<Arc<dyn IntelligenceRepository>>,
     collections: Option<Arc<dyn CollectionRepository>>,
+    filters: Arc<ScannerFileFilterPolicy>,
     grace: Duration,
+    patience: std::time::Duration,
+    /// The library folders that owe an answer. Each question holds a thread
+    /// until then, be it for days.
+    silent: Mutex<HashMap<String, AbortHandle>>,
 }
 
 impl std::fmt::Debug for MissingMediaSettler {
@@ -123,7 +144,10 @@ impl MissingMediaSettler {
             files,
             intelligence: None,
             collections: None,
+            filters: Arc::default(),
             grace: Duration::from_std(grace).unwrap_or(Duration::MAX),
+            patience: PATIENCE,
+            silent: Mutex::default(),
         }
     }
 
@@ -143,6 +167,46 @@ impl MissingMediaSettler {
         self
     }
 
+    /// The settings about files that scans go by.
+    pub fn with_file_filters(
+        mut self,
+        filters: ScannerFileFilterPolicy,
+    ) -> Self {
+        self.filters = Arc::new(filters);
+        self
+    }
+
+    /// Mark what lies in those of these folders of a library that are gone, and
+    /// say which they are. A full scan lists only what is there, so it does not
+    /// come to them. Like every missing file, theirs wait for the grace period.
+    /// While their share is off, nobody can say what is gone.
+    pub async fn miss_gone_folders(
+        &self,
+        library_id: LibraryId,
+        library_roots: &[String],
+        folders: impl IntoIterator<Item = String>,
+    ) -> Result<Vec<String>> {
+        let mut gone: Vec<String> = folders.into_iter().collect();
+        // A share can go away between two answers, so this looks twice.
+        for _ in 0..2 {
+            let mut roots = HashMap::new();
+            for folder in std::mem::take(&mut gone) {
+                let path = PathBuf::from(&folder);
+                let around = self.around(&path, library_roots, &mut roots);
+                let Ok((place, _)) = around.await else {
+                    continue;
+                };
+                let there = self.ask(place, tokio::fs::try_exists(path)).await;
+                if matches!(there, Some(Ok(false))) {
+                    gone.push(folder);
+                }
+            }
+        }
+        let paths: Vec<_> = gone.iter().map(PathBuf::from).collect();
+        self.files.mark_missing(library_id, &paths).await?;
+        Ok(gone)
+    }
+
     /// Clear files that are back and tombstone files missing since before
     /// `now` minus the grace period.
     pub async fn settle(
@@ -150,7 +214,7 @@ impl MissingMediaSettler {
         now: DateTime<Utc>,
     ) -> Result<MissingSettlement> {
         let cutoff = now.checked_sub_signed(self.grace).unwrap_or(now);
-        self.settle_before(cutoff, |_| true).await
+        self.settle_before(cutoff, false, |_| true).await
     }
 
     /// Settle the files at or below `paths` at once, because the program that
@@ -165,7 +229,7 @@ impl MissingMediaSettler {
         self.files.mark_missing(library_id, paths).await?;
         // The database has a clock of its own, which may be ahead.
         let cutoff = now + Duration::days(1);
-        self.settle_before(cutoff, |file| {
+        self.settle_before(cutoff, true, |file| {
             let path = Path::new(&file.path_norm);
             file.library_id == library_id
                 && paths.iter().any(|deleted| path.starts_with(deleted))
@@ -176,48 +240,37 @@ impl MissingMediaSettler {
     async fn settle_before(
         &self,
         cutoff: DateTime<Utc>,
+        despite_scans: bool,
         concerns: impl Fn(&MissingMediaFile) -> bool,
     ) -> Result<MissingSettlement> {
         let mut settlement = MissingSettlement::default();
-        let mut roots = HashMap::new();
         let mut after = None;
         loop {
             let batch = self
                 .files
-                .list_missing_before(cutoff, after, SETTLE_BATCH)
+                .list_missing_before(cutoff, after, SETTLE_BATCH, despite_scans)
                 .await?;
             let Some(last) = batch.last() else { break };
             after = Some((last.missing_since, last.id));
             let complete = (batch.len() as i64) < SETTLE_BATCH;
 
             let mut returned = Vec::new();
-            let mut expired = Vec::new();
-            for file in batch.into_iter().filter(&concerns) {
-                match on_disk(&file.path_norm).await {
-                    OnDisk::Present if !in_hidden(&file, &mut roots).await => {
-                        returned.push(file.id)
-                    }
-                    OnDisk::Present | OnDisk::Gone
-                        if root_reachable(&file, &mut roots).await =>
-                    {
-                        expired.push(file)
-                    }
-                    OnDisk::Present | OnDisk::Gone | OnDisk::Unknown => {
-                        settlement.deferred += 1
-                    }
-                }
-            }
+            let concerned = batch.into_iter().filter(&concerns);
+            let waits = &mut settlement.deferred;
+            let gone = self.look_for(concerned, &mut returned, waits).await;
+            // A share can go away between two answers, and then everything on
+            // it seems to be gone. So this looks once more, beginning with
+            // the folders of the libraries again.
+            let expired = self.look_for(gone, &mut returned, waits).await;
 
             if !returned.is_empty() {
                 settlement.returned +=
                     self.files.clear_missing(&returned).await? as usize;
             }
             if !expired.is_empty() {
-                let ids: Vec<Uuid> =
-                    expired.iter().map(|file| file.id).collect();
                 let tombstoned: HashSet<Uuid> = self
                     .files
-                    .tombstone_missing(&ids, cutoff, MISSING_AFTER_GRACE)
+                    .tombstone_missing(&expired, cutoff, MISSING_AFTER_GRACE)
                     .await?
                     .into_iter()
                     .collect();
@@ -234,6 +287,120 @@ impl MissingMediaSettler {
             }
         }
         Ok(settlement)
+    }
+
+    /// Looks for files, and gives back those that are gone.
+    async fn look_for(
+        &self,
+        files: impl IntoIterator<Item = MissingMediaFile>,
+        returned: &mut Vec<Uuid>,
+        waits: &mut usize,
+    ) -> Vec<MissingMediaFile> {
+        let mut roots = HashMap::new();
+        let mut gone = Vec::new();
+        for file in files {
+            match self.on_disk(&file, &mut roots).await {
+                OnDisk::Present => returned.push(file.id),
+                OnDisk::Gone => gone.push(file),
+                OnDisk::Unknown => *waits += 1,
+            }
+        }
+        gone
+    }
+
+    /// Whether a file is back.
+    async fn on_disk(
+        &self,
+        file: &MissingMediaFile,
+        roots: &mut HashMap<String, Root>,
+    ) -> OnDisk {
+        let path = Path::new(&file.path_norm);
+        match self.around(path, &file.library_roots, roots).await {
+            Ok((place, names)) => {
+                let filters = Arc::clone(&self.filters);
+                let look = look(path.to_owned(), names, filters);
+                self.ask(place, look).await.unwrap_or(OnDisk::Unknown)
+            }
+            Err(said) => said,
+        }
+    }
+
+    /// The folder of a library that something lies in, with each name of a
+    /// folder around it that its path begins with.
+    ///
+    /// Nobody can say anything about what is in one that cannot be listed, or
+    /// lists nothing: the share may be unmounted. What is outside every folder
+    /// of its library is gone, but not while one of them is a link that leads
+    /// nowhere. It could be from there.
+    async fn around<'a>(
+        &self,
+        path: &Path,
+        library_roots: &'a [String],
+        roots: &mut HashMap<String, Root>,
+    ) -> std::result::Result<(&'a String, Vec<PathBuf>), OnDisk> {
+        let mut folders: Vec<&String> = library_roots.iter().collect();
+        // Links have to say where they lead. Mostly the path tells which
+        // folder it is, and then the others, on other disks, do not matter.
+        if folders.iter().any(|folder| path.starts_with(folder)) {
+            folders.retain(|folder| path.starts_with(folder));
+        }
+        let (mut around, mut place) = (Vec::new(), None);
+        let mut outside = OnDisk::Gone;
+        for folder in folders {
+            let root = self.ask_once(roots, folder).await;
+            let entered = iter::once(Path::new(folder));
+            let mut names = entered.chain(root.real.as_deref());
+            match names.find(|name| path.starts_with(name)) {
+                Some(_) if !root.filled => return Err(OnDisk::Unknown),
+                Some(name) => {
+                    around.push(name.to_owned());
+                    place = Some(folder);
+                }
+                None if root.real.is_none() => outside = OnDisk::Unknown,
+                None => {}
+            }
+        }
+        place.map(|place| (place, around)).ok_or(outside)
+    }
+
+    /// Every folder says only once in a look what is in it.
+    async fn ask_once<'a>(
+        &self,
+        roots: &'a mut HashMap<String, Root>,
+        folder: &str,
+    ) -> &'a Root {
+        match roots.entry(folder.to_owned()) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                let root = self.ask(folder, Root::ask(folder.into())).await;
+                new.insert(root.unwrap_or_default())
+            }
+        }
+    }
+
+    /// Asks the disk something about what is in a library folder. A share that
+    /// is off can be silent until it is back. Nobody waits for that, and nobody
+    /// asks anything else about this folder before.
+    async fn ask<T: Send + 'static>(
+        &self,
+        folder: &str,
+        question: impl Future<Output = T> + Send + 'static,
+    ) -> Option<T> {
+        let silent =
+            || self.silent.lock().unwrap_or_else(PoisonError::into_inner);
+        if silent().get(folder).is_some_and(|open| !open.is_finished()) {
+            return None;
+        }
+        let mut question = tokio::spawn(question);
+        if let Ok(answer) = timeout(self.patience, &mut question).await {
+            return answer.ok();
+        }
+        warn!(
+            folder,
+            "a library folder does not answer, so its files wait"
+        );
+        silent().insert(folder.to_owned(), question.abort_handle());
+        None
     }
 
     async fn publish_removals(
@@ -274,108 +441,62 @@ impl MissingMediaSettler {
     }
 }
 
-async fn on_disk(path: &str) -> OnDisk {
-    match tokio::fs::try_exists(path).await {
-        Ok(true) => OnDisk::Present,
-        Ok(false) => OnDisk::Gone,
-        Err(_) => OnDisk::Unknown,
-    }
-}
-
 /// What the folder of a library says while files settle.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Root {
-    /// The folder as somebody entered it.
-    entered: PathBuf,
     /// The folder without links, which files are named after. Nobody knows it
     /// while a link leads nowhere.
     real: Option<PathBuf>,
-    /// Whether it lists something. An unmounted share leaves an empty folder.
+    /// Whether it lists something.
     filled: bool,
 }
 
 impl Root {
-    async fn ask(folder: &str) -> Self {
-        let filled = match tokio::fs::read_dir(folder).await {
-            Ok(mut entries) => {
-                matches!(entries.next_entry().await, Ok(Some(_)))
-            }
-            Err(_) => false,
+    async fn ask(folder: PathBuf) -> Self {
+        let filled = lists_something(&folder).await;
+        let real = tokio::fs::canonicalize(folder).await.ok();
+        Self { real, filled }
+    }
+}
+
+/// Whether there is something in a folder. An unmounted share leaves an empty
+/// one.
+pub(super) async fn lists_something(folder: &Path) -> bool {
+    match tokio::fs::read_dir(folder).await {
+        Ok(mut entries) => matches!(entries.next_entry().await, Ok(Some(_))),
+        Err(_) => false,
+    }
+}
+
+/// Whether a file is on the disk. One that scans leave out by now, by the
+/// rules of each library folder `around` it, is as good as gone.
+async fn look(
+    path: PathBuf,
+    around: Vec<PathBuf>,
+    filters: Arc<ScannerFileFilterPolicy>,
+) -> OnDisk {
+    match tokio::fs::try_exists(&path).await {
+        Ok(true) => {}
+        Ok(false) => return OnDisk::Gone,
+        Err(_) => return OnDisk::Unknown,
+    }
+    let mut found = OnDisk::Present;
+    for library in around {
+        found = match filters.leaves_out(&library, &path).await {
+            Ok(false) => return OnDisk::Present,
+            Ok(true) => OnDisk::Gone,
+            // There is a rule, but nobody can read it at the moment.
+            Err(_) => OnDisk::Unknown,
         };
-        Self {
-            entered: folder.into(),
-            real: tokio::fs::canonicalize(folder).await.ok(),
-            filled,
-        }
     }
-
-    /// The name of this folder that the path of a file begins with, if the
-    /// file is from here.
-    fn around(&self, file: &Path) -> Option<&Path> {
-        let mut names = iter::once(&self.entered).chain(&self.real);
-        names
-            .find(|name| file.starts_with(name))
-            .map(PathBuf::as_path)
-    }
-}
-
-/// Every folder is asked only once while files settle.
-async fn ask_once<'a>(
-    roots: &'a mut HashMap<String, Root>,
-    folder: &str,
-) -> &'a Root {
-    match roots.entry(folder.to_owned()) {
-        Entry::Occupied(known) => known.into_mut(),
-        Entry::Vacant(new) => new.insert(Root::ask(folder).await),
-    }
-}
-
-/// Whether a file lies in a hidden folder of its library, such as a recycle
-/// bin. It is as good as gone there.
-async fn in_hidden(
-    file: &MissingMediaFile,
-    roots: &mut HashMap<String, Root>,
-) -> bool {
-    let path = Path::new(&file.path_norm);
-    let mut hidden = false;
-    for folder in &file.library_roots {
-        match ask_once(roots, folder).await.around(path) {
-            Some(library) if !is_hidden_in(library, path) => return false,
-            Some(_) => hidden = true,
-            None => {}
-        }
-    }
-    hidden
-}
-
-/// A file under a root that cannot be listed, or lists nothing, waits: the
-/// share may be unmounted. A file outside every library root may be tombstoned,
-/// but not while one of them is a link that leads nowhere. The file could be
-/// from there.
-async fn root_reachable(
-    file: &MissingMediaFile,
-    roots: &mut HashMap<String, Root>,
-) -> bool {
-    let path = Path::new(&file.path_norm);
-    let (mut inside, mut unknown) = (false, false);
-    for folder in &file.library_roots {
-        let root = ask_once(roots, folder).await;
-        if root.around(path).is_some() {
-            if !root.filled {
-                return false;
-            }
-            inside = true;
-        }
-        unknown |= root.real.is_none();
-    }
-    inside || !unknown
+    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ferrex_model::VideoMediaType;
-    use tokio::sync::Mutex;
+    use tokio::sync::{Mutex, oneshot};
 
     #[derive(Default)]
     struct MemoryFiles {
@@ -389,6 +510,7 @@ mod tests {
             cutoff: DateTime<Utc>,
             after: Option<(DateTime<Utc>, Uuid)>,
             limit: i64,
+            _despite_scans: bool,
         ) -> Result<Vec<MissingMediaFile>> {
             let mut listed: Vec<_> = self
                 .files
@@ -411,13 +533,13 @@ mod tests {
 
         async fn tombstone_missing(
             &self,
-            ids: &[Uuid],
+            files: &[MissingMediaFile],
             cutoff: DateTime<Utc>,
             _reason: &str,
         ) -> Result<Vec<Uuid>> {
             let mut tombstoned = Vec::new();
             for (file, available) in self.files.lock().await.iter_mut() {
-                if ids.contains(&file.id)
+                if files.iter().any(|gone| gone.id == file.id)
                     && *available
                     && file.missing_since <= cutoff
                 {
@@ -533,6 +655,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_film_that_a_rule_leaves_out_is_as_good_as_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let films = temp.path().join("films");
+        let long_ago = Utc::now() - Duration::hours(1);
+        let film = |name: &str| {
+            let file = films.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"film").unwrap();
+            missing(&films, name, long_ago)
+        };
+        let all = [
+            film("Stays/film.mkv"),
+            film("Ignored/film.mkv"),
+            film("Plex/film.mkv"),
+            film("Skipped/film.mkv"),
+            film("No video/film.avi"),
+            film("Unclear/film.mkv"),
+        ];
+        // The last one is too long, so nobody reads it.
+        for (file, rule) in [
+            ("Ignored/.ignore", String::new()),
+            (".plexignore", "Plex/*".into()),
+            ("Unclear/.ignore", "#".repeat(1024 * 1024 + 1)),
+        ] {
+            std::fs::write(films.join(file), rule).unwrap();
+        }
+        let videos = ["mkv", "avi"].map(String::from);
+        let filters = ScannerFileFilterPolicy::new(videos, ["avi".to_string()])
+            .with_ignored_path_patterns(vec!["**/Skipped/**".into()]);
+
+        let files = Arc::new(MemoryFiles::default());
+        let listed = all.iter().map(|file| (file.clone(), true));
+        files.files.lock().await.extend(listed);
+        let grace = std::time::Duration::from_secs(15 * 60);
+        MissingMediaSettler::new(files.clone(), grace)
+            .with_file_filters(filters)
+            .settle(Utc::now())
+            .await
+            .unwrap();
+
+        let left = files.files.lock().await;
+        let state = all.map(|file| {
+            let mut left = left.iter().filter(|(one, _)| one.id == file.id);
+            left.next().map(|(_, waits)| *waits)
+        });
+        let (back, gone, waits) = (None, Some(false), Some(true));
+        assert_eq!(state, [back, gone, gone, gone, gone, waits]);
+    }
+
+    #[tokio::test]
     async fn settles_returned_expired_and_unreachable_files() {
         let temp = tempfile::tempdir().unwrap();
         let mounted = temp.path().join("mounted");
@@ -578,6 +750,110 @@ mod tests {
         assert_eq!(state.get(&gone.id), Some(&false));
         assert_eq!(state.get(&recent.id), Some(&true), "still in grace");
         assert_eq!(state.get(&offline.id), Some(&true), "root unreachable");
+    }
+
+    #[tokio::test]
+    async fn no_film_leaves_because_its_share_goes_away_in_the_meantime() {
+        let temp = tempfile::tempdir().unwrap();
+        let (share, now) = (temp.path().join("share"), Utc::now());
+        let film = share.join("Film/film.mkv");
+        std::fs::create_dir_all(film.parent().unwrap()).unwrap();
+        std::fs::write(&film, b"film").unwrap();
+        let back = missing(&share, "Film/film.mkv", now - Duration::hours(2));
+        let next = missing(&share, "Next/film.mkv", now - Duration::hours(1));
+        let files = Arc::new(MemoryFiles::default());
+        let all = [&back, &next].map(|file| (file.clone(), true));
+        files.files.lock().await.extend(all);
+        let grace = std::time::Duration::from_secs(15 * 60);
+        let settler = MissingMediaSettler::new(files, grace);
+
+        let unmounts = |file: &MissingMediaFile| {
+            if file.id == next.id {
+                std::fs::remove_dir_all(film.parent().unwrap()).unwrap();
+            }
+            true
+        };
+        let settled = settler.settle_before(now, true, unmounts).await;
+        let settled = settled.unwrap();
+        let expected = MissingSettlement {
+            tombstoned: 0,
+            returned: 1,
+            deferred: 1,
+        };
+        assert_eq!(settled, expected);
+    }
+
+    #[tokio::test]
+    async fn a_share_that_does_not_answer_holds_up_no_other_film() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let long_ago = Utc::now() - Duration::hours(1);
+        for folder in ["share/Film", "films/Film"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let roots = ["share", "films"].map(|name| home.join(name));
+        let roots = roots.map(|root| root.to_string_lossy().into_owned());
+        // The last one could be on that share too, if that is a link.
+        let gone =
+            ["share", "films", "elsewhere"].map(|name| MissingMediaFile {
+                library_roots: roots.to_vec(),
+                ..missing(&home.join(name), "Gone/film.mkv", long_ago)
+            });
+        let files = Arc::new(MemoryFiles::default());
+        let all = gone.each_ref().map(|file| (file.clone(), true));
+        files.files.lock().await.extend(all);
+        let left = async || {
+            let files = files.files.lock().await;
+            gone.each_ref().map(|gone| {
+                files
+                    .iter()
+                    .any(|(file, stays)| file.id == gone.id && !stays)
+            })
+        };
+        let grace = std::time::Duration::from_secs(15 * 60);
+        let mut settler = MissingMediaSettler::new(files.clone(), grace);
+
+        settler.patience = std::time::Duration::ZERO;
+        let (answer, wait) = oneshot::channel();
+        assert!(settler.ask(&roots[0], wait).await.is_none());
+        settler.patience = PATIENCE;
+        settler.settle(Utc::now()).await.unwrap();
+        assert_eq!(left().await, [false, true, false]);
+
+        answer.send(()).unwrap();
+        while settler.ask(&roots[0], async {}).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+        settler.settle(Utc::now()).await.unwrap();
+        assert_eq!(left().await, [true, true, true]);
+    }
+
+    #[tokio::test]
+    async fn only_a_folder_whose_share_is_there_can_be_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        for folder in ["films/Heat (1995)", "share"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let name = |place: &str| home.join(place).to_str().unwrap().to_owned();
+        let folders = [
+            "films",
+            "films/Heat (1995)",
+            "films/Rocky (1976)",
+            "share/Ronin (1998)",
+            "elsewhere/Alien (1979)",
+        ];
+        let settler = MissingMediaSettler::new(
+            Arc::new(MemoryFiles::default()),
+            std::time::Duration::ZERO,
+        );
+        let roots = ["films", "share"].map(name);
+        let library = LibraryId(Uuid::nil());
+        let gone = settler
+            .miss_gone_folders(library, &roots, folders.map(name))
+            .await
+            .unwrap();
+        assert_eq!(gone, [name("films/Rocky (1976)")]);
     }
 
     #[tokio::test]

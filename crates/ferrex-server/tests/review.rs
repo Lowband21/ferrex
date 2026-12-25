@@ -161,7 +161,7 @@ impl Scanned {
     }
 
     /// Looks at every folder that was there, as the server does by itself some
-    /// time later. A scan only looks at those that are still there.
+    /// time later.
     async fn sweep(&self) -> Result<()> {
         let state = &self.console.state;
         let scans = state.scan_control().orchestrator();
@@ -180,6 +180,19 @@ impl Scanned {
             }
         }
         self.rest().await
+    }
+
+    /// Waits until every scan that somebody started is over. Without a network,
+    /// it first tries five times to get the pictures.
+    async fn end(&self) -> Result<()> {
+        let scans = self.console.state.scan_control();
+        for _ in 0..1800 {
+            if scans.active_scans().await.is_empty() {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        bail!("they do not end: {:?}", scans.active_scans().await)
     }
 }
 
@@ -395,30 +408,50 @@ async fn an_ignored_title_comes_back_whatever_happens(
         "Series/The Office",
     ];
     let folders = folders.map(|folder| desk.folder.join(folder));
-    for (at, folder) in folders.iter().enumerate() {
-        fs::rename(folder, away.join(at.to_string()))?;
+    // Both the regular look at every folder and a scan notice that.
+    for sweeps in [true, false] {
+        for (at, folder) in folders.iter().enumerate() {
+            fs::rename(folder, away.join(at.to_string()))?;
+        }
+        if sweeps {
+            desk.sweep().await?;
+        } else {
+            desk.scan().await?;
+        }
+        // Nothing leaves a library before that.
+        desk.end().await?;
+        let missed = "SELECT count(*) FROM media_files \
+                      WHERE is_available AND missing_since IS NOT NULL";
+        let mut count: i64 = 0;
+        for _ in 0..300 {
+            count = sqlx::query_scalar(missed).fetch_one(&pool).await?;
+            if count == 3 {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(count, 3);
+        let media = Arc::new(PostgresMediaRepository::new(pool.clone()));
+        let settler = MissingMediaSettler::new(media, Duration::ZERO);
+        assert_eq!(settler.settle(Utc::now()).await?.tombstoned, 3);
+        let left = ["1917 (2019).mkv", "Harbour Lights S01E01.mkv"];
+        assert_eq!(files().await?, left);
+        // Another title for one of them has to wait, and changes nothing.
+        let ignored = desk.wait(Group::Decided, 5).await?;
+        let mut rocky = ignored.iter().filter(|one| one.name == "Rocky");
+        let choice = Decision {
+            ids: vec![rocky.next().context("Rocky")?.id.clone()],
+            verdict: Verdict::Choose { tmdb: 14784 },
+        };
+        let decided: Decided = desk.post(DECIDE, json!(choice)).await?;
+        let why = &decided.refused[0].why;
+        assert_eq!(why, "The file cannot be read at the moment");
+        for (at, folder) in folders.iter().enumerate() {
+            fs::rename(away.join(at.to_string()), folder)?;
+        }
+        desk.scan().await?;
+        is_as_before().await?;
     }
-    desk.sweep().await?;
-    let media = Arc::new(PostgresMediaRepository::new(pool.clone()));
-    let settler = MissingMediaSettler::new(media, Duration::ZERO);
-    assert_eq!(settler.settle(Utc::now()).await?.tombstoned, 3);
-    let left = ["1917 (2019).mkv", "Harbour Lights S01E01.mkv"];
-    assert_eq!(files().await?, left);
-    // Another title for one of them has to wait, and changes nothing.
-    let ignored = desk.wait(Group::Decided, 5).await?;
-    let mut rocky = ignored.iter().filter(|one| one.name == "Rocky");
-    let choice = Decision {
-        ids: vec![rocky.next().context("Rocky")?.id.clone()],
-        verdict: Verdict::Choose { tmdb: 14784 },
-    };
-    let decided: Decided = desk.post(DECIDE, json!(choice)).await?;
-    let why = &decided.refused[0].why;
-    assert_eq!(why, "The file cannot be read at the moment");
-    for (at, folder) in folders.iter().enumerate() {
-        fs::rename(away.join(at.to_string()), folder)?;
-    }
-    desk.scan().await?;
-    is_as_before().await?;
 
     // The first servers did not note which of them have a title.
     sqlx::query("UPDATE match_verdicts SET was = NULL")

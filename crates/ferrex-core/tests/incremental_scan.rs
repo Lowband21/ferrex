@@ -671,6 +671,165 @@ async fn missing_file_waits_out_its_grace_period() -> Result<()> {
     Ok(())
 }
 
+/// What a scan misses can be in a folder that it has not read yet, however long
+/// somebody pauses it.
+#[tokio::test]
+async fn nothing_leaves_a_library_before_its_scan_has_ended() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let root = temp.path().canonicalize()?.join("library");
+    let library_id = LibraryId(Uuid::now_v7());
+    tokio::fs::create_dir(&root).await?;
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let now = Utc::now();
+    let ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
+    let files = [("Before", 100), ("Meanwhile", 40), ("Deleted", 40)];
+    let files = files.map(|(name, since)| (root.join(name), ago(since)));
+    for (file, since) in &files {
+        tokio::fs::write(file, b"film").await?;
+        let fingerprint = fingerprint_for_path(file)?;
+        seed_media_file(&db.pool, library_id, file, &fingerprint).await?;
+        sqlx::query(
+            "UPDATE media_files SET missing_since = $1 WHERE file_path = $2",
+        )
+        .bind(since)
+        .bind(file.to_str())
+        .execute(&db.pool)
+        .await?;
+        tokio::fs::remove_file(file).await?;
+    }
+    tokio::fs::create_dir(root.join("Another film")).await?;
+    let runs = "INSERT INTO library_scan_runs \
+                (library_id, mode, correlation_id, status, started_at) \
+                VALUES ($1, $2, $3, $4, $5)";
+    // A sweep comes to new folders first, so nobody has to wait for that.
+    for (mode, status) in [("manual", "paused"), ("scheduled", "running")] {
+        sqlx::query(runs)
+            .bind(library_id.0)
+            .bind(mode)
+            .bind(Uuid::now_v7())
+            .bind(status)
+            .bind(ago(60))
+            .execute(&db.pool)
+            .await?;
+    }
+
+    let media = Arc::new(PostgresMediaRepository::new(db.pool.clone()));
+    let settler = MissingMediaSettler::new(media, Duration::from_secs(900));
+    let settled = async |now| anyhow::Ok(settler.settle(now).await?.tombstoned);
+    assert_eq!(settled(now).await?, 0, "it is paused");
+    let deleted = [files[2].0.clone()];
+    let deleted = settler.settle_deleted(library_id, &deleted, now).await?;
+    assert_eq!(deleted.tombstoned, 1, "somebody has said that it is gone");
+    sqlx::query(
+        "UPDATE library_scan_runs SET status = 'completed', terminal_at = $1 \
+         WHERE mode = 'manual'",
+    )
+    .bind(ago(10))
+    .execute(&db.pool)
+    .await?;
+    assert_eq!(settled(now).await?, 1, "it was missed before the scan");
+    assert_eq!(settled(ago(-6)).await?, 1, "the scan ended long enough ago");
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+/// The folder of a share that is off lists nothing. When the share is back,
+/// nobody has to read everything on it again.
+#[tokio::test]
+async fn a_sweep_forgets_no_folder_of_a_share_that_is_off() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let home = temp.path().canonicalize()?;
+    let (root, away) = (home.join("library"), home.join("away"));
+    let folder = root.join("Heat (1995)");
+    let film = folder.join("film.mkv");
+    let library_id = LibraryId(Uuid::now_v7());
+    tokio::fs::create_dir_all(&folder).await?;
+    tokio::fs::write(&film, b"film").await?;
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let fingerprint = fingerprint_for_path(&film)?;
+    seed_media_file(&db.pool, library_id, &film, &fingerprint).await?;
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+    let grace = Duration::from_secs(900);
+    let dispatcher = harness.dispatcher.with_missing_file_grace(grace);
+    let sweep = async || {
+        let job = folder_scan_job(
+            library_id,
+            &root,
+            &folder,
+            ScanReason::MaintenanceSweep,
+        )?;
+        let job = JobPayload::FolderScan(job);
+        let job = EnqueueRequest::new(JobPriority::P2, job);
+        harness.queue.enqueue(job).await?;
+        let folders = JobKind::FolderScan;
+        dispatch_ready_jobs(&harness.queue, &dispatcher, folders, 2).await?;
+        let known = harness.cursors.list_by_library(library_id).await?.len();
+        let is_missing: bool = sqlx::query_scalar(
+            "SELECT missing_since IS NOT NULL FROM media_files",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::Ok((known, is_missing))
+    };
+    assert_eq!(sweep().await?, (1, false));
+
+    tokio::fs::rename(&root, &away).await?;
+    tokio::fs::create_dir(&root).await?;
+    assert_eq!(sweep().await?, (1, false), "all of it is away");
+    tokio::fs::create_dir(root.join("Rocky (1976)")).await?;
+    assert_eq!(sweep().await?, (0, true), "only this folder is gone");
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+/// A program says that it has deleted two films, but their folders were only
+/// away and are back as they were. No scan has noticed that.
+#[tokio::test]
+async fn a_folder_that_is_back_as_it_was_brings_its_film_along() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let home = temp.path().canonicalize()?;
+    let (root, away) = (home.join("library"), home.join("away"));
+    let library_id = LibraryId(Uuid::now_v7());
+    tokio::fs::create_dir(&root).await?;
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let folders = ["Heat (1995)", "Rocky (1976)"].map(|name| root.join(name));
+    let film = folders[0].join("film.mkv");
+    for folder in &folders {
+        tokio::fs::create_dir(folder).await?;
+        let film = folder.join("film.mkv");
+        tokio::fs::write(&film, folder.to_string_lossy().as_bytes()).await?;
+        let fingerprint = fingerprint_for_path(&film)?;
+        seed_media_file(&db.pool, library_id, &film, &fingerprint).await?;
+    }
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+    let scan = async || {
+        let folders = folders.each_ref();
+        let (queue, dispatcher) = (&harness.queue, &harness.dispatcher);
+        scan_folders(queue, dispatcher, library_id, &root, folders).await?;
+        let looked_at = ready_analyze_media_ids(&db.pool, library_id).await?;
+        clear_jobs_for_library(&db.pool, library_id).await?;
+        anyhow::Ok(looked_at.into_keys().collect::<Vec<_>>())
+    };
+    assert!(scan().await?.is_empty());
+
+    tokio::fs::rename(&folders[0], &away).await?;
+    let media = Arc::new(PostgresMediaRepository::new(db.pool.clone()));
+    let settler = MissingMediaSettler::new(media, Duration::from_secs(900));
+    let settled = settler.settle_deleted(library_id, &folders, Utc::now());
+    let settled = settled.await?;
+    assert_eq!((settled.tombstoned, settled.returned), (1, 1));
+    tokio::fs::rename(&away, &folders[0]).await?;
+    assert_eq!(scan().await?, [normalize_path(&film)?], "only this one");
+
+    db.cleanup().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_film_from_a_recycle_bin_leaves_the_library() -> Result<()> {
     let db = TestDatabase::create().await?;
@@ -730,6 +889,74 @@ async fn a_film_from_a_recycle_bin_leaves_the_library() -> Result<()> {
     let settled = settler.settle(now + chrono::Duration::minutes(16)).await?;
     assert_eq!((settled.tombstoned, settled.returned), (1, 0));
     assert!(film.exists());
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_film_leaves_the_library_when_somebody_makes_a_rule_and_keeps_it()
+-> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let root = temp.path().join("library");
+    let library_id = LibraryId(Uuid::now_v7());
+    let folders = ["Ignored", "Plex", "Back", "Later"];
+    let folders = folders.map(|name| root.join(name));
+    for folder in &folders {
+        tokio::fs::create_dir_all(folder).await?;
+        tokio::fs::write(folder.join("film.mkv"), b"film").await?;
+    }
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let mut movies = Vec::new();
+    for folder in &folders {
+        let film = folder.join("film.mkv");
+        let fingerprint = fingerprint_for_path(&film)?;
+        seed_media_file(&db.pool, library_id, &film, &fingerprint).await?;
+        movies.push(seed_movie_for_file(&db.pool, library_id, &film).await?);
+    }
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+    let queue = &harness.queue;
+    let grace = Duration::from_secs(15 * 60);
+    let dispatcher = harness.dispatcher.with_missing_file_grace(grace);
+
+    let [ignored, plex, back, later] = &folders;
+    let hasty = root.join(".ignore");
+    tokio::fs::write(ignored.join(".ignore"), "").await?;
+    tokio::fs::write(root.join(".plexignore"), "Plex/*").await?;
+    tokio::fs::write(&hasty, "Back/\nLater/").await?;
+    let all = [ignored, plex, back, later];
+    scan_folders(queue, &dispatcher, library_id, &root, all).await?;
+    for folder in all {
+        let film = folder.join("film.mkv");
+        assert!(is_missing(&db.pool, library_id, &film).await?);
+    }
+
+    // Somebody takes a rule back. Only one of its two films is scanned before
+    // the time is over.
+    tokio::fs::remove_file(&hasty).await?;
+    clear_jobs_for_library(&db.pool, library_id).await?;
+    scan_folders(queue, &dispatcher, library_id, &root, [back]).await?;
+    let film = back.join("film.mkv");
+    assert!(!is_missing(&db.pool, library_id, &film).await?);
+    let media = Arc::new(PostgresMediaRepository::new(db.pool.clone()));
+    let settler = MissingMediaSettler::new(media, grace);
+    let over = Utc::now() + chrono::Duration::minutes(16);
+    let settled = settler.settle(over).await?;
+    assert_eq!((settled.tombstoned, settled.returned), (2, 1));
+
+    // Both are the films that they were, with everything that belongs to them.
+    let films: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT media_id, is_available AND missing_since IS NULL \
+         FROM media_files ORDER BY array_position($1, media_id)",
+    )
+    .bind(&movies)
+    .fetch_all(&db.pool)
+    .await?;
+    let stay = [false, false, true, true];
+    assert_eq!(films, movies.into_iter().zip(stay).collect::<Vec<_>>());
+    let analyzed = ready_analyze_media_ids(&db.pool, library_id).await?;
+    assert!(analyzed.is_empty(), "nobody looks for their titles again");
 
     db.cleanup().await?;
     Ok(())

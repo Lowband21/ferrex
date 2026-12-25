@@ -51,9 +51,8 @@ pub struct ScannerConfig {
     /// Useful for noisy network mounts that emit temporary sidecar files.
     #[serde(default)]
     pub ignored_extensions: Vec<String>,
-    /// Path fragments to document operator ignore policy. These are exposed in
-    /// config responses for observability while extension filters are the
-    /// scanner-enforced filter surface today.
+    /// Patterns of folders and files that no scan takes in, such as
+    /// `**/.staging/**`.
     #[serde(default)]
     pub ignored_path_patterns: Vec<String>,
 }

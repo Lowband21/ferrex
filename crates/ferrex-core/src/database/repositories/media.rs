@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -22,6 +22,7 @@ use crate::domain::scan::orchestration::job::MediaFingerprint;
 use crate::domain::scan::orchestration::missing::{
     MissingMediaFile, MissingMediaRepository,
 };
+use crate::domain::scan::orchestration::scan_cursor::list_again;
 use crate::error::{MediaError, Result};
 use crate::types::files::{MediaFile, MediaFileMetadata};
 use crate::types::ids::LibraryId;
@@ -1556,6 +1557,7 @@ impl MissingMediaRepository for PostgresMediaRepository {
         cutoff: DateTime<Utc>,
         after: Option<(DateTime<Utc>, Uuid)>,
         limit: i64,
+        despite_scans: bool,
     ) -> Result<Vec<MissingMediaFile>> {
         let (after_since, after_id) = after.unzip();
         let rows = sqlx::query!(
@@ -1573,13 +1575,25 @@ impl MissingMediaRepository for PostgresMediaRepository {
               AND mf.missing_since <= $1
               AND ($2::timestamptz IS NULL
                    OR (mf.missing_since, mf.id) > ($2::timestamptz, $3::uuid))
+              AND ($5 OR NOT EXISTS (
+                  SELECT
+                  FROM library_scan_runs run
+                  WHERE run.library_id = mf.library_id
+                    AND run.mode <> 'scheduled'
+                    AND (
+                        run.status IN ('pending', 'running', 'paused')
+                        OR run.terminal_at > $1
+                           AND run.started_at <= mf.missing_since
+                    )
+              ))
             ORDER BY mf.missing_since, mf.id
             LIMIT $4
             "#,
             cutoff,
             after_since,
             after_id,
-            limit
+            limit,
+            despite_scans
         )
         .fetch_all(self.pool())
         .await
@@ -1612,15 +1626,17 @@ impl MissingMediaRepository for PostgresMediaRepository {
 
     async fn tombstone_missing(
         &self,
-        ids: &[Uuid],
+        files: &[MissingMediaFile],
         cutoff: DateTime<Utc>,
         reason: &str,
     ) -> Result<Vec<Uuid>> {
-        if ids.is_empty() {
+        if files.is_empty() {
             return Ok(Vec::new());
         }
 
-        sqlx::query_scalar!(
+        let ids: Vec<Uuid> = files.iter().map(|file| file.id).collect();
+        let mut transaction = self.pool().begin().await?;
+        let tombstoned = sqlx::query_scalar!(
             r#"
             UPDATE media_files
             SET is_available = FALSE,
@@ -1633,18 +1649,30 @@ impl MissingMediaRepository for PostgresMediaRepository {
               AND missing_since <= $2
             RETURNING id
             "#,
-            ids,
+            &ids,
             cutoff,
             reason
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
                 "Failed to tombstone missing media files: {}",
                 e
             ))
-        })
+        })?;
+
+        let mut folders: BTreeMap<LibraryId, Vec<&Path>> = BTreeMap::new();
+        for file in files.iter().filter(|file| tombstoned.contains(&file.id)) {
+            // The folder of the file, and the one that lists that folder.
+            let above = Path::new(&file.path_norm).ancestors().skip(1).take(2);
+            folders.entry(file.library_id).or_default().extend(above);
+        }
+        for (library_id, folders) in folders {
+            list_again(&mut transaction, library_id, folders).await?;
+        }
+        transaction.commit().await?;
+        Ok(tombstoned)
     }
 
     async fn clear_missing(&self, ids: &[Uuid]) -> Result<u64> {

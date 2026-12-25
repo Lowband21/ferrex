@@ -1,7 +1,9 @@
 //! Deterministic durable-terminal/runtime-finalization handoff regression.
 use super::*;
 use ferrex_core::{
-    database::PostgresDatabase,
+    database::{
+        PostgresDatabase, repositories::media::PostgresMediaRepository,
+    },
     domain::scan::{
         actors::{LibraryActorConfig, folder::ScannerFileFilterPolicy},
         orchestration::{
@@ -12,8 +14,10 @@ use ferrex_core::{
             events::stable_path_key,
             job::JobPriority,
             lease::{DequeueRequest, JobLease},
+            missing::MissingMediaSettler,
             persistence::{PostgresCursorRepository, PostgresQueueService},
             queue::{QueueService, QueueTransitionOutcome},
+            scan_cursor::ScanCursorId,
         },
     },
     infra::{image_service::ImageService, providers::TmdbApiProvider},
@@ -64,7 +68,8 @@ async fn orchestrator_with(
             Arc::new(PostgresQueueService::new(pool.clone()).await.unwrap()),
             Arc::new(PostgresCursorRepository::new(pool.clone())),
             Arc::new(InMemoryBudget::new(config.budget.clone())),
-            ScannerFileFilterPolicy::default(),
+            ScannerFileFilterPolicy::default()
+                .with_ignored_path_patterns(vec!["**/Skipped/**".into()]),
         )
         .unwrap(),
     );
@@ -1066,6 +1071,8 @@ async fn sweeps_that_found_something_or_failed_are_in_the_history(
     swept(&pool, library_id).await;
     assert_eq!(latest_of(1).await.scan_id, found.scan_id);
 
+    // Otherwise it could be a share that is off.
+    std::fs::write(fixture.root.join("notes.txt"), b"for me").unwrap();
     std::fs::remove_dir(fixture.root.join("Synthetic Movie")).unwrap();
     make_due(&pool, library_id).await;
     let gone = latest_of(2).await;
@@ -1074,7 +1081,7 @@ async fn sweeps_that_found_something_or_failed_are_in_the_history(
 
     // A sweep that cannot read the library is tried again and again.
     swept(&pool, library_id).await;
-    std::fs::remove_dir(&fixture.root).unwrap();
+    std::fs::remove_dir_all(&fixture.root).unwrap();
     make_due(&pool, library_id).await;
     let failed = eventually("the sweep fails twice", async || {
         let failed = latest_of(3).await;
@@ -1089,6 +1096,172 @@ async fn sweeps_that_found_something_or_failed_are_in_the_history(
         fixture.root.to_str()
     );
     orchestrator.shutdown().await.unwrap();
+}
+
+/// Somebody can enter a folder to skip when the library has its film already.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_in_a_folder_to_skip_leaves_its_library(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    fixture.orchestrator.shutdown().await.unwrap();
+    let library_id = fixture.library_id;
+    let folder = fixture.root.join("Skipped");
+    let film = folder.join("film.mkv");
+    std::fs::create_dir(folder).unwrap();
+    std::fs::write(&film, b"synthetic fixture").unwrap();
+    sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,'movie',$3,'film.mkv',17)")
+        .bind(library_id.to_uuid())
+        .bind(Uuid::now_v7())
+        .bind(film.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut config = OrchestratorConfig::default();
+    config.maintenance.tick_interval_ms = 50;
+    config.missing_files.grace_ms = 1;
+    config.missing_files.settle_interval_ms = 1_000;
+    let orchestrator = orchestrator_with(
+        config,
+        &pool,
+        &fixture.uow,
+        library_id,
+        &fixture.root,
+    )
+    .await;
+    orchestrator.start().await.unwrap();
+    eventually("the film has left", async || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT is_available FROM media_files",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .then_some(())
+    })
+    .await;
+    assert!(film.exists());
+    orchestrator.shutdown().await.unwrap();
+}
+
+/// Somebody deletes a film and starts a scan of its library. The library does
+/// not list that folder any more, so the scan itself does not come to it. While
+/// it is paused, they give the folder of another film its proper name.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_manual_scan_notices_a_film_whose_folder_is_gone(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let (library_id, root) = (fixture.library_id, &fixture.root);
+    let other_root = root.with_file_name("others");
+    let other = insert_library(&pool, &other_root).await;
+    let folders = [(library_id, root), (other, &other_root)];
+    let folders = folders.map(|(library_id, root)| {
+        (
+            library_id,
+            root.join("Deleted Film").to_str().unwrap().to_owned(),
+        )
+    });
+    for (library_id, folder) in folders.clone() {
+        sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,'movie',$3,'film.mkv',17)")
+            .bind(library_id.to_uuid())
+            .bind(Uuid::now_v7())
+            .bind(format!("{folder}/film.mkv"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cursor = ScanCursor {
+            id: ScanCursorId::new(library_id, &vec![folder.clone().into()]),
+            folder_path_norm: folder,
+            listing_hash: "listed once".into(),
+            entry_count: 1,
+            last_scan_at: Utc::now(),
+            last_modified_at: None,
+            device_id: None,
+        };
+        let cursors = fixture.orchestrator.cursor_repository();
+        cursors.upsert(cursor).await.unwrap();
+    }
+    let missed = async || -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "SELECT library_id FROM media_files WHERE missing_since IS NOT NULL",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let real = root.canonicalize().unwrap();
+    let [old, new] = ["Heat", "Heat (1995)"].map(|name| real.join(name));
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("film.mkv"), b"another film").unwrap();
+    let about = std::fs::metadata(old.join("film.mkv")).unwrap();
+    let written: chrono::DateTime<Utc> = about.modified().unwrap().into();
+    sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size,fingerprint_mtime_ms) VALUES($1,$2,'movie',$3,'film.mkv',$4,$5)")
+        .bind(library_id.to_uuid())
+        .bind(Uuid::now_v7())
+        .bind(old.join("film.mkv").to_str().unwrap())
+        .bind(about.len() as i64)
+        .bind(written.timestamp_millis())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (orchestrator, control) = restarted(&pool, &fixture).await;
+    let start = async || {
+        let mode = ScanRunMode::Manual;
+        let scan = control.start_library_scan(library_id, None, mode).await;
+        scan.unwrap().scan_id
+    };
+    // One that somebody stops says nothing about what is gone.
+    let stopped = start().await;
+    control.cancel_scan(library_id, &stopped).await.unwrap();
+    let scan = start().await;
+    // The film can have moved to a folder that the scan still has to read. So
+    // nobody misses it before the end, however long somebody pauses the scan.
+    control.pause_scan(library_id, &scan).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(missed().await.is_empty());
+    std::fs::rename(&old, &new).unwrap();
+    control.resume_scan(library_id, &scan).await.unwrap();
+    scan_ready_folders(&orchestrator).await;
+    assert_eq!(ended(&pool, scan).await, "completed");
+    // The folder is forgotten too. Otherwise nobody would look into it when it
+    // is back as it was.
+    let known = eventually("the folder is forgotten", async || {
+        let known: Vec<String> = sqlx::query_scalar(
+            "SELECT folder_path_norm FROM scan_cursors WHERE listing_hash='listed once'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        (known.len() < 2).then_some(known)
+    })
+    .await;
+    assert_eq!(known, [folders[1].1.clone()], "only in this library");
+    // The scan has listed the folders before one of them got its new name. It
+    // is read now, and then the film is no longer missed.
+    assert_eq!(missed().await, [library_id.to_uuid(); 2]);
+    scan_ready_folders(&orchestrator).await;
+    assert_eq!(missed().await, [library_id.to_uuid()]);
+    let moved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM media_files WHERE file_path=$1 AND is_available)",
+    )
+    .bind(new.join("film.mkv").to_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(moved);
+
+    // Its share is away as a whole, so nobody knows what is really gone.
+    let files = Arc::new(PostgresMediaRepository::new(pool.clone()));
+    let settler = MissingMediaSettler::new(files, Duration::ZERO);
+    let later = Utc::now() + ChronoDuration::days(1);
+    let away = root.with_file_name("away");
+    std::fs::rename(root, &away).unwrap();
+    std::fs::create_dir(root).unwrap();
+    let settled = settler.settle(later).await.unwrap();
+    assert_eq!((settled.tombstoned, settled.deferred), (0, 1));
+    std::fs::remove_dir(root).unwrap();
+    std::fs::rename(&away, root).unwrap();
+    assert_eq!(settler.settle(later).await.unwrap().tombstoned, 1);
+    orchestrator.shutdown().await.unwrap();
+    fixture.orchestrator.shutdown().await.unwrap();
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

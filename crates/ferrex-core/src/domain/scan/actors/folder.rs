@@ -235,6 +235,22 @@ impl ScannerFileFilterPolicy {
             .map(|ext| self.is_supported_media_ext(ext))
             .unwrap_or(false)
     }
+
+    /// Whether scans leave out a video that a library has already. It can have
+    /// got into a recycle bin, or somebody has made a rule since.
+    pub(in crate::domain::scan) async fn leaves_out(
+        &self,
+        library: &Path,
+        video: &Path,
+    ) -> Result<bool> {
+        if is_hidden_in(library, video) || !self.is_media_file_path(video) {
+            return Ok(true);
+        }
+        let folder = video.parent().unwrap_or(library);
+        let patterns = self.ignored_path_patterns();
+        let rules = IgnoreRules::load(library, folder, patterns).await?;
+        Ok(rules.excludes(library, video, false))
+    }
 }
 
 impl Default for ScannerFileFilterPolicy {

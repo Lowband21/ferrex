@@ -46,7 +46,9 @@ Give films and series a library each. The names of folders and files decide how 
 
 **Notice new files at once** works right away for disks in the server. Network shares report nothing, so Ferrex looks through them every 30 seconds. Mount them before Ferrex starts. One that comes later is noticed only by the regular scan, and in a container only after you restart that. A folder that a virtual machine has from its host only reports what is changed inside the machine. **Scan regularly** finds the rest, and files that are gone.
 
-**Stop** ends a scan where it is. What it has found so far stays. **Pause** keeps its place, also when the server restarts.
+To leave something out, put an empty file named `.ignore` into its folder. With patterns in it, one in each line, only what they match is left out. A `.plexignore` works as it does for Plex. **Skip folders** under **All settings** counts for every library. If a library has the title already, it goes after the [usual time](/operator/settings/#scanningmissingkeep), and stays if you take the rule back before. Recycle bins and folders whose names begin with a dot are always left out.
+
+**Stop** ends a scan where it is. What it has found so far stays. **Pause** keeps its place, also when the server restarts. Until it goes on, no title leaves the library, even if its file is gone.
 
 **Start over** forgets everything Ferrex knows about the files of a library and scans it from the start. **Delete** forgets the library. Neither touches a file.
 

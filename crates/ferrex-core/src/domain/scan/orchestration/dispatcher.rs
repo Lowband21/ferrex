@@ -45,6 +45,7 @@ use crate::domain::scan::orchestration::{
         TranscriptExtractTrigger,
     },
     lease::JobLease,
+    missing::lists_something,
     problem::{
         FileStamp, Ignored, MediaProblemLog, NoopMediaProblemLog, ProblemCode,
     },
@@ -1271,8 +1272,11 @@ where
             return classify_media_error(err);
         }
 
-        // An unavailable library mount must not tombstone its entire catalog.
-        if matches!(context, FolderScanContext::MovieLibraryRoot(_)) {
+        // An unavailable library mount must not tombstone its entire catalog,
+        // nor make the next scan read everything again.
+        if matches!(context, FolderScanContext::MovieLibraryRoot(_))
+            || !lists_something(context.library_root_path()).await
+        {
             return DispatchStatus::Success;
         }
         self.cleanup_deleted_prefixes(

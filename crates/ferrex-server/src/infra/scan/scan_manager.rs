@@ -2789,7 +2789,11 @@ impl ScanRun {
 
 /// However a scan ends, its library goes back to watching for changes, and a
 /// pause does not outlive the scan that was paused.
-async fn return_to_maintenance(orchestrator: &ScanOrchestrator, run: &ScanRun) {
+async fn return_to_maintenance(
+    orchestrator: &Arc<ScanOrchestrator>,
+    run: &ScanRun,
+) {
+    look_once_more(orchestrator, run).await;
     let command = LibraryActorCommand::Start {
         mode: StartMode::Maintenance,
         // The actor uses the ending run correlation as a generation guard:
@@ -2807,6 +2811,29 @@ async fn return_to_maintenance(orchestrator: &ScanOrchestrator, run: &ScanRun) {
             "scan ended but its library did not go back to maintenance"
         );
     }
+}
+
+/// A full scan lists only what is there when it begins. By its end it has found
+/// what only got another name before.
+async fn look_once_more(orchestrator: &Arc<ScanOrchestrator>, run: &ScanRun) {
+    let status = run.lifecycle_status().await;
+    if status != ScanLifecycleStatus::Completed
+        || run.start_mode() != StartMode::Bulk
+    {
+        return;
+    }
+    // This asks the disk for every folder that is known, so nobody waits for
+    // it.
+    let (orchestrator, library) = (orchestrator.clone(), run.library_id());
+    tokio::spawn(async move {
+        if let Err(err) = orchestrator.finish_full_scan(library).await {
+            warn!(
+                library = %library,
+                error = %err,
+                "failed to look at what came or went during a scan"
+            );
+        }
+    });
 }
 
 async fn ensure_run_seeded(

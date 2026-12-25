@@ -112,6 +112,7 @@ pub use maintenance::{
     MaintenancePlanningLimits, MaintenanceSweepPlanningInput,
     build_maintenance_context, library_due_for_maintenance,
     plan_maintenance_sweep, plan_maintenance_sweep_from_summaries,
+    plan_new_folders,
 };
 pub use persistence::{PostgresCursorRepository, PostgresQueueService};
 pub use problem::{MediaProblemLog, NoopMediaProblemLog, ProblemCode};

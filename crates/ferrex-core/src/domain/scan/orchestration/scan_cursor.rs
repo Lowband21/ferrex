@@ -4,6 +4,7 @@
 //! directory listing and metadata. When re-scanning, we can quickly determine
 //! if a folder has changed by comparing hashes.
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use chrono::{DateTime, Utc};
 use normpath::PathExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::Result;
@@ -227,6 +229,47 @@ pub trait ScanCursorRepository: Send + Sync {
         library_id: LibraryId,
         older_than: DateTime<Utc>,
     ) -> Result<Vec<ScanCursor>>;
+}
+
+/// Has the next scan read these folders again, even if they are as it
+/// remembers them. Whoever also changes files does that first, so that no two
+/// transactions wait for each other.
+pub(crate) async fn list_again<'a>(
+    connection: &mut PgConnection,
+    library_id: LibraryId,
+    folders: impl IntoIterator<Item = &'a Path>,
+) -> Result<()> {
+    let folders: HashSet<i64> = folders
+        .into_iter()
+        .map(|folder| ScanCursorId::new(library_id, &vec![folder.into()]))
+        .map(|cursor| cursor.path_hash as i64)
+        .collect();
+    if !folders.is_empty() {
+        let folders: Vec<i64> = folders.into_iter().collect();
+        sqlx::query!(
+            r#"
+            WITH folders AS (
+                SELECT path_hash
+                FROM scan_cursors
+                WHERE library_id = $1
+                  AND path_hash = ANY($2)
+                  AND listing_hash <> ''
+                ORDER BY path_hash
+                FOR UPDATE
+            )
+            UPDATE scan_cursors AS cursor
+            SET listing_hash = ''
+            FROM folders
+            WHERE cursor.library_id = $1
+              AND cursor.path_hash = folders.path_hash
+            "#,
+            library_id.to_uuid(),
+            &folders,
+        )
+        .execute(connection)
+        .await?;
+    }
+    Ok(())
 }
 
 // A Mac finds a name in either spelling by itself.

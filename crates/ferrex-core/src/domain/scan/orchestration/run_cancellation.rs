@@ -32,7 +32,7 @@ use super::{
     job::{DependencyKey, JobId, JobKind, JobPriority},
     lease::JobLease,
     persistence::{PostgresQueueService, lock_job_lineage},
-    scan_cursor::ScanCursorId,
+    scan_cursor::list_again,
     scan_run::{ScanRunOutcome, store_outcome},
 };
 use crate::{
@@ -293,17 +293,13 @@ async fn reopen_unfinished(
     library_id: LibraryId,
     subjects: &[(JobKind, &str)],
 ) -> Result<()> {
-    let mut folders = HashSet::new();
+    let mut folders = Vec::new();
     let mut files = Vec::new();
     for (kind, dedupe_key) in subjects {
         let Some(path) = kind.stored_path(dedupe_key) else {
             continue;
         };
-        for folder in Path::new(path).ancestors().take(2) {
-            let cursor =
-                ScanCursorId::new(library_id, &vec![folder.to_path_buf()]);
-            folders.insert(cursor.path_hash as i64);
-        }
+        folders.extend(Path::new(path).ancestors().take(2));
         if matches!(kind, JobKind::MetadataEnrich | JobKind::IndexUpsert) {
             files.push(path.to_owned());
         }
@@ -333,32 +329,7 @@ async fn reopen_unfinished(
         .execute(&mut *connection)
         .await?;
     }
-    if !folders.is_empty() {
-        let folders: Vec<i64> = folders.into_iter().collect();
-        sqlx::query!(
-            r#"
-            WITH folders AS (
-                SELECT path_hash
-                FROM scan_cursors
-                WHERE library_id = $1
-                  AND path_hash = ANY($2)
-                  AND listing_hash <> ''
-                ORDER BY path_hash
-                FOR UPDATE
-            )
-            UPDATE scan_cursors AS cursor
-            SET listing_hash = ''
-            FROM folders
-            WHERE cursor.library_id = $1
-              AND cursor.path_hash = folders.path_hash
-            "#,
-            library_id.to_uuid(),
-            &folders,
-        )
-        .execute(connection)
-        .await?;
-    }
-    Ok(())
+    list_again(connection, library_id, folders).await
 }
 
 async fn mark_transcripts_cancelled(

@@ -232,6 +232,7 @@ pub async fn plan_maintenance_sweep_from_summaries(
     plan.root_discovery_truncated = root_discovery.truncated;
     plan.deferred_root_entries = root_discovery.deferred_entries;
     let roots_are_there = root_discovery.errors.is_empty();
+    let filled = root_discovery.filled;
     plan.errors.extend(root_discovery.errors);
     plan.left_out.extend(root_discovery.left_out);
 
@@ -274,11 +275,12 @@ pub async fn plan_maintenance_sweep_from_summaries(
             normalize_path(root).map_or_else(|_| root.clone(), PathBuf::from)
         })
         .collect();
-    let (stale, outside): (Vec<_>, Vec<_>) =
-        stale.into_iter().partition(|cursor| {
-            let folder = Path::new(&cursor.folder_path_norm);
-            roots.iter().any(|root| folder.starts_with(root))
-        });
+    let is_in = |cursor: &MaintenanceCursorSummary, roots: &[PathBuf]| {
+        let folder = Path::new(&cursor.folder_path_norm);
+        roots.iter().any(|root| folder.starts_with(root))
+    };
+    let (mut stale, outside): (Vec<_>, Vec<_>) =
+        stale.into_iter().partition(|cursor| is_in(cursor, &roots));
     // A root can be a link, and cursors name the place it leads to. While its
     // disk is away that place is unknown, which is no reason to forget it.
     if roots_are_there {
@@ -287,6 +289,9 @@ pub async fn plan_maintenance_sweep_from_summaries(
             .map(|cursor| cursor.folder_path_norm)
             .collect();
     }
+    // The folder of a share that is off lists nothing. No scan could say
+    // whether what was in there is gone.
+    stale.retain(|cursor| is_in(cursor, &filled));
     plan.stale_cursor_count = stale.len();
 
     if plan.requests.len() < input.limits.max_jobs_per_library {
@@ -312,6 +317,22 @@ pub async fn plan_maintenance_sweep_from_summaries(
     }
 
     Ok(plan)
+}
+
+/// Scans for the folders directly in a library that nobody has read yet. A full
+/// scan lists them only when it begins, so they can have come since then, or
+/// have got another name.
+pub async fn plan_new_folders(
+    library: &MaintenanceLibrary,
+    known: &HashSet<String>,
+    now: DateTime<Utc>,
+) -> Vec<EnqueueRequest> {
+    let new = discover_new_root_folders(library, known, usize::MAX, now).await;
+    // Every scan reports those in the wrong place by itself.
+    let requests = new.folders.into_iter();
+    let requests = requests
+        .filter_map(|folder| maintenance_request(library, folder, now).ok());
+    requests.collect()
 }
 
 fn maintenance_request(
@@ -445,6 +466,8 @@ fn matching_root(
 #[derive(Debug, Default)]
 struct RootDiscovery {
     folders: Vec<String>,
+    /// The folders of the library that list something.
+    filled: Vec<PathBuf>,
     skipped_entries: usize,
     truncated: bool,
     deferred_entries: usize,
@@ -487,6 +510,7 @@ async fn discover_new_root_folders(
             &library.file_filters,
         )
         .await;
+        let mut is_filled = false;
         loop {
             let entry = match rd.next_entry().await {
                 Ok(Some(entry)) => entry,
@@ -500,6 +524,7 @@ async fn discover_new_root_folders(
                 }
             };
 
+            is_filled = true;
             let name = entry.file_name();
             if is_hidden(&name.to_string_lossy()) {
                 continue;
@@ -549,6 +574,9 @@ async fn discover_new_root_folders(
             };
 
             discovery.folders.push(path_norm);
+        }
+        if is_filled {
+            discovery.filled.push(root_norm.into());
         }
     }
 
@@ -919,6 +947,54 @@ mod tests {
             panic!("expected folder scan")
         };
         assert!(job.context.folder_path_norm().ends_with("Stale Movie"));
+    }
+
+    #[tokio::test]
+    async fn a_sweep_asks_for_no_folder_of_a_share_that_is_off() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = PathBuf::from(normalize_path(temp.path())?);
+        let (films, share) = (home.join("films"), home.join("share"));
+        for folder in [films.join("Another Film"), share.clone()] {
+            std::fs::create_dir_all(folder)?;
+        }
+        let library = MaintenanceLibrary {
+            paths: vec![films.clone(), share.clone()],
+            ..test_library(films.clone(), None, false)
+        };
+        let now = Utc::now();
+        let gone = [&films, &share].map(|root| MaintenanceCursorSummary {
+            folder_path_norm: root.join("Film").display().to_string(),
+            last_scan_at: now - Duration::days(1),
+        });
+        let asked = async || {
+            let input = MaintenanceSweepPlanningInput {
+                library: &library,
+                cursor_summaries: &gone,
+                limits: MaintenancePlanningLimits::new(16, 16),
+                now,
+            };
+            let plan = plan_maintenance_sweep_from_summaries(input).await?;
+            assert!(plan.abandoned_folders.is_empty());
+            let asked = plan.requests.iter().map(|request| {
+                let JobPayload::FolderScan(job) = &request.payload else {
+                    panic!("expected folder scan")
+                };
+                let folder = Path::new(job.context.folder_path_norm());
+                folder.strip_prefix(&home).unwrap().to_owned()
+            });
+            Ok::<Vec<_>, MediaError>(asked.collect())
+        };
+
+        let there = ["films/Another Film", "films/Film"].map(PathBuf::from);
+        assert_eq!(asked().await?, there);
+        std::fs::remove_dir(&share)?;
+        assert_eq!(asked().await?, there, "it has no folder either");
+        std::fs::create_dir_all(share.join("Another Film"))?;
+        let back = ["share/Another Film", "share/Film"].map(PathBuf::from);
+        let mut all = asked().await?;
+        all.sort();
+        assert_eq!(all, [there, back].concat());
+        Ok(())
     }
 
     #[tokio::test]

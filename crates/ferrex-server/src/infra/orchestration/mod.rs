@@ -7,6 +7,7 @@
 mod catalog;
 
 use std::{
+    collections::HashSet,
     fmt,
     path::PathBuf,
     sync::{
@@ -41,6 +42,7 @@ use ferrex_core::domain::scan::actors::{
     metadata::MetadataActor,
 };
 use ferrex_core::domain::scan::orchestration::{
+    MaintenanceLibrary,
     budget::InMemoryBudget,
     config::OrchestratorConfig,
     correlation::CorrelationCache,
@@ -56,6 +58,7 @@ use ferrex_core::domain::scan::orchestration::{
     },
     lease::{DequeueRequest, JobLease},
     missing::{MissingMediaRepository, MissingMediaSettler, MissingSettlement},
+    plan_new_folders,
     problem::MediaProblemLog,
     queue::{DurableJobState, QueueService},
     runtime::{
@@ -224,6 +227,7 @@ impl ScanOrchestrator {
                 Arc::clone(&delta_repo) as Arc<dyn MissingMediaRepository>,
                 missing_file_grace,
             )
+            .with_file_filters(file_filters.clone())
             .with_intelligence_repository(unit_of_work.intelligence.clone())
             .with_collection_repository(unit_of_work.collections.clone()),
         );
@@ -370,6 +374,42 @@ impl ScanOrchestrator {
         self.missing_files
             .settle_deleted(library_id, paths, now)
             .await
+    }
+
+    /// Looks after what a full scan did not come to, because that lists the
+    /// folders of the library only when it begins: scans those that are new, and
+    /// notices which ones are gone.
+    pub(crate) async fn finish_full_scan(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<()> {
+        let libraries = &self.unit_of_work.libraries;
+        let library = libraries.get_library(library_id).await?;
+        let Some(library) = library.filter(|library| library.enabled) else {
+            return Ok(());
+        };
+        let library = MaintenanceLibrary {
+            file_filters: self.file_filters().clone(),
+            ..MaintenanceLibrary::from_library(&library)
+        };
+        let known = self.cursors.list_by_library(library_id).await?;
+        let known = known.into_iter().map(|one| one.folder_path_norm);
+        let known: HashSet<String> = known.collect();
+        // They go first. A film whose folder only has another name now keeps
+        // its title if somebody reads it there before its old file has left.
+        let now = chrono::Utc::now();
+        for request in plan_new_folders(&library, &known, now).await {
+            self.enqueue(request).await?;
+        }
+        let roots = library.paths.iter();
+        let roots = roots.map(|root| root.to_string_lossy().into_owned());
+        let roots: Vec<String> = roots.collect();
+        let files = &self.missing_files;
+        let gone = files.miss_gone_folders(library_id, &roots, known).await?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.forget_folders(library_id, gone).await
     }
 
     /// Queue a command without waiting for the library to get to it.
