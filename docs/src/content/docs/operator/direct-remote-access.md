@@ -13,12 +13,11 @@ Remote access, gateway mapping, and directory publication are off by default. Fi
 
 ## Enable a reachable listener
 
-Choose a fixed UDP port and a persistent identity path. For an environment-based deployment:
+Choose a fixed UDP port and turn the listener on, either in the console under *Away from home* or with variables:
 
 ```dotenv
 FERREX_DIRECT_ENABLED=true
 FERREX_DIRECT_BIND=0.0.0.0:33111
-FERREX_DIRECT_KEY_FILE=/var/lib/ferrex/direct/identity.json
 FERREX_DIRECT_ADDRESSES=media.example.org:33111
 FERREX_DIRECT_MAP_PORT=false
 FERREX_DIRECT_PUBLISH=false
@@ -26,9 +25,9 @@ FERREX_DIRECT_PUBLISH=false
 
 Replace the example DNS name with the server's reachable address. Address candidates are `host:port`, separated by commas, with at most eight entries. Literal IPv6 addresses require brackets, for example `[2001:db8::10]:33111` (this documentation address is not routable). Use `[::]:33111` for an IPv6 listener and make the host/edge firewall permit the chosen UDP port.
 
-For IPv4 behind a router, reserve the server's LAN address and forward the chosen external **UDP** port to its listener. Include the external port in `FERREX_DIRECT_ADDRESSES`. In a VM or container, the UDP path must also cross its virtual network or port mapping. An HTTPS reverse proxy for the ordinary Ferrex API does not forward this QUIC listener.
+For IPv4 behind a router, reserve the server's LAN address and forward the chosen external **UDP** port to its listener. Include the external port in `FERREX_DIRECT_ADDRESSES`. In a VM or container, the UDP path must also cross its virtual network or port mapping, such as `33111:33111/udp` in Compose. An HTTPS reverse proxy for the ordinary Ferrex API does not forward this QUIC listener.
 
-The identity path must be writable by the server and live outside caches, release directories, and disposable containers. Its private parent directory is mode `0700`, and the identity file is `0600`. The server creates the identity on the first enabled start and binds it to the UUID in the existing database. Keep that key across restarts.
+The server creates its identity on the first enabled start and binds it to the UUID in the existing database. It is the file `remote.json` in the server's own folder, mode `0600`. `FERREX_DIRECT_KEY_FILE` names another place, which must be writable by the server and live outside caches, release directories, and disposable containers. Keep that key across restarts.
 
 The NixOS server module exposes the same settings:
 
@@ -194,7 +193,7 @@ The directory caps request bodies at 16 KiB, signed records at eight public addr
 
 ## Backup, recovery, and identity changes
 
-Back up the database, private transport identity, and the sibling publication-state directory together. For `identity.json`, publication state is `identity.publication/` and runtime status is `identity.status.json`. Publication state includes the reserved sequence and last public receipt; runtime status is only an observation and is not authority to re-pair a client. Protect backups like other server secrets.
+[The server's backups](/operator/backups/) include the database and, in its default place, the identity. An identity elsewhere has to be backed up together with the database. For `remote.json`, publication state is `remote.publication/` and runtime status is `remote.status.json`. Publication state includes the reserved sequence and last public receipt. Without it, the server continues with a sequence above all earlier ones. Runtime status is only an observation and is not authority to re-pair a client. Protect backups like other server secrets.
 
 After ordinary restart, retain the same database UUID and identity key. If the host address changes, update the advertised address/DNS or mapping and publish a fresh signed record. A client can retry or reopen the same profile; directory lookup supplies a new address without replacing the pin. With no directory, give viewers an updated full descriptor containing the same UUID/key.
 

@@ -222,18 +222,19 @@ enum DbCommand {
 }
 
 fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    // Without a command, this is the server.
     #[cfg(target_os = "linux")]
-    ferrexctl::container::enter()?;
+    ferrexctl::container::enter(cli.command.is_none())?;
     ferrex_server::infra::lifecycle::run_with_bounded_runtime(
-        async_main(),
+        async_main(cli),
         Duration::from_secs(1),
     )??;
     ferrex_server::infra::lifecycle::start_again_if_asked()
         .context("the server could not start again")
 }
 
-async fn async_main() -> anyhow::Result<()> {
-    let Cli { command, serve } = Cli::parse();
+async fn async_main(Cli { command, serve }: Cli) -> anyhow::Result<()> {
     let Some(command) = command else {
         return run_server(serve).await;
     };
@@ -1147,11 +1148,10 @@ async fn direct_identity() -> anyhow::Result<(
     )
     .fetch_one(&pool)
     .await?;
-    let path = config
-        .key_file
-        .as_ref()
-        .context("FERREX_DIRECT_KEY_FILE is not configured")?;
-    let key = ferrex_server::infra::direct_identity::load(path, server_id)?;
+    let key = ferrex_server::infra::direct_identity::load(
+        &config.key_file,
+        server_id,
+    )?;
     pool.close().await;
     database.stop().await;
     Ok((config.clone(), server_id, key))
@@ -1199,12 +1199,7 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
     }
     if matches!(command, DirectCommand::Status) {
         let config = ConfigLoader::new().load()?.config.direct;
-        let report = config
-            .key_file
-            .as_ref()
-            .map(|path| direct_status::read_report(path))
-            .transpose()?
-            .flatten();
+        let report = direct_status::read_report(&config.key_file)?;
         let now = unix_now()?;
         let recent = report.as_ref().is_some_and(|r| {
             r.running
@@ -1240,13 +1235,8 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
         DirectShareFormat::Link => println!("{link}"),
         DirectShareFormat::Code => {
             let directory = config.directory_url.as_deref().context("Configure and enable directory publication before sharing a code")?;
-            let path = direct_publication::state_path(
-                config
-                    .key_file
-                    .as_deref()
-                    .context("Missing identity path")?,
-            )
-            .join("published.json");
+            let path = direct_publication::state_path(&config.key_file)
+                .join(direct_publication::PUBLISHED);
             let published: direct_publication::PublishedConnection = ferrex_connect::persistence::read_json(&path, 16 * 1024)?.context("No published connection yet; share the full link or wait for publication")?;
             anyhow::ensure!(
                 directory_base(&published.directory_url)?

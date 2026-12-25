@@ -12,7 +12,7 @@ section! {
     }
     CACHE: Option<PathBuf> = "folders.cache" {
         "Cache folder",
-        "Artwork and other files that Ferrex can make again. An SSD keeps browsing quick.",
+        "Artwork and other files that Ferrex can make again. An SSD keeps browsing quick. Leave it empty to keep them in the server's own folder.",
         Kind::Path { folder: true, optional: true },
         Fallback::Text(""),
         older: [OlderName::Same("CACHE_DIR")],

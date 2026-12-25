@@ -442,7 +442,7 @@ impl From<RotateArg> for RotateTarget {
 
 fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
-    ferrexctl::container::enter()?;
+    ferrexctl::container::enter(false)?;
     run()
 }
 

@@ -59,7 +59,7 @@ section! {
     }
     IDENTITY: Option<PathBuf> = "remote.identity" {
         "Identity file",
-        "Proves to paired devices that this is their server. Without it they have to be paired again.",
+        "Proves to paired devices that this is their server. Without it they have to be paired again. Leave it empty to keep it in the server's own folder.",
         Kind::Path { folder: false, optional: true },
         Fallback::Text(""),
         level: Level::Advanced,

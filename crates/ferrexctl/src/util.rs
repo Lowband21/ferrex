@@ -3,6 +3,8 @@
 //! Utilities in this module normalize paths and parse compact configuration
 //! strings into strongly typed Ferrex config values.
 
+use std::path::Path;
+
 /// Parse a boolean value from a raw string, accepting common env-style forms.
 ///
 /// Accepted truthy values (case-insensitive): `"1"`, `"true"`, `"yes"`, `"on"`.
@@ -17,4 +19,30 @@ pub fn parse_bool(raw: &str) -> Option<bool> {
 
 pub fn parse_bool_var(name: &str) -> Option<bool> {
     std::env::var(name).ok().and_then(|raw| parse_bool(&raw))
+}
+
+/// Whether a folder, or one above it, comes from outside of this container.
+/// `mounts` is what the system says in `/proc/self/mountinfo`.
+pub fn is_mapped(mounts: &str, folder: &Path) -> bool {
+    let places = mounts.lines().filter_map(|line| line.split(' ').nth(4));
+    let mut mapped = places.filter(|place| *place != "/");
+    // Spaces separate the fields, so one in a name is written as a number.
+    mapped.any(|place| folder.starts_with(place.replace("\\040", " ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_from_outside_of_a_container_is_recognized() {
+        let mounts = "\
+            1201 854 0:209 / / rw - overlay overlay rw,upperdir=/var/lib/x\n\
+            1207 1201 259:2 /srv/ferrex /config rw - ext4 /dev/sda2 rw\n\
+            1208 1201 259:2 /srv/films /my\\040films ro - ext4 /dev/sda2 rw\n";
+        let mapped = |folder| is_mapped(mounts, Path::new(folder));
+        assert!(mapped("/config") && mapped("/config/postgres"));
+        assert!(mapped("/my films/old"));
+        assert!(!mapped("/configuration") && !mapped("/var/lib/ferrex"));
+    }
 }

@@ -20,6 +20,8 @@ use super::direct_status::GatewayMapping;
 const REFRESH: Duration = Duration::from_secs(120);
 // The directory accepts six publications per minute from an endpoint.
 const MIN_PUBLISH_INTERVAL: Duration = Duration::from_secs(11);
+/// The last address that the directory took.
+pub const PUBLISHED: &str = "published.json";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,20 +57,29 @@ impl PublisherState {
         key: &SecretKey,
     ) -> anyhow::Result<Self> {
         let disk = StateDirectory::open(&state_path(key_file))?;
-        let sequence =
-            disk.read::<Sequence>("sequence.json", 4096)?
-                .unwrap_or(Sequence {
+        let endpoint_key = key.public().to_string();
+        let found = disk.read::<Sequence>("sequence.json", 4096)?;
+        // The backup of another server brings its identity along. What the
+        // one from before has published means nothing then.
+        let ours = found.filter(|found| {
+            found.server_id == server_id && found.endpoint_key == endpoint_key
+        });
+        let sequence = match ours {
+            Some(sequence) => sequence,
+            // The directory only takes higher numbers. A server that came out
+            // of a backup does not know its last one, but the time is higher:
+            // each number stands for several seconds.
+            None => {
+                let _ = std::fs::remove_file(disk.path().join(PUBLISHED));
+                Sequence {
                     version: 1,
                     server_id,
-                    endpoint_key: key.public().to_string(),
-                    reserved: 0,
-                });
-        ensure!(
-            sequence.version == 1
-                && sequence.server_id == server_id
-                && sequence.endpoint_key == key.public().to_string(),
-            "publication state does not match the server identity"
-        );
+                    endpoint_key,
+                    reserved: unix_now()?,
+                }
+            }
+        };
+        ensure!(sequence.version == 1, "unknown kind of publication state");
         Ok(Self { disk, sequence })
     }
     fn reserve(&mut self) -> anyhow::Result<u64> {
@@ -94,7 +105,7 @@ pub fn start(
     tasks.spawn(async move {
         // Invalid/corrupt sequence state disables publication, not ordinary service.
         let result = async {
-            let mut state = PublisherState::open(config.key_file.as_deref().context("missing identity path")?, server_id, &key)?;
+            let mut state = PublisherState::open(&config.key_file, server_id, &key)?;
             let directory = config.directory_url.as_deref().context("missing publication directory")?;
             let client = DirectoryClient::new(directory)?;
             let mut delay = Duration::from_secs(2);
@@ -235,7 +246,7 @@ async fn publish_once(
     )?;
     let receipt = client.publish(&record).await?;
     state.disk.write(
-        "published.json",
+        PUBLISHED,
         &PublishedConnection {
             directory_url: config
                 .directory_url
@@ -304,14 +315,28 @@ mod tests {
         let path = temp.path().join("identity.json");
         let key = SecretKey::generate();
         let server = Uuid::new_v4();
+        let now = unix_now().unwrap();
         let mut first = PublisherState::open(&path, server, &key).unwrap();
-        assert_eq!(first.reserve().unwrap(), 1); // Imagine the POST response was lost.
+        let lost = first.reserve().unwrap(); // Imagine the POST response was lost.
+        assert!(lost > now, "a restored server could not publish any more");
         assert!(PublisherState::open(&path, server, &key).is_err());
         drop(first);
         let mut resumed = PublisherState::open(&path, server, &key).unwrap();
-        assert_eq!(resumed.reserve().unwrap(), 2);
+        assert_eq!(resumed.reserve().unwrap(), lost + 1);
+        resumed.sequence.reserved += 1_000;
+        resumed.reserve().unwrap();
         drop(resumed);
-        assert!(PublisherState::open(&path, Uuid::new_v4(), &key).is_err());
+        // Another server came out of a backup, or it has a new key.
+        let published = state_path(&path).join(PUBLISHED);
+        for (server, key) in
+            [(Uuid::new_v4(), &key), (server, &SecretKey::generate())]
+        {
+            std::fs::write(&published, "{}").unwrap();
+            let mut other = PublisherState::open(&path, server, key).unwrap();
+            let number = other.reserve().unwrap();
+            assert!(number > now && number < lost + 1_000, "{number}");
+            assert!(!published.exists());
+        }
         std::fs::write(state_path(&path).join("sequence.json"), "partial")
             .unwrap();
         assert!(PublisherState::open(&path, server, &key).is_err());

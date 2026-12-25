@@ -38,7 +38,9 @@ pub fn load(path: &Path, expected: Uuid) -> anyhow::Result<SecretKey> {
     let record: StoredIdentity = serde_json::from_slice(&bytes).context("invalid direct identity file; restore its backup rather than regenerating the server key")?;
     ensure!(
         record.version == 1 && record.server_id == expected,
-        "direct identity does not belong to this server database; explicit re-pairing is required"
+        "{} belongs to the database of another server. Bring back the right \
+         file, or move this one away: devices have to be paired again then",
+        path.display()
     );
     Ok(SecretKey::from_bytes(&record.secret_key))
 }

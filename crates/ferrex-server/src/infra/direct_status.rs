@@ -235,7 +235,7 @@ mod tests {
         let config = ferrexctl::models::direct::DirectConfig {
             enabled: true,
             bind: "127.0.0.1:33111".parse().unwrap(),
-            key_file: Some(key.clone()),
+            key_file: key.clone(),
             advertised_addresses: vec![],
             map_port: false,
             directory_url: None,

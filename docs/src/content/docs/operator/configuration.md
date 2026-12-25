@@ -35,7 +35,7 @@ The native clients can use an encrypted direct UDP connection alongside existing
 
 - `FERREX_DIRECT_ENABLED` — Enable the additional listener.
 - `FERREX_DIRECT_BIND` — Listener socket (default `0.0.0.0:33111`).
-- `FERREX_DIRECT_KEY_FILE` — Absolute persistent private identity path; back it up with the database.
+- `FERREX_DIRECT_KEY_FILE` — Another place for the file with the server's identity. It is `remote.json` in the server's own folder otherwise, where the backups include it.
 - `FERREX_DIRECT_ADDRESSES` — Up to eight comma-separated reachable `host:port` candidates.
 - `FERREX_DIRECT_MAP_PORT` — Explicitly request a gateway mapping (default `false`).
 - `FERREX_DIRECT_DIRECTORY_URL` — Optional HTTPS directory for signed address updates and code links.

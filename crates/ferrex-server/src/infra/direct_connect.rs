@@ -248,10 +248,7 @@ pub async fn start(
     )
     .fetch_one(state.postgres().pool())
     .await?;
-    let path = config
-        .key_file
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("direct key path is required"))?;
+    let path = &config.key_file;
     let key = crate::infra::direct_identity::load_or_create(path, server_id);
     let key = match key {
         Ok(key) => key,
@@ -313,8 +310,8 @@ pub fn configured_descriptor(
 ) -> anyhow::Result<ConnectionDescriptor> {
     let mut addresses = config.advertised_addresses.clone();
     if addresses.is_empty()
-        && let Some(path) = &config.key_file
-        && let Some(report) = super::direct_status::read_report(path)?
+        && let Some(report) =
+            super::direct_status::read_report(&config.key_file)?
         && report.matches(
             config,
             server_id,

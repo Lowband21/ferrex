@@ -84,7 +84,7 @@ impl ConfigLoader {
         let store = Arc::new(Store::open(home));
         let env = EnvConfig::gather();
         let (config, mut warnings) =
-            compose(&env, store.settings(), env_file_loaded)?;
+            compose(&env, store.settings(), store.home(), env_file_loaded)?;
         for problem in store.problems() {
             warnings.push(format!("{}: {}", problem.place, problem.message));
         }
@@ -123,6 +123,7 @@ impl ConfigLoader {
 fn compose(
     env: &EnvConfig,
     settings: Arc<Settings>,
+    home: &Path,
     env_file_loaded: bool,
 ) -> Result<(Config, ConfigWarnings), ConfigLoadError> {
     let dev_mode = env.dev_mode.unwrap_or(false);
@@ -142,14 +143,14 @@ fn compose(
             host: settings.get(&network::LISTEN),
             port: settings.get(&network::PORT),
         },
-        direct: DirectConfig::from_settings(&settings)
+        direct: DirectConfig::from_settings(&settings, home)
             .map_err(ConfigLoadError::Direct)?,
         database: DatabaseConfig { primary_url },
         media: MediaConfig {
             root: settings.get(&folders::MEDIA),
             catalog_rehearsal: false,
         },
-        cache: cache(env, &settings),
+        cache: cache(env, &settings, home),
         ffmpeg: FfmpegConfig {
             ffmpeg_path: settings.get(&conversion::FFMPEG),
             ffprobe_path: settings.get(&conversion::FFPROBE),
@@ -179,10 +180,15 @@ fn compose(
     Ok((config, warnings))
 }
 
-fn cache(env: &EnvConfig, settings: &Settings) -> CacheConfig {
+/// The folders for everything that Ferrex can make again.
+pub(crate) fn cache(
+    env: &EnvConfig,
+    settings: &Settings,
+    home: &Path,
+) -> CacheConfig {
     let root = settings
         .get(&folders::CACHE)
-        .unwrap_or_else(|| PathBuf::from("./cache"));
+        .unwrap_or_else(|| home.join("cache"));
     let below = |chosen: Option<PathBuf>, name| {
         chosen.unwrap_or_else(|| root.join(name))
     };
@@ -248,11 +254,9 @@ mod tests {
     use ferrex_settings::{Declared, Layer, Value};
 
     fn composed(set: &[(&str, Value)]) -> Config {
-        let folder = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let mut layer = Layer::default();
-        let cache = Value::Text(folder.path().display().to_string());
-        let own = [("folders.cache", cache)];
-        for (key, value) in own.iter().chain(set) {
+        for (key, value) in set {
             let setting = ferrex_settings::catalog::find(key).unwrap();
             let value = setting.kind.check(value).unwrap();
             layer.set(setting, Some(value));
@@ -262,7 +266,9 @@ mod tests {
             ..EnvConfig::default()
         };
         let settings = Settings::new(Declared::default(), layer);
-        compose(&env, Arc::new(settings), false).unwrap().0
+        compose(&env, Arc::new(settings), home.path(), false)
+            .unwrap()
+            .0
     }
 
     #[test]
@@ -286,6 +292,13 @@ mod tests {
             theirs.limits.max_output_bytes
         );
         assert_eq!(ours.retry.max_retries, theirs.retry.max_retries);
+    }
+
+    #[test]
+    fn remote_access_needs_nothing_but_its_switch() {
+        let config = composed(&[("remote.enabled", Value::Switch(true))]);
+        assert!(config.direct.enabled);
+        assert!(config.direct.key_file.ends_with("remote.json"));
     }
 
     #[test]

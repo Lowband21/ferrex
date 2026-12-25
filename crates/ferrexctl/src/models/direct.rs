@@ -1,14 +1,20 @@
 //! Direct access is opt-in and never changes the conventional HTTP listener.
 use anyhow::{Context, ensure};
 use ferrex_settings::{Settings, catalog::remote};
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+/// Backups take the files that are directly in the server's home.
+const IDENTITY: &str = "remote.json";
 
 #[derive(Clone, Debug)]
 pub struct DirectConfig {
     pub enabled: bool,
     pub bind: SocketAddr,
     /// Persistent private file; never a cache or generated release input.
-    pub key_file: Option<PathBuf>,
+    pub key_file: PathBuf,
     pub advertised_addresses: Vec<String>,
     pub map_port: bool,
     pub directory_url: Option<String>,
@@ -21,7 +27,10 @@ pub struct DirectConfig {
 impl DirectConfig {
     /// The catalog checks each value. What is checked here also has to hold
     /// for values that a file or the environment gave.
-    pub(crate) fn from_settings(settings: &Settings) -> anyhow::Result<Self> {
+    pub(crate) fn from_settings(
+        settings: &Settings,
+        home: &Path,
+    ) -> anyhow::Result<Self> {
         let enabled = settings.get(&remote::ENABLED);
         let bind: SocketAddr = settings
             .get(&remote::LISTEN)
@@ -31,12 +40,9 @@ impl DirectConfig {
             bind.port() != 0 && !bind.ip().is_multicast(),
             "remote.listen needs a fixed unicast UDP port"
         );
-        let key_file = settings.get(&remote::IDENTITY);
-        ensure!(
-            !enabled || key_file.is_some(),
-            "set FERREX_DIRECT_KEY_FILE to a path that is kept before \
-             enabling remote access"
-        );
+        let key_file = settings
+            .get(&remote::IDENTITY)
+            .unwrap_or_else(|| home.join(IDENTITY));
         let publish = settings.get(&remote::PUBLISH);
         let map_port = settings.get(&remote::MAP_PORT);
         let advertised_addresses = settings.get(&remote::ADDRESSES);
