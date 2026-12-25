@@ -119,8 +119,9 @@ vendor/
 # release-please
 version.txt
 
-# Verified deterministic master outputs; prepare before serving or publishing.
-/design/master/frames/*.svg
-/design/master/scenes/*.json
-/design/master/frames.json
-/design/master/scale/synthetic-metadata.jsonl.gz
+# Kept outside this repository: agent instructions, work records and design studies.
+/AGENTS.md
+/goals/
+/design/manifest.json
+/design/master/
+/design/stories/

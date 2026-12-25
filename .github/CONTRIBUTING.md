@@ -103,6 +103,8 @@ Without Nix, install Node.js `>=22.12.0` with Corepack and use the documented `c
 
 ## Database and SQLx
 
+Migrations under `crates/ferrex-core/migrations/` that are on `main` are frozen. Add a new one with the next free number; never edit, renumber or remove an old one.
+
 Parts of the codebase use SQLx with offline metadata under `./.sqlx/`. Non-test repository/business queries must use compile-checked SQLx macros; dynamic SQLx APIs are allowed only for reviewed non-preparable admin/DDL exceptions in [`scripts/sqlx-dynamic-allowlist.toml`](../scripts/sqlx-dynamic-allowlist.toml). See the [SQLx dynamic query policy](https://ferrexmedia.org/developer/sqlx-dynamic-query-allowlist/) for the policy and exception process.
 
 Prefer the [disposable per-worktree PostgreSQL workflow](https://ferrexmedia.org/developer/sqlx-postgres-workflow/) when preparing or checking SQLx metadata; it uses Nix-provided PostgreSQL with `pg_uuidv7`, Unix sockets, no passwords, and no `.env`/production URL dependency.

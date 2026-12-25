@@ -205,8 +205,8 @@ It does not install the app or change the active profile.
 ## Windows playback
 
 The embedded Vulkan renderer is in development. Windows builds report when
-the renderer is unavailable. For cross-compilation and the independent GPU
-probes, see [Windows validation](../../docs/windows-validation.md).
+the renderer is unavailable. `nix/windows` holds the cross-compilation from
+Linux and `scripts/qa/windows-vm` the test VM with its independent GPU probes.
 
 ## Linux Flatpak
 

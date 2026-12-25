@@ -32,7 +32,7 @@
       darwinSystems = [ "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system);
 
-      # Windows cross builds and test loop (nix/windows; docs/windows-validation.md), built from
+      # Windows cross builds and test loop (nix/windows), built from
       # x86_64 Linux only: its dev shells, and `legacyPackages.x86_64-linux.windows`.
       windowsFor =
         system:

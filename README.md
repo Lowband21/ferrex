@@ -114,7 +114,7 @@ See `ferrexctl --help` for all packaging options.
 |---|---|
 | Linux | Playback on Wayland or X11 requires an AMD GPU using Mesa’s RADV Vulkan driver. X11 output is SDR. |
 | macOS on Apple silicon | The app includes MoltenVK and uses the active screen’s extended range when available. See [Mac playback](crates/ferrex-player/README.md#macos-playback). |
-| Windows | Vulkan integration is in progress. [Cross-builds and VM checks](docs/windows-validation.md) are for development. |
+| Windows | Vulkan integration is in progress. Cross-builds from Linux (`nix/windows`) are for development. |
 
 ## Security notes
 

@@ -14,8 +14,7 @@ rasterizer; Vulkan, when a scene asks for it, through Mesa's lavapipe. The VM ha
 4 GiB and 4 vCPUs while the run lasts, and is thrown away at the end.
 
 It needs KVM: /dev/kvm in the check's sandbox, which the installed policy's [build.devices]
-grants only to the windows-vm shell (`legion-queue devices-policy`). docs/windows-validation.md
-describes the loop. Screenshots come back in the check's log as Legion's phone emulator returns
+grants only to the windows-vm shell (`legion-queue devices-policy`). Screenshots come back in the check's log as Legion's phone emulator returns
 them: `SHOT NAME.EXT`, base64 lines of 288 characters, `END-SHOT`.
 """
 from __future__ import annotations

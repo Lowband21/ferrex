@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ferrex's Windows test VM (scripts/qa/windows_vm.py; docs/windows-validation.md)."""
+"""Ferrex's Windows test VM (scripts/qa/windows_vm.py)."""
 import sys
 from pathlib import Path
 

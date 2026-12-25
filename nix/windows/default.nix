@@ -1,5 +1,5 @@
-# Ferrex's Windows builds and test loop, for x86_64 Windows (MinGW-w64 with UCRT, LLVM). See
-# docs/windows-validation.md for how a check uses them.
+# Ferrex's Windows builds and test loop, for x86_64 Windows (MinGW-w64 with UCRT, LLVM).
+# scripts/qa/windows_vm.py says how a check uses them.
 {
   pkgs,
   rustToolchain,

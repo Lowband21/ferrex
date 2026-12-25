@@ -1,4 +1,4 @@
-# Ferrex's Windows test image (docs/windows-validation.md), built by the Nix daemon with KVM in
+# Ferrex's Windows test image (scripts/qa/windows_vm.py), built by the Nix daemon with KVM in
 # two stages, each well within a check's hour:
 #
 #   installed  Windows 11 IoT Enterprise LTSC 2024 (evaluation) installed unattended from its ISO
