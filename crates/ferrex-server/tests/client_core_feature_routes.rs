@@ -1007,7 +1007,7 @@ async fn check_user_actions(
         active: true,
     };
     let creation = admin.create_user(
-        "feature_relative",
+        "Feature_Relative",
         fields.clone(),
         &[],
         &format!("Fixture!9-{}", Uuid::new_v4()),

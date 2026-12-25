@@ -328,6 +328,22 @@ fn user_edits_preserve_hidden_fields_and_do_not_implicitly_replace_roles_or_pass
 }
 
 #[test]
+fn a_new_account_goes_by_the_name_that_the_server_keeps() {
+    let create = manager()
+        .create_user("Ben ", fields(), &[], "fixture")
+        .unwrap();
+    let submitted: Value =
+        serde_json::from_slice(&create.request().body.unwrap()).unwrap();
+    assert_eq!(submitted["username"], "ben");
+    let mut kept = user(1, true);
+    kept["username"] = json!("ben");
+    assert_eq!(
+        create.acknowledge(200, None, &success(kept)).unwrap(),
+        id(1).to_string()
+    );
+}
+
+#[test]
 fn account_removal_cannot_delete_self_or_use_a_unit_envelope() {
     let client = manager();
     let me = id(0xacc).to_string();

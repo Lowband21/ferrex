@@ -109,7 +109,8 @@ impl Administration {
             self.require("users:manage_roles")?;
         }
         fields.validate()?;
-        let username = username.trim().to_owned();
+        // The server keeps names in small letters, and answers with them.
+        let username = username.trim().to_lowercase();
         if !label(&username, 512) || !present(password, 4096) {
             return Err(Error::Invalid);
         }
