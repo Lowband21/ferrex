@@ -246,8 +246,10 @@ fn revealed(area: Area, target: Rectangle) -> Vector {
                  content: f32,
                  (from, size): (f32, f32)| {
         let end = (content - length).max(0.0);
-        // Leave a little air, so that the neighbour shows there is more.
-        let air = (length / 8.0).min(24.0);
+        // Leave a little air, so that the neighbour shows there is more. What
+        // barely fits has the same room above and below, and shows whole.
+        let spare = (length - size).max(0.0) / 2.0;
+        let air = (length / 8.0).min(24.0).min(spare);
         let lowest = from + size - start - length + air;
         let highest = from - start - air;
         if size > length {
@@ -770,6 +772,13 @@ mod tests {
         // The last row is at the very end, never beyond it.
         assert_eq!(revealed(area(0.0), row(24.0)).y, 800.0);
         assert_eq!(revealed(area(800.0), row(0.0)).y, 0.0);
+        // One that barely fits shows whole, from below and from above.
+        let tall = Rectangle::new(
+            Point::new(0.0, 500.0),
+            Size::new(200.0, 190.0),
+        );
+        assert_eq!(revealed(area(0.0), tall).y, 395.0);
+        assert_eq!(revealed(area(800.0), tall).y, 395.0);
     }
 
     #[test]
