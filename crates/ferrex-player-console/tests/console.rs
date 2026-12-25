@@ -18,7 +18,19 @@ use ferrex_console::{
 use ferrex_player_console::{Effect, Message, Window};
 use ferrex_player_kit::{Kit, Panes};
 use ferrex_settings::Value;
-use iced::{Size, widget::image::Handle};
+use iced::{
+    Point, Rectangle, Size,
+    advanced::widget::{Id, Operation, operation::Focusable},
+    mouse,
+    widget::image::Handle,
+};
+use iced_test::{
+    core::clipboard,
+    runtime::{
+        UserInterface,
+        user_interface::{Cache, State},
+    },
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -97,25 +109,25 @@ fn keep(name: &str, desk: &Window, kit: &Kit, size: Size) {
     }
 }
 
-#[test]
-fn every_page_can_be_drawn() {
+/// Every page as somebody finds it who uses it.
+fn tour(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     let kit = Kit::new(1.0);
     let usual = Size::new(1440.0, 900.0);
     let mut desk = desk();
-    keep("overview", &desk, &kit, usual);
-    keep("overview-wide", &desk, &kit, Size::new(2560.0, 1080.0));
-    keep("overview-small", &desk, &kit, Size::new(900.0, 640.0));
-    keep("overview-large-text", &desk, &Kit::new(1.5), usual);
+    show("overview", &desk, &kit, usual);
+    show("overview-wide", &desk, &kit, Size::new(2560.0, 1080.0));
+    show("overview-small", &desk, &kit, Size::new(900.0, 640.0));
+    show("overview-large-text", &desk, &Kit::new(1.5), usual);
 
     act(&mut desk, Do::Look(Subject::Stream(key(2))));
     assert_eq!(desk.page(), Page::Activity, "a tile leads to its details");
-    keep("activity", &desk, &kit, usual);
-    keep("activity-small", &desk, &kit, Size::new(900.0, 640.0));
+    show("activity", &desk, &kit, usual);
+    show("activity-small", &desk, &kit, Size::new(900.0, 640.0));
     act(&mut desk, Do::Tab(Tab::Statistics));
     act(&mut desk, Do::Answered(Ask::Statistics, ok(&statistics())));
-    keep("statistics", &desk, &kit, Size::new(1440.0, 1100.0));
+    show("statistics", &desk, &kit, Size::new(1440.0, 1100.0));
     let effects = act(&mut desk, Do::Tab(Tab::History));
-    keep("history-asking", &desk, &kit, usual);
+    show("history-asking", &desk, &kit, usual);
     let ask = effects.into_iter().find_map(|effect| match effect {
         desk::Effect::Ask(one) if matches!(one.ask, Ask::Viewing(_)) => {
             Some(one.ask)
@@ -124,30 +136,30 @@ fn every_page_can_be_drawn() {
     });
     act(&mut desk, Do::Answered(ask.unwrap(), ok(&history())));
     desk.update(Message::Strip);
-    keep("history-and-log", &desk, &kit, usual);
+    show("history-and-log", &desk, &kit, usual);
     desk.update(Message::Strip);
 
     let failed = jobs().failed.remove(0).which;
     act(&mut desk, Do::Open(Page::Jobs));
     act(&mut desk, Do::Look(Subject::Failure(failed)));
-    keep("jobs", &desk, &kit, usual);
+    show("jobs", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::Log));
     act(&mut desk, Do::Look(Subject::Line(238)));
-    keep("log", &desk, &kit, usual);
+    show("log", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::Backups));
     let backup = "ferrex-20261224-030000-schedule.tar";
     act(&mut desk, Do::Look(Subject::Backup(backup.into())));
-    keep("backups", &desk, &kit, usual);
+    show("backups", &desk, &kit, usual);
 
     let shelves = libraries().all;
     act(&mut desk, Do::Look(Subject::Library(shelves[1].id)));
     assert_eq!(desk.page(), Page::Libraries, "a tile leads to its details");
-    keep("libraries", &desk, &kit, usual);
-    keep("libraries-small", &desk, &kit, Size::new(900.0, 640.0));
+    show("libraries", &desk, &kit, usual);
+    show("libraries-small", &desk, &kit, Size::new(900.0, 640.0));
     act(&mut desk, Do::Look(Subject::Library(shelves[2].id)));
-    keep("libraries-trouble", &desk, &kit, usual);
+    show("libraries-trouble", &desk, &kit, usual);
     act(&mut desk, Do::WriteLibrary(None));
     let begin = Ask::Folders(String::new());
     act(&mut desk, Do::Answered(begin, ok(&place())));
@@ -158,7 +170,7 @@ fn every_page_can_be_drawn() {
     act(&mut desk, Do::LookInto(None));
     let again = Ask::Folders(String::new());
     act(&mut desk, Do::Answered(again, ok(&place())));
-    keep("libraries-new", &desk, &kit, usual);
+    show("libraries-new", &desk, &kit, usual);
     act(&mut desk, Do::Tab(Tab::Scanning));
     act(
         &mut desk,
@@ -166,25 +178,25 @@ fn every_page_can_be_drawn() {
     );
     let history = Ask::History("scanning.watch.every".into());
     act(&mut desk, Do::Answered(history, ok(&Vec::<()>::new())));
-    keep("libraries-scanning", &desk, &kit, usual);
+    show("libraries-scanning", &desk, &kit, usual);
 
     let effects = act(&mut desk, Do::Open(Page::Review));
     settle(&mut desk, effects);
-    keep("review", &desk, &kit, usual);
-    keep("review-small", &desk, &kit, Size::new(900.0, 640.0));
+    show("review", &desk, &kit, usual);
+    show("review-small", &desk, &kit, Size::new(900.0, 640.0));
     let effects = act(&mut desk, Do::Pick("export".into()));
     settle(&mut desk, effects);
-    keep("review-nothing", &desk, &kit, usual);
+    show("review-nothing", &desk, &kit, usual);
     for also in ["himmel", "the-fall"] {
         act(&mut desk, Do::Also(also.into()));
     }
-    keep("review-together", &desk, &kit, usual);
+    show("review-together", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::AllSettings));
     act(&mut desk, Do::Section("sign_in".into()));
-    keep("settings", &desk, &kit, usual);
+    show("settings", &desk, &kit, usual);
     act(&mut desk, Do::Search("time".into()));
-    keep("search", &desk, &kit, usual);
+    show("search", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::Playback));
     let phone = devices()[1].id.to_string();
@@ -193,28 +205,95 @@ fn every_page_can_be_drawn() {
         &mut desk,
         Do::Answered(Ask::Coverage(phone), ok(&coverage())),
     );
-    keep("playback", &desk, &kit, usual);
+    show("playback", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::People));
     let anna = people().accounts.remove(0).id;
     act(&mut desk, Do::Look(Subject::Account(anna)));
-    keep("people", &desk, &kit, usual);
+    show("people", &desk, &kit, usual);
     act(&mut desk, Do::WriteAccount(None));
     act(&mut desk, Do::EditAccount(Edit::Name("Dora".into())));
     act(&mut desk, Do::EditAccount(Edit::Everything(false)));
-    keep("people-new", &desk, &kit, usual);
+    show("people-new", &desk, &kit, usual);
     act(&mut desk, Do::Tab(Tab::Rules));
-    keep("people-rules", &desk, &kit, usual);
+    show("people-rules", &desk, &kit, usual);
     act(&mut desk, Do::Tab(Tab::Changes));
     act(&mut desk, Do::Answered(Ask::Changes(1), ok(&changes())));
     let first = changes().changes.remove(0).id;
     act(&mut desk, Do::Look(Subject::Change(first)));
-    keep("people-changes", &desk, &kit, usual);
+    show("people-changes", &desk, &kit, usual);
 
     for page in [Page::Metadata, Page::Network] {
         act(&mut desk, Do::Open(page));
-        keep(page.name(), &desk, &kit, usual);
+        show(page.name(), &desk, &kit, usual);
     }
+}
+
+#[test]
+fn every_page_can_be_drawn() {
+    tour(keep);
+}
+
+/// The places of everything that takes the keyboard.
+#[derive(Default)]
+struct Keyboard(Vec<Rectangle>);
+
+impl Operation for Keyboard {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _state: &mut dyn Focusable,
+    ) {
+        self.0.push(bounds);
+    }
+}
+
+#[test]
+fn the_keyboard_reaches_whatever_the_pointer_can_press() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let renderer = &mut stage.renderer;
+    tour(|page, desk, kit, size| {
+        let mut view = UserInterface::build(
+            desk.view(kit),
+            size,
+            Cache::default(),
+            renderer,
+        );
+        let mut keyboard = Keyboard::default();
+        view.operate(renderer, &mut keyboard);
+        let mut pressed = 0;
+        for y in (6..size.height as u16).step_by(12) {
+            for x in (6..size.width as u16).step_by(24) {
+                let place = Point::new(x.into(), y.into());
+                let (state, _) = view.update(
+                    &[],
+                    mouse::Cursor::Available(place),
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut Vec::new(),
+                );
+                let State::Updated {
+                    mouse_interaction: mouse::Interaction::Pointer,
+                    ..
+                } = state
+                else {
+                    continue;
+                };
+                pressed += 1;
+                // A switch also takes a press 6 pixels around itself, and each
+                // control rounds on its own.
+                let mut all = keyboard.0.iter();
+                let reached = all.any(|one| one.expand(7.0).contains(place));
+                assert!(reached, "{page}: only the pointer gets to {place:?}");
+            }
+        }
+        assert!(pressed > 100, "{page}: {pressed}");
+    });
 }
 
 fn asked(effects: &[Effect]) -> Vec<String> {
