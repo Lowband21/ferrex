@@ -35,7 +35,7 @@ use uuid::Uuid;
 mod common;
 use common::{
     build_test_app_with_hooks,
-    build_test_app_with_hooks_and_intelligence_provider,
+    build_test_app_with_hooks_and_intelligence_provider, create_test_account,
 };
 
 fn bearer(token: &str) -> String {
@@ -199,34 +199,6 @@ fn server_from_app(
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
 
     Ok((server, state, tempdir))
-}
-
-async fn register_user(
-    server: &TestServer,
-    username: &str,
-) -> Result<(Uuid, String)> {
-    let response = server
-        .post(routes::v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": format!("{username} display"),
-            "password": "Password#123"
-        }))
-        .await;
-
-    response.assert_status_ok();
-    let body: Value = response.json();
-    let user_id = Uuid::parse_str(
-        body["data"]["user_id"]
-            .as_str()
-            .expect("register returns user_id"),
-    )?;
-    let access_token = body["data"]["access_token"]
-        .as_str()
-        .expect("register returns access token")
-        .to_string();
-
-    Ok((user_id, access_token))
 }
 
 async fn seed_library(pool: &PgPool, id: Uuid) {
@@ -599,11 +571,11 @@ async fn intelligence_routes_are_authenticated_bounded_and_scoped(
     )
     .await;
 
-    let (server, _state, _tempdir) = build_server(pool.clone()).await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
     let (user_id, access_token) =
-        register_user(&server, "intelligence_owner").await?;
+        create_test_account(&server, &state, "intelligence_owner").await?;
     let (_other_user_id, other_access_token) =
-        register_user(&server, "intelligence_other").await?;
+        create_test_account(&server, &state, "intelligence_other").await?;
 
     seed_artifact(
         &pool,
@@ -995,12 +967,14 @@ async fn intelligence_run_start_enforces_per_user_concurrency(
 ) -> Result<()> {
     let provider = Arc::new(RouteFakeProvider::default());
     provider.delay_actions_by(Duration::from_secs(5));
-    let (server, _state, _tempdir) =
+    let (server, state, _tempdir) =
         build_server_with_provider(pool.clone(), provider).await?;
     let (_user_id, access_token) =
-        register_user(&server, "runtime_concurrency_owner").await?;
+        create_test_account(&server, &state, "runtime_concurrency_owner")
+            .await?;
     let (_other_user_id, other_access_token) =
-        register_user(&server, "runtime_concurrency_other").await?;
+        create_test_account(&server, &state, "runtime_concurrency_other")
+            .await?;
     let request = json!({
         "purpose": "recommendation",
         "prompt": "recommend something while another run is active",
@@ -1061,10 +1035,14 @@ async fn intelligence_runtime_routes_cover_auth_runs_sse_cancel_and_drafts(
     )
     .await;
 
-    let (disabled_server, _disabled_state, _disabled_tempdir) =
+    let (disabled_server, disabled_state, _disabled_tempdir) =
         build_server(pool.clone()).await?;
-    let (_disabled_user_id, disabled_token) =
-        register_user(&disabled_server, "runtime_disabled").await?;
+    let (_disabled_user_id, disabled_token) = create_test_account(
+        &disabled_server,
+        &disabled_state,
+        "runtime_disabled",
+    )
+    .await?;
 
     let unauthenticated = disabled_server
         .post(routes::v1::intelligence::RUN_START)
@@ -1093,10 +1071,14 @@ async fn intelligence_runtime_routes_cover_auth_runs_sse_cancel_and_drafts(
             message: "connection refused".to_string(),
         },
     ));
-    let (unavailable_server, _unavailable_state, _unavailable_tempdir) =
+    let (unavailable_server, unavailable_state, _unavailable_tempdir) =
         build_server_with_provider(pool.clone(), unavailable_provider).await?;
-    let (_unavailable_user_id, unavailable_token) =
-        register_user(&unavailable_server, "runtime_unavailable").await?;
+    let (_unavailable_user_id, unavailable_token) = create_test_account(
+        &unavailable_server,
+        &unavailable_state,
+        "runtime_unavailable",
+    )
+    .await?;
     let unavailable = unavailable_server
         .post(routes::v1::intelligence::RUN_START)
         .add_header("Authorization", bearer(&unavailable_token))
@@ -1125,9 +1107,9 @@ async fn intelligence_runtime_routes_cover_auth_runs_sse_cancel_and_drafts(
     let (server, state, _tempdir) =
         build_server_with_provider(pool.clone(), provider).await?;
     let (user_id, access_token) =
-        register_user(&server, "runtime_owner").await?;
+        create_test_account(&server, &state, "runtime_owner").await?;
     let (_other_user_id, other_access_token) =
-        register_user(&server, "runtime_other").await?;
+        create_test_account(&server, &state, "runtime_other").await?;
 
     let provider_status = server
         .get(routes::v1::intelligence::PROVIDER_STATUS)
@@ -1359,8 +1341,18 @@ async fn transcript_purge_and_rebuild_routes_remove_searchable_segments(
         "Science Fiction",
     )
     .await;
-    let (server, _state, _tempdir) = build_server(pool.clone()).await?;
-    let (user_id, access_token) = register_user(&server, "purge_owner").await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let (user_id, access_token) =
+        create_test_account(&server, &state, "purge_owner").await?;
+    // Purging transcripts takes the right to scan the library.
+    let rbac = state.unit_of_work().rbac.clone();
+    let admin = rbac
+        .get_all_roles()
+        .await?
+        .into_iter()
+        .find(|role| role.name == "admin")
+        .expect("the role exists");
+    rbac.assign_user_role(user_id, admin.id, user_id).await?;
     seed_transcript_source(
         &pool,
         library_id,

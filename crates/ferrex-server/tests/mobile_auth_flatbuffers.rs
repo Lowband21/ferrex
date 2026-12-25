@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tempfile::TempDir;
 
 mod common;
-use common::build_test_app_with_hooks;
+use common::{build_test_app_with_hooks, create_test_account};
 
 fn bearer(token: &str) -> String {
     format!("Bearer {token}")
@@ -92,7 +92,7 @@ fn extract_json_token_field<'a>(body: &'a Value, key: &str) -> &'a str {
 async fn setup_login_refresh_and_current_user_support_flatbuffers(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, _state, _tempdir) = build_server(pool).await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
 
     let json_setup = server
         .get(v1::setup::STATUS)
@@ -128,20 +128,12 @@ async fn setup_login_refresh_and_current_user_support_flatbuffers(
     let username = "mobile_fb_user";
     let password = "Password#123";
     let display_name = "Mobile FlatBuffers User";
-    let register = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": display_name,
-            "password": password,
-        }))
-        .await;
-    register.assert_status_ok();
-    let register_body: Value = register.json();
-    let registered_user_id = register_body["data"]["user_id"]
-        .as_str()
-        .expect("register returns user_id")
-        .to_string();
+    let (user_id, _) = create_test_account(&server, &state, username).await?;
+    sqlx::query("UPDATE users SET display_name = $1 WHERE id = $2")
+        .bind(display_name)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
 
     let json_login = server
         .post(v1::auth::LOGIN)
@@ -170,11 +162,8 @@ async fn setup_login_refresh_and_current_user_support_flatbuffers(
         flatbuffers::root::<fb::auth::AuthToken>(login.as_bytes().as_ref())?;
     assert!(!token.access_token().is_empty());
     assert!(!token.refresh_token().is_empty());
-    assert_eq!(
-        token.user_id().map(fb_to_uuid).unwrap().to_string(),
-        registered_user_id
-    );
-    let access_token = token.access_token().to_string();
+    assert_eq!(token.user_id().map(fb_to_uuid).unwrap(), user_id);
+    let first_token = token.access_token().to_string();
     let refresh_token = token.refresh_token().to_string();
 
     let refresh = server
@@ -190,16 +179,23 @@ async fn setup_login_refresh_and_current_user_support_flatbuffers(
     assert!(!refreshed_token.access_token().is_empty());
     assert!(!refreshed_token.refresh_token().is_empty());
 
+    // A renewal ends the session before it.
+    let ended = server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer(&first_token))
+        .await;
+    ended.assert_status(StatusCode::UNAUTHORIZED);
+    let access_token = refreshed_token.access_token();
     let me = server
         .get(v1::users::CURRENT)
-        .add_header("Authorization", bearer(&access_token))
+        .add_header("Authorization", bearer(access_token))
         .add_header("Accept", FLATBUFFERS_MIME)
         .await;
     me.assert_status_ok();
     assert_content_type_starts_with(&me, FLATBUFFERS_MIME)?;
     let profile =
         flatbuffers::root::<fb::auth::UserProfile>(me.as_bytes().as_ref())?;
-    assert_eq!(fb_to_uuid(profile.id()).to_string(), registered_user_id);
+    assert_eq!(fb_to_uuid(profile.id()), user_id);
     assert_eq!(profile.username(), username);
     assert_eq!(profile.display_name(), display_name);
     assert!(

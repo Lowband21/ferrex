@@ -21,11 +21,11 @@ use ferrex_server::{
     demo::DemoPlanProvider,
     infra::{app_state::AppState, startup::NoopStartupHooks},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::build_test_demo_app_with_hooks;
+use crate::common::{build_test_demo_app_with_hooks, create_test_account};
 
 mod common;
 
@@ -143,34 +143,6 @@ async fn build_server(
         .map_err(|err| anyhow!(err.to_string()))
 }
 
-async fn register_user(
-    server: &TestServer,
-    username: &str,
-) -> Result<(Uuid, String)> {
-    let response = server
-        .post(routes::v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": format!("{username} display"),
-            "password": "Password#123"
-        }))
-        .await;
-
-    response.assert_status_ok();
-    let body: Value = response.json();
-    let user_id = Uuid::parse_str(
-        body["data"]["user_id"]
-            .as_str()
-            .expect("register returns user_id"),
-    )?;
-    let access_token = body["data"]["access_token"]
-        .as_str()
-        .expect("register returns access token")
-        .to_string();
-
-    Ok((user_id, access_token))
-}
-
 fn demo_scoped_collection_request(
     title: &str,
     owner_user_id: Uuid,
@@ -282,7 +254,7 @@ async fn demo_reset_preserves_libraries_and_cleans_files(
 
     let server = build_server(router, state.clone()).await?;
     let (viewer_id, viewer_token) =
-        register_user(&server, "demo_shelf_viewer").await?;
+        create_test_account(&server, &state, "demo_shelf_viewer").await?;
     let external_library_id = seed_external_movie_library(&pool).await?;
     let demo_collection = state
         .unit_of_work()
