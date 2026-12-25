@@ -1,3 +1,4 @@
+pub mod attempts;
 pub mod compression;
 pub mod csrf;
 pub mod hsts;
@@ -10,7 +11,6 @@ pub mod hsts;
 /// - Rate limiting
 /// - Security headers
 pub mod https;
-pub mod rate_limit;
 
 pub use compression::{
     PLAYLIST_TYPE, api_compression_layer, playlist_compression_layer,
@@ -24,4 +24,3 @@ pub use https::{
     HttpsEnforcementLayer, HttpsEnforcementMiddleware, HttpsRedirectLayer,
     HttpsRedirectMiddleware,
 };
-pub use rate_limit::{RateLimiterConfig, create_rate_limiter};

@@ -1,6 +1,9 @@
 //! Shared HTTP application for the conventional listener and encrypted direct ingress.
 use crate::{
-    infra::{app_state::AppState, config::HstsSettings},
+    infra::{
+        app_state::AppState, config::HstsSettings,
+        middleware::attempts::Attempts,
+    },
     routes,
 };
 use axum::{
@@ -18,7 +21,6 @@ use tower_http::{
     trace::TraceLayer,
 };
 use tracing::info;
-use uuid::Uuid;
 
 fn build_hsts_header(settings: &HstsSettings) -> Option<HeaderValue> {
     let mut directives = vec![format!("max-age={}", settings.max_age)];
@@ -36,73 +38,6 @@ fn build_hsts_header(settings: &HstsSettings) -> Option<HeaderValue> {
 pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
     // Create versioned API routes
     let versioned_api = routes::create_api_router(state.clone());
-
-    // Global rate limiting layer using MatchedPath classification
-    let rate_limit_layer = {
-        use crate::infra::middleware::create_rate_limiter;
-        use axum::extract::MatchedPath;
-        use axum::http::header::{HeaderName, HeaderValue, RETRY_AFTER};
-        use ferrex_core::api::routes::v1;
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let config = state.config_handle();
-
-        match (config.rate_limiter.as_ref(), config.redis.as_ref()) {
-            (Some(settings), Some(redis)) => {
-                let configured_limits = settings.config.endpoint_limits.clone();
-                match create_rate_limiter(&redis.url, settings.config.clone()) {
-                    Ok(limiter) => {
-                        let limiter = limiter.clone();
-                        Some(axum::middleware::from_fn(move |req: Request<Body>, next: axum::middleware::Next| {
-                            let limiter = limiter.clone();
-                            let configured_limits = configured_limits.clone();
-                            async move {
-                                let matched = req
-                                    .extensions()
-                                    .get::<MatchedPath>()
-                                    .map(|m: &MatchedPath| m.as_str().to_string());
-                                let limits = configured_limits.clone();
-                                let rule_opt = matched.as_deref().and_then(|p| {
-                                    if p == v1::auth::LOGIN || p == v1::auth::device::LOGIN { Some(limits.login) } else if p == v1::auth::REGISTER { Some(limits.register) } else if p == v1::auth::REFRESH { Some(limits.token_refresh) } else if p == v1::auth::device::PIN_LOGIN || p == v1::auth::device::PIN_CHALLENGE { Some(limits.pin_auth) } else if p == v1::setup::CLAIM_START { Some(limits.setup_start) } else if p == v1::setup::CLAIM_CONFIRM { Some(limits.setup_confirm) } else if p == v1::setup::CREATE_ADMIN { Some(limits.setup_create_admin) } else { None }
-                                });
-
-                                let Some(rule) = rule_opt else { return Ok::<_, StatusCode>(next.run(req).await); };
-
-                                let key = request_rate_key(&req);
-
-                                match limiter.check_and_update(&key, &rule).await {
-                                    Ok(decision) if decision.allowed => {
-                                        let mut response = next.run(req).await;
-                                        let headers = response.headers_mut();
-                                        headers.insert(HeaderName::from_static("x-ratelimit-limit"), HeaderValue::from_str(&decision.limit.to_string()).unwrap_or(HeaderValue::from_static("0")));
-                                        headers.insert(HeaderName::from_static("x-ratelimit-remaining"), HeaderValue::from_str(&decision.limit.saturating_sub(decision.current_count).to_string()).unwrap_or(HeaderValue::from_static("0")));
-                                        let reset = SystemTime::now().checked_add(decision.reset_after).unwrap_or(SystemTime::now()).duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-                                        headers.insert(HeaderName::from_static("x-ratelimit-reset"), HeaderValue::from_str(&reset.to_string()).unwrap_or(HeaderValue::from_static("0")));
-                                        Ok::<_, StatusCode>(response)
-                                    }
-                                    Ok(_) => {
-                                        let response = Response::builder().status(StatusCode::TOO_MANY_REQUESTS).body(Body::empty()).unwrap();
-                                        Ok::<_, StatusCode>(response)
-                                    }
-                                    Err(ferrex_core::domain::users::auth::rate_limit::RateLimitError::RateLimitExceeded { retry_after, .. }) => {
-                                        let response = Response::builder()
-                                            .status(StatusCode::TOO_MANY_REQUESTS)
-                                            .header(RETRY_AFTER, HeaderValue::from_str(&retry_after.as_secs().to_string()).unwrap_or(HeaderValue::from_static("60")))
-                                            .body(Body::empty())
-                                            .unwrap();
-                                        Ok::<_, StatusCode>(response)
-                                    }
-                                    Err(_) => Ok::<_, StatusCode>(next.run(req).await),
-                                }
-                            }
-                        }))
-                    }
-                    Err(_) => None,
-                }
-            }
-            _ => None,
-        }
-    };
 
     // Build CORS layer (permissive in dev, allow-list in prod)
     let cors_layer = if state.config().dev_mode {
@@ -196,7 +131,7 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
     );
 
     // Public routes
-    let mut app = Router::new()
+    let app = Router::new()
         .route("/ping", get(ping_handler))
         .route("/health", get(health_handler))
         // Add versioned API routes
@@ -217,14 +152,16 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
                 use axum::http::header;
                 use std::convert::Infallible;
 
-                let enforce_https = app_state.config().security.enforce_https && !app_state.config().dev_mode;
+                let enforce_https = app_state.config().security.enforce_https
+                    && !app_state.config().dev_mode;
 
                 if !enforce_https || https_terminates_here {
                     return Ok::<_, Infallible>(next.run(req).await);
                 }
 
                 // Check if request is HTTPS
-                let trust_proxy = app_state.config().security.trust_proxy_headers;
+                let trust_proxy =
+                    app_state.config().security.trust_proxy_headers;
 
                 let is_https = if trust_proxy {
                     req.headers()
@@ -252,7 +189,9 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
                         "https://{}{}{}",
                         host,
                         uri.path(),
-                        uri.query().map(|q| format!("?{}", q)).unwrap_or_default()
+                        uri.query()
+                            .map(|q| format!("?{}", q))
+                            .unwrap_or_default()
                     );
 
                     return Ok::<_, Infallible>(
@@ -267,15 +206,15 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
                 // Pass through HTTPS requests
                 Ok::<_, Infallible>(next.run(req).await)
             },
-        ))
-        // 4. Rate limiting (before auth to protect auth endpoints)
-        ;
+        ));
 
-    if let Some(layer) = rate_limit_layer {
-        app = app.layer(layer);
-    }
-
-    app.with_state(state)
+    // Outside of everything that looks at passwords or tokens.
+    let attempts = Attempts::default();
+    let trusted_proxy = state.config().security.trust_proxy_headers;
+    app.layer(axum::middleware::from_fn(move |request, next| {
+        attempts.clone().guard(trusted_proxy, request, next)
+    }))
+    .with_state(state)
 }
 
 /// The release version the landing queue assigned, set by the package wrapper; the crate
@@ -363,80 +302,5 @@ async fn health_handler(
         Err(StatusCode::SERVICE_UNAVAILABLE)
     } else {
         Ok(Json(health_status))
-    }
-}
-
-fn request_rate_key(
-    req: &Request<Body>,
-) -> ferrex_core::domain::users::auth::rate_limit::RateLimitKey {
-    use axum::extract::ConnectInfo;
-    use ferrex_core::domain::users::auth::rate_limit::RateLimitKey;
-    use std::net::SocketAddr;
-    // Direct peers are cryptographically authenticated but can generate new
-    // keys freely. Rate-limit their observed IP, ignoring self-asserted device
-    // IDs and forwarding headers, so either rotation cannot bypass the limit.
-    if req
-        .extensions()
-        .get::<crate::infra::direct_connect::DirectPeer>()
-        .is_some()
-    {
-        return req
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| {
-                RateLimitKey::IpAddress(addr.ip().to_string())
-            })
-            .unwrap_or_else(|| RateLimitKey::Custom("direct-unknown".into()));
-    }
-    if let Some(device) = req
-        .headers()
-        .get("X-Device-ID")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| Uuid::parse_str(s).ok())
-    {
-        return RateLimitKey::DeviceId(device);
-    }
-    if let Some(ConnectInfo(addr)) =
-        req.extensions().get::<ConnectInfo<SocketAddr>>()
-    {
-        return RateLimitKey::IpAddress(addr.ip().to_string());
-    }
-    if let Some(forwarded) = req
-        .headers()
-        .get("X-Forwarded-For")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-    {
-        return RateLimitKey::IpAddress(forwarded.trim().to_string());
-    }
-    RateLimitKey::Custom("unknown".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn direct_rate_limit_cannot_be_changed_by_device_or_forwarding_headers() {
-        use axum::extract::ConnectInfo;
-        use ferrex_core::domain::users::auth::rate_limit::RateLimitKey;
-        let mut request = Request::builder()
-            .header("X-Device-ID", Uuid::new_v4().to_string())
-            .header("X-Forwarded-For", "192.0.2.55")
-            .body(Body::empty())
-            .unwrap();
-        request.extensions_mut().insert(
-            crate::infra::direct_connect::DirectPeer {
-                endpoint_key: "peer".into(),
-            },
-        );
-        request.extensions_mut().insert(ConnectInfo(
-            "198.51.100.11:33111"
-                .parse::<std::net::SocketAddr>()
-                .unwrap(),
-        ));
-        assert_eq!(
-            request_rate_key(&request),
-            RateLimitKey::IpAddress("198.51.100.11".into())
-        );
     }
 }

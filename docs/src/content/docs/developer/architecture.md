@@ -13,7 +13,7 @@ This document gives a bird’s‑eye view of Ferrex’s components and how they 
 
 Ferrex is a Rust workspace with these primary crates:
 
-- `ferrex-server` – HTTP/WS API, scanning/orchestration, persistence (Axum + Postgres + Redis).
+- `ferrex-server` – HTTP/WS API, scanning/orchestration, persistence (Axum + Postgres).
 - `ferrex-player` – Desktop client binary/facade that keeps the installed `ferrex-player` command name and historical imports.
 - `ferrex-player-app` – Desktop application shell (bootstrap/config, state composition, root update/view/subscription wiring, Iced daemon/application construction, presets, and runtime hooks).
 - `ferrex-player-ui` – Desktop UI/presentation crate (Iced views/widgets, Iced subscription/task adapters, design tokens, shader widgets/WGSL assets, and 10-foot surfaces).
@@ -57,10 +57,10 @@ nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATAB
    |     ferrex-player      |   <----------------------->    |     ferrex-server      |
    | (app shell + Iced UI)  |                                |   (Axum + Postgres)    |
    |                        |  watch stat, metadata, images  |                        |
-   +-----------+------------+                                +------+----------+------+
-               |                                                    |          |
-       Embedded libmpv                                          Postgres     Redis
-               |                                                 (state)  (rate limits)
+   +-----------+------------+                                +-----------+------------+
+               |                                                         |
+       Embedded libmpv                                               Postgres
+               |                                                      (state)
       Vulkan + Iced controls
          Ferrex window
 ```
@@ -68,7 +68,7 @@ nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATAB
 ## Components
 
 ### Server (`ferrex-server`)
-- Frameworks: Axum (HTTP/WS), SQLx (Postgres), Redis.
+- Frameworks: Axum (HTTP/WS), SQLx (Postgres).
 - Responsibilities:
   - Scan and index libraries, fetch metadata/artwork, derive and cache image variants.
   - Expose REST/WS endpoints for authentication, library content, watch progress/events.

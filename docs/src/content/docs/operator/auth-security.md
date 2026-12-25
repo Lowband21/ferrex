@@ -34,7 +34,7 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 ## PIN policy and proof-route design
 
 - Official clients enforce the persisted PIN policy before accepting PIN setup or PIN-login input: numeric PINs, length 4-8 by default, no simple sequential values, and no runs longer than two identical digits by default.
-- The proof-based device routes (`/auth/device/pin/set`, `/auth/device/pin/change`, and `/auth/device/pin`) use client-derived PIN proof material plus a fresh device-possession challenge. On those routes the server cannot re-check raw PIN length or patterns after derivation, so server-side enforcement is limited to non-empty proof material, registered device ownership, `trusted_until`, max-attempt lockout, and global rate limits.
+- The proof-based device routes (`/auth/device/pin/set`, `/auth/device/pin/change`, and `/auth/device/pin`) use client-derived PIN proof material plus a fresh device-possession challenge. On those routes the server cannot re-check raw PIN length or patterns after derivation, so server-side enforcement is limited to non-empty proof material, registered device ownership, `trusted_until`, max-attempt lockout, and the limits on guessing below.
 - The desktop player still has a legacy PIN-login compatibility path that uses username/password login with the entered secret. Until it is migrated to `/auth/device/pin`, do not describe that path as no-raw-PIN.
 - Security settings and device-auth responses return `pin_policy` and `device_trust_policy` so clients can display labels and validate raw input consistently.
 
@@ -42,6 +42,12 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 
 - Public/unauthenticated profile discovery should not reveal the full user directory. Known-device profile listing uses the presented device fingerprint and returns lightweight user cards only for a recognized device.
 - Official clients cache lightweight user summaries for offline recovery hints, but clear those caches when setup status indicates a different/fresh server or an authorization error.
+
+## Limits on guessing
+
+Every network address may only fail a few times to sign in before it has to wait: ten wrong passwords or twenty wrong PINs within five minutes, and then one more try as each of them grows five minutes old. Signing in successfully never counts. The limits need no setup and no other service, and they start anew with the server.
+
+Behind a reverse proxy every visitor would seem to come from the proxy. Set `TRUST_PROXY_HEADERS=true` there, and only there: Ferrex then uses the last address in `X-Forwarded-For`, which is the one the proxy itself added.
 
 ## Lockout, revoke, and recovery
 
