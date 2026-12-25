@@ -107,6 +107,32 @@ impl Postgres {
         self.process.as_ref().map(|process| process.ended.clone())
     }
 
+    /// Lets it write everything down while nobody waits for that.
+    ///
+    /// A database that was just made or restored has a thousand new files,
+    /// and waits for the disk with each of them. It would do so when it is
+    /// stopped, but a container has only ten seconds for its end.
+    pub fn write_down(&self) {
+        let Some(process) = &self.process else { return };
+        let options = admin(process.socket.path());
+        tokio::spawn(async move {
+            let since = Instant::now();
+            let written = async {
+                let mut own = options.connect().await?;
+                sqlx::query!("CHECKPOINT").execute(&mut own).await?;
+                own.close().await
+            };
+            match written.await {
+                Ok(()) => info!(
+                    elapsed_ms = since.elapsed().as_millis() as u64,
+                    "the database has written everything down"
+                ),
+                // It stops already, or says by itself what is wrong.
+                Err(error) => debug!(%error, "the database was interrupted"),
+            }
+        });
+    }
+
     /// Lets it write everything down and waits for its end.
     pub async fn stop(self) {
         let Some(process) = self.process else { return };
@@ -193,12 +219,7 @@ impl Process {
         &self,
         data: &Path,
     ) -> anyhow::Result<PgConnection> {
-        let options = PgConnectOptions::new_without_pgpass()
-            .socket(self.socket.path())
-            .port(PORT)
-            .username("postgres")
-            .database("postgres")
-            .ssl_mode(PgSslMode::Disable);
+        let options = admin(self.socket.path());
         let mut told = Instant::now();
         loop {
             match options.connect().await {
@@ -325,6 +346,18 @@ async fn theirs(cluster: &Cluster) -> anyhow::Result<PathBuf> {
         );
         tokio::time::sleep(PAUSE).await;
     }
+}
+
+/// How to connect to it as the one who may do everything.
+fn admin(socket: &Path) -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .socket(socket)
+        .port(PORT)
+        .username("postgres")
+        .database("postgres")
+        .ssl_mode(PgSslMode::Disable)
+        // What it does here takes as long as the disk needs.
+        .disable_statement_logging()
 }
 
 fn address(socket: &Path) -> anyhow::Result<String> {

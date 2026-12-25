@@ -1458,6 +1458,7 @@ where
             tls.terminates_here(),
             handle.clone(),
         ));
+        database.write_down();
         let make_service =
             router.into_make_service_with_connect_info::<SocketAddr>();
         match mode {

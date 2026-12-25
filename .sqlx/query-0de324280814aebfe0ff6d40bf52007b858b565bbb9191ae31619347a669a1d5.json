@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CHECKPOINT",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0de324280814aebfe0ff6d40bf52007b858b565bbb9191ae31619347a669a1d5"
+}

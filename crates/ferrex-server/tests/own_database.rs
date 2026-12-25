@@ -257,6 +257,12 @@ async fn a_server_brings_its_own_database() -> Result<()> {
     let mut server = place.start()?;
     server.answers(StatusCode::OK).await?;
     server.set_up().await?;
+    // Whoever stops it now does not have to wait for the disk.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !server.printed().contains("has written everything down") {
+        ensure!(Instant::now() < until, "{}", server.printed());
+        sleep(Duration::from_millis(50)).await;
+    }
 
     // Nobody else reaches it, and a person who asks for a backup does.
     let socket =

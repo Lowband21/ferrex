@@ -116,6 +116,14 @@ impl Database {
         }
     }
 
+    /// Lets the server's own database write everything down in the
+    /// background, so that it can stop quickly.
+    pub fn write_down(&self) {
+        if let Some(own) = &self.own {
+            own.write_down();
+        }
+    }
+
     /// Stops the server's own database after everything that uses it.
     pub async fn stop(self) {
         if let Some(own) = self.own {
