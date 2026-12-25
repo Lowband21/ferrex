@@ -33,6 +33,9 @@ use serde::Serialize;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub(super) const STOPPED: &str = "An administrator of this server stopped this \
+     film. You can start it again in a minute.";
+
 /// Why a film cannot be played, for apps that want more than the sentence.
 #[derive(Debug, Serialize)]
 struct Refusal {
@@ -74,6 +77,13 @@ pub async fn open(
             )
                 .into_response())
         }
+        // Every app shows the sentence of an answer like this one.
+        Err(OpenError::Stopped) => Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [("x-media-error", "stopped")],
+            Json(ApiResponse::<()>::error(STOPPED.into())),
+        )
+            .into_response()),
         Err(OpenError::NoPlayer) => Err(PlaybackHttpError::plain(
             StatusCode::BAD_REQUEST,
             "The request names no player.",

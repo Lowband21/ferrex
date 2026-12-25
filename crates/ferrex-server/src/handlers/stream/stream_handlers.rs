@@ -439,9 +439,16 @@ pub async fn stream_with_progress_handler(
         device_session_id: validated.device_session_id,
         media_file_id: media_id,
     });
+    let loading = loading.ok_or(PlaybackHttpError::typed(
+        StatusCode::FORBIDDEN,
+        "stopped",
+        super::playback::STOPPED,
+    ))?;
     // They watch for as long as they read the answer.
     let counted = |body| {
-        let body = guard(body).into_data_stream().map(move |part| {
+        let stop = loading.stop().cancelled_owned();
+        let body = guard(body).into_data_stream().take_until(stop);
+        let body = body.map(move |part| {
             let _ = &loading;
             part
         });

@@ -778,6 +778,10 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
             post(crate::handlers::admin::playback::test),
         )
         .route(
+            v1::admin::playback::STOP,
+            post(crate::handlers::admin::playback::stop),
+        )
+        .route(
             v1::admin::playback::DEVICES,
             get(crate::handlers::admin::playback::devices),
         )

@@ -1,7 +1,7 @@
 use axum::Extension;
 use axum::{
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response, Sse},
 };
@@ -27,11 +27,12 @@ use ferrex_flatbuffers::{
     FLATBUFFERS_MIME, conversions::image as fb_image,
     fb::common::ImageCategory as FbImageCategory,
 };
-use ferrex_model::ImageSize;
 use ferrex_model::events::ImageSseEventType;
+use ferrex_model::{ImageSize, image::BackdropSize};
 use httpdate::{fmt_http_date, parse_http_date};
 use rkyv::util::AlignedVec;
 use rkyv::{from_bytes, rancor::Error as RkyvError, to_bytes};
+use serde::Deserialize;
 use std::{convert::Infallible, time::Duration};
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
@@ -409,11 +410,20 @@ async fn probe_cached_image(
     pending()
 }
 
+/// The shape of the place that a picture is for.
+#[derive(Debug, Default, Deserialize)]
+pub struct Shape {
+    /// A wide picture for a large place, not a poster.
+    #[serde(default)]
+    wide: bool,
+}
+
 /// GET /api/v1/images/iid/{iid} - Image-instance compatibility redirect.
 pub async fn get_image_iid_handler(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(iid): Path<Uuid>,
+    Query(shape): Query<Shape>,
 ) -> Response {
     match state
         .unit_of_work()
@@ -425,7 +435,12 @@ pub async fn get_image_iid_handler(
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-    match image_manifest_status(&state, iid, ImageSize::poster()).await {
+    let size = if shape.wide {
+        ImageSize::Backdrop(BackdropSize::W1280)
+    } else {
+        ImageSize::poster()
+    };
+    match image_manifest_status(&state, iid, size).await {
         ImageManifestStatus::Ready { token, .. } => Response::builder()
             .status(StatusCode::TEMPORARY_REDIRECT)
             .header(

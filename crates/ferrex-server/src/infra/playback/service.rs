@@ -10,6 +10,7 @@ use chrono::{Duration as Interval, Utc};
 use ferrex_core::{
     api::types::playback::{
         ConversionLimits, PlaybackActivity, PlaybackCoverage, Watching,
+        WatchingKey,
     },
     database::repositories::{
         media_inspections::Facts,
@@ -59,6 +60,9 @@ const STREAMS_PER_USER: usize = 8;
 const AWAY_AFTER: Duration = Duration::from_secs(120);
 /// The same, once its device plays something else.
 const LEFT_AFTER: Duration = Duration::from_secs(10);
+/// How long a film stays stopped. Apps ask again by themselves for a while,
+/// and whoever presses play later means it.
+const STOPPED_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct Playbacks {
@@ -74,6 +78,8 @@ pub struct Playbacks {
     deciding: tokio::sync::Mutex<()>,
     live: Mutex<HashMap<Uuid, Arc<Live>>>,
     originals: Mutex<HashMap<Viewer, Load>>,
+    /// Whose film an administrator stopped, and when.
+    stopped: Mutex<HashMap<Viewer, Instant>>,
     /// A player asks for picture and sound at once. The first of them brings
     /// a stream back after a restart, and the other waits for it.
     restoring: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
@@ -106,6 +112,8 @@ struct Load {
     used: Instant,
     /// Its app has said that the viewer left.
     over: bool,
+    /// Ends the responses its player still reads.
+    stop: CancellationToken,
 }
 
 impl Load {
@@ -119,6 +127,14 @@ impl Load {
 pub struct Loading {
     playbacks: Arc<Playbacks>,
     viewer: Viewer,
+    stop: CancellationToken,
+}
+
+impl Loading {
+    /// Is cancelled when an administrator stops the film.
+    pub fn stop(&self) -> CancellationToken {
+        self.stop.clone()
+    }
 }
 
 impl Drop for Loading {
@@ -162,6 +178,8 @@ pub enum OpenError {
     Unavailable(std::io::Error),
     #[error("too many files are being inspected")]
     Busy,
+    #[error("an administrator stopped this film")]
+    Stopped,
     #[error(transparent)]
     Store(#[from] MediaError),
 }
@@ -196,6 +214,7 @@ impl Playbacks {
             deciding: tokio::sync::Mutex::default(),
             live: Mutex::default(),
             originals: Mutex::default(),
+            stopped: Mutex::default(),
             restoring: Mutex::default(),
         }
     }
@@ -209,6 +228,9 @@ impl Playbacks {
         let id = Uuid::now_v7();
         if request.device.players.is_empty() {
             return Err(OpenError::NoPlayer);
+        }
+        if self.is_stopped(&viewing.viewer()) {
+            return Err(OpenError::Stopped);
         }
         let looked = self.inspector.facts(viewing.media, &viewing.path).await;
         let known = match looked {
@@ -577,19 +599,71 @@ impl Playbacks {
     }
 
     /// Counts someone who loads an original until the answer is dropped.
-    pub fn loads(self: &Arc<Self>, viewer: Viewer) -> Loading {
+    /// `None` when an administrator stopped them.
+    pub fn loads(self: &Arc<Self>, viewer: Viewer) -> Option<Loading> {
+        if self.is_stopped(&viewer) {
+            return None;
+        }
         let mut originals = lock(&self.originals);
-        let load = originals.entry(viewer).or_insert(Load {
+        let load = originals.entry(viewer).or_insert_with(|| Load {
             open: 0,
             used: Instant::now(),
             over: false,
+            stop: CancellationToken::new(),
         });
         load.open += 1;
         load.over = false;
-        Loading {
+        Some(Loading {
             playbacks: Arc::clone(self),
             viewer,
+            stop: load.stop.clone(),
+        })
+    }
+
+    /// Ends what someone watches, for an administrator who can see it. `None`
+    /// when nobody watches that any more, and otherwise who it was and what.
+    pub async fn stop(
+        &self,
+        reader: Uuid,
+        key: WatchingKey,
+    ) -> Result<Option<(String, String)>, MediaError> {
+        let viewer = Viewer {
+            user_id: key.user,
+            device_session_id: key.device,
+            media_file_id: key.file,
+        };
+        let watching = self.viewers();
+        let watching = watching.into_iter().find(|(one, _)| *one == viewer);
+        let Some((_, stream)) = watching else {
+            return Ok(None);
+        };
+        let asked = [(viewer, stream.map(|(id, _)| id))];
+        let mut watched = self.store.watched(&asked, reader).await?;
+        let Some((_, watched)) = watched.pop() else {
+            return Ok(None);
+        };
+        // First of all: a request in between would bring it back.
+        lock(&self.stopped).insert(viewer, Instant::now());
+        let streams: Vec<Uuid> = lock(&self.live)
+            .iter()
+            .filter(|(_, one)| one.viewer == viewer)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in streams {
+            self.end(viewer.user_id, id).await?;
         }
+        if let Some(load) = lock(&self.originals).get_mut(&viewer) {
+            load.over = true;
+            load.stop.cancel();
+            load.stop = CancellationToken::new();
+        }
+        Ok(Some((watched.user, watched.title)))
+    }
+
+    fn is_stopped(&self, viewer: &Viewer) -> bool {
+        let stopped = lock(&self.stopped);
+        let at = stopped.get(viewer);
+        at.is_some_and(|at| at.elapsed() < STOPPED_FOR)
     }
 
     /// Who watches what now, what is done for them, and with what, as far as
@@ -610,9 +684,9 @@ impl Playbacks {
             let facts = one.facts.as_ref();
             let told = summary(one.plan.as_ref(), facts, picture);
             Watching {
-                key: None,
-                media: None,
-                backdrop: None,
+                key: Some(key(&viewers[n].0)),
+                media: one.media,
+                backdrop: one.backdrop,
                 user: one.user,
                 device: one.device,
                 platform: one.platform,
@@ -681,6 +755,7 @@ impl Playbacks {
     /// Stops and forgets what nobody is watching.
     async fn tidy(&self) {
         lock(&self.originals).retain(|_, load| load.open > 0 || load.goes_on());
+        lock(&self.stopped).retain(|_, at| at.elapsed() < STOPPED_FOR);
         let mut used = Vec::new();
         lock(&self.live).retain(|id, live| {
             live.session.rest(STOP_AFTER, FORGET_AFTER);
@@ -700,6 +775,14 @@ impl Playbacks {
         if let Err(error) = stored.await {
             tracing::warn!(%error, "playbacks were not updated");
         }
+    }
+}
+
+fn key(viewer: &Viewer) -> WatchingKey {
+    WatchingKey {
+        user: viewer.user_id,
+        device: viewer.device_session_id,
+        file: viewer.media_file_id,
     }
 }
 

@@ -14,7 +14,7 @@ use ferrex_core::{
         ApiResponse,
         playback::{
             ConversionLimits, PlaybackActivity, PlaybackCoverage,
-            PlaybackDevice,
+            PlaybackDevice, WatchingKey,
         },
     },
     domain::users::user::User,
@@ -43,6 +43,21 @@ pub async fn limit(
     }
     let changes = settings::conversion_changes(&limits);
     settings::change(&state, None, &changes, &user)?;
+    activity(State(state), Extension(user)).await
+}
+
+/// Ends what someone watches. Their app says why, and they can start it again
+/// a minute later.
+pub async fn stop(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(key): Json<WatchingKey>,
+) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
+    let stopped = state.playbacks().stop(user.id, key).await?;
+    let Some((viewer, title)) = stopped else {
+        return Err(AppError::not_found("Nobody is watching this any more"));
+    };
+    tracing::info!(viewer, title, by = user.display_name, "stopped a film");
     activity(State(state), Extension(user)).await
 }
 

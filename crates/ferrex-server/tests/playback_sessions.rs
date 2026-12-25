@@ -7,7 +7,7 @@ use axum_test::{TestRequest, TestResponse, TestServer};
 use ferrex_core::{
     api::{
         routes::{utils::replace_param, v1},
-        types::playback::PlaybackActivity,
+        types::playback::{PlaybackActivity, WatchingKey},
     },
     domain::users::user::User,
 };
@@ -86,6 +86,27 @@ impl Server {
         login.assert_status_ok();
         let token = &login.json::<Value>()["data"]["session_token"];
         Ok(token.as_str().unwrap().to_owned())
+    }
+
+    async fn administrator(&self, pool: &PgPool) -> Result<(String, Uuid)> {
+        let token = self.login("owner").await?;
+        let id: Uuid =
+            sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
+                .fetch_one(pool)
+                .await?;
+        let rbac = &self.state.unit_of_work().rbac;
+        let roles = rbac.get_all_roles().await?;
+        let admin = roles.iter().find(|role| role.name == "admin").unwrap();
+        rbac.assign_user_role(id, admin.id, id).await?;
+        Ok((token, id))
+    }
+
+    async fn stop(&self, token: &str, key: &WatchingKey) -> TestResponse {
+        self.http
+            .post(v1::admin::playback::STOP)
+            .add_header("Authorization", format!("Bearer {token}"))
+            .json(key)
+            .await
     }
 
     async fn open(
@@ -500,15 +521,7 @@ async fn the_owner_sees_who_watches_what_and_sets_limits(
     let media = add_film(&pool, &path).await;
     let first = server(&pool).await?;
     let viewer = first.login("viewer").await?;
-    let owner = first.login("owner").await?;
-    let id =
-        sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
-            .fetch_one(&pool)
-            .await?;
-    let rbac = &first.state.unit_of_work().rbac;
-    let roles = rbac.get_all_roles().await?;
-    let admin = roles.iter().find(|role| role.name == "admin").unwrap();
-    rbac.assign_user_role(id, admin.id, id).await?;
+    let (owner, id) = first.administrator(&pool).await?;
     let refused = first.activity(&viewer).await;
     refused.assert_status(StatusCode::FORBIDDEN);
     let now: PlaybackActivity = data(&first.activity(&owner).await);
@@ -594,5 +607,65 @@ async fn the_owner_sees_who_watches_what_and_sets_limits(
          Dolby Digital 5.1 cannot be played here, and the server does not \
          convert films"
     );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_administrator_ends_what_someone_watches(
+    pool: PgPool,
+) -> Result<()> {
+    let films = tempfile::tempdir()?;
+    let path = films.path().join("film.mkv");
+    film(&path);
+    let media = add_film(&pool, &path).await;
+    let server = server(&pool).await?;
+    let (owner, _) = server.administrator(&pool).await?;
+    let viewer = server.login("viewer").await?;
+    let other = server.login("other").await?;
+    let part = |token: String| {
+        let part = server.get(&token, media, "?");
+        async move { part.add_header("Range", "bytes=0-9").await }
+    };
+    let watching = async |name: &str| {
+        let now: PlaybackActivity = data(&server.activity(&owner).await);
+        let mut all = now.watching.into_iter();
+        all.find(|one| one.user == name).and_then(|one| one.key)
+    };
+
+    // The original, which only its player keeps going.
+    let original = television("ac3", true);
+    opened(&server.open(&viewer, media, &original).await);
+    part(viewer.clone())
+        .await
+        .assert_status(StatusCode::PARTIAL_CONTENT);
+    part(other.clone())
+        .await
+        .assert_status(StatusCode::PARTIAL_CONTENT);
+    let key = watching("viewer").await.expect("they watch");
+    let refused = server.stop(&viewer, &key).await;
+    refused.assert_status(StatusCode::FORBIDDEN);
+    server.stop(&owner, &key).await.assert_status_ok();
+    assert_eq!(watching("viewer").await, None);
+    assert!(watching("other").await.is_some(), "nobody else is stopped");
+    part(viewer.clone())
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let refused = server.open(&viewer, media, &original).await;
+    refused.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let said = refused.json::<Value>()["error"].clone();
+    assert!(said.as_str().unwrap().contains("administrator"), "{said}");
+    let gone = server.stop(&owner, &key).await;
+    gone.assert_status(StatusCode::NOT_FOUND);
+
+    // A converted stream ends as well, and its converter with it.
+    let stream = television("aac", true);
+    let playback = opened(&server.open(&other, media, &stream).await);
+    let address = playback.stream.unwrap();
+    server.get(&other, media, &address).await.assert_status_ok();
+    let key = watching("other").await.expect("they watch");
+    server.stop(&owner, &key).await.assert_status_ok();
+    let ended = server.get(&other, media, &address).await;
+    assert!(ended.status_code().is_client_error());
+    assert_eq!(watching("other").await, None);
     Ok(())
 }
