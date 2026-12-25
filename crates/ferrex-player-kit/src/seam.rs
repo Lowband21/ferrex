@@ -15,7 +15,7 @@
 //! given: in a window too small for it, it is only shown smaller.
 
 use crate::color::mix;
-use crate::focus::Seen;
+use crate::focus::{Lent, Seen};
 use crate::paint::{self, Paint, Side, quad};
 use crate::press::Focus;
 use crate::tokens::{Ink, Kit, tone};
@@ -667,6 +667,7 @@ struct State {
     hovered: bool,
     focus: Focus,
     click: Option<mouse::Click>,
+    lent: Lent,
 }
 
 /// A move with the pointer, from where it began.
@@ -857,6 +858,16 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Split<'_, Message> {
         }
 
         let state = tree.state.downcast_mut::<State>();
+        let there = self.way != Second::Absent;
+        let operate = |index: usize, operation: &mut dyn Operation| {
+            self.children[index].as_widget_mut().operate(
+                &mut tree.children[index],
+                layout.child(index).child(0),
+                renderer,
+                operation,
+            );
+        };
+        state.lent.follow(event, there, operate, shell);
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {

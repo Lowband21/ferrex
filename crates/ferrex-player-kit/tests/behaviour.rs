@@ -792,6 +792,49 @@ fn tab_goes_past_what_lies_below_a_sheet() {
     reaches(900.0, &[Said::Row, Said::Close, Said::Cancel]);
 }
 
+#[test]
+fn details_give_the_keyboard_back_when_they_close() {
+    let panes = Panes::default();
+    let view = |width: f32, details: bool| -> Element<'_, Said> {
+        let kit = kit();
+        let room = Room::new(&kit, Size::new(width, 600.0));
+        let named = |name: &'static str, said| {
+            action(&kit, name).id(name).on_press(said)
+        };
+        let main = row![named("Films", Said::Inner), named("Row", Said::Row)];
+        let bench = workbench(&kit, room, &panes, |_| Said::Pane, "page", main);
+        if !details {
+            return bench.into();
+        }
+        let delete = named("Delete", Said::Cancel);
+        let seam = inspector_seam("inspector");
+        bench.inspector(seam, delete, Said::Close).into()
+    };
+    for width in [1200.0, 900.0] {
+        let mut stage = Stage::new(width, 600.0);
+        for name in ["Row", "Delete"] {
+            stage.operate(view(width, true), focus::on::<()>(Id::new(name)));
+            stage.wait(view(width, true), 16);
+        }
+        let said = stage.key(view(width, true), Named::Enter, NONE);
+        assert_eq!(said, [Said::Cancel]);
+        stage.wait(view(width, false), 16);
+        let said = stage.key(view(width, false), Named::Enter, NONE);
+        assert_eq!(said, [Said::Row], "at {width}");
+
+        // Nothing lights up for somebody who uses the pointer.
+        let delete = stage.find(view(width, true), Id::new("Delete"));
+        let delete = delete.unwrap().center();
+        stage.point(view(width, true), delete.x, delete.y);
+        stage.press(view(width, true));
+        assert_eq!(stage.release(view(width, true)), [Said::Cancel]);
+        stage.wait(view(width, true), 16);
+        stage.wait(view(width, false), 16);
+        let said = stage.key(view(width, false), Named::Enter, NONE);
+        assert!(said.is_empty(), "at {width}: {said:?}");
+    }
+}
+
 /// A page with a field, whose value may be wrong, waiting or in the way.
 fn editing(value: &'static str, details: bool) -> Element<'static, Said> {
     static PANES: std::sync::LazyLock<Panes> =
@@ -833,6 +876,20 @@ fn an_input_keeps_the_keyboard_while_the_page_around_it_changes() {
     assert_eq!(stage.letter(editing("52", true), "1"), typed("521"));
     // Everything goes away again.
     assert_eq!(stage.letter(editing("5", false), "7"), typed("57"));
+}
+
+#[test]
+fn a_bar_that_goes_away_gives_the_keyboard_back_to_the_page() {
+    let mut stage = Stage::new(1200.0, 400.0);
+    stage.operate(editing("52", false), focus::on::<()>(Id::new("value")));
+    stage.wait(editing("52", false), 16);
+    stage.operate(editing("52", false), focus::previous::<()>());
+    stage.wait(editing("52", false), 16);
+    let said = stage.key(editing("52", false), Named::Enter, NONE);
+    assert_eq!(said, [Said::Cancel], "the change is taken back");
+    stage.wait(editing("5", false), 16);
+    let said = stage.letter(editing("5", false), "7");
+    assert_eq!(said, [Said::Text("57".into())]);
 }
 
 #[test]

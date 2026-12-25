@@ -12,7 +12,10 @@ use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
 };
 use iced::keyboard::{self, Key, key::Named};
-use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{
+    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, touch,
+    window,
+};
 use std::any::Any;
 
 /// Moves the keyboard to the next control and scrolls it into view. After the
@@ -51,6 +54,12 @@ pub fn inside<T: Send + 'static>(row: impl Into<Id>) -> impl Operation<T> {
         inside: true,
         ..Look::default()
     }
+}
+
+/// Moves the keyboard to a control, counted from the first one, and scrolls it
+/// into view.
+fn nth(at: usize) -> impl Operation {
+    Go { goal: at, at: 0 }
 }
 
 /// Scrolls the control that holds the keyboard into view.
@@ -454,6 +463,15 @@ pub(crate) fn complete(
     }
 }
 
+/// Which control holds the keyboard, counted from the first one.
+pub(crate) fn holder(
+    mut operate: impl FnMut(&mut dyn Operation),
+) -> Option<usize> {
+    let mut look = Look::default();
+    operate(&mut look);
+    look.focused
+}
+
 /// Whether anything inside an element holds the keyboard.
 pub(crate) fn holds_focus<Message>(
     element: &mut Element<'_, Message>,
@@ -523,6 +541,59 @@ pub(crate) fn holds_input<Message>(
         .as_widget_mut()
         .operate(tree, layout, renderer, &mut held);
     held.held
+}
+
+/// Follows the keyboard in something whose second part comes and goes, such as
+/// details beside a list.
+///
+/// What goes away takes the keyboard along, and Tab would start at the top of
+/// the window again. So it goes back to where it was in the first part.
+/// Whoever uses the pointer needs none of this.
+#[derive(Debug, Default)]
+pub(crate) struct Lent {
+    /// The control of the first part that last held the keyboard, counted from
+    /// the first one.
+    from: usize,
+    /// Whether the second part had it when it was last drawn.
+    away: bool,
+    /// Whether a key was pressed last, and not the pointer.
+    by_key: bool,
+}
+
+impl Lent {
+    /// `there` says whether the second part is there. `operate` hands an
+    /// operation to the first part or to the second one.
+    pub(crate) fn follow<Message>(
+        &mut self,
+        event: &Event,
+        there: bool,
+        mut operate: impl FnMut(usize, &mut dyn Operation),
+        shell: &mut Shell<'_, Message>,
+    ) {
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
+                self.by_key = true;
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                self.by_key = false;
+            }
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                let first = holder(|operation| operate(0, operation));
+                let second = there
+                    && holder(|operation| operate(1, operation)).is_some();
+                let lost = self.away && !there && first.is_none();
+                self.from = first.unwrap_or(self.from);
+                self.away = second;
+                if lost && self.by_key {
+                    let back = nth(self.from);
+                    complete(back, |operation| operate(0, operation));
+                    shell.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The way the arrow keys walk.

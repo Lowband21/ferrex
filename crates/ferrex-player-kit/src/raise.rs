@@ -1,7 +1,8 @@
 //! A page with a raised bar along its bottom.
 
+use crate::focus::Lent;
 use crate::paint::{self, Side};
-use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
     renderer,
@@ -27,6 +28,14 @@ impl<'a, Message> Raised<'a, Message> {
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Raised<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Lent>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Lent::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         self.children.iter().map(Tree::new).collect()
     }
@@ -98,6 +107,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Raised<'_, Message> {
             shell,
             viewport,
         );
+        let there = layout.child(1).bounds().height > 0.0;
+        let operate = |index: usize, operation: &mut dyn Operation| {
+            self.children[index].as_widget_mut().operate(
+                &mut tree.children[index],
+                layout.child(index),
+                renderer,
+                operation,
+            );
+        };
+        let lent = tree.state.downcast_mut::<Lent>();
+        lent.follow(event, there, operate, shell);
     }
 
     fn mouse_interaction(
