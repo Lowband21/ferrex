@@ -12,8 +12,8 @@ pub mod nothing;
 use crate::infra::{
     app_state::AppState,
     config::store::{Author, Store},
+    folders,
     http_app::release_version,
-    needs,
     regular::Task,
 };
 use anyhow::{Context, bail, ensure};
@@ -261,7 +261,7 @@ async fn ensure_room(pool: &PgPool, folder: &Path) -> anyhow::Result<()> {
     .await?;
     // Compressed rows take much less than tables with their indexes.
     let wanted = u64::try_from(size).unwrap_or(0) / 2 + SPARE;
-    let free = needs::free(folder).unwrap_or(u64::MAX);
+    let free = folders::free(folder).unwrap_or(u64::MAX);
     ensure!(
         free >= wanted,
         "the disk of {} has {} left, and a backup may need up to {}",

@@ -15,14 +15,17 @@ use ferrex_core::{
 };
 use sqlx::PgPool;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs, io,
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::time::timeout;
+use tokio::{
+    sync::watch,
+    time::{timeout, timeout_at},
+};
 
 /// A folder that takes longer does not answer.
 pub const PATIENCE: Duration = Duration::from_secs(10);
@@ -40,6 +43,9 @@ pub const EMPTY: &str = "is empty";
 pub const MISSING: &str = "is missing";
 const SILENT: &str = "does not answer";
 
+/// Why a folder cannot be used, as in `is missing`.
+pub type Wrong = &'static str;
+
 /// What the folders of libraries said the last time.
 #[derive(Debug, Clone, Default)]
 pub struct Folders(Arc<Inner>);
@@ -47,43 +53,85 @@ pub struct Folders(Arc<Inner>);
 #[derive(Debug, Default)]
 struct Inner {
     /// Folders that were asked and have not answered yet.
-    asked: Mutex<HashSet<PathBuf>>,
+    asked: Mutex<HashMap<PathBuf, Asked>>,
     said: Mutex<HashMap<PathBuf, (Said, Instant)>>,
     sizes: tokio::sync::Mutex<Option<(Instant, Arc<[FolderSize]>)>>,
+}
+
+/// A folder that was asked.
+#[derive(Debug, Clone)]
+struct Asked {
+    since: tokio::time::Instant,
+    answer: watch::Receiver<Option<Said>>,
 }
 
 /// What a folder said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Said {
     /// Why it cannot be used, as in `is missing`.
-    pub wrong: Option<&'static str>,
+    pub wrong: Option<Wrong>,
     /// The disk it is on, with the number that the computer gives it.
     pub disk: Option<(u64, Disk)>,
 }
 
 impl Folders {
-    /// Asks a folder how it is.
+    /// Asks the folder of a library how it is.
     pub async fn ask(&self, path: &Path) -> Said {
-        let silent = Said {
-            wrong: Some(SILENT),
-            disk: None,
-        };
-        if !lock(&self.0.asked).insert(path.to_owned()) {
-            return silent;
+        let mut said = self.answer(path).await;
+        if said.wrong.is_some() {
+            // Of a share that is gone, only the empty place for it is left.
+            said.disk = None;
         }
-        let (folders, place) = (self.clone(), path.to_owned());
-        let look = tokio::task::spawn_blocking(move || {
-            let said = look(&place);
-            lock(&folders.0.asked).remove(&place);
-            said
-        });
-        let said = match timeout(PATIENCE, look).await {
-            Ok(Ok(said)) => said,
-            Ok(Err(_)) | Err(_) => silent,
-        };
         let now = Instant::now();
         lock(&self.0.said).insert(path.to_owned(), (said.clone(), now));
         said
+    }
+
+    /// The disk of a folder that the server writes to, or why nobody can use
+    /// that folder. It may well be empty.
+    pub async fn disk(
+        &self,
+        path: &Path,
+    ) -> std::result::Result<(u64, Disk), Wrong> {
+        let said = self.answer(path).await;
+        match said.wrong.filter(|why| *why != EMPTY) {
+            Some(why) => Err(why),
+            None => said.disk.ok_or(SILENT),
+        }
+    }
+
+    async fn answer(&self, path: &Path) -> Said {
+        let mut asked = self.ask_once(path);
+        let answer = asked.answer.wait_for(Option::is_some);
+        let said = match timeout_at(asked.since + PATIENCE, answer).await {
+            Ok(Ok(said)) => said.clone(),
+            Ok(Err(_)) | Err(_) => None,
+        };
+        said.unwrap_or(Said {
+            wrong: Some(SILENT),
+            disk: None,
+        })
+    }
+
+    /// Whoever asks a folder that was asked already gets the same answer.
+    fn ask_once(&self, path: &Path) -> Asked {
+        let mut all = lock(&self.0.asked);
+        if let Some(asked) = all.get(path) {
+            return asked.clone();
+        }
+        let (say, answer) = watch::channel(None);
+        let asked = Asked {
+            since: tokio::time::Instant::now(),
+            answer,
+        };
+        all.insert(path.to_owned(), asked.clone());
+        let (folders, place) = (self.clone(), path.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let said = look(&place);
+            lock(&folders.0.asked).remove(&place);
+            say.send_replace(Some(said));
+        });
+        asked
     }
 
     /// What a folder said a moment ago, or says now.
@@ -118,15 +166,13 @@ fn look(path: &Path) -> Said {
         Ok(None) => Some(EMPTY),
         Err(error) => Some(why(&error)),
     };
-    let disk = match wrong {
-        // Of a share that is gone, only the empty place for it is left.
-        Some(_) => None,
-        None => disk(path).ok(),
-    };
-    Said { wrong, disk }
+    Said {
+        wrong,
+        disk: disk(path).ok(),
+    }
 }
 
-fn why(error: &io::Error) -> &'static str {
+fn why(error: &io::Error) -> Wrong {
     match error.kind() {
         io::ErrorKind::NotFound => MISSING,
         io::ErrorKind::PermissionDenied => "may not be read",
@@ -138,7 +184,8 @@ fn why(error: &io::Error) -> &'static str {
 fn disk(path: &Path) -> io::Result<(u64, Disk)> {
     let path = fs::canonicalize(path)?;
     let about = rustix::fs::statvfs(&path)?;
-    let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+    // Only Linux says where disks are mounted.
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let place = mount_of(&path, &mounts);
     let disk = Disk {
         place: place.as_ref().unwrap_or(&path).display().to_string(),
@@ -247,13 +294,18 @@ async fn really(path: &Path) -> PathBuf {
     }
 }
 
+/// How many bytes are left on the disk of a folder.
+pub fn free(path: &Path) -> Option<u64> {
+    disk(path).ok().map(|(_, disk)| disk.free)
+}
+
 /// Why nobody can look into a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closed {
     /// It lies outside of what may be looked at.
     Outside,
     /// What it said, as in `is missing`.
-    Said(&'static str),
+    Said(Wrong),
 }
 
 /// The folders in a folder. Nothing outside of `root` can be looked at.
@@ -412,8 +464,39 @@ mod tests {
         fs::remove_file(home.path().join("a.mkv")).unwrap();
         let recent = folders.recent(home.path()).await;
         assert_eq!(recent.wrong, None, "it was asked a moment ago");
-        // One that hangs is not asked again before it answers.
-        lock(&folders.0.asked).insert(home.path().to_owned());
-        assert_eq!(folders.ask(home.path()).await.wrong, Some(SILENT));
+        let said = folders.ask(home.path()).await;
+        assert_eq!((said.wrong, said.disk), (Some(EMPTY), None));
+
+        // The server may well use an empty folder.
+        let own = folders.disk(home.path()).await;
+        assert!(own.unwrap().1.free > 0);
+        let gone = folders.disk(&home.path().join("films")).await;
+        assert_eq!(gone.unwrap_err(), MISSING);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_thinks_is_not_asked_again() {
+        let place = Path::new("/nowhere/films");
+        let folders = Folders::default();
+        let (say, answer) = watch::channel(None);
+        let ask = |since| {
+            let answer = answer.clone();
+            let asked = Asked { since, answer };
+            lock(&folders.0.asked).insert(place.to_owned(), asked);
+        };
+        let now = tokio::time::Instant::now();
+        ask(now);
+        let (one, other, _) =
+            tokio::join!(folders.ask(place), folders.recent(place), async {
+                say.send_replace(Some(Said::default()))
+            },);
+        assert_eq!((one.wrong, other.wrong), (None, None));
+
+        let started = Instant::now();
+        say.send_replace(None);
+        ask(now - PATIENCE);
+        assert_eq!(folders.ask(place).await.wrong, Some(SILENT));
+        assert_eq!(folders.disk(place).await.unwrap_err(), SILENT);
+        assert!(started.elapsed() < PATIENCE, "nobody waits longer for it");
     }
 }

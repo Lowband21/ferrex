@@ -321,8 +321,8 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
     all.write_down();
 }
 
-/// What needs somebody.
-pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
+/// What needs somebody, if the database answers.
+pub(crate) async fn needs(state: &AppState) -> Option<Vec<Found>> {
     let problems = state.connections().problems().into_iter();
     let mut found: Vec<_> = problems
         .map(|problem| Found {
@@ -338,10 +338,10 @@ pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
             unnamed: None,
         })
         .collect();
-    found.extend(keys::needs(state).await);
+    found.extend(keys::needs(state).await?);
     found.extend(notify::post::needs(state.connections()));
     found.extend(programs::needs(state.connections()));
-    found
+    Some(found)
 }
 
 /// Leads to a connection in the console.

@@ -2,16 +2,23 @@
 //!
 //! Every few moments the server looks at what it depends on. What is wrong
 //! is kept, with the time it began, until it is right again, so that nobody
-//! has to find it in the log.
+//! has to find it in the log. What takes long to answer does not keep the
+//! rest from being told.
 
 use crate::infra::keep::Trouble;
 use crate::infra::{
-    app_state::AppState, connections, folders::PATIENCE, machine,
+    app_state::AppState,
+    backup::Places,
+    connections,
+    folders::{MISSING, PATIENCE, Wrong},
+    machine,
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
+    capital,
     clock::many,
     health::{Need, Remedy, Weight},
+    libraries::Disk,
 };
 use ferrex_core::{
     database::repositories::{
@@ -21,27 +28,28 @@ use ferrex_core::{
     },
     domain::scan::orchestration::ProblemCode,
     infra::media::providers::tmdb_api_provider::ProviderError,
-    types::LibraryId,
+    types::{Library, LibraryId},
 };
 use ferrex_settings::{
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
+use futures::future::join_all;
 use sqlx::PgPool;
 use std::{
     collections::BTreeMap,
-    fs,
-    os::unix::fs::MetadataExt,
-    path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
-use tokio::{sync::Notify, time::timeout};
+use tokio::{sync::watch, time::timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// Between two looks.
 const PAUSE: Duration = Duration::from_secs(30);
+/// A database takes longer than a folder when many ask it at once.
+pub(crate) const DATABASE_PATIENCE: Duration = Duration::from_secs(20);
 /// A key that worked keeps working, unless a scan learns otherwise.
 const KEY_TRUSTED: TimeDelta = TimeDelta::hours(6);
 /// A key that was refused may be allowed again.
@@ -83,8 +91,66 @@ pub struct Needs(Arc<Inner>);
 #[derive(Debug, Default)]
 struct Inner {
     all: Mutex<BTreeMap<String, (Found, DateTime<Utc>)>>,
-    look: Notify,
-    looked: Notify,
+    /// Whether the server's own folder goes with the container. What is
+    /// mapped stays the same while it runs, so the folder is asked once, and
+    /// not when it is on a share that hangs.
+    goes: OnceLock<bool>,
+    /// How often somebody asked for another look.
+    asked: watch::Sender<u64>,
+    /// Up to which of these each part was looked at.
+    done: watch::Sender<BTreeMap<Part, u64>>,
+}
+
+/// Everything that the server looks at, each for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Home,
+    Settings,
+    Database,
+    Metadata,
+    Folder,
+    Room,
+    Backup,
+    Kept,
+    Conversion,
+    Jobs,
+    Match,
+    Connection,
+}
+
+impl Part {
+    const ALL: [Self; 12] = [
+        Self::Home,
+        Self::Settings,
+        Self::Database,
+        Self::Metadata,
+        Self::Folder,
+        Self::Room,
+        Self::Backup,
+        Self::Kept,
+        Self::Conversion,
+        Self::Jobs,
+        Self::Match,
+        Self::Connection,
+    ];
+
+    /// How the keys of what it needs begin.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Settings => "settings",
+            Self::Database => "database",
+            Self::Metadata => "metadata",
+            Self::Folder => "folder",
+            Self::Room => "room",
+            Self::Backup => "backup",
+            Self::Kept => "kept",
+            Self::Conversion => "conversion",
+            Self::Jobs => "jobs",
+            Self::Match => "match",
+            Self::Connection => "connection",
+        }
+    }
 }
 
 impl Needs {
@@ -116,14 +182,20 @@ impl Needs {
 
     /// Something changed that may help, so it is time for another look.
     pub fn soon(&self) {
-        self.0.look.notify_one();
+        self.0.asked.send_modify(|asked| *asked += 1);
     }
 
-    /// Looks again right now, and waits a moment for the result.
+    /// Looks again right now, and waits a moment for the result. A look that
+    /// had begun before does not count.
     pub async fn look_again(&self) {
-        let looked = self.0.looked.notified();
+        let mut done = self.0.done.subscribe();
         self.soon();
-        let _ = timeout(PATIENCE + Duration::from_secs(2), looked).await;
+        let asked = *self.0.asked.borrow();
+        let all = done.wait_for(|done| {
+            done.len() == Part::ALL.len()
+                && done.values().all(|to| *to >= asked)
+        });
+        let _ = timeout(PATIENCE + Duration::from_secs(2), all).await;
     }
 
     /// Somebody has seen to this, and nobody has to look for it again.
@@ -159,38 +231,82 @@ impl Needs {
 
 /// Looks at everything until the server stops.
 pub async fn watch(state: AppState, stop: CancellationToken) {
-    let needs = state.needs().clone();
+    let all = join_all(Part::ALL.map(|part| keep_looking(&state, part)));
+    stop.run_until_cancelled(all).await;
+}
+
+async fn keep_looking(state: &AppState, part: Part) {
+    let needs = state.needs();
+    let mut asked = needs.0.asked.subscribe();
+    // Only the key has to be remembered from one look to the next.
     let mut key = KeyCheck::default();
     loop {
-        needs.report("home", home(&state));
-        needs.report("settings", settings(&state));
-        needs.report("metadata", key.look(&state).await);
-        needs.report("folder", library_folders(&state).await);
-        needs.report("room", room(&state));
-        needs.report("backup", backups(&state));
-        needs.report("kept", kept(&state));
-        needs.report("conversion", conversions(&state));
-        needs.report("jobs", jobs(&state).await);
-        needs.report("match", matches(&state).await);
-        needs.report("connection", connections::needs(&state).await);
-        needs.0.looked.notify_waiters();
-        tokio::select! {
-            () = stop.cancelled() => return,
-            () = tokio::time::sleep(PAUSE) => {}
-            () = needs.0.look.notified() => {
-                key.again();
-                if let Some(keeper) = state.keeper() {
-                    keeper.try_again().await;
-                }
-            }
+        let to = *asked.borrow_and_update();
+        let found = match part {
+            Part::Home => Some(home(state)),
+            Part::Settings => Some(settings(state)),
+            Part::Database => Some(database(state).await),
+            Part::Metadata => Some(key.look(state).await),
+            Part::Folder => library_folders(state).await,
+            Part::Room => Some(room(state).await),
+            Part::Backup => Some(backups(state)),
+            Part::Kept => Some(kept(state)),
+            Part::Conversion => Some(conversions(state)),
+            Part::Jobs => jobs(state).await,
+            Part::Match => matches(state).await,
+            Part::Connection => connections::needs(state).await,
+        };
+        // While nobody can tell, what was wrong before still is.
+        if let Some(found) = found {
+            needs.report(part.name(), found);
+        }
+        needs.0.done.send_modify(|done| {
+            done.insert(part, to);
+        });
+        if timeout(PAUSE, asked.changed()).await.is_err() {
+            continue;
+        }
+        // Somebody asked, perhaps after a repair.
+        match (part, state.keeper()) {
+            (Part::Metadata, _) => key.again(),
+            (Part::Kept, Some(keeper)) => keeper.try_again().await,
+            _ => {}
         }
     }
+}
+
+/// What the database says, or nothing if it does not answer.
+pub(crate) async fn stored<T, E>(
+    asked: impl Future<Output = Result<T, E>>,
+) -> Option<T> {
+    timeout(DATABASE_PATIENCE, asked).await.ok()?.ok()
+}
+
+/// Whether the database answers. The others leave it to this to tell.
+async fn database(state: &AppState) -> Vec<Found> {
+    let postgres = state.postgres();
+    // Nobody gets a connection before it was tried.
+    let tried = timeout(DATABASE_PATIENCE, postgres.pool().acquire()).await;
+    let why = match tried {
+        Ok(Ok(_)) => return Vec::new(),
+        Ok(Err(error)) => format!(" {error}"),
+        Err(_) => String::new(),
+    };
+    vec![Found {
+        key: "database:silent".into(),
+        weight: Weight::Trouble,
+        title: "The database does not answer".into(),
+        detail: format!("Nobody can browse or sign in.{why}"),
+        remedy: Some(Remedy::LookAgain),
+        unnamed: None,
+    }]
 }
 
 /// Whether what the server keeps outlives the container it runs in.
 fn home(state: &AppState) -> Vec<Found> {
     let home = state.settings_store().home();
-    if !machine::goes_with_the_container(home) {
+    let goes = &state.needs().0.goes;
+    if !goes.get_or_init(|| machine::goes_with_the_container(home)) {
         return Vec::new();
     }
     let home = home.display();
@@ -276,7 +392,9 @@ fn not_kept(trouble: &Trouble, at_start: bool) -> Option<Found> {
 
 /// Work that the server itself could not finish. Files that cannot be used
 /// are no such thing: those are listed where files are.
-async fn jobs(state: &AppState) -> Vec<Found> {
+async fn jobs(state: &AppState) -> Option<Vec<Found>> {
+    let postgres = state.postgres();
+    let crash = stored(library_facts::crashes(postgres.pool())).await?;
     let failed = state.regular().list().into_iter().filter(|task| {
         // A backup says more about itself.
         task.failed && task.task != "backup"
@@ -294,10 +412,7 @@ async fn jobs(state: &AppState) -> Vec<Found> {
             unnamed: None,
         })
         .collect();
-    let postgres = state.postgres();
-    let crash = library_facts::crashes(postgres.pool()).await;
-    // A database that does not answer is told already.
-    if let Ok(Some(crash)) = crash {
+    if let Some(crash) = crash {
         let crashed = Found {
             key: "jobs:crashed".into(),
             weight: Weight::Attention,
@@ -320,17 +435,16 @@ async fn jobs(state: &AppState) -> Vec<Found> {
         };
         found.push(crashed.or(LibraryId(crash.library), unnamed));
     }
-    found
+    Some(found)
 }
 
 /// Files without a title or with a doubtful one, if there are any that nobody
 /// has seen in the list of them.
-async fn matches(state: &AppState) -> Vec<Found> {
+async fn matches(state: &AppState) -> Option<Vec<Found>> {
     let postgres = state.postgres();
     let reviews = Reviews::new(postgres.pool().clone());
-    // A database that does not answer is told already.
-    let unseen = reviews.unseen().await.unwrap_or_default();
-    waiting(unseen).into_iter().collect()
+    let unseen = stored(reviews.unseen()).await?;
+    Some(waiting(unseen).into_iter().collect())
 }
 
 fn waiting(Unseen { new, all }: Unseen) -> Option<Found> {
@@ -458,9 +572,8 @@ impl KeyCheck {
             }];
         };
         let postgres = state.postgres();
-        // A database that does not answer is told already.
-        let refused = library_facts::key_refused(postgres.pool()).await;
-        let refused = refused.unwrap_or_default();
+        let refused = library_facts::key_refused(postgres.pool());
+        let refused = stored(refused).await.flatten();
         let answer = match self.known(&key, refused) {
             Some(answer) => answer,
             None => {
@@ -527,23 +640,11 @@ async fn try_again(pool: &PgPool) {
     }
 }
 
-async fn library_folders(state: &AppState) -> Vec<Found> {
-    let libraries = state.unit_of_work().libraries.list_libraries().await;
-    let libraries = match libraries {
-        Ok(libraries) => libraries,
-        Err(error) => {
-            return vec![Found {
-                key: "folder:database".into(),
-                weight: Weight::Trouble,
-                title: "The database does not answer".into(),
-                detail: format!("Nobody can browse or sign in. {error}"),
-                remedy: Some(Remedy::LookAgain),
-                unnamed: None,
-            }];
-        }
-    };
+async fn library_folders(state: &AppState) -> Option<Vec<Found>> {
+    let repository = &state.unit_of_work().libraries;
+    let libraries = stored(repository.list_libraries()).await?;
     if libraries.is_empty() {
-        return vec![Found {
+        return Some(vec![Found {
             key: "folder:none".into(),
             weight: Weight::Notice,
             title: "There is no library yet".into(),
@@ -552,96 +653,149 @@ async fn library_folders(state: &AppState) -> Vec<Found> {
                 .into(),
             remedy: Some(Remedy::OpenLibrary { id: String::new() }),
             unnamed: None,
-        }];
+        }]);
     }
-    let mut found = Vec::new();
-    for library in libraries.iter().filter(|library| library.enabled) {
-        for (at, path) in library.paths.iter().enumerate() {
-            let Some(why) = state.folders().ask(path).await.wrong else {
-                continue;
-            };
-            let id = library.id;
-            let of = |library: &str, folder: &str| Found {
-                key: format!("folder:{id}:{at}"),
-                weight: Weight::Attention,
-                title: format!("A folder of {library} {why}"),
-                detail: format!(
-                    "{folder} cannot be scanned. Its titles stay in the \
-                     library for now, but they do not play."
-                ),
-                remedy: None,
-                unnamed: None,
-            };
-            let unnamed = of("a library that you may not see", "It");
-            let named = Found {
-                remedy: Some(Remedy::OpenLibrary { id: id.to_string() }),
-                ..of(&library.name, &path.display().to_string())
-            };
-            found.push(named.or(id, unnamed));
-        }
-    }
-    found
+    let enabled = libraries.iter().filter(|library| library.enabled);
+    let folders = enabled.flat_map(|library| {
+        let paths = library.paths.iter().enumerate();
+        paths.map(move |(at, path)| async move {
+            let said = state.folders().ask(path).await;
+            said.wrong.map(|why| unusable(library, at, why))
+        })
+    });
+    Some(join_all(folders).await.into_iter().flatten().collect())
 }
 
-/// Whether the disks with the server's own files have room.
-fn room(state: &AppState) -> Vec<Found> {
-    let places = [
-        (
+/// The folder number `at` of a library cannot be used.
+fn unusable(library: &Library, at: usize, why: Wrong) -> Found {
+    let id = library.id;
+    let of = |library: &str, folder: &str| Found {
+        key: format!("folder:{id}:{at}"),
+        weight: Weight::Attention,
+        title: format!("A folder of {library} {why}"),
+        detail: format!(
+            "{folder} cannot be scanned. Its titles stay in the library for \
+             now, but they do not play."
+        ),
+        remedy: None,
+        unnamed: None,
+    };
+    let unnamed = of("a library that you may not see", "It");
+    let named = Found {
+        remedy: Some(Remedy::OpenLibrary { id: id.to_string() }),
+        ..of(&library.name, &library.paths[at].display().to_string())
+    };
+    named.or(id, unnamed)
+}
+
+/// A folder that the server writes to.
+struct Own {
+    name: &'static str,
+    path: PathBuf,
+    /// What the server keeps there.
+    keeps: &'static str,
+    remedy: Remedy,
+}
+
+/// Whether the disks with the server's own files answer and have room.
+async fn room(state: &AppState) -> Vec<Found> {
+    let (store, config) = (state.settings_store(), state.config());
+    let setting = |key: &str| Remedy::OpenSetting { key: key.into() };
+    let own = |name, path: &Path, keeps, remedy| Own {
+        name,
+        path: path.to_owned(),
+        keeps,
+        remedy,
+    };
+    let all = [
+        own(
             "the server's own folder",
-            state.settings_store().home(),
+            store.home(),
+            "settings, history and artwork",
             Remedy::LookAgain,
         ),
-        (
+        own(
             "the cache folder",
-            state.config().cache_root(),
-            Remedy::OpenSetting {
-                key: folders::CACHE.name().into(),
-            },
+            config.cache_root(),
+            "artwork and converted films",
+            setting(folders::CACHE.name()),
+        ),
+        own(
+            "the artwork folder",
+            config.image_cache_dir(),
+            "artwork",
+            setting(folders::IMAGES.name()),
+        ),
+        own(
+            "the folder for converted films",
+            config.transcode_cache_dir(),
+            "converted films",
+            setting(folders::CONVERTED.name()),
+        ),
+        own(
+            "the backup folder",
+            &Places::of(store).folder,
+            "backups",
+            setting(catalog::backup::FOLDER.name()),
         ),
     ];
-    full(places, free)
+    let said = all.iter().map(|one| state.folders().disk(&one.path));
+    let said = join_all(said).await;
+    lacking(all.into_iter().zip(said))
 }
 
-/// The places whose disk is full, or nearly. Often they are all on one disk,
-/// which is told once.
-fn full(
-    places: [(&str, &Path, Remedy); 2],
-    free: impl Fn(&Path) -> Option<u64>,
+/// The places that cannot be used, and those whose disk is full, or nearly.
+/// Often they are all on one disk, which is told once.
+fn lacking(
+    places: impl Iterator<Item = (Own, Result<(u64, Disk), Wrong>)>,
 ) -> Vec<Found> {
     let (mut disks, mut found) = (Vec::new(), Vec::new());
-    for (name, path, remedy) in places {
-        let disk = fs::metadata(path).map(|about| about.dev()).ok();
-        if disks.contains(&disk) {
-            continue;
-        }
-        disks.push(disk);
-        let Some(free) = free(path) else { continue };
-        let weight = match free {
-            free if free < NO_ROOM => Weight::Trouble,
-            free if free < LITTLE_ROOM => Weight::Attention,
-            _ => continue,
+    for (own, said) in places {
+        let (name, path) = (own.name, own.path.display());
+        let (key, weight, title, detail) = match said {
+            // The server makes one when it has something to put there.
+            Err(MISSING) => continue,
+            Err(why) => (
+                format!("room:{path}:closed"),
+                Weight::Trouble,
+                format!("{} {why}", capital(name)),
+                format!(
+                    "Ferrex keeps {} in {path}. Check the disk or the share \
+                     that it is on, and who may use it.",
+                    own.keeps
+                ),
+            ),
+            Ok((disk, _)) if disks.contains(&disk) => continue,
+            Ok((disk, Disk { free, .. })) => {
+                disks.push(disk);
+                let weight = match free {
+                    free if free < NO_ROOM => Weight::Trouble,
+                    free if free < LITTLE_ROOM => Weight::Attention,
+                    _ => continue,
+                };
+                (
+                    format!("room:{path}"),
+                    weight,
+                    format!("The disk of {name} is almost full"),
+                    format!(
+                        "{path} has {} left. Make room there, because \
+                         Ferrex keeps {} on that disk.",
+                        write_size(free >> 20 << 20),
+                        own.keeps
+                    ),
+                )
+            }
         };
         found.push(Found {
-            key: format!("room:{}", path.display()),
+            key,
             weight,
-            title: format!("The disk of {name} is almost full"),
-            detail: format!(
-                "{} has {} left. Make room there: on a full disk Ferrex \
-                 cannot store artwork, history or settings.",
-                path.display(),
-                write_size(free >> 20 << 20)
-            ),
-            remedy: Some(remedy),
+            title,
+            detail,
+            remedy: Some(own.remedy),
             unnamed: None,
         });
     }
     found
-}
-
-/// How many bytes are left on the disk of a folder.
-pub fn free(path: &Path) -> Option<u64> {
-    let about = rustix::fs::statvfs(path).ok()?;
-    Some(about.f_bavail.saturating_mul(about.f_frsize))
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -696,20 +850,66 @@ mod tests {
 
     #[test]
     fn a_full_disk_is_told_once_with_what_to_do() {
-        let home = tempfile::tempdir().unwrap();
-        let cache = home.path().join("cache");
-        fs::create_dir(&cache).unwrap();
-        let places = [
-            ("the server's own folder", home.path(), Remedy::LookAgain),
-            ("the cache folder", cache.as_path(), Remedy::LookAgain),
-        ];
-        let found = full(places.clone(), |_| Some(NO_ROOM - 1));
-        let [one] = found.as_slice() else {
-            panic!("{found:?}")
+        let on = |disk, free| {
+            let (place, size) = ("/".into(), 1 << 40);
+            Ok((disk, Disk { place, size, free }))
         };
-        assert_eq!(one.weight, Weight::Trouble);
-        assert!(one.remedy.is_some());
-        assert!(full(places, |_| Some(LITTLE_ROOM)).is_empty());
+        let look = |cache| {
+            let home = ("the server's own folder", "/config", "settings");
+            let cached = ("the cache folder", "/cache", "artwork");
+            let own = |(name, path, keeps): (_, &str, _)| Own {
+                name,
+                path: path.into(),
+                keeps,
+                remedy: Remedy::LookAgain,
+            };
+            let all = [(own(home), on(1, NO_ROOM - 1)), (own(cached), cache)];
+            let found = lacking(all.into_iter()).into_iter();
+            let found = found.map(|one| (one.weight, one.title, one.detail));
+            found.collect::<Vec<_>>()
+        };
+        let full = (
+            Weight::Trouble,
+            "The disk of the server's own folder is almost full".to_owned(),
+            "/config has 499 MB left. Make room there, because Ferrex keeps \
+             settings on that disk."
+                .to_owned(),
+        );
+        assert_eq!(look(on(1, NO_ROOM - 1)), [full.clone()], "one disk");
+        assert_eq!(look(on(2, LITTLE_ROOM)), [full.clone()], "enough");
+        assert_eq!(look(Err(MISSING)), [full.clone()], "nothing to keep yet");
+        let two = look(on(2, LITTLE_ROOM - 1));
+        assert_eq!(two[1].0, Weight::Attention, "{two:?}");
+        let closed = (
+            Weight::Trouble,
+            "The cache folder does not answer".to_owned(),
+            "Ferrex keeps artwork in /cache. Check the disk or the share \
+             that it is on, and who may use it."
+                .to_owned(),
+        );
+        assert_eq!(look(Err("does not answer")), [full, closed]);
+    }
+
+    #[tokio::test]
+    async fn only_a_look_that_began_afterwards_counts() {
+        let needs = Needs::default();
+        let done = |part: Part, to: u64| {
+            needs.0.done.send_modify(|done| {
+                done.insert(part, to);
+            });
+        };
+        for part in Part::ALL {
+            done(part, 0);
+        }
+        let mut looked = std::pin::pin!(needs.look_again());
+        let moment = Duration::from_millis(20);
+        assert!(timeout(moment, &mut looked).await.is_err());
+        for part in Part::ALL.into_iter().skip(1) {
+            done(part, 1);
+        }
+        assert!(timeout(moment, &mut looked).await.is_err(), "one is left");
+        done(Part::Home, 1);
+        timeout(moment, looked).await.unwrap();
     }
 
     #[test]

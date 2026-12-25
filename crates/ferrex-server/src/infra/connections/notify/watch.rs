@@ -8,6 +8,7 @@ use super::{Message, post};
 use crate::infra::{
     app_state::AppState,
     connections::{Connections, Seen},
+    needs::{DATABASE_PATIENCE, stored},
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use ferrex_console::{
@@ -23,7 +24,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-use tokio::time::MissedTickBehavior;
+use tokio::time::{MissedTickBehavior, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use uuid::Uuid;
@@ -256,22 +257,29 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             () = stop.cancelled() => return,
             _ = looks.tick() => {}
         }
-        let now = Utc::now();
         let postgres = state.postgres();
+        let pool = postgres.pool();
         // Nobody knows who reads a message, so it names no private library,
         // and none at all while the database does not say which those are.
-        let private = private(postgres.pool()).await;
+        let private = stored(private(pool)).await;
         let needs = state.needs().list(|library| {
-            private.as_ref().is_ok_and(|all| !all.contains(&library.0))
+            private
+                .as_ref()
+                .is_some_and(|all| !all.contains(&library.0))
         });
+        let now = Utc::now();
         all.tell_needs(needs, now);
-        // A database that does not answer is told as a need.
-        if let Err(error) = devices(&all, postgres.pool(), now).await {
-            debug!(%error, "cannot look for new devices");
-        }
-        if let Err(error) = titles(&all, postgres.pool(), now).await {
-            debug!(%error, "cannot look for new titles");
-        }
+        // A database that does not answer is told as a need, so nothing here
+        // may wait for it without an end.
+        let news = async {
+            if let Err(error) = devices(&all, pool, now).await {
+                debug!(%error, "cannot look for new devices");
+            }
+            if let Err(error) = titles(&all, pool, now).await {
+                debug!(%error, "cannot look for new titles");
+            }
+        };
+        let _ = timeout(DATABASE_PATIENCE, news).await;
     }
 }
 

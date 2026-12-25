@@ -6,7 +6,11 @@
 //! database whose key it is.
 
 use super::{ChangeError, Connections, file::Entry};
-use crate::infra::{app_state::AppState, config::store::Author, needs::Found};
+use crate::infra::{
+    app_state::AppState,
+    config::store::Author,
+    needs::{self, Found},
+};
 use axum::{
     extract::Request,
     http::{
@@ -132,16 +136,14 @@ pub async fn administrators(pool: &PgPool) -> sqlx::Result<Vec<Uuid>> {
     .await
 }
 
-/// Keys that stopped working.
-pub(super) async fn needs(state: &AppState) -> Vec<Found> {
+/// Keys that stopped working, if the database answers.
+pub(super) async fn needs(state: &AppState) -> Option<Vec<Found>> {
     let now = state.connections().now();
     if now.keys.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    // Somebody else tells of a database that does not answer.
-    let Ok(all) = administrators(state.postgres().pool()).await else {
-        return Vec::new();
-    };
+    let database = state.postgres();
+    let all = needs::stored(administrators(database.pool())).await?;
     let lost = now.keys.iter().filter_map(|(id, key)| {
         let why = key.problem(&all)?;
         Some(Found {
@@ -155,7 +157,7 @@ pub(super) async fn needs(state: &AppState) -> Vec<Found> {
             unnamed: None,
         })
     });
-    lost.collect()
+    Some(lost.collect())
 }
 
 /// When a key was used last.

@@ -236,12 +236,14 @@ fn own_time(stat: &str) -> Option<f64> {
 /// somebody replaces it.
 pub fn goes_with_the_container(folder: &Path) -> bool {
     // Only the settings of a container have a PUID.
-    let in_container = env::var_os("PUID").is_some();
+    if env::var_os("PUID").is_none() {
+        return false;
+    }
     let mounts = fs::read_to_string("/proc/self/mountinfo").ok();
     let folder = fs::canonicalize(folder).ok();
-    mounts.zip(folder).is_some_and(|(mounts, folder)| {
-        in_container && !is_mapped(&mounts, &folder)
-    })
+    mounts
+        .zip(folder)
+        .is_some_and(|(mounts, folder)| !is_mapped(&mounts, &folder))
 }
 
 /// How many bytes of memory there are for this server.
