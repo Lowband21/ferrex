@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SQLx dynamic-query guard for Ferrex, and a check of the migrations' numbers.
+"""SQLx dynamic-query guard for Ferrex, and a check of the migrations.
 
 Enforces Ferrex policy that non-test Rust code uses compile-checked SQLx macros
 (`query!`, `query_as!`, `query_scalar!`, `query_file!`, `migrate!`) instead of
@@ -27,7 +27,8 @@ scoped non-preparable admin/DDL exceptions. The guard fails on:
   - expired `scope = "temporary"` exceptions
 
 It also fails on a gap in the numbers of the migrations, see
-`check_migration_numbers`.
+`check_migration_numbers`, and on a migration whose rows a backup would miss or
+could not bring back, see `check_backups`.
 
 Usage:
   scripts/check-sqlx-dynamic-guard.py              # scan repo + enforce allowlist
@@ -35,7 +36,7 @@ Usage:
   scripts/check-sqlx-dynamic-guard.py --root PATH --allowlist PATH
 
 Exit code: 0 if clean, 1 if violations / stale allowlist / expired exceptions /
-migration numbers with a gap.
+migrations that would do harm.
 """
 
 from __future__ import annotations
@@ -60,6 +61,11 @@ DEFAULT_ALLOWLIST = GUARD_DIR / "sqlx-dynamic-allowlist.toml"
 MIGRATIONS = "crates/ferrex-core/migrations"
 # Numbers that no migration ever had.
 UNUSED_MIGRATIONS = {15, 20, 36}
+
+BACKUP = "crates/ferrex-server/src/infra/backup"
+# Every earlier migration was there when backups were written, and their tests
+# fill every table that it has.
+FIRST_AFTER_BACKUPS = 85
 
 # Dynamic SQLx APIs that are forbidden in non-test code.
 CALL_APIS = {"query", "query_as", "query_scalar", "query_with", "raw_sql"}
@@ -975,6 +981,58 @@ def check_migration_numbers(names: list[str]) -> list[str]:
     return problems
 
 
+def check_backups(migrations: dict[str, str], left_out: str, empty: str) -> list[str]:
+    """Says which new migrations break what backups rely on.
+
+    A backup copies every table without knowing one by name, so a new one needs
+    nothing but to be ordinary. `left_out` is the source that names the tables
+    without a copy (backup/copy.rs), and `empty` the script that starts from
+    nothing (backup/sql/empty.sql). The tests in backup_restore.rs try all of it
+    with a database, which a landing does not have.
+    """
+    named = re.search(r"const LEFT_OUT.*?\];", left_out, flags=re.S)
+    without_copy = re.findall(r'\("ferrex", "(\w+)"\)', named[0]) if named else []
+    if not without_copy:
+        return ["backup/copy.rs no longer says which tables it leaves out"]
+    stays = set(re.findall(r"'(\w+)'", empty))
+    problems = []
+    for name, sql in sorted(migrations.items()):
+        if int(name.split("_", 1)[0]) < FIRST_AFTER_BACKUPS:
+            continue
+        sql = re.sub(r"--[^\n]*", "", sql)
+        # What a function does later is no part of the migration.
+        body = r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b.*?AS\s+(\$\w*\$).*?\1"
+        sql = re.sub(body, "", sql, flags=re.S | re.I)
+        for kind, table, rest in re.findall(
+            r"CREATE\s+((?:\w+\s+)?)TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"]+)([^;]*)",
+            sql,
+            flags=re.I,
+        ):
+            kind = kind.strip().lower()
+            if kind in ("temp", "temporary"):
+                continue
+            schema, _, _ = table.replace('"', "").rpartition(".")
+            if kind == "unlogged":
+                problems.append(f"{name}: backups have no rows of {table}, which is unlogged")
+            if schema != "ferrex":
+                problems.append(f"{name}: {table} needs the schema ferrex, the only one that is backed up")
+            if re.search(r"\)\s*PARTITION\s+BY", rest, flags=re.I):
+                problems.append(f"{name}: a restore cannot fill {table}, which has partitions")
+        for table in re.findall(r"REFERENCES\s+(?:ferrex\.)?(\w+)", sql, flags=re.I):
+            if table in without_copy:
+                problems.append(f"{name}: a restore finds nothing in {table}, which backups leave out")
+        for table in re.findall(
+            r"INSERT\s+INTO\s+(?:ferrex\.)?(\w+)\s*(?:\([^)]*\)\s*)?(?:DEFAULT\s+)?VALUES",
+            sql,
+            flags=re.I,
+        ):
+            if table not in stays:
+                problems.append(
+                    f"{name}: {table} begins with rows, so backup/sql/empty.sql has to name it"
+                )
+    return problems
+
+
 def _self_test() -> int:
     import tempfile
 
@@ -1300,6 +1358,28 @@ fn t() { sqlx::query("SELECT 1"); }
         if len(problems) != expected:
             failures.append(f"[migrations: {label}] expected {expected}, got {problems}")
 
+    # Backups.
+    left_out = 'const LEFT_OUT: [(&str, &str); 1] =\n    [("ferrex", "playbacks")];'
+    empty = "c.relname NOT IN ('_sqlx_migrations', 'begun')"
+    for label, sql, expected in [
+        ("ordinary", "CREATE TABLE ferrex.a (id int);", 0),
+        ("temporary", "CREATE TEMP TABLE a (id int);", 0),
+        ("unlogged", "CREATE UNLOGGED TABLE ferrex.a (id int);", 1),
+        ("elsewhere", "CREATE TABLE a (id int);", 1),
+        ("in parts", "CREATE TABLE ferrex.a (id int) PARTITION BY LIST (id);", 1),
+        ("a window", "CREATE VIEW ferrex.a AS SELECT rank() OVER (PARTITION BY id);", 0),
+        ("left out", "ALTER TABLE ferrex.a ADD b uuid REFERENCES ferrex.playbacks;", 1),
+        ("begins with a row", "INSERT INTO ferrex.a (id) VALUES (1);", 1),
+        ("begins with its defaults", "INSERT INTO a DEFAULT VALUES;", 1),
+        ("named", "INSERT INTO ferrex.begun VALUES (true);", 0),
+        ("from other rows", "INSERT INTO ferrex.a SELECT id FROM ferrex.b;", 0),
+        ("later", "CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN INSERT INTO a VALUES (1); END $$;", 0),
+        ("in words", "-- INSERT INTO ferrex.a VALUES (1)", 0),
+    ]:
+        problems = check_backups({"084_old.sql": "CREATE TABLE a ();", "085_a.sql": sql}, left_out, empty)
+        if len(problems) != expected:
+            failures.append(f"[backups: {label}] expected {expected}, got {problems}")
+
     # Cleanup.
     import shutil
 
@@ -1348,8 +1428,13 @@ def main(argv: list[str] | None = None) -> int:
 
     report = check_repo(args.root, args.allowlist)
     print(format_report(report, args.allowlist))
-    files = [path.name for path in (args.root / MIGRATIONS).glob("*.sql")]
-    problems = check_migration_numbers(files)
+    files = {path.name: path.read_text() for path in (args.root / MIGRATIONS).glob("*.sql")}
+    problems = check_migration_numbers(list(files))
+    problems += check_backups(
+        files,
+        (args.root / BACKUP / "copy.rs").read_text(),
+        (args.root / BACKUP / "sql/empty.sql").read_text(),
+    )
     for problem in problems:
         print(f"error: {MIGRATIONS}: {problem}", file=sys.stderr)
     return 0 if report.ok and not problems else 1
