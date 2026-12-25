@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO match_hints (path, program, tmdb_id, tvdb_id, imdb_id)\n             VALUES ($1, $2, $3, $4, $5)\n             ON CONFLICT (path) DO UPDATE SET\n                 program = EXCLUDED.program, tmdb_id = EXCLUDED.tmdb_id,\n                 tvdb_id = EXCLUDED.tvdb_id, imdb_id = EXCLUDED.imdb_id,\n                 told_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "453ddce5da85b58f68dfb062cf34665d7b5263a9be9e7ed15039548aaf8e336f"
+}

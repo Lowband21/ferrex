@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM match_hints WHERE program = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f400a8f85eb0f9e39d3a5e50885fc9606c2b096ad8a969e8c505d6ed14b965cc"
+}

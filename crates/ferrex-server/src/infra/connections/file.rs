@@ -3,7 +3,7 @@
 //! People may edit the file. Every entry in it stands for itself: one that
 //! cannot be used is reported and stays as it was, and the others go on.
 
-use super::{keys::Key, notify::Target};
+use super::{keys::Key, notify::Target, programs::Program};
 use ferrex_settings::Problem;
 use serde::{
     Serialize,
@@ -34,10 +34,12 @@ pub struct Contents {
     pub keys: Entries<Key>,
     /// Places that messages go to.
     pub targets: Entries<Target>,
+    /// Programs that put titles into the library.
+    pub programs: Entries<Program>,
 }
 
 /// The groups of tables that the file may have.
-const GROUPS: [&str; 2] = [Key::GROUP, Target::GROUP];
+const GROUPS: [&str; 3] = [Key::GROUP, Target::GROUP, Program::GROUP];
 
 /// Something that has a table in the file.
 pub(super) trait Entry:
@@ -86,6 +88,7 @@ pub(super) fn read(
     let contents = Contents {
         keys: reader.group(root, &before.keys),
         targets: reader.group(root, &before.targets),
+        programs: reader.group(root, &before.programs),
     };
     Ok((contents, reader.problems))
 }
@@ -208,6 +211,7 @@ pub(super) fn rewrite(
     let root = document.as_table_mut();
     write(root, &from.keys, &to.keys);
     write(root, &from.targets, &to.targets);
+    write(root, &from.programs, &to.programs);
     let text = document.to_string();
     Ok(if blank && !text.trim().is_empty() {
         format!("{HEADER}\n{}", text.trim_start())

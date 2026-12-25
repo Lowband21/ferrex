@@ -190,10 +190,25 @@ impl LibraryFolders {
         Ok(Self(folders))
     }
 
+    /// Whether the reader may see all of them.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Whether a place belongs to a library that the reader may not see. A
     /// link does not hide where it leads.
     pub async fn hide(&self, path: &Path) -> bool {
-        !self.0.is_empty() && self.hide_real(&really(path).await)
+        !self.is_empty() && self.hide_real(&really(path).await)
+    }
+
+    /// The same for a folder that another program uses. It can also hold
+    /// libraries, and belongs to them then.
+    pub async fn hide_use(&self, path: &Path) -> bool {
+        if self.is_empty() || path.as_os_str().is_empty() {
+            return false;
+        }
+        let path = really(path).await;
+        self.hide_real(&path) || self.knows_only_hidden(&path)
     }
 
     /// The innermost library around `path` decides. A folder on the way to
@@ -207,6 +222,19 @@ impl LibraryFolders {
                 .0
                 .iter()
                 .any(|(root, seen)| *seen && root.starts_with(path))
+    }
+
+    /// Whether libraries lie around a folder or in it, and the reader may see
+    /// none of them.
+    fn knows_only_hidden(&self, path: &Path) -> bool {
+        let mut near = self
+            .0
+            .iter()
+            .filter(|(root, _)| {
+                path.starts_with(root) || root.starts_with(path)
+            })
+            .peekable();
+        near.peek().is_some() && near.all(|(_, seen)| !seen)
     }
 }
 
@@ -326,6 +354,21 @@ mod tests {
             ("/media/all/other", true),
         ] {
             assert_eq!(folders.hide_real(Path::new(path)), hidden, "{path}");
+        }
+
+        let folders = LibraryFolders(vec![
+            ("/media/films".into(), true),
+            ("/private/family".into(), false),
+        ]);
+        for (path, hidden) in [
+            ("/media", false),
+            ("/media/films/a", false),
+            ("/private", true),
+            ("/private/family/videos", true),
+            ("/private/other", false),
+        ] {
+            let only = folders.knows_only_hidden(Path::new(path));
+            assert_eq!(only, hidden, "{path}");
         }
     }
 

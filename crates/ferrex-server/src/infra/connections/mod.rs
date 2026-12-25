@@ -8,6 +8,7 @@
 pub mod file;
 pub mod keys;
 pub mod notify;
+pub mod programs;
 mod reach;
 
 use crate::infra::{
@@ -25,6 +26,7 @@ use notify::{
     post::{Delivery, Letter},
     watch::Told,
 };
+use programs::{Live, Standing};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -58,6 +60,7 @@ struct Inner {
     writing: Mutex<()>,
     state: Mutex<State>,
     seen: Mutex<Notes>,
+    programs: Live,
 }
 
 #[derive(Debug, Default)]
@@ -91,6 +94,10 @@ pub struct Seen {
     devices_until: Option<DateTime<Utc>>,
     /// New titles up to then were told.
     titles_until: Option<DateTime<Utc>>,
+    /// When each program told of something last.
+    programs: BTreeMap<String, DateTime<Utc>>,
+    /// How it goes with each of them.
+    standing: BTreeMap<String, Standing>,
 }
 
 /// Why nothing was changed.
@@ -149,6 +156,7 @@ impl Connections {
             writing: Mutex::default(),
             state: Mutex::default(),
             seen: Mutex::new(seen),
+            programs: Live::default(),
         }));
         all.read(&mut all.state());
         all

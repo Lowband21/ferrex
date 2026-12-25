@@ -116,6 +116,8 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .route(v1::setup::CREATE_ADMIN, post(create_initial_admin))
         .route(v1::setup::CLAIM_START, post(start_secure_claim))
         .route(v1::setup::CLAIM_CONFIRM, post(confirm_secure_claim))
+        // A connected program comes with a key of its own
+        .route(connections::EVENTS, post(admin_connections::hear))
         .route(
             v1::stream::PLAY,
             get(stream_handlers::stream_with_progress_handler)
@@ -913,6 +915,12 @@ pub(crate) fn admin_routes() -> Router<AppState> {
                 .delete(admin_connections::remove_target),
         )
         .route(connections::TRY_TARGET, post(admin_connections::try_target))
+        .route(connections::PROGRAMS, post(admin_connections::connect))
+        .route(
+            connections::PROGRAM,
+            put(admin_connections::change_program)
+                .delete(admin_connections::disconnect),
+        )
         .route(wire::CHECK, post(admin_settings::check))
         .route(wire::HISTORY, get(admin_settings::history))
         .route(wire::UNDO, post(admin_settings::undo))

@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use normpath::PathExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::error::Result;
 use crate::types::ids::LibraryId;
@@ -145,6 +146,27 @@ pub fn normalize_path(path: &Path) -> Result<String> {
     }
 }
 
+/// Writes `path`, which lies below `folder`, as it is on the disk. A name with
+/// an accent can be written in two ways that look the same, and some machines
+/// write the other one.
+pub fn as_it_lies(folder: &Path, path: &Path) -> PathBuf {
+    if path.to_string_lossy().is_ascii() || folder.join(path).exists() {
+        return path.to_path_buf();
+    }
+    let mut found = PathBuf::new();
+    for name in path {
+        let text = name.to_string_lossy();
+        let ways = [text.nfc().collect::<String>(), text.nfd().collect()];
+        let around = folder.join(&found);
+        let mut there = ways.iter().filter(|way| around.join(way).exists());
+        match there.next() {
+            Some(way) => found.push(way),
+            None => found.push(name),
+        }
+    }
+    found
+}
+
 fn normalize_path_lexically(path: &Path) -> std::path::PathBuf {
     use std::path::{Component, PathBuf};
 
@@ -203,4 +225,26 @@ pub trait ScanCursorRepository: Send + Sync {
         library_id: LibraryId,
         older_than: DateTime<Utc>,
     ) -> Result<Vec<ScanCursor>>;
+}
+
+// A Mac finds a name in either spelling by itself.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_found_in_the_other_spelling() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let (one_letter, two) = ("Am\u{e9}lie", "Ame\u{301}lie");
+        std::fs::create_dir(folder.join(two)).unwrap();
+
+        for name in [one_letter, two] {
+            let found = as_it_lies(folder, &Path::new(name).join("new.mkv"));
+            assert_eq!(found, Path::new(two).join("new.mkv"));
+        }
+        // What is not there stays as it is.
+        let new = Path::new("Caf\u{e9}");
+        assert_eq!(as_it_lies(folder, new), new);
+    }
 }

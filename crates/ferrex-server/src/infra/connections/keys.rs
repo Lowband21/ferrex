@@ -74,18 +74,24 @@ impl Entry for Key {
     const GROUP: &'static str = "keys";
 
     fn check(&self) -> Result<(), String> {
-        let digits = self.hash.strip_prefix(HASHED).unwrap_or_default();
-        let whole = digits.len() == 64
-            && digits
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !whole {
-            return Err(format!(
-                "`hash` has to be \"{HASHED}\" and 64 hexadecimal digits"
-            ));
-        }
+        check_hash(&self.hash)?;
         super::check_name(&self.name)
     }
+}
+
+/// Somebody may have written it by hand.
+pub(super) fn check_hash(hash: &str) -> Result<(), String> {
+    let digits = hash.strip_prefix(HASHED).unwrap_or_default();
+    let whole = digits.len() == 64
+        && digits
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if whole {
+        return Ok(());
+    }
+    Err(format!(
+        "`hash` has to be \"{HASHED}\" and 64 hexadecimal digits"
+    ))
 }
 
 impl Key {
@@ -163,11 +169,11 @@ pub struct Use {
     pub by: Option<String>,
 }
 
-fn hash(key: &str) -> String {
+pub(super) fn hash(key: &str) -> String {
     format!("{HASHED}{:x}", Sha256::digest(key.as_bytes()))
 }
 
-fn make_up() -> String {
+pub(super) fn make_up() -> String {
     let mut random = rand::rng();
     let letters = (0..LENGTH)
         .map(|_| LETTERS[random.random_range(0..LETTERS.len())] as char);

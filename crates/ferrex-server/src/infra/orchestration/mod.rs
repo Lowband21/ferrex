@@ -8,6 +8,7 @@ mod catalog;
 
 use std::{
     fmt,
+    path::PathBuf,
     sync::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicU64, Ordering},
@@ -54,7 +55,7 @@ use ferrex_core::domain::scan::orchestration::{
         TranscriptExtractJob, TranscriptExtractTrigger,
     },
     lease::{DequeueRequest, JobLease},
-    missing::{MissingMediaRepository, MissingMediaSettler},
+    missing::{MissingMediaRepository, MissingMediaSettler, MissingSettlement},
     problem::MediaProblemLog,
     queue::{DurableJobState, QueueService},
     runtime::{
@@ -350,6 +351,19 @@ impl ScanOrchestrator {
     ) -> Result<()> {
         self.runtime
             .submit_library_command_and_wait(library_id, command)
+            .await
+    }
+
+    /// Takes files out of a library at once, because the program that
+    /// manages them has deleted them. What is still on disk stays.
+    pub async fn settle_deleted(
+        &self,
+        library_id: LibraryId,
+        paths: &[PathBuf],
+    ) -> Result<MissingSettlement> {
+        let now = chrono::Utc::now();
+        self.missing_files
+            .settle_deleted(library_id, paths, now)
             .await
     }
 

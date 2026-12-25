@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT program, tmdb_id, tvdb_id, imdb_id FROM match_hints\n         WHERE path = ANY($1)\n         ORDER BY length(path) DESC\n         LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "program",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "tvdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "imdb_id",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "9e6617337159886632b38d4a576e48ca1877e72b8f4ad75f10c608e1cac18adf"
+}

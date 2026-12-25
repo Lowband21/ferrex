@@ -1673,4 +1673,14 @@ impl MissingMediaRepository for PostgresMediaRepository {
 
         Ok(result.rows_affected())
     }
+
+    async fn mark_missing(
+        &self,
+        library_id: LibraryId,
+        paths: &[PathBuf],
+    ) -> Result<u64> {
+        let paths = paths.iter().map(|p| p.to_string_lossy().into_owned());
+        self.mark_missing_by_prefixes(library_id, paths.collect())
+            .await
+    }
 }

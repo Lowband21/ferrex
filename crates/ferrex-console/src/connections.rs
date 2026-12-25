@@ -1,6 +1,8 @@
 //! Other programs that work with the server.
 
+use crate::libraries::Kind;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Everything that is connected.
 pub const CONNECTIONS: &str = "/api/v1/admin/connections";
@@ -14,11 +16,27 @@ pub const TARGETS: &str = "/api/v1/admin/connections/notify";
 pub const TARGET: &str = "/api/v1/admin/connections/notify/{id}";
 /// Sends a message to a [`Trial`], whether or not it is saved.
 pub const TRY_TARGET: &str = "/api/v1/admin/connections/notify/try";
+/// A POST with a [`WantedProgram`] connects a program that brings films or
+/// series. The answer is [`Connected`].
+pub const PROGRAMS: &str = "/api/v1/admin/connections/programs";
+/// One of them. PUT changes it to a [`WantedProgram`], and the answer is
+/// [`Connected`]. DELETE disconnects it, and the answer is [`Parted`].
+pub const PROGRAM: &str = "/api/v1/admin/connections/programs/{id}";
+/// A POST finds out whether it works, and puts right what it can. If it does
+/// not, the refusal says why.
+pub const TRY_PROGRAM: &str = "/api/v1/admin/connections/programs/{id}/try";
+/// Looks at the program of a [`Visit`] without connecting it. The answer is a
+/// [`Sight`]. Without an address, it only says where a program may find this
+/// server.
+pub const VISIT: &str = "/api/v1/admin/connections/programs/look";
+/// Where a connected program tells what it did, with a key of its own. Any
+/// message will do that names a folder or a file.
+pub const EVENTS: &str = "/api/v1/connections/{id}/events";
 /// The longest name that something may have.
 pub const LONGEST_NAME: usize = 60;
 
 /// What the console knows about other programs.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connections {
     /// The file that they are kept in.
     pub file: String,
@@ -26,6 +44,8 @@ pub struct Connections {
     pub keys: Vec<Key>,
     /// Where messages go, by their names.
     pub targets: Vec<Target>,
+    /// Programs that bring films and series, by their names.
+    pub programs: Vec<Program>,
 }
 
 /// A key that another program uses here.
@@ -81,14 +101,14 @@ impl May {
         match self {
             Self::Look => {
                 "Sees whether the server is well, who is watching, what it \
-                 works on and which libraries it has. Changes nothing."
+                 works on and which libraries it has, and changes nothing"
             }
-            Self::Scan => "Sees the same, and has libraries scanned.",
+            Self::Scan => "Sees the same, and has libraries scanned",
             Self::Everything => {
                 "Does what an administrator may do, except make keys, \
-                 restore backups and erase the server."
+                 restore backups and erase the server"
             }
-            Self::Unknown => "Update this app to see what it does.",
+            Self::Unknown => "Update this app to see what it does",
         }
     }
 }
@@ -296,17 +316,161 @@ impl Wish {
         match self {
             Self::Needs => {
                 "A folder is gone, a disk is full, a key is refused or a \
-                 backup failed. Each trouble is told once."
+                 backup failed. Each trouble is told once"
             }
-            Self::Well => "What was told before is over.",
-            Self::Backup => "Only backups that could not be made.",
+            Self::Well => "What was told before is over",
+            Self::Backup => "Only backups that could not be made",
             Self::Device => {
-                "Somebody signs in on a device that this server does not know."
+                "Somebody signs in on a device that this server does not know"
             }
             Self::Titles => {
-                "New films and episodes, in one message when a scan is done."
+                "New films and episodes, in one message when a scan is done"
             }
-            Self::Unknown => "Update this app to see what it is.",
+            Self::Unknown => "Update this app to see what it is",
         }
     }
+}
+
+/// A program that puts films or series into the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// Its name in addresses, which stays the same.
+    pub id: String,
+    /// What people call it.
+    pub name: String,
+    /// What it brings, films or series or both, as far as anybody knows.
+    pub brings: Vec<Kind>,
+    /// Its version, if it told.
+    pub version: Option<String>,
+    /// Where it is. This is empty if somebody has it send messages here by
+    /// hand, because Ferrex never asks such a program for anything.
+    pub address: String,
+    /// Where it finds this server.
+    pub reach: String,
+    /// Its folders, and what they are called here.
+    pub folders: Vec<Folder>,
+    /// How many more there are, of libraries that the reader may not see.
+    pub hidden: usize,
+    /// When it last told of something.
+    pub heard_at: Option<String>,
+    /// What that was, unless it is in a library that the reader may not see.
+    pub heard_of: Option<Heard>,
+    /// Why it does not work as it should.
+    pub problem: Option<String>,
+}
+
+impl Program {
+    /// Whether somebody has entered in the program itself where to send its
+    /// messages.
+    pub fn is_by_hand(&self) -> bool {
+        self.address.is_empty()
+    }
+}
+
+/// What a program told of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heard {
+    /// What it was, such as `Heat (1995)` or `a test`.
+    pub title: String,
+    /// Whether that is somewhere here.
+    pub found: bool,
+}
+
+/// A folder of such a program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    /// What the program calls it.
+    pub there: String,
+    /// What it is called here, if that is known. An empty name says that it
+    /// is meant to stay out of Ferrex.
+    pub here: Option<String>,
+    /// The library that it belongs to.
+    pub library: Option<String>,
+}
+
+/// What somebody wants the connection to be. An address and a key are enough
+/// for a program that Ferrex can set up, and a name for all others. The server
+/// works out the rest.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WantedProgram {
+    /// What to call it, if not as it calls itself.
+    pub name: String,
+    /// Where it is, such as `http://nas:8080`. If this is empty, somebody has
+    /// it send its messages here by hand.
+    pub address: String,
+    /// Its key, from its settings. Without one, a connection that is there
+    /// already keeps the one it has.
+    pub key: Option<String>,
+    /// Where it finds this server, if that has to be corrected.
+    pub reach: Option<String>,
+    /// What its folders are called here, by what it calls them, as far as
+    /// that has to be corrected. An empty name keeps one out of Ferrex.
+    pub folders: BTreeMap<String, String>,
+    /// Whether to make a new address for one that was connected by hand. The
+    /// old one stops working.
+    pub renew: bool,
+}
+
+impl std::fmt::Debug for WantedProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WantedProgram")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A program to look at before it is connected or changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visit {
+    /// The connection that it changes, if it is one that is there already.
+    pub id: Option<String>,
+    /// What to look at.
+    pub program: WantedProgram,
+}
+
+/// A connection that was just made or changed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connected {
+    /// Everything that is connected now.
+    pub connections: Connections,
+    /// Where the program has to send its messages, with the key in it, if
+    /// somebody has to enter that there. Nobody can see it again.
+    pub enter: Option<String>,
+}
+
+impl std::fmt::Debug for Connected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connected")
+            .field("connections", &self.connections)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a look at a program found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sight {
+    /// What it brings, films or series or both.
+    pub brings: Vec<Kind>,
+    /// What it calls itself.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+    /// Its address, corrected if it was not quite right.
+    pub address: String,
+    /// Where it probably finds this server.
+    pub reach: String,
+    /// Its folders, and what they are probably called here.
+    pub folders: Vec<Folder>,
+    /// How many more there are, of libraries that the reader may not see.
+    pub hidden: usize,
+}
+
+/// What became of a connection that was ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parted {
+    /// Everything that is still connected.
+    pub connections: Connections,
+    /// What somebody has to do in the program, if it could not be told.
+    pub left: Option<String>,
 }

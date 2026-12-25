@@ -1,0 +1,451 @@
+//! What the folders of another program are called here.
+//!
+//! Such a program often runs in a container, or on another machine, and
+//! calls the same folder something else. The end of a path is the same here,
+//! and tells which folder is which.
+
+use ferrex_core::{
+    domain::{
+        media::tv_parser::TvParser,
+        scan::{
+            actors::{folder::is_hidden, is_media_file_path},
+            orchestration::scan_cursor::{as_it_lies, normalize_path},
+        },
+    },
+    types::{Library, LibraryId, library::LibraryType},
+};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+/// So much of the end of a path is looked for in the libraries.
+const LONGEST_END: usize = 8;
+
+/// What each folder of a program is called here. An empty name keeps the
+/// folder out of Ferrex.
+pub(super) type Folders = BTreeMap<String, String>;
+
+/// What stands between two folders on the machine that a path is from.
+fn between(path: &str) -> impl Fn(char) -> bool + Copy + use<> {
+    let windows = !path.starts_with('/');
+    move |letter| letter == '/' || (windows && letter == '\\')
+}
+
+/// The folders of a path, however the machine writes them that it is on.
+pub(super) fn parts(path: &str) -> Vec<&str> {
+    let parts = path.split(between(path));
+    parts.filter(|part| !part.is_empty()).collect()
+}
+
+/// The folder that is left of a path without its last parts. It is never all
+/// of a disk or of a machine.
+fn above(path: &str, last: usize) -> Option<&str> {
+    let between = between(path);
+    let mut folder = path.trim_end_matches(between);
+    for _ in 0..last {
+        folder = &folder[..folder.rfind(between)?];
+        folder = folder.trim_end_matches(between);
+    }
+    // A drive or another machine comes first.
+    let elsewhere = !folder.starts_with('/') || folder.starts_with("//");
+    (parts(folder).len() > usize::from(elsewhere)).then_some(folder)
+}
+
+/// Whether a folder has a season of a series in it, as far as its name tells.
+pub(super) fn is_season(name: &str) -> bool {
+    TvParser::parse_season_folder(name).is_some()
+}
+
+/// The folder of a program that the title of a path lies in, and what the
+/// title is called there, as far as the path tells: `/tv` and `Dark` for
+/// `/tv/Dark/Season 1/Dark S01E01.mkv`.
+pub(super) fn title_of(path: &str) -> Option<(&str, &str)> {
+    let all = parts(path);
+    let is_file = is_media_file_path(Path::new(path));
+    let mut folders = all.len() - usize::from(is_file);
+    while folders > 1 && is_season(all[folders - 1]) {
+        folders -= 1;
+    }
+    let folder = || above(path, all.len() - folders.checked_sub(1)?);
+    if let Some(folder) = folder() {
+        return Some((folder, all[folders - 1]));
+    }
+    // A film can lie there without a folder of its own.
+    is_file.then(|| Some((above(path, 1)?, *all.last()?)))?
+}
+
+/// What comes after `folder` in a path, if it lies in there.
+pub(super) fn below<'a>(path: &'a str, folder: &str) -> Option<Vec<&'a str>> {
+    // A machine with drives does not tell large letters from small ones.
+    let same = |one: &str, other: &str| {
+        one == other
+            || (!folder.starts_with('/') && one.eq_ignore_ascii_case(other))
+    };
+    let (path, folder) = (parts(path), parts(folder));
+    let inside = path.len() >= folder.len()
+        && path
+            .iter()
+            .zip(&folder)
+            .all(|(one, other)| same(one, other));
+    // Nobody gets out of a folder this way.
+    let honest = !path.iter().any(|part| matches!(*part, "." | ".."));
+    (inside && honest).then(|| path[folder.len()..].to_vec())
+}
+
+fn join(folder: &Path, rest: &[&str]) -> PathBuf {
+    let mut path = folder.to_path_buf();
+    path.extend(rest);
+    path
+}
+
+/// Where a path leads, also if the end of it is not there any more.
+pub(super) fn without_links(path: &Path) -> PathBuf {
+    let real = path.ancestors().find(|one| one.exists()).and_then(|there| {
+        let real = normalize_path(there).ok()?;
+        let rest = path.strip_prefix(there).ok()?;
+        Some(Path::new(&real).iter().chain(rest).collect())
+    });
+    real.unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Where a path of the program is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Place {
+    Here(PathBuf),
+    /// Somebody chose to keep it out of Ferrex.
+    LeftOut,
+    /// Nobody knows what that is called here.
+    Unknown,
+}
+
+/// The nearest known folder around a path of the program, with its name
+/// here.
+pub(super) fn nearest<'a>(
+    folders: &'a Folders,
+    path: &str,
+) -> Option<(&'a String, &'a String)> {
+    let around = folders.iter();
+    let around = around.filter(|(there, _)| below(path, there).is_some());
+    around.max_by_key(|(there, _)| parts(there).len())
+}
+
+/// Finds a path of the program here. The nearest known folder around it
+/// counts.
+pub(super) fn place(folders: &Folders, path: &str) -> Place {
+    let Some((there, here)) = nearest(folders, path) else {
+        return Place::Unknown;
+    };
+    if here.is_empty() {
+        return Place::LeftOut;
+    }
+    let rest = below(path, there).unwrap_or_default();
+    Place::Here(join(Path::new(here), &rest))
+}
+
+/// Where a path ends here in the same way as there.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct SameEnd {
+    pub spots: Vec<Spot>,
+    /// How many of its last folders and files are the same.
+    pub parts: usize,
+    /// What the folder around them is called there and here, if there is only
+    /// one place that it can be.
+    pub names: Option<(String, String)>,
+}
+
+/// A place in one of the libraries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Spot {
+    pub library: LibraryId,
+    /// What the library has in it.
+    pub holds: LibraryType,
+    /// Which folder of the library it lies in.
+    pub root: u16,
+    /// Below that folder as somebody entered it.
+    pub path: PathBuf,
+    /// Without links on the way, as the scanner writes it down.
+    pub stored: PathBuf,
+    /// The folder of the title, or the file if it has none. The scanner
+    /// looks at all of it at once.
+    pub title: PathBuf,
+}
+
+/// The folders of all libraries.
+#[derive(Debug)]
+pub(super) struct Shelves(Vec<Shelf>);
+
+#[derive(Debug)]
+struct Shelf {
+    library: LibraryId,
+    holds: LibraryType,
+    root: u16,
+    /// As somebody entered it.
+    folder: PathBuf,
+    /// Without links on the way.
+    real: PathBuf,
+}
+
+impl Shelf {
+    /// A place below the folder. All of the folder is no place in it, nor is
+    /// anything that scans leave out, such as `.recycle`.
+    fn spot(&self, rest: &Path) -> Option<Spot> {
+        let rest = as_it_lies(&self.folder, rest);
+        if rest.iter().any(|name| is_hidden(&name.to_string_lossy())) {
+            return None;
+        }
+        let title = rest.iter().next()?;
+        Some(Spot {
+            library: self.library,
+            holds: self.holds,
+            root: self.root,
+            title: self.folder.join(title),
+            path: self.folder.join(&rest),
+            stored: self.real.join(&rest),
+        })
+    }
+}
+
+impl Shelves {
+    /// Looks the folders up on the disk.
+    pub fn of(libraries: &[Library]) -> Self {
+        let libraries = libraries.iter().filter(|library| library.enabled);
+        let shelves = libraries.flat_map(|library| {
+            let folders = (0..).zip(&library.paths);
+            folders.filter_map(move |(root, folder)| {
+                Some(Shelf {
+                    library: library.id,
+                    holds: library.library_type,
+                    root,
+                    folder: folder.clone(),
+                    real: normalize_path(folder).ok()?.into(),
+                })
+            })
+        });
+        Self(shelves.collect())
+    }
+
+    /// Finds a path in the libraries, however the two are written. All of a
+    /// library is no place in it.
+    pub fn find(&self, path: &Path) -> Vec<Spot> {
+        let lies = |shelf: &Shelf, path: &Path| {
+            let rest = path.strip_prefix(&shelf.folder);
+            let rest = rest.or_else(|_| path.strip_prefix(&shelf.real));
+            rest.ok().map(Path::to_path_buf)
+        };
+        let mut spots = self.spots(|shelf| lies(shelf, path));
+        if spots.is_empty() {
+            let real = without_links(path);
+            spots = self.spots(|shelf| lies(shelf, &real));
+        }
+        spots
+    }
+
+    /// Whether a path is all of a library, or more than that.
+    pub fn is_whole(&self, path: &Path) -> bool {
+        self.0.iter().any(|shelf| {
+            shelf.folder.starts_with(path) || shelf.real.starts_with(path)
+        })
+    }
+
+    fn spots(&self, rest: impl Fn(&Shelf) -> Option<PathBuf>) -> Vec<Spot> {
+        let mut spots: Vec<Spot> = Vec::new();
+        for shelf in &self.0 {
+            if spots.iter().any(|spot| spot.library == shelf.library) {
+                continue;
+            }
+            let rest = rest(shelf);
+            spots.extend(rest.and_then(|rest| shelf.spot(&rest)));
+        }
+        spots
+    }
+
+    /// Finds a path whose beginning nobody knows here. What counts is the
+    /// longest end of it that is there.
+    pub fn by_end(&self, path: &str) -> SameEnd {
+        let all = parts(path);
+        for parts in (1..=all.len().min(LONGEST_END)).rev() {
+            let end: PathBuf = all[all.len() - parts..].iter().collect();
+            let there = self.0.iter().filter_map(|shelf| {
+                let spot = shelf.spot(&end)?;
+                let about = spot.path.metadata().ok()?;
+                Some((shelf, spot, about.is_dir()))
+            });
+            let there: Vec<_> = there.collect();
+            let Some((shelf, first, is_folder)) = there.first() else {
+                continue;
+            };
+            // Two libraries can share a folder, and then it is one place.
+            let same = |(_, spot, _): &(&Shelf, Spot, bool)| {
+                spot.stored == first.stored
+            };
+            // Many files have the same name, each in a folder of its own.
+            let sure = there.iter().all(same) && (parts > 1 || *is_folder);
+            let here = shelf.folder.to_str().filter(|_| sure);
+            let names = above(path, parts).zip(here);
+            return SameEnd {
+                parts,
+                names: names.map(|(a, b)| (a.to_owned(), b.to_owned())),
+                spots: there.into_iter().map(|(_, spot, _)| spot).collect(),
+            };
+        }
+        SameEnd::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::types::library::{LibraryLikeMut, LibraryType};
+    use std::{fs, slice};
+
+    fn folders(all: &[(&str, &str)]) -> Folders {
+        let all = all.iter().map(|(a, b)| ((*a).into(), (*b).into()));
+        all.collect()
+    }
+
+    #[test]
+    fn a_path_there_is_found_here() {
+        let known = folders(&[
+            ("/data/films", "/srv/films"),
+            ("/data/films/4k", "/mnt/uhd"),
+            ("/data/test", ""),
+            ("D:\\Series", "/srv/series"),
+        ]);
+        let here = |path: &str| Place::Here(path.into());
+        for (there, expected) in [
+            ("/data/films/Heat (1995)", here("/srv/films/Heat (1995)")),
+            (
+                "/data/films/4k/Heat/Heat.mkv",
+                here("/mnt/uhd/Heat/Heat.mkv"),
+            ),
+            ("/data/films/", here("/srv/films")),
+            ("/data/films2/Heat", Place::Unknown),
+            ("/data/test/Heat", Place::LeftOut),
+            (
+                "d:\\series\\Dark\\S01/e.mkv",
+                here("/srv/series/Dark/S01/e.mkv"),
+            ),
+            ("/data/films/AC\\DC", here("/srv/films/AC\\DC")),
+            ("/data/films/../../etc/passwd", Place::Unknown),
+        ] {
+            assert_eq!(place(&known, there), expected, "{there}");
+        }
+    }
+
+    #[test]
+    fn a_path_tells_which_folder_its_title_is_in() {
+        for (path, folder, title) in [
+            ("/movies/Heat (1995)/heat.mkv", "/movies", "Heat (1995)"),
+            ("/data/tv/Dark/Season 1/a.mkv", "/data/tv", "Dark"),
+            ("/tv/Dark/Specials/", "/tv", "Dark"),
+            ("/movies/heat.mkv", "/movies", "heat.mkv"),
+            (r"D:\Films\Heat\heat.mkv", r"D:\Films", "Heat"),
+            (r"\\nas\films\Heat", r"\\nas\films", "Heat"),
+        ] {
+            assert_eq!(title_of(path), Some((folder, title)), "{path}");
+        }
+        for path in ["/heat.mkv", "/movies", r"D:\Heat", r"\\nas\films", "/"] {
+            assert_eq!(title_of(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_path_tells_where_it_is() {
+        let disk = tempfile::tempdir().unwrap();
+        let disk = disk.path().canonicalize().unwrap();
+        let (films, uhd) = (disk.join("films"), disk.join("uhd"));
+        let put = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"").unwrap();
+        };
+        put(films.join("Heat (1995)/heat.mkv"));
+        put(films.join("alone.mkv"));
+        // A Mac writes this name in the other way.
+        put(films.join("Ame\u{301}lie/a.mkv"));
+        put(uhd.join("Heat (1995)/uhd.mkv"));
+        let kind = LibraryType::Movies;
+        let library = |folders: &[&PathBuf]| {
+            let folders = folders.iter().map(|one| (*one).clone()).collect();
+            Library::new("Films".into(), kind, folders)
+        };
+        let shelves = Shelves::of(&[library(&[&films]), library(&[&uhd])]);
+        let find = |path: &str| {
+            let found = shelves.by_end(path);
+            let spots = found.spots.iter().map(|spot| spot.path.clone());
+            let names = found.names.map(|(there, here)| (there, here.into()));
+            (spots.collect::<Vec<_>>(), names)
+        };
+        let known = |there: &str, here: &PathBuf| {
+            Some((there.to_owned(), here.clone()))
+        };
+
+        let heat = films.join("Heat (1995)/heat.mkv");
+        let found = find("/data/movies/Heat (1995)/heat.mkv");
+        assert_eq!(found, (vec![heat], known("/data/movies", &films)));
+        let found = find(r"D:\4k\Heat (1995)\uhd.mkv");
+        let heat = uhd.join("Heat (1995)/uhd.mkv");
+        assert_eq!(found, (vec![heat], known(r"D:\4k", &uhd)));
+        let amelie = films.join("Ame\u{301}lie/a.mkv");
+        let found = find("/movies/Am\u{e9}lie/a.mkv");
+        assert_eq!(found, (vec![amelie], known("/movies", &films)));
+
+        // Both have this folder. A file can lie in another one there.
+        let both = [&films, &uhd].map(|one| one.join("Heat (1995)"));
+        let found = find("/movies/Heat (1995)");
+        assert_eq!(found, (both.to_vec(), None));
+        let alone = vec![films.join("alone.mkv")];
+        assert_eq!(find("/movies/Alone/alone.mkv"), (alone, None));
+        // Nobody can say what all of the disk is called here.
+        assert_eq!(find("/Heat (1995)/heat.mkv").1, None);
+        assert_eq!(find("/movies/Ronin/ronin.mkv"), (vec![], None));
+
+        // Two libraries can share a folder.
+        let shelves = Shelves::of(&[library(&[&films]), library(&[&films])]);
+        let found = shelves.by_end("/movies/Heat (1995)/heat.mkv");
+        assert_eq!((found.spots.len(), found.names.is_some()), (2, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_place_in_a_library_is_found_through_links() {
+        let disk = tempfile::tempdir().unwrap();
+        let real = disk.path().canonicalize().unwrap().join("disk1");
+        fs::create_dir_all(real.join("Heat")).unwrap();
+        let link = disk.path().join("films");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let folders = vec![link.clone()];
+        let mut library =
+            Library::new("Films".into(), LibraryType::Movies, folders);
+        let find = |library: &Library, path: &Path| {
+            Shelves::of(slice::from_ref(library)).find(path)
+        };
+        for path in [link.join("Heat/heat.mkv"), real.join("Heat/heat.mkv")] {
+            let found = find(&library, &path);
+            assert_eq!(found.len(), 1, "{path:?}");
+            assert_eq!(found[0].path, link.join("Heat/heat.mkv"));
+            assert_eq!(found[0].stored, real.join("Heat/heat.mkv"));
+            assert_eq!(found[0].title, link.join("Heat"));
+        }
+        assert_eq!(find(&library, &link), []);
+        assert_eq!(find(&library, disk.path()), []);
+        let shelves = Shelves::of(slice::from_ref(&library));
+        assert!(shelves.is_whole(&link) && shelves.is_whole(disk.path()));
+        assert!(!shelves.is_whole(&link.join("Heat")));
+
+        // Another link leads there, and the film is gone.
+        let other = disk.path().join("other");
+        std::os::unix::fs::symlink(&real, &other).unwrap();
+        for gone in ["Ronin/ronin.mkv", "Heat/heat.mkv"] {
+            let found = find(&library, &other.join(gone));
+            assert_eq!(found.len(), 1, "{gone}");
+            assert_eq!(found[0].stored, real.join(gone));
+        }
+        assert_eq!(without_links(&other), real);
+        let nowhere = Path::new("/nowhere/a.mkv");
+        assert_eq!(without_links(nowhere), nowhere);
+
+        library.enabled = false;
+        assert_eq!(find(&library, &link.join("Heat/heat.mkv")), []);
+    }
+}

@@ -6,6 +6,9 @@
 //! settler runs periodically: a file back on disk is cleared, and a file still
 //! missing after the grace period is tombstoned, unless its library root is
 //! unreachable (an unmounted share must not empty the catalog).
+//!
+//! A program that manages the files can also say that it has deleted one for
+//! good. Such a file needs no grace period.
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::iter;
@@ -66,6 +69,14 @@ pub trait MissingMediaRepository: Send + Sync {
 
     /// Clear the missing mark of files found on disk again.
     async fn clear_missing(&self, ids: &[Uuid]) -> Result<u64>;
+
+    /// Mark the available files of a library at or below these paths as
+    /// missing.
+    async fn mark_missing(
+        &self,
+        library_id: LibraryId,
+        paths: &[PathBuf],
+    ) -> Result<u64>;
 }
 
 /// What one settle pass did.
@@ -139,6 +150,34 @@ impl MissingMediaSettler {
         now: DateTime<Utc>,
     ) -> Result<MissingSettlement> {
         let cutoff = now.checked_sub_signed(self.grace).unwrap_or(now);
+        self.settle_before(cutoff, |_| true).await
+    }
+
+    /// Settle the files at or below `paths` at once, because the program that
+    /// manages them has deleted them. Files still on disk stay listed, and so
+    /// does everything below a root that cannot be reached.
+    pub async fn settle_deleted(
+        &self,
+        library_id: LibraryId,
+        paths: &[PathBuf],
+        now: DateTime<Utc>,
+    ) -> Result<MissingSettlement> {
+        self.files.mark_missing(library_id, paths).await?;
+        // The database has a clock of its own, which may be ahead.
+        let cutoff = now + Duration::days(1);
+        self.settle_before(cutoff, |file| {
+            let path = Path::new(&file.path_norm);
+            file.library_id == library_id
+                && paths.iter().any(|deleted| path.starts_with(deleted))
+        })
+        .await
+    }
+
+    async fn settle_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        concerns: impl Fn(&MissingMediaFile) -> bool,
+    ) -> Result<MissingSettlement> {
         let mut settlement = MissingSettlement::default();
         let mut roots = HashMap::new();
         let mut after = None;
@@ -153,7 +192,7 @@ impl MissingMediaSettler {
 
             let mut returned = Vec::new();
             let mut expired = Vec::new();
-            for file in batch {
+            for file in batch.into_iter().filter(&concerns) {
                 match on_disk(&file.path_norm).await {
                     OnDisk::Present if !in_hidden(&file, &mut roots).await => {
                         returned.push(file.id)
@@ -395,6 +434,15 @@ mod tests {
             files.retain(|(file, _)| !ids.contains(&file.id));
             Ok((before - files.len()) as u64)
         }
+
+        /// The files of the tests are missing from the beginning.
+        async fn mark_missing(
+            &self,
+            _library_id: LibraryId,
+            _paths: &[PathBuf],
+        ) -> Result<u64> {
+            Ok(0)
+        }
     }
 
     fn missing(
@@ -530,5 +578,72 @@ mod tests {
         assert_eq!(state.get(&gone.id), Some(&false));
         assert_eq!(state.get(&recent.id), Some(&true), "still in grace");
         assert_eq!(state.get(&offline.id), Some(&true), "root unreachable");
+    }
+
+    #[tokio::test]
+    async fn an_announced_deletion_needs_no_grace_period() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("films");
+        std::fs::create_dir_all(root.join("Stays")).unwrap();
+        std::fs::write(root.join("Stays/film.mkv"), b"film").unwrap();
+        // The clock of the database is a little ahead.
+        let now = Utc::now();
+        let since = now + Duration::seconds(3);
+        let gone = missing(&root, "Gone/film.mkv", since);
+        let other = missing(&root, "Gone 2/film.mkv", since);
+        let stays = missing(&root, "Stays/film.mkv", since);
+        let files = Arc::new(MemoryFiles::default());
+        let all = [&gone, &other, &stays];
+        let all = all.into_iter().map(|file| (file.clone(), true));
+        files.files.lock().await.extend(all);
+
+        let grace = std::time::Duration::from_secs(15 * 60);
+        let settler = MissingMediaSettler::new(files.clone(), grace);
+        let deleted = [root.join("Gone"), root.join("Stays/film.mkv")];
+        let settlement = settler
+            .settle_deleted(gone.library_id, &deleted, now)
+            .await
+            .unwrap();
+
+        let expected = MissingSettlement {
+            tombstoned: 1,
+            returned: 1,
+            deferred: 0,
+        };
+        assert_eq!(settlement, expected);
+        let left = files.files.lock().await;
+        let left: Vec<_> = left.iter().map(|(f, on)| (f.id, *on)).collect();
+        assert_eq!(left, [(gone.id, false), (other.id, true)]);
+    }
+
+    /// The folder of the library has become a link since. Its files are named
+    /// after the place that the link leads to.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_announced_deletion_waits_while_the_share_is_away() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (share, films) = (home.join("share"), home.join("films"));
+        std::fs::create_dir(&share).unwrap();
+        std::os::unix::fs::symlink(&share, &films).unwrap();
+        let now = Utc::now();
+        let gone = MissingMediaFile {
+            library_roots: vec![films.to_string_lossy().into_owned()],
+            ..missing(&share, "Gone/film.mkv", now)
+        };
+        let library = gone.library_id;
+        let files = Arc::new(MemoryFiles::default());
+        files.files.lock().await.push((gone, true));
+        let grace = std::time::Duration::from_secs(15 * 60);
+        let settler = MissingMediaSettler::new(files, grace);
+        let deleted = [share.join("Gone")];
+        let settle = || settler.settle_deleted(library, &deleted, now);
+
+        let away = settle().await.unwrap();
+        assert_eq!((away.tombstoned, away.deferred), (0, 1));
+
+        std::fs::create_dir(share.join("Stays")).unwrap();
+        let back = settle().await.unwrap();
+        assert_eq!((back.tombstoned, back.deferred), (1, 0));
     }
 }

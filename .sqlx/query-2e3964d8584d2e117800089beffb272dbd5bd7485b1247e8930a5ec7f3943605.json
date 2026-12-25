@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO match_hints (path, program, tmdb_id, tvdb_id, imdb_id)\n             SELECT DISTINCT ON (path) path, $1, tmdb, tvdb, imdb\n             FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::text[])\n                 AS told (path, tmdb, tvdb, imdb)\n             ON CONFLICT (path) DO UPDATE SET\n                 program = EXCLUDED.program, tmdb_id = EXCLUDED.tmdb_id,\n                 tvdb_id = EXCLUDED.tvdb_id, imdb_id = EXCLUDED.imdb_id,\n                 told_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "Int8Array",
+        "Int8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e3964d8584d2e117800089beffb272dbd5bd7485b1247e8930a5ec7f3943605"
+}

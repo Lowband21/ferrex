@@ -17,6 +17,7 @@ pub mod lab;
 pub mod library;
 pub mod library_facts;
 pub mod match_decisions;
+pub mod match_hints;
 pub mod match_verdicts;
 pub mod media;
 pub mod media_inspections;
