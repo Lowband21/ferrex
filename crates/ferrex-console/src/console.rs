@@ -1,0 +1,781 @@
+//! The console as a whole: what is open, what is known, and what to ask next.
+//!
+//! Whoever draws it calls [`Console::tick`] about once a second and after
+//! everything that a person does, sends the requests it returns, and hands
+//! the answers to [`Console::answer`]. What to show is always here.
+
+use crate::{
+    ask::{Answer, Ask, Method, Request, Trouble, done, read},
+    backup::{self, Backups},
+    clock::Clock,
+    health::{self, Health},
+    log::{Level, Line, Page as LogPage, Question},
+    machine::{self, Machine, Measurements},
+    page::Page,
+    settings::SettingsDesk,
+};
+use ferrex_api_types::api::{
+    routes::v1::admin::playback as playback_routes,
+    types::playback::{PlaybackActivity, PlaybackCoverage, PlaybackDevice},
+};
+use ferrex_settings::wire::{self, HistoryEntry, SettingsView};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// Everything the console knows and shows.
+#[derive(Debug, Default)]
+pub struct Console {
+    page: Page,
+    clock: Clock,
+    feeds: BTreeMap<Feed, Timing>,
+    /// Since when the server does not answer.
+    lost_at: Option<i64>,
+    deeds: BTreeMap<u32, Deed>,
+    next_deed: u32,
+    notices: Vec<Notice>,
+    /// How the server is.
+    pub health: Option<Health>,
+    /// What the machine is doing.
+    pub machine: Machine,
+    /// Who is watching.
+    pub activity: Option<PlaybackActivity>,
+    /// Devices that have played something, the last seen first.
+    pub devices: Option<Vec<PlaybackDevice>>,
+    /// How the library would play on the device that is looked at.
+    pub coverage: Option<(String, PlaybackCoverage)>,
+    /// The settings and what is being changed about them.
+    pub settings: SettingsDesk,
+    /// The setting whose changes were asked for.
+    looked_at: Option<String>,
+    /// What was changed about the setting that is looked at.
+    pub history: Option<(String, Vec<HistoryEntry>)>,
+    /// The log as it is being looked at.
+    pub log: LogDesk,
+    /// All backups.
+    pub backups: Option<Backups>,
+}
+
+/// Something that is asked for again and again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Feed {
+    Health,
+    Machine,
+    Activity,
+    Devices,
+    Settings,
+    Log,
+    Backups,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Timing {
+    /// Waiting for an answer since then.
+    asked_at: Option<i64>,
+    /// When to ask again.
+    due_at: i64,
+    /// Failures in a row.
+    failed: u32,
+    /// This account may not see it.
+    denied: bool,
+}
+
+/// An answer that takes longer is given up on.
+const PATIENCE: i64 = 30_000;
+/// One lost answer is not worth telling.
+const TELL_AFTER: u32 = 2;
+
+impl Feed {
+    const ALL: [Self; 7] = [
+        Self::Health,
+        Self::Machine,
+        Self::Activity,
+        Self::Devices,
+        Self::Settings,
+        Self::Log,
+        Self::Backups,
+    ];
+
+    /// How often to ask, in milliseconds, while a page is open.
+    fn every(self, page: Page) -> Option<i64> {
+        let watched = matches!(page, Page::Overview | Page::Activity);
+        Some(match self {
+            Self::Health => 10_000,
+            Self::Machine if page == Page::Overview => 2_000,
+            Self::Machine => return None,
+            Self::Activity if watched || page == Page::Playback => 3_000,
+            // The menu says how many are watching.
+            Self::Activity => 15_000,
+            Self::Devices if page == Page::Playback => 60_000,
+            Self::Devices => return None,
+            Self::Settings => 10_000,
+            Self::Log if page == Page::Log => 1_500,
+            // The line at the bottom shows the latest.
+            Self::Log => 5_000,
+            Self::Backups if page == Page::Backups => 3_000,
+            Self::Backups => return None,
+        })
+    }
+
+    fn of(ask: &Ask) -> Option<Self> {
+        Some(match ask {
+            Ask::Health => Self::Health,
+            Ask::Machine => Self::Machine,
+            Ask::Activity => Self::Activity,
+            Ask::Devices => Self::Devices,
+            Ask::Settings => Self::Settings,
+            Ask::LogNews => Self::Log,
+            Ask::Backups => Self::Backups,
+            _ => return None,
+        })
+    }
+}
+
+/// Something somebody pressed a button for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deed {
+    /// What it is about, so that its button can show that it is busy.
+    pub about: String,
+    /// What to say when it is done.
+    said: Option<String>,
+}
+
+/// A line that tells how something ended, until it is dismissed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Stays the same while it is shown.
+    pub id: u32,
+    /// What happened.
+    pub text: String,
+    /// Whether it went wrong.
+    pub wrong: bool,
+    /// When it goes by itself. What went wrong stays.
+    until: Option<i64>,
+}
+
+/// How long good news are shown.
+const GOOD_NEWS: i64 = 5_000;
+
+impl Console {
+    /// What is open.
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    /// What time it is.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// Opens a page and asks for what it shows.
+    pub fn open(&mut self, page: Page) -> Vec<Request> {
+        self.page = page;
+        for feed in Feed::ALL {
+            let timing = self.feeds.entry(feed).or_default();
+            if feed.every(page).is_some() {
+                timing.due_at = timing.due_at.min(self.clock.now_ms());
+            }
+        }
+        self.due()
+    }
+
+    /// Time goes on. Returns what to ask now.
+    pub fn tick(&mut self, clock: Clock) -> Vec<Request> {
+        self.clock = clock;
+        let now = clock.now_ms();
+        self.notices
+            .retain(|one| one.until.is_none_or(|until| until > now));
+        self.due()
+    }
+
+    fn due(&mut self) -> Vec<Request> {
+        let now = self.clock.now_ms();
+        let mut requests = Vec::new();
+        for feed in Feed::ALL {
+            let Some(every) = feed.every(self.page) else {
+                continue;
+            };
+            if feed == Feed::Log && !self.log.is_followed() {
+                continue;
+            }
+            let timing = self.feeds.entry(feed).or_default();
+            let waits = timing.asked_at.is_some_and(|at| now - at < PATIENCE);
+            if waits || timing.denied || now < timing.due_at {
+                continue;
+            }
+            timing.asked_at = Some(now);
+            // Whoever does not answer is asked less and less often.
+            let pause = every << timing.failed.min(3);
+            timing.due_at = now + pause.min(30_000.max(every));
+            let (ask, path) = match feed {
+                Feed::Health => (Ask::Health, health::HEALTH.to_owned()),
+                Feed::Machine => {
+                    let after = self.machine.after();
+                    let path = format!("{}?after={after}", machine::MACHINE);
+                    (Ask::Machine, path)
+                }
+                Feed::Activity => {
+                    (Ask::Activity, playback_routes::ACTIVITY.to_owned())
+                }
+                Feed::Devices => {
+                    (Ask::Devices, playback_routes::DEVICES.to_owned())
+                }
+                Feed::Settings => (Ask::Settings, wire::SETTINGS.to_owned()),
+                Feed::Log => (Ask::LogNews, self.log.news().address()),
+                Feed::Backups => (Ask::Backups, backup::BACKUPS.to_owned()),
+            };
+            requests.push(get(ask, path));
+        }
+        requests
+    }
+
+    /// Takes an answer. Returns what to ask because of it.
+    pub fn answer(&mut self, ask: Ask, answer: Answer) -> Vec<Request> {
+        let trouble = match &ask {
+            Ask::Health => put(&mut self.health, answer),
+            Ask::Activity => put(&mut self.activity, answer),
+            Ask::Backups => put(&mut self.backups, answer),
+            Ask::Devices => put(&mut self.devices, answer),
+            Ask::Coverage(device) => {
+                match read(answer) {
+                    Ok(coverage) => {
+                        self.coverage = Some((device.clone(), coverage));
+                    }
+                    Err(trouble) => {
+                        self.say(format!("{}.", trouble.message), true)
+                    }
+                }
+                None
+            }
+            Ask::Machine => read::<Measurements>(answer)
+                .map(|news| self.machine.show(news))
+                .err(),
+            Ask::Settings => match read::<SettingsView>(answer) {
+                Ok(view) => {
+                    let known =
+                        self.settings.view().map(|known| known.revision);
+                    let changed = known.is_some_and(|one| one != view.revision);
+                    self.settings.show(view);
+                    if changed {
+                        self.heard(Feed::Settings, None);
+                        return self.look_again();
+                    }
+                    None
+                }
+                Err(trouble) => Some(trouble),
+            },
+            Ask::LogNews => {
+                read::<LogPage>(answer).map(|page| self.log.add(page)).err()
+            }
+            Ask::LogPage(number) => {
+                let page = read::<LogPage>(answer);
+                return self.log.turn(*number, page);
+            }
+            Ask::History(key) => {
+                if let Ok(entries) = read(answer) {
+                    self.history = Some((key.clone(), entries));
+                }
+                None
+            }
+            Ask::Apply => return self.applied(answer),
+            Ask::Deed(number) => {
+                self.ended(*number, answer);
+                // Whatever it changed should be seen at once.
+                return self.open(self.page);
+            }
+        };
+        if let Some(feed) = Feed::of(&ask) {
+            self.heard(feed, trouble);
+        }
+        Vec::new()
+    }
+
+    fn heard(&mut self, feed: Feed, trouble: Option<Trouble>) {
+        let now = self.clock.now_ms();
+        let timing = self.feeds.entry(feed).or_default();
+        timing.asked_at = None;
+        let Some(trouble) = trouble else {
+            timing.failed = 0;
+            self.lost_at = None;
+            return;
+        };
+        timing.denied = trouble.is_denied();
+        timing.failed += 1;
+        if trouble.status.is_none() && timing.failed >= TELL_AFTER {
+            self.lost_at.get_or_insert(now);
+        }
+    }
+
+    /// Since when the server has not answered, to say it above everything
+    /// else. What was known stays visible.
+    pub fn lost_since(&self) -> Option<i64> {
+        self.lost_at
+    }
+
+    /// Whether this account may not see what a page is about.
+    pub fn is_denied(&self, page: Page) -> bool {
+        let feed = match page {
+            Page::Overview => Feed::Health,
+            Page::Activity => Feed::Activity,
+            Page::Log => Feed::Log,
+            Page::Backups => Feed::Backups,
+            _ => Feed::Settings,
+        };
+        self.feeds.get(&feed).is_some_and(|timing| timing.denied)
+    }
+
+    /// Looks at one setting, with what was changed about it earlier.
+    pub fn look_at_setting(&mut self, key: &str) -> Vec<Request> {
+        // Typing looks at it again and again.
+        if self.looked_at.as_deref() == Some(key) {
+            return Vec::new();
+        }
+        self.looked_at = Some(key.to_owned());
+        self.history = None;
+        let path = format!("{}?key={}", wire::HISTORY, crate::escape(key));
+        vec![get(Ask::History(key.to_owned()), path)]
+    }
+
+    /// Something changed, so there is more to tell about the setting that is
+    /// looked at.
+    fn look_again(&mut self) -> Vec<Request> {
+        let looked_at = self.looked_at.take();
+        looked_at.map_or_else(Vec::new, |key| self.look_at_setting(&key))
+    }
+
+    /// Asks how the library would play on a device.
+    pub fn look_at_device(&mut self, device: &str) -> Vec<Request> {
+        self.coverage = None;
+        let path = playback_routes::COVERAGE.replace("{device}", device);
+        vec![get(Ask::Coverage(device.to_owned()), path)]
+    }
+
+    /// Sends every change that was not applied yet.
+    pub fn apply(&mut self) -> Vec<Request> {
+        let Some(changes) = self.settings.apply() else {
+            return Vec::new();
+        };
+        vec![Request {
+            ask: Ask::Apply,
+            method: Method::Put,
+            path: wire::SETTINGS.to_owned(),
+            body: serde_json::to_string(&changes).ok(),
+        }]
+    }
+
+    /// Takes back changes of settings that were made together.
+    pub fn undo(&mut self, id: u64) -> Vec<Request> {
+        vec![Request {
+            ask: Ask::Apply,
+            method: Method::Post,
+            path: wire::UNDO.replace("{id}", &id.to_string()),
+            body: None,
+        }]
+    }
+
+    fn applied(&mut self, answer: Answer) -> Vec<Request> {
+        match read::<SettingsView>(answer) {
+            Ok(view) => {
+                self.settings.show(view);
+                self.say("Applied".into(), false);
+                return self.look_again();
+            }
+            Err(trouble) => {
+                // A refusal says which of the changes cannot be made.
+                let refused = refusals(&trouble.body);
+                let named = !refused.is_empty();
+                self.settings.refused(refused);
+                if !named {
+                    self.say(format!("{}.", trouble.message), true);
+                }
+                // Somebody else may have changed them in the meantime.
+                self.ask_again(Feed::Settings);
+            }
+        }
+        Vec::new()
+    }
+
+    fn ask_again(&mut self, feed: Feed) {
+        self.feeds.entry(feed).or_default().due_at = 0;
+    }
+
+    /// Does something that a button stands for. `about` names it, so that
+    /// the button can show that it is busy, and `said` is what to say when it
+    /// is done.
+    pub fn act(
+        &mut self,
+        about: impl Into<String>,
+        method: Method,
+        path: String,
+        body: Option<&impl Serialize>,
+        said: Option<&str>,
+    ) -> Vec<Request> {
+        let about = about.into();
+        if self.is_busy(&about) {
+            return Vec::new();
+        }
+        self.next_deed += 1;
+        let said = said.map(str::to_owned);
+        self.deeds.insert(self.next_deed, Deed { about, said });
+        let body = body.and_then(|body| serde_json::to_string(body).ok());
+        vec![Request {
+            ask: Ask::Deed(self.next_deed),
+            method,
+            path,
+            body,
+        }]
+    }
+
+    /// Whether something that a button stands for is still being done.
+    pub fn is_busy(&self, about: &str) -> bool {
+        self.deeds.values().any(|deed| deed.about == about)
+    }
+
+    fn ended(&mut self, number: u32, answer: Answer) {
+        let deed = self.deeds.remove(&number);
+        match (done(answer), deed.and_then(|deed| deed.said)) {
+            (Ok(()), Some(said)) => self.say(said, false),
+            (Ok(()), None) => {}
+            (Err(trouble), _) => {
+                self.say(format!("{}.", trouble.message), true)
+            }
+        }
+    }
+
+    /// Tells how something ended that the app around the console did.
+    pub fn tell(&mut self, text: String, wrong: bool) {
+        self.say(text, wrong);
+    }
+
+    /// Lines that tell how something ended, the latest last.
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    /// Takes a line away.
+    pub fn dismiss(&mut self, id: u32) {
+        self.notices.retain(|notice| notice.id != id);
+    }
+
+    fn say(&mut self, text: String, wrong: bool) {
+        // Saying the same thing twice does not make it clearer.
+        self.notices.retain(|notice| notice.text != text);
+        self.next_deed += 1;
+        let until = (!wrong).then(|| self.clock.now_ms() + GOOD_NEWS);
+        let id = self.next_deed;
+        self.notices.push(Notice {
+            id,
+            text,
+            wrong,
+            until,
+        });
+    }
+}
+
+fn get(ask: Ask, path: String) -> Request {
+    Request {
+        ask,
+        method: Method::Get,
+        path,
+        body: None,
+    }
+}
+
+fn put<T: serde::de::DeserializeOwned>(
+    place: &mut Option<T>,
+    answer: Answer,
+) -> Option<Trouble> {
+    match read(answer) {
+        Ok(news) => {
+            *place = Some(news);
+            None
+        }
+        Err(trouble) => Some(trouble),
+    }
+}
+
+fn refusals(body: &str) -> Vec<ferrex_settings::change::Refusal> {
+    #[derive(serde::Deserialize)]
+    struct Unchanged {
+        data: wire::CheckAnswer,
+    }
+    serde_json::from_str::<Unchanged>(body)
+        .map(|unchanged| unchanged.data.refused)
+        .unwrap_or_default()
+}
+
+/// The log as somebody looks at it.
+#[derive(Debug, Default)]
+pub struct LogDesk {
+    question: Question,
+    /// Tells answers to an earlier question from those to this one.
+    number: u64,
+    lines: Vec<Line>,
+    last: Option<u64>,
+    more: bool,
+    parts: Vec<String>,
+    waiting: bool,
+    paused: bool,
+}
+
+/// More lines would only be slow to draw.
+const LINES_KEPT: usize = 5_000;
+
+impl LogDesk {
+    /// The lines that fit, the latest last.
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// The latest line of all that matter.
+    pub fn latest(&self) -> Option<&Line> {
+        self.lines.last()
+    }
+
+    /// What is being looked for.
+    pub fn question(&self) -> &Question {
+        &self.question
+    }
+
+    /// The parts of the server that wrote something.
+    pub fn parts(&self) -> &[String] {
+        &self.parts
+    }
+
+    /// Whether there are older lines to ask for.
+    pub fn has_more(&self) -> bool {
+        self.more
+    }
+
+    /// Whether an answer is on its way.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Whether new lines appear as they come.
+    pub fn is_followed(&self) -> bool {
+        !self.paused
+    }
+
+    /// Shows new lines as they come, or stops doing so while somebody reads.
+    pub fn follow(&mut self, follow: bool) {
+        self.paused = !follow;
+    }
+
+    fn news(&self) -> Question {
+        Question {
+            after: self.last,
+            ..self.question.clone()
+        }
+    }
+
+    /// Looks for something else.
+    pub fn look_for(
+        &mut self,
+        level: Level,
+        part: Option<String>,
+        find: String,
+    ) -> Vec<Request> {
+        let question = Question {
+            level,
+            part,
+            find,
+            ..Question::default()
+        };
+        if question == self.question {
+            return Vec::new();
+        }
+        self.question = question;
+        self.lines.clear();
+        self.last = None;
+        self.more = false;
+        self.ask(None)
+    }
+
+    /// Goes further back.
+    pub fn go_back(&mut self) -> Vec<Request> {
+        match self.lines.first() {
+            Some(first) if self.more && !self.waiting => {
+                let before = Some(first.id);
+                self.ask(before)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn ask(&mut self, before: Option<u64>) -> Vec<Request> {
+        self.number += 1;
+        self.waiting = true;
+        let question = Question {
+            before,
+            ..self.question.clone()
+        };
+        vec![get(Ask::LogPage(self.number), question.address())]
+    }
+
+    fn turn(
+        &mut self,
+        number: u64,
+        page: Result<LogPage, Trouble>,
+    ) -> Vec<Request> {
+        // Somebody already looks for something else.
+        if number == self.number {
+            self.waiting = false;
+            if let Ok(page) = page {
+                self.more = page.more;
+                self.parts = page.parts;
+                self.last = Some(self.last.unwrap_or(page.last));
+                self.lines.splice(0..0, page.lines);
+            }
+        }
+        Vec::new()
+    }
+
+    fn add(&mut self, page: LogPage) {
+        // Somebody just asked something else, whose answer is on its way.
+        if self.waiting && self.last.is_none() {
+            return;
+        }
+        let known = self.lines.last().map_or(0, |line| line.id);
+        let wanted = |line: &Line| line.id > known && self.question.wants(line);
+        let news: Vec<_> = page.lines.into_iter().filter(wanted).collect();
+        if self.last.is_none() {
+            self.more = page.more;
+        }
+        self.parts = page.parts;
+        self.last = Some(page.last);
+        self.lines.extend(news);
+        let extra = self.lines.len().saturating_sub(LINES_KEPT);
+        if extra > 0 {
+            self.lines.drain(..extra);
+            self.more = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(seconds: i64) -> Clock {
+        Clock::new(1_000_000 + seconds * 1_000, 0)
+    }
+
+    fn asks(requests: &[Request]) -> Vec<Ask> {
+        requests.iter().map(|request| request.ask.clone()).collect()
+    }
+
+    fn ok(data: &str) -> Answer {
+        Ok((200, format!(r#"{{"status":"success","data":{data}}}"#)))
+    }
+
+    const WELL: &str =
+        r#"{"version":"1","started_at":"2026-01-01T00:00:00Z","needs":[]}"#;
+
+    #[test]
+    fn only_what_the_page_shows_is_asked_for() {
+        let mut console = Console::default();
+        let first = asks(&console.tick(at(0)));
+        assert!(first.contains(&Ask::Machine), "the overview has it");
+        assert!(!first.contains(&Ask::Backups));
+        assert_eq!(console.tick(at(1)), [], "nobody has answered yet");
+        let backups = asks(&console.open(Page::Backups));
+        assert_eq!(backups, [Ask::Backups]);
+    }
+
+    #[test]
+    fn a_server_that_is_gone_is_missed_after_the_second_time() {
+        let mut console = Console::default();
+        console.tick(at(0));
+        console.answer(Ask::Health, ok(WELL));
+        for (seconds, lost) in [(10, false), (30, true)] {
+            assert!(asks(&console.tick(at(seconds))).contains(&Ask::Health));
+            console.answer(Ask::Health, Err(Trouble::unreachable()));
+            assert_eq!(console.lost_since().is_some(), lost, "{seconds}");
+        }
+        assert!(console.health.is_some(), "what was known stays");
+        console.tick(at(70));
+        console.answer(Ask::Health, ok(WELL));
+        assert_eq!(console.lost_since(), None);
+    }
+
+    #[test]
+    fn what_an_account_may_not_see_is_not_asked_for_again() {
+        let mut console = Console::default();
+        console.tick(at(0));
+        console.answer(Ask::Health, Ok((403, String::new())));
+        assert!(console.is_denied(Page::Overview));
+        assert!(!asks(&console.tick(at(60))).contains(&Ask::Health));
+    }
+
+    #[test]
+    fn a_button_is_busy_until_the_answer_comes() {
+        let mut console = Console::default();
+        console.tick(at(0));
+        let act = |console: &mut Console| {
+            let path = "/somewhere".to_owned();
+            let nothing: Option<&()> = None;
+            console.act("scan", Method::Post, path, nothing, Some("Done"))
+        };
+        let request = act(&mut console).remove(0);
+        assert!(console.is_busy("scan"));
+        assert_eq!(act(&mut console), [], "once is enough");
+        let refused = r#"{"error":{"message":"It runs already"}}"#;
+        console.answer(request.ask, Ok((409, refused.into())));
+        assert!(!console.is_busy("scan"));
+        let [notice] = console.notices() else {
+            panic!()
+        };
+        assert_eq!(
+            (notice.text.as_str(), notice.wrong),
+            ("It runs already.", true)
+        );
+        console.tick(at(3_600));
+        assert_eq!(console.notices().len(), 1, "what went wrong stays");
+    }
+
+    fn page(ids: std::ops::Range<u64>, more: bool) -> String {
+        let lines = ids.clone().map(|id| Line {
+            id,
+            at: "2026-01-01T00:00:00Z".into(),
+            level: Level::Info,
+            part: "scan".into(),
+            text: format!("line {id}"),
+            about: Vec::new(),
+        });
+        let page = LogPage {
+            lines: lines.collect(),
+            last: ids.end - 1,
+            more,
+            parts: vec!["scan".into()],
+        };
+        serde_json::to_string(&page).unwrap()
+    }
+
+    #[test]
+    fn the_log_is_followed_and_read_backwards() {
+        let mut console = Console::default();
+        console.tick(at(0));
+        console.answer(Ask::LogNews, ok(&page(10..13, true)));
+        console.answer(Ask::LogNews, ok(&page(13..15, false)));
+        assert!(console.log.has_more(), "the first answer knew");
+        let back = console.log.go_back().remove(0);
+        assert!(back.path.contains("before=10"), "{}", back.path);
+        assert_eq!(console.log.go_back(), [], "one page at a time");
+        console.answer(back.ask, ok(&page(1..10, false)));
+        let ids: Vec<_> = console.log.lines().iter().map(|l| l.id).collect();
+        assert_eq!(ids, (1..15).collect::<Vec<_>>());
+
+        let find = |console: &mut Console, find: &str| {
+            console
+                .log
+                .look_for(Level::Info, None, find.into())
+                .remove(0)
+        };
+        let early = find(&mut console, "li");
+        let late = find(&mut console, "line 3");
+        console.answer(early.ask, ok(&page(1..9, false)));
+        assert!(console.log.lines().is_empty(), "nobody wants it any more");
+        console.answer(late.ask, ok(&page(3..4, false)));
+        assert_eq!(console.log.lines().len(), 1);
+    }
+}

@@ -3,10 +3,15 @@
 //! The desktop app and the browser draw the same console with different
 //! tools. What they have in common lives here.
 
+pub mod activity;
+pub mod ask;
 pub mod backup;
+pub mod clock;
+pub mod console;
 pub mod health;
 pub mod log;
 pub mod machine;
+pub mod page;
 pub mod settings;
 /// Text as a part of an address.
 pub(crate) fn escape(text: &str) -> String {
