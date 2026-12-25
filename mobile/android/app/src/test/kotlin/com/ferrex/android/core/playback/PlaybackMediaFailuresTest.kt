@@ -2,17 +2,30 @@
 package com.ferrex.android.core.playback
 
 import android.app.Application
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import java.time.Duration
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowSystemClock
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -143,6 +156,39 @@ class PlaybackMediaFailuresTest {
         val moved = StandstillPolicy.reduce(still, 60_000, true, 20_040, lost)
         assertNull(moved.failure)
         assertNull("Counted from the last movement", StandstillPolicy.reduce(moved.state, 62_000, true, 20_040, lost).failure)
+    }
+
+    /** A film that is not there. It says which one it was. */
+    private class Missing : BaseDataSource(true) {
+        override fun open(dataSpec: DataSpec): Long = throw java.io.FileNotFoundException(dataSpec.uri.host)
+        override fun read(buffer: ByteArray, offset: Int, length: Int) = C.RESULT_END_OF_INPUT
+        override fun getUri(): android.net.Uri? = null
+        override fun close() {}
+    }
+
+    @Test fun whatEndsAFilmIsNotBlamedOnTheOneThatTakesItsPlace() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+        val failures = mutableListOf<String?>()
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) { if (!player.goOnAfter(error)) failures += error.cause?.message }
+        })
+        val films = ProgressiveMediaSource.Factory(DataSource.Factory { Missing() })
+        fun play(name: String) { player.setMediaSource(films.createMediaSource(MediaItem.fromUri("film://$name"))); player.prepare() }
+        // The player works on threads of its own. The app hears of it once this one is free.
+        fun until(free: Boolean, done: () -> Boolean) = assertTrue((1..2_000).any {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10))
+            shadowOf(player.playbackLooper).idle()
+            if (free) shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(1)
+            done()
+        })
+        try {
+            play("old")
+            until(free = false) { ShadowLog.getLogsForTag("ExoPlayerImplInternal").any { it.msg.startsWith("Playback error") } }
+            play("new")
+            until(free = true) { failures.isNotEmpty() }
+            assertEquals(listOf("new"), failures)
+        } finally { player.release() }
     }
 
     @Test fun memoryClassCapsLeaveHeapHeadroomWithoutTimeOverSizePriority() {

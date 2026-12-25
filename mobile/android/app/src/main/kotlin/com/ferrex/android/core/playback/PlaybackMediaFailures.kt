@@ -4,6 +4,7 @@ package com.ferrex.android.core.playback
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -56,6 +57,18 @@ internal fun PlaybackException.mediaFailure(): PlaybackFailure {
         // Anything else that cannot be read is wrong with the file, not with the way to the server.
         else -> if (playbackCause<HttpDataSource.HttpDataSourceException>() != null) streamFailure() else PlaybackFailureMapper.unknown()
     }
+}
+
+/**
+ * Goes on with what the player has now if [error] only ended what it had before. That can happen at the very moment of the
+ * change. The player then still seems to run from here, and its prepare() did nothing.
+ */
+internal fun Player.goOnAfter(error: PlaybackException): Boolean {
+    val failed = (error as? ExoPlaybackException)?.mediaPeriodId ?: return false
+    if (currentTimeline.getIndexOfPeriod(failed.periodUid) != C.INDEX_UNSET) return false
+    PlaybackDiagnosticLog.info("Media3Playback", "What played before has failed. What replaced it goes on")
+    prepare()
+    return true
 }
 
 internal fun Format.codecLabel(): String = when (sampleMimeType) {

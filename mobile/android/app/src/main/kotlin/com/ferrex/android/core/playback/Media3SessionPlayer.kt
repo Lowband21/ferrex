@@ -351,7 +351,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 tracks.unplayableTrackFailure()?.let(::deliverFailure) ?: reportSubtitles(tracks)
             }
             override fun onPlayerError(error: PlaybackException) {
-                if (errorDelivered) return
+                if (errorDelivered || media3.goOnAfter(error)) return
                 // Suppress retry-generated Stop/IDLE/pause callbacks before invoking the helper.
                 // The same owner rechecks its captured fence at both Stop and prepare.
                 val authorization = if (!recoveringAudio) events.audioDecoderRetryAuthorization() else null
