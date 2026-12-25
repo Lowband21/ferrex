@@ -952,6 +952,62 @@ async fn make_due(pool: &PgPool, library_id: LibraryId) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn sweeps_name_what_they_leave_out_and_do_not_fail(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    fixture.orchestrator.shutdown().await.unwrap();
+    // A library keeps its type, so this takes another one.
+    sqlx::query("DELETE FROM libraries")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let library_id = LibraryId::new();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Series','tvshows',$2)")
+        .bind(library_id.to_uuid())
+        .bind(vec![fixture.root.to_str().unwrap()])
+        .execute(&pool)
+        .await
+        .unwrap();
+    // No scan looks at a season without its series, and nothing else is there.
+    let season = fixture.root.join("Season 1");
+    std::fs::rename(fixture.root.join("Synthetic Movie"), &season).unwrap();
+    let mut config = OrchestratorConfig::default();
+    config.maintenance.tick_interval_ms = 50;
+    let orchestrator = orchestrator_with(
+        config,
+        &pool,
+        &fixture.uow,
+        library_id,
+        &fixture.root,
+    )
+    .await;
+    orchestrator.start().await.unwrap();
+    // The library is up to date only after a sweep in which nothing failed.
+    let sweep = async || {
+        make_due(&pool, library_id).await;
+        swept(&pool, library_id).await;
+        sqlx::query_scalar::<_, String>(
+            "SELECT code FROM media_problems WHERE resolved_at IS NULL",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    assert_eq!(sweep().await, ["folder_not_scannable"]);
+    assert_eq!(sweep().await, ["folder_not_scannable"]);
+    std::fs::remove_dir(season).unwrap();
+    assert!(sweep().await.is_empty());
+    // None of that is worth an entry in the history.
+    let kept =
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_scan_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, 0);
+    orchestrator.shutdown().await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn sweeps_that_found_something_or_failed_are_in_the_history(
     pool: PgPool,
 ) {

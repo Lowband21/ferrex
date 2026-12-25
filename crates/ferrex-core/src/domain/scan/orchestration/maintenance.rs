@@ -123,6 +123,9 @@ pub struct MaintenancePlan {
     /// more. What is remembered about them can go.
     pub abandoned_folders: Vec<String>,
     pub errors: Vec<PlanningError>,
+    /// Folders in the wrong place, which no scan looks at. Somebody has to
+    /// hear of them, but the sweep has not failed.
+    pub left_out: Vec<PlanningError>,
 }
 
 impl MaintenancePlan {
@@ -138,6 +141,7 @@ impl MaintenancePlan {
             deferred_root_entries: 0,
             abandoned_folders: Vec::new(),
             errors: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
@@ -242,7 +246,7 @@ pub async fn plan_maintenance_sweep_from_summaries(
                 plan.requests.push(request);
             }
             Err(err) => plan
-                .errors
+                .left_out
                 .push(PlanningError::misplaced(folder_path_norm, err)),
         }
     }
@@ -293,7 +297,7 @@ pub async fn plan_maintenance_sweep_from_summaries(
                 input.now,
             ) {
                 Ok(request) => plan.requests.push(request),
-                Err(err) => plan.errors.push(PlanningError::misplaced(
+                Err(err) => plan.left_out.push(PlanningError::misplaced(
                     cursor.folder_path_norm,
                     err,
                 )),
@@ -898,6 +902,33 @@ mod tests {
             panic!("expected folder scan")
         };
         assert!(job.context.folder_path_norm().ends_with("Stale Movie"));
+    }
+
+    #[tokio::test]
+    async fn a_season_without_its_series_fails_no_sweep() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?);
+        for folder in ["Season 1", "Show A"] {
+            std::fs::create_dir(root.join(folder))?;
+        }
+        let library = MaintenanceLibrary {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone(), None, false)
+        };
+        let plan = plan_maintenance_sweep(
+            &library,
+            &FakeCursorRepository::default(),
+            MaintenancePlanningLimits::new(16, 16),
+            Utc::now(),
+        )
+        .await?;
+        assert_eq!(plan.requests.len(), 1);
+        assert!(!plan.has_errors(), "{:?}", plan.errors);
+        assert_eq!(plan.left_out.len(), 1);
+        let left_out = &plan.left_out[0];
+        assert_eq!(Path::new(&left_out.path), root.join("Season 1"));
+        assert_eq!(left_out.code.as_str(), "folder_not_scannable");
+        Ok(())
     }
 
     #[tokio::test]

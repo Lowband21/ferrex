@@ -308,33 +308,15 @@ impl MaintenanceScheduler {
                 );
             }
 
-            if plan.requests.is_empty() {
-                if plan.has_errors() {
-                    warn!(
-                        library = %maintenance_library.id,
-                        errors = ?plan.errors,
-                        "maintenance sweep found no jobs but root discovery had errors"
-                    );
-                    self.begin_sweep(
-                        maintenance_library.id,
-                        Uuid::now_v7(),
-                        &plan.errors,
-                    )
-                    .await;
-                    self.backoff(maintenance_library.id, now).await;
-                } else if let Err(err) =
-                    self.mark_library_scanned(maintenance_library.id).await
-                {
-                    warn!(
-                        library = %maintenance_library.id,
-                        error = %err,
-                        "failed to update maintenance last_scan for empty sweep"
-                    );
-                    self.backoff(maintenance_library.id, now).await;
-                }
-                continue;
+            if plan.has_errors() {
+                warn!(
+                    library = %maintenance_library.id,
+                    errors = ?plan.errors,
+                    "maintenance sweep could not plan everything"
+                );
             }
-
+            // A sweep without a job counts as well. It says what it leaves
+            // out, and what an earlier one left out can be gone.
             self.enqueue_plan(maintenance_library.id, plan, now).await;
         }
     }
@@ -352,7 +334,12 @@ impl MaintenanceScheduler {
 
         // Without its row the sweep would leave no trace, so it waits.
         if !self
-            .begin_sweep(library_id, correlation_id, &plan.errors)
+            .begin_sweep(
+                library_id,
+                correlation_id,
+                &plan.errors,
+                &plan.left_out,
+            )
             .await
         {
             return;
@@ -449,6 +436,7 @@ impl MaintenanceScheduler {
         library_id: LibraryId,
         correlation_id: Uuid,
         errors: &[PlanningError],
+        left_out: &[PlanningError],
     ) -> bool {
         let details: Vec<_> = errors.iter().map(planning_detail).collect();
         let last_error = errors.first().map(|error| error.code.as_str());
@@ -458,11 +446,13 @@ impl MaintenanceScheduler {
             .await;
         // The run has to be there before a problem can point to it.
         let started = match started {
-            Ok(true) => self
-                .orchestrator
-                .report_planning(library_id, correlation_id, errors)
-                .await
-                .map(|()| true),
+            Ok(true) => {
+                let all = [errors, left_out].concat();
+                self.orchestrator
+                    .report_planning(library_id, correlation_id, &all)
+                    .await
+                    .map(|()| true)
+            }
             other => other,
         };
         match started {

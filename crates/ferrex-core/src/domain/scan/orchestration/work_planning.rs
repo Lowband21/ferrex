@@ -420,11 +420,22 @@ async fn plan_root_child_folder_scans(
         if plan.requests.len() >= limits.max_jobs {
             break;
         }
-        let context = build_root_scan_context(
+        // One folder that cannot be scanned, such as a season without its
+        // series, must not hold back the others.
+        let context = match build_root_scan_context(
             library,
             &entry.root_path_norm,
-            entry.folder_path_norm,
-        )?;
+            entry.folder_path_norm.clone(),
+        ) {
+            Ok(context) => context,
+            Err(err) => {
+                plan.errors.push(PlanningError::misplaced(
+                    entry.folder_path_norm,
+                    err,
+                ));
+                continue;
+            }
+        };
         plan.requests.push(folder_scan_enqueue_request(
             context,
             priority,
@@ -543,25 +554,29 @@ async fn enumerate_first_level_folders(
     let mut visited_entries = 0usize;
 
     'roots: for root in roots {
-        let mut rd = match fs::read_dir(&root.path_norm).await {
+        // The folder of a library can be a link. What lies in it is named
+        // after the place where it really is, so this one has to be as well.
+        let root_path_norm = normalize_path(Path::new(&root.path_norm))
+            .unwrap_or_else(|_| root.path_norm.clone());
+        let mut rd = match fs::read_dir(&root_path_norm).await {
             Ok(rd) => rd,
             Err(err) => {
                 enumeration.skipped_entries += 1;
                 warn!(
                     target: "scan::planning",
                     root_id = root.root_id,
-                    path = %root.path_norm,
+                    path = %root_path_norm,
                     error = %err,
                     "skipping directory due to read_dir error"
                 );
                 enumeration
                     .errors
-                    .push(PlanningError::unreadable(&root.path_norm, err));
+                    .push(PlanningError::unreadable(&root_path_norm, err));
                 continue;
             }
         };
 
-        enumeration.readable_roots.push(root.path_norm.clone());
+        enumeration.readable_roots.push(root_path_norm.clone());
         loop {
             if visited_entries >= max_root_entries {
                 break 'roots;
@@ -575,13 +590,13 @@ async fn enumerate_first_level_folders(
                     warn!(
                         target: "scan::planning",
                         root_id = root.root_id,
-                        path = %root.path_norm,
+                        path = %root_path_norm,
                         error = %err,
                         "skipping entry due to read_dir error"
                     );
                     enumeration
                         .errors
-                        .push(PlanningError::unreadable(&root.path_norm, err));
+                        .push(PlanningError::unreadable(&root_path_norm, err));
                     continue;
                 }
             };
@@ -597,7 +612,7 @@ async fn enumerate_first_level_folders(
                     if let Ok(folder_path_norm) = normalize_path(&entry.path())
                     {
                         enumeration.folders.push(RootFolderPlanEntry {
-                            root_path_norm: root.path_norm.clone(),
+                            root_path_norm: root_path_norm.clone(),
                             folder_path_norm,
                         });
                     }
@@ -784,6 +799,70 @@ mod tests {
         ));
         assert_eq!(jobs[1].context.folder_path_norm(), normalize_path(&movie)?);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bulk_seed_leaves_out_a_season_without_its_series() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?);
+        for folder in ["Season 1", "Show A", "Specials"] {
+            std::fs::create_dir(root.join(folder))?;
+        }
+        let library = LibraryReference {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone())
+        };
+        let plan = plan_library_start(LibraryStartPlanningInput {
+            library: &library,
+            roots: &[ScanPlanningRoot::new(0, root.clone())],
+            mode: ScanStartPlanningMode::Bulk,
+            correlation_id: None,
+            limits: ScanPlanningLimits::unbounded(),
+            now: Utc::now(),
+        })
+        .await?;
+        let jobs = folder_jobs(&plan);
+        assert_eq!(jobs.len(), 1);
+        let show = root.join("Show A");
+        assert_eq!(Path::new(jobs[0].context.folder_path_norm()), show);
+        let errors = plan.errors.into_iter();
+        let mut left_out: Vec<_> = errors
+            .map(|error| (PathBuf::from(error.path), error.code))
+            .collect();
+        left_out.sort_by(|one, other| one.0.cmp(&other.0));
+        let expected = ["Season 1", "Specials"]
+            .map(|one| (root.join(one), ProblemCode::FolderNotScannable));
+        assert_eq!(left_out, expected);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bulk_seed_plans_a_library_that_is_a_link() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?);
+        let show = root.join("disk/Show A");
+        std::fs::create_dir_all(&show)?;
+        let link = root.join("Series");
+        std::os::unix::fs::symlink(root.join("disk"), &link)?;
+        let library = LibraryReference {
+            library_type: LibraryType::Series,
+            ..test_library(link.clone())
+        };
+        let plan = plan_library_start(LibraryStartPlanningInput {
+            library: &library,
+            roots: &[ScanPlanningRoot::new(0, link)],
+            mode: ScanStartPlanningMode::Bulk,
+            correlation_id: None,
+            limits: ScanPlanningLimits::unbounded(),
+            now: Utc::now(),
+        })
+        .await?;
+        assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+        let jobs = folder_jobs(&plan);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(Path::new(jobs[0].context.folder_path_norm()), show);
         Ok(())
     }
 
