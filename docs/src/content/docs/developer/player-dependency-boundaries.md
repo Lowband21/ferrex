@@ -18,6 +18,7 @@ stable lower layers.
 ferrex-player (binary/facade)
   -> ferrex-player-app (desktop runtime shell)
     -> ferrex-player-ui (Iced views, widgets, subscriptions, presentation adapters)
+      -> ferrex-player-kit (square Iced components, knows nothing about the app)
       -> ferrex-player-auth
       -> ferrex-player-repository
       -> ferrex-player-library
@@ -34,8 +35,9 @@ ferrex-player (binary/facade)
 
 Supporting crates may depend on `ferrex-player-foundation` and, when they own a
 wire/data contract, on `ferrex-core`, `ferrex-model`, or `ferrex-contracts`.
-Iced widgets and tasks stay in `ferrex-player-app`, `ferrex-player-ui` and
-`ferrex-player-playback`. Only `ferrex-player-mpv` uses raw libmpv bindings.
+Iced widgets stay in `ferrex-player-app`, `ferrex-player-ui`,
+`ferrex-player-kit` and `ferrex-player-playback`, and tasks in all of them but
+the kit. Only `ferrex-player-mpv` uses raw libmpv bindings.
 The playback adapter and the app’s GPU host use its typed API. The UI reads
 playback state and sends commands through the playback domain. `ferrex-player-settings` may use `iced_core` color/point DTOs for shared
 accent-color state, but it must not import Iced widgets, tasks, subscriptions,
@@ -63,7 +65,8 @@ shell translates into concrete runtime tasks.
 | `ferrex-player-search` | API/foundation/library crates and search data-domain logic | Iced event/key types, tasks/subscriptions/widgets, libmpv, app/UI modules |
 | `ferrex-player-settings` | Foundation/domain state, settings validation, section reducers, color utilities, `iced_core` color/point DTOs | Iced widgets/tasks/subscriptions, libmpv, app/UI modules |
 | `ferrex-player-user-admin` | User-admin state, sanitized messages, reducer helpers | Iced widgets/tasks/subscriptions, libmpv, app/UI modules |
-| `ferrex-player-ui` | Supporting player data/API crates, Iced and playback, presentation adapters | App bootstrap/daemon construction; lower crates must not import UI/shell code |
+| `ferrex-player-kit` | Iced, `lucide-icons`, `serde`, `ferrex-design` | Every other crate of this repository, app state, tasks, files and network |
+| `ferrex-player-ui` | `ferrex-player-kit`, supporting player data/API crates, Iced and playback, presentation adapters | App bootstrap/daemon construction; lower crates must not import UI/shell code |
 | `ferrex-player-app` | `ferrex-player-ui`, extracted player crates, runtime-only shell dependencies (`iced`, logging/profiling hooks) | New reusable domain primitives that belong in lower crates |
 | `ferrex-player` binary/facade | `ferrex-player-app` only for runtime code, plus dev-only test helpers as needed | New shell composition, shared primitives, or UI implementation modules |
 
@@ -84,6 +87,11 @@ These lower-level compatibility shims remain intentional:
 - `ferrex-player-ui::domains::auth::manager::{PinPolicyResponse,
   DeviceTrustPolicyResponse, DeviceAuthStatus}` and
   `ferrex-player-ui::infra::api_client::SetupStatus` re-export shared auth DTOs.
+- `ferrex-player-ui::domains::ui::widgets::{keyboard_action, modal_scope}`,
+  `ferrex-player-ui::domains::ui::views::components::primitives::PinnedPanel`
+  and `ferrex-player-ui::infra::theme::{accent, colors}` re-export
+  `ferrex-player-kit`. The artwork actions that know the desktop menu stay in
+  the UI crate, and so does the test for the default palette.
 - `ferrex-player-ui::domains::library::messages` re-exports library messages but
   owns the Iced subscription wrappers around dependency-light library streams.
 
@@ -123,7 +131,8 @@ The crate guard fails if non-UI player crates gain direct source imports, direct
 manifest dependencies, or normal transitive dependency edges to Iced and playback UI
 runtime crates. For `ferrex-player-settings`, it permits only the documented
 `iced_core` color/point DTO dependency and rejects all other Iced, libmpv, or
-app/UI-layer edges. It also keeps lower crates from depending upward on the
+app/UI-layer edges. For `ferrex-player-kit`, it rejects every crate of this
+repository except `ferrex-design`. It also keeps lower crates from depending upward on the
 `ferrex-player` facade, `ferrex-player-app`, or `ferrex-player-ui`, and keeps
 `ferrex-player-foundation` independent of Ferrex core/model/contracts.
 

@@ -30,6 +30,7 @@ impl<Message> std::fmt::Debug for PinnedPanel<'_, Message> {
 }
 
 impl<'a, Message> PinnedPanel<'a, Message> {
+    /// A body above a footer that always stays visible.
     pub fn new(
         body: impl Into<Element<'a, Message>>,
         footer: impl Into<Element<'a, Message>>,
@@ -41,6 +42,7 @@ impl<'a, Message> PinnedPanel<'a, Message> {
         }
     }
 
+    /// A header that stays above the body.
     pub fn header(mut self, header: impl Into<Element<'a, Message>>) -> Self {
         if self.has_header {
             self.children[0] = header.into();
@@ -51,6 +53,7 @@ impl<'a, Message> PinnedPanel<'a, Message> {
         self
     }
 
+    /// The gap between header, body and footer.
     pub fn spacing(mut self, gap: f32) -> Self {
         self.gap = gap.max(0.0);
         self

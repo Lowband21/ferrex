@@ -1,12 +1,11 @@
 //! Small adapters shared by production contextual surfaces.
 //! Selection belongs to the domain; focus belongs to the caller's input scope.
 pub(crate) mod control;
-mod panel;
 mod status;
 pub(crate) use status::{recovery_action, status_panel};
 
 pub use control::{ControlRole, ControlState, ControlStyle};
-pub use panel::PinnedPanel;
+pub use ferrex_player_kit::pinned::PinnedPanel;
 
 mod action;
 pub(crate) use action::{labelled_action, text_action};
