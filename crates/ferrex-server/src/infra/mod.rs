@@ -43,6 +43,7 @@ pub mod libraries;
 pub mod lifecycle;
 pub mod log;
 pub mod machine;
+pub mod matches;
 /// HTTP middleware layers.
 pub mod middleware;
 pub mod needs;

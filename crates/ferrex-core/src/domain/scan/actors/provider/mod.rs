@@ -1,4 +1,5 @@
 pub mod choice;
+pub mod comparison;
 pub mod decision;
 mod episode_catalog;
 pub(in crate::domain::scan) mod episode_evidence;

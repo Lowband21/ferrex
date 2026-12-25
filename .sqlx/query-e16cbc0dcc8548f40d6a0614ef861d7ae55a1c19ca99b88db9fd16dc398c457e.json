@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT folder.library_id, folder.series_root_path,\n                   series.id AS media_id, series.tmdb_id AS \"tmdb_id!\",\n                   about.name, about.original_name, about.first_air_date,\n                   about.poster_path, about.backdrop_path, about.vote_count,\n                   about.imdb_id, about.tvdb_id,\n                   (\n                       SELECT whole.payload->>'original_language'\n                       FROM media_metadata_snapshots whole\n                       WHERE whole.media_kind = 'series'\n                         AND whole.media_id = series.id\n                   ) AS language,\n                   ARRAY(\n                       SELECT other.title\n                       FROM series_translations other\n                       WHERE other.series_id = series.id AND other.title <> ''\n                   ) AS \"other_names!\",\n                   ARRAY(\n                       SELECT language.iso_639_1\n                       FROM series_spoken_languages language\n                       WHERE language.series_id = series.id\n                         AND language.iso_639_1 IS NOT NULL\n                   ) AS \"spoken!\"\n            FROM series_scan_state folder\n            JOIN series ON series.id = folder.series_id\n            JOIN series_metadata about ON about.series_id = series.id\n            WHERE folder.series_root_path > $1\n              AND series.tmdb_id > 0\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM ferrex.match_decisions known\n                  WHERE known.id = ferrex.place_id(\n                      folder.library_id, folder.series_root_path\n                  )\n              )\n            ORDER BY folder.series_root_path\n            LIMIT $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "series_root_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "tmdb_id!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "original_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "first_air_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "poster_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "backdrop_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "vote_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "imdb_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "tvdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "language",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "other_names!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 14,
+        "name": "spoken!",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e16cbc0dcc8548f40d6a0614ef861d7ae55a1c19ca99b88db9fd16dc398c457e"
+}

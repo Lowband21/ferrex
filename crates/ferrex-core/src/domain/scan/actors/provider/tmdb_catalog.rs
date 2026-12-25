@@ -125,6 +125,7 @@ impl From<Details> for About {
                 .chain(found.created_by)
                 .map(|person| person.name)
                 .collect(),
+            numbers: Vec::new(),
         }
     }
 }

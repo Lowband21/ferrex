@@ -166,6 +166,8 @@ pub struct About {
     pub spoken: Vec<String>,
     /// Who directed the film or created the series.
     pub by: Vec<String>,
+    /// Its numbers at other providers, as far as anybody asked for them.
+    pub numbers: Vec<ProviderId>,
 }
 
 /// The year in a date as the catalog writes it.
@@ -206,6 +208,7 @@ impl From<&EnhancedMovieDetails> for About {
                 .filter(|person| person.job == "Director")
                 .map(|person| person.name.clone())
                 .collect(),
+            numbers: Vec::new(),
         }
     }
 }

@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::{
     choice::{Choice, How, MOST_CANDIDATES, Refusal},
     evidence::{
-        About, Fit, Household, Said, Subject, length_fit, spoken, spoken_fit,
-        title_fit, year_fit,
+        About, Fit, Household, ProviderId, Said, Subject, Title, length_fit,
+        spoken, spoken_fit, title_fit, year_fit,
     },
 };
 use crate::{error::Result, types::LibraryId};
@@ -116,6 +116,7 @@ pub enum Reason {
     OtherTitle,
     /// Doubtful: the title is all there is to go by.
     TitleOnly,
+    IdDiffers,
     TitleDiffers,
     YearDiffers,
     LengthDiffers,
@@ -144,6 +145,17 @@ impl From<Refusal> for Reason {
             Refusal::IdsConflict => Self::IdsConflict,
         }
     }
+}
+
+/// What a look into the file of a film, or into the episodes of a series,
+/// found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Measured {
+    /// How long it is, or an episode as a rule.
+    pub minutes: Option<u32>,
+    pub spoken: Vec<String>,
+    /// How long the catalog says that the same episodes are.
+    pub episode: Option<u32>,
 }
 
 /// Which title a film file or the folder of a series got, and why.
@@ -210,6 +222,35 @@ impl Decision {
         decision
     }
 
+    /// Why something has a title that it got before anybody kept decisions.
+    pub fn of_known(
+        library_id: LibraryId,
+        subject: Subject,
+        path: impl Into<String>,
+        media_id: Uuid,
+        said: Said,
+        about: &About,
+    ) -> Self {
+        let choice = Choice::known(about.title.tmdb_id, How::Kept);
+        let mut decision = Self::new(library_id, subject, path, said, &choice);
+        let mut numbers = decision.said.ids.iter();
+        if numbers.any(|id| about.numbers.contains(&id.value))
+            && !decision.has_another_number()
+        {
+            decision.how = How::Id;
+        }
+        decision.settle(media_id, about);
+        decision
+    }
+
+    /// Whether the file says the number of another title.
+    fn has_another_number(&self) -> bool {
+        self.said.ids.iter().any(|id| match id.value {
+            ProviderId::Tmdb(number) => Some(number) != self.chosen,
+            _ => false,
+        })
+    }
+
     /// The library has this title now, with everything about it.
     pub(super) fn settle(&mut self, media_id: Uuid, about: &About) {
         self.media_id = Some(media_id);
@@ -224,7 +265,15 @@ impl Decision {
         let candidate = match known {
             Some(at) => {
                 let mut known = self.candidates.remove(at);
+                // The same episodes tell more than those of the whole series.
+                let measured = known.minutes.filter(|_| {
+                    self.subject == Subject::Series && self.chosen == Some(id)
+                });
                 known.learn(about, &self.said, household);
+                if measured.is_some() {
+                    known.minutes = measured;
+                    known.measure(&self.said, household);
+                }
                 known
             }
             None => Candidate::new(about, &self.said, household),
@@ -236,6 +285,44 @@ impl Decision {
         };
         self.candidates.insert(at, candidate);
         self.candidates.truncate(MOST_CANDIDATES);
+    }
+
+    /// Adds a title that could be meant, unless it is there already.
+    pub(super) fn offer(&mut self, title: &Title) {
+        let mut known = self.candidates.iter();
+        if self.candidates.len() < MOST_CANDIDATES
+            && !known.any(|one| one.tmdb_id == title.tmdb_id)
+        {
+            let about = About {
+                title: title.clone(),
+                ..About::default()
+            };
+            let household = Household::new();
+            let candidate = Candidate::new(&about, &self.said, &household);
+            self.candidates.push(candidate);
+        }
+    }
+
+    /// Takes in what a look into the file found.
+    pub fn measure(&mut self, found: Measured, household: &Household) {
+        self.said.minutes = found.minutes;
+        self.said.spoken = found.spoken;
+        self.measured = true;
+        if let Some(chosen) = self.chosen
+            && let Some(episode) = found.episode
+        {
+            let mut all = self.candidates.iter_mut();
+            if let Some(series) = all.find(|one| one.tmdb_id == chosen) {
+                series.minutes = Some(episode);
+            }
+        }
+        for candidate in &mut self.candidates {
+            candidate.measure(&self.said, household);
+        }
+        let doubtful = self.grade == Grade::Doubtful;
+        self.judge();
+        // Nobody looks for other titles as long as this one seems right.
+        self.compared &= doubtful || self.grade != Grade::Doubtful;
     }
 
     /// The title that was chosen.
@@ -259,16 +346,17 @@ impl Decision {
         };
         (self.grade, self.reasons) = match self.how {
             How::Id | How::Correction => (Grade::Sure, Vec::new()),
-            _ => judge(chosen.fits),
+            _ => judge(chosen.fits, self.has_another_number()),
         };
     }
 }
 
-fn judge(fits: Fits) -> (Grade, Vec<Reason>) {
+fn judge(fits: Fits, another_number: bool) -> (Grade, Vec<Reason>) {
     // A name without a year still fits only one film of the right length.
     let title_only = fits.year == Fit::Unknown;
     let right_length = fits.length == Fit::Same;
     let doubts = [
+        (another_number, Reason::IdDiffers),
         (fits.title == Fit::Different, Reason::TitleDiffers),
         (fits.year == Fit::Different, Reason::YearDiffers),
         (title_only && !right_length, Reason::TitleOnly),
@@ -361,5 +449,103 @@ mod tests {
         }
         let kept = decided("Dune", Some(2021), 438631).await;
         assert_eq!(kept.how, How::Kept);
+    }
+
+    #[tokio::test]
+    async fn a_look_into_the_file_can_change_the_grade() {
+        use {Grade::*, Reason::*};
+        let nobody = Household::new();
+        let french: Household = ["fr".to_owned()].into();
+        for (name, year, minutes, spoken, household, grade, reasons) in [
+            // Without a year, the length settles it.
+            (
+                "Rocky",
+                None,
+                119,
+                "en",
+                &nobody,
+                Likely,
+                vec![TitleAndLength],
+            ),
+            (
+                "Rocky",
+                None,
+                45,
+                "en",
+                &nobody,
+                Doubtful,
+                vec![TitleOnly, LengthDiffers],
+            ),
+            ("Dune", Some(2021), 149, "en", &nobody, Sure, vec![]),
+            ("Dune", Some(2021), 170, "en", &nobody, Sure, vec![]),
+            (
+                "Dune",
+                Some(2021),
+                60,
+                "en",
+                &nobody,
+                Doubtful,
+                vec![LengthDiffers],
+            ),
+            (
+                "Dune",
+                Some(2021),
+                155,
+                "fr",
+                &nobody,
+                Doubtful,
+                vec![SpokenDiffers],
+            ),
+            // Everything is dubbed here.
+            ("Dune", Some(2021), 155, "fr", &french, Sure, vec![]),
+            ("Dune", Some(2021), 155, "", &nobody, Sure, vec![]),
+        ] {
+            let mut decision = decided(name, year, 0).await;
+            let spoken = spoken.split_terminator(' ').map(str::to_owned);
+            let found = Measured {
+                minutes: Some(minutes),
+                spoken: spoken.collect(),
+                episode: None,
+            };
+            decision.measure(found, household);
+            assert!(decision.measured);
+            assert_eq!(
+                verdict(&decision),
+                (grade, reasons.as_slice()),
+                "{name} {year:?} {minutes}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_episodes_tell_more_than_the_whole_series() {
+        let (shelf, nobody) = (Shelf::prepared(), Household::new());
+        let mut series = Decision::of_known(
+            LibraryId::new(),
+            Subject::Series,
+            "/The Office",
+            Uuid::now_v7(),
+            said("The Office", Some(2001)),
+            shelf.get(2996),
+        );
+        assert_eq!(series.grade, Grade::Sure);
+        let found = Measured {
+            minutes: Some(25),
+            episode: Some(50),
+            ..Measured::default()
+        };
+        series.measure(found, &nobody);
+        let too_short = (Grade::Doubtful, &[Reason::LengthDiffers][..]);
+        assert_eq!(verdict(&series), too_short);
+        // For a series TMDB often has no length, or only a rough one.
+        for minutes in [None, Some(25)] {
+            let about = About {
+                minutes,
+                ..shelf.get(2996).clone()
+            };
+            series.learn(&about, &nobody);
+            series.judge();
+            assert_eq!(verdict(&series), too_short, "{minutes:?}");
+        }
     }
 }

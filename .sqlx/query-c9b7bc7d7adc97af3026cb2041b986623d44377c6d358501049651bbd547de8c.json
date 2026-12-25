@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE ferrex.match_decisions\n            SET said = $3, candidates = $4, grade = $5, reasons = $6,\n                measured = $7, compared = $8,\n                waits_since = CASE WHEN $5::text IN ('doubtful','unmatched')\n                              THEN COALESCE(waits_since, now()) END\n            WHERE id = $1 AND decided_at = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Jsonb",
+        "Jsonb",
+        "Text",
+        "TextArray",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c9b7bc7d7adc97af3026cb2041b986623d44377c6d358501049651bbd547de8c"
+}

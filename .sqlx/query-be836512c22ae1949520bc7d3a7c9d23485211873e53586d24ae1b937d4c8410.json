@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id AS \"id!\"\n            FROM ferrex.match_decisions\n            WHERE grade IN ('doubtful','unmatched')\n              AND NOT compared\n              AND (\n                  measured\n                  OR media_id IS NULL\n                  OR decided_at < now() - interval '1 day'\n              )\n            ORDER BY decided_at DESC, id DESC\n            LIMIT $1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "be836512c22ae1949520bc7d3a7c9d23485211873e53586d24ae1b937d4c8410"
+}

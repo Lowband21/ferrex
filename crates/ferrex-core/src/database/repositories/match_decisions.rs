@@ -1,14 +1,18 @@
 //! Why each film and each series has its title.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use ferrex_model::playback::facts::AudioTrack;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    domain::scan::actors::provider::decision::{Decision, MatchLog},
+    domain::scan::actors::provider::{
+        decision::{Decision, MatchLog, Measured},
+        evidence::{About, Household, ProviderId, Title, spoken},
+    },
     error::{MediaError, Result},
     types::LibraryId,
 };
@@ -24,6 +28,18 @@ pub struct KeptDecision {
     pub id: Uuid,
     pub decided_at: DateTime<Utc>,
     pub decision: Decision,
+}
+
+/// Something that the library has, and nobody knows why it has that title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Undecided {
+    pub library_id: LibraryId,
+    /// The file of a film or the folder of a series.
+    pub path: String,
+    pub media_id: Uuid,
+    /// Whether a film has its folder for itself.
+    pub own_folder: bool,
+    pub about: About,
 }
 
 impl MatchDecisions {
@@ -64,11 +80,389 @@ impl MatchDecisions {
         .map(KeptDecision::try_from)
         .transpose()
     }
-}
 
-#[async_trait]
-impl MatchLog for MatchDecisions {
-    async fn keep(&self, decision: &Decision) -> Result<()> {
+    /// Films without a decision, in the order of their paths after this one.
+    /// A file that was renamed is one of them.
+    pub async fn undecided_films(
+        &self,
+        after: &str,
+        limit: i64,
+    ) -> Result<Vec<Undecided>> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT file.library_id, file.file_path, film.id AS media_id,
+                   film.tmdb_id, about.title, about.original_title,
+                   about.release_date, about.runtime, about.poster_path,
+                   about.backdrop_path, about.vote_count, about.imdb_id,
+                   (
+                       SELECT whole.payload->>'original_language'
+                       FROM media_metadata_snapshots whole
+                       WHERE whole.media_kind = 'movie'
+                         AND whole.media_id = film.id
+                   ) AS language,
+                   ARRAY(
+                       SELECT other.title
+                       FROM movie_alternative_titles other
+                       WHERE other.movie_id = film.id
+                       UNION
+                       SELECT other.title
+                       FROM movie_translations other
+                       WHERE other.movie_id = film.id AND other.title <> ''
+                   ) AS "other_names!",
+                   ARRAY(
+                       SELECT language.iso_639_1
+                       FROM movie_spoken_languages language
+                       WHERE language.movie_id = film.id
+                         AND language.iso_639_1 IS NOT NULL
+                   ) AS "spoken!",
+                   ARRAY(
+                       SELECT DISTINCT person.name
+                       FROM movie_crew crew
+                       JOIN persons person ON person.id = crew.person_id
+                       WHERE crew.movie_id = film.id AND crew.job = 'Director'
+                   ) AS "by!",
+                   NOT EXISTS (
+                       SELECT 1
+                       FROM unnest(library.paths) AS root(path)
+                       WHERE rtrim(root.path, '/')
+                           = regexp_replace(file.file_path, '/[^/]*$', '')
+                   ) AS "own_folder!"
+            FROM media_files file
+            JOIN movie_references film ON film.id = file.media_id
+            JOIN movie_metadata about ON about.movie_id = film.id
+            JOIN libraries library ON library.id = file.library_id
+            WHERE file.media_type = 'movie'
+              AND file.is_available
+              AND file.file_path > $1
+              AND film.tmdb_id > 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM ferrex.match_decisions known
+                  WHERE known.id
+                      = ferrex.place_id(file.library_id, file.file_path)
+              )
+            ORDER BY file.file_path
+            LIMIT $2
+            "#,
+            after,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Undecided {
+                library_id: LibraryId(row.library_id),
+                path: row.file_path,
+                media_id: row.media_id,
+                own_folder: row.own_folder,
+                about: About {
+                    numbers: numbers(row.tmdb_id, row.imdb_id, None),
+                    title: Title {
+                        tmdb_id: row.tmdb_id.unsigned_abs(),
+                        name: row.title,
+                        original_name: row.original_title.unwrap_or_default(),
+                        year: year(row.release_date),
+                        language: row.language,
+                        poster_path: row.poster_path,
+                        backdrop_path: row.backdrop_path,
+                        votes: count(row.vote_count),
+                        popularity: 0.0,
+                    },
+                    other_names: row.other_names,
+                    minutes: row.runtime.map(i32::unsigned_abs),
+                    spoken: row.spoken,
+                    by: row.by,
+                },
+            })
+            .collect())
+    }
+
+    /// The same for the folders of series.
+    pub async fn undecided_series(
+        &self,
+        after: &str,
+        limit: i64,
+    ) -> Result<Vec<Undecided>> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT folder.library_id, folder.series_root_path,
+                   series.id AS media_id, series.tmdb_id AS "tmdb_id!",
+                   about.name, about.original_name, about.first_air_date,
+                   about.poster_path, about.backdrop_path, about.vote_count,
+                   about.imdb_id, about.tvdb_id,
+                   (
+                       SELECT whole.payload->>'original_language'
+                       FROM media_metadata_snapshots whole
+                       WHERE whole.media_kind = 'series'
+                         AND whole.media_id = series.id
+                   ) AS language,
+                   ARRAY(
+                       SELECT other.title
+                       FROM series_translations other
+                       WHERE other.series_id = series.id AND other.title <> ''
+                   ) AS "other_names!",
+                   ARRAY(
+                       SELECT language.iso_639_1
+                       FROM series_spoken_languages language
+                       WHERE language.series_id = series.id
+                         AND language.iso_639_1 IS NOT NULL
+                   ) AS "spoken!"
+            FROM series_scan_state folder
+            JOIN series ON series.id = folder.series_id
+            JOIN series_metadata about ON about.series_id = series.id
+            WHERE folder.series_root_path > $1
+              AND series.tmdb_id > 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM ferrex.match_decisions known
+                  WHERE known.id = ferrex.place_id(
+                      folder.library_id, folder.series_root_path
+                  )
+              )
+            ORDER BY folder.series_root_path
+            LIMIT $2
+            "#,
+            after,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Undecided {
+                library_id: LibraryId(row.library_id),
+                path: row.series_root_path,
+                media_id: row.media_id,
+                own_folder: true,
+                about: About {
+                    numbers: numbers(row.tmdb_id, row.imdb_id, row.tvdb_id),
+                    title: Title {
+                        tmdb_id: row.tmdb_id.unsigned_abs(),
+                        name: row.name,
+                        original_name: row.original_name.unwrap_or_default(),
+                        year: year(row.first_air_date),
+                        language: row.language,
+                        poster_path: row.poster_path,
+                        backdrop_path: row.backdrop_path,
+                        votes: count(row.vote_count),
+                        popularity: 0.0,
+                    },
+                    other_names: row.other_names,
+                    spoken: row.spoken,
+                    ..About::default()
+                },
+            })
+            .collect())
+    }
+
+    /// What the inspection of files found since these were decided, for some
+    /// of them. An inspection does not count if the file is another one since
+    /// then, or if it will be tried again.
+    pub async fn unmeasured(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(Uuid, Measured)>> {
+        let films = sqlx::query!(
+            r#"
+            SELECT decision.id AS "id!",
+                   (seen.facts->>'duration')::float8 / 60 AS minutes,
+                   COALESCE(seen.facts->'audio', '[]') AS "audio!"
+            FROM ferrex.match_decisions decision
+            JOIN media_files file ON file.id = decision.file_id
+            JOIN media_inspections seen ON seen.media_file_id = file.id
+            WHERE NOT decision.measured
+              AND seen.complete
+              AND seen.retry_at IS NULL
+              AND (
+                  file.updated_at > seen.inspected_at
+                  AND (
+                      file.file_size <> seen.source_size
+                      OR file.fingerprint_mtime_ms <> seen.source_modified_ms
+                  )
+              ) IS NOT TRUE
+            ORDER BY decision.id
+            LIMIT $1
+            "#,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        // A few episodes say enough about a series. A file with several of
+        // them is as long as they are together, so it does not count.
+        let series = sqlx::query!(
+            r#"
+            SELECT decision.id AS "id!", episodes.minutes, episodes.episode,
+                   COALESCE(episodes.audio, '[]') AS "audio!"
+            FROM ferrex.match_decisions decision
+            CROSS JOIN LATERAL (
+                SELECT count(DISTINCT file.id) AS files,
+                       count(DISTINCT seen.media_file_id) AS tried,
+                       count(DISTINCT seen.media_file_id) FILTER (
+                           WHERE seen.complete AND seen.retry_at IS NULL
+                       ) AS seen,
+                       COALESCE(
+                           percentile_disc(0.5) WITHIN GROUP (
+                               ORDER BY (seen.facts->>'duration')::float8 / 60
+                           ) FILTER (WHERE about.runtime > 0),
+                           percentile_disc(0.5) WITHIN GROUP (
+                               ORDER BY (seen.facts->>'duration')::float8 / 60
+                           )
+                       ) AS minutes,
+                       percentile_disc(0.5) WITHIN GROUP (
+                           ORDER BY about.runtime
+                       ) FILTER (
+                           WHERE about.runtime > 0
+                             AND seen.facts->>'duration' IS NOT NULL
+                       ) AS episode,
+                       jsonb_agg(track.audio) AS audio
+                FROM episode_references episode
+                JOIN media_files file
+                  ON file.id = episode.file_id AND file.is_available
+                LEFT JOIN episode_metadata about
+                  ON about.episode_id = episode.id
+                LEFT JOIN media_inspections seen
+                  ON seen.media_file_id = file.id
+                 AND (
+                     file.updated_at > seen.inspected_at
+                     AND (
+                         file.file_size <> seen.source_size
+                         OR file.fingerprint_mtime_ms
+                             <> seen.source_modified_ms
+                     )
+                 ) IS NOT TRUE
+                LEFT JOIN LATERAL jsonb_array_elements(seen.facts->'audio')
+                  AS track(audio) ON true
+                WHERE episode.series_id = decision.media_id
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM episode_references other
+                      WHERE other.file_id = episode.file_id
+                        AND other.id <> episode.id
+                  )
+            ) episodes
+            WHERE decision.subject = 'series'
+              AND NOT decision.measured
+              AND decision.media_id IS NOT NULL
+              AND episodes.seen > 0
+              AND (episodes.seen >= 5 OR episodes.tried = episodes.files)
+            ORDER BY decision.id
+            LIMIT $1
+            "#,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let films = films.into_iter().map(|row| {
+            let found = Measured {
+                minutes: row.minutes.map(whole),
+                spoken: languages(row.audio),
+                episode: None,
+            };
+            (row.id, found)
+        });
+        let series = series.into_iter().map(|row| {
+            let found = Measured {
+                minutes: row.minutes.map(whole),
+                spoken: languages(row.audio),
+                episode: row.episode.map(i32::unsigned_abs),
+            };
+            (row.id, found)
+        });
+        Ok(films.chain(series).collect())
+    }
+
+    /// Doubtful and missing titles whose candidates nobody has compared yet,
+    /// the latest first. They wait for the inspection, but some files cannot
+    /// be inspected for a long time.
+    pub async fn uncompared(&self, limit: i64) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar!(
+            r#"
+            SELECT id AS "id!"
+            FROM ferrex.match_decisions
+            WHERE grade IN ('doubtful','unmatched')
+              AND NOT compared
+              AND (
+                  measured
+                  OR media_id IS NULL
+                  OR decided_at < now() - interval '1 day'
+              )
+            ORDER BY decided_at DESC, id DESC
+            LIMIT $1
+            "#,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Languages that at least a fifth of the files of a library are in.
+    pub async fn household(&self, library_id: LibraryId) -> Result<Household> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT track.audio->>'language' AS "language!",
+                   count(DISTINCT file.id) AS "files!",
+                   (
+                       SELECT count(*)
+                       FROM media_files one
+                       JOIN media_inspections seen
+                         ON seen.media_file_id = one.id
+                       WHERE one.library_id = $1 AND one.is_available
+                         AND seen.facts IS NOT NULL
+                   ) AS "all!"
+            FROM media_files file
+            JOIN media_inspections seen ON seen.media_file_id = file.id
+            CROSS JOIN LATERAL jsonb_array_elements(seen.facts->'audio')
+              AS track(audio)
+            WHERE file.library_id = $1
+              AND file.is_available
+              AND track.audio->>'language' IS NOT NULL
+            GROUP BY 1
+            "#,
+            library_id.to_uuid(),
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.files * 5 >= row.all)
+            .filter_map(|row| spoken(&row.language))
+            .collect())
+    }
+
+    /// Keeps a decision unless there is one already.
+    pub async fn add(&self, decision: &Decision) -> Result<()> {
+        self.write(decision, false).await
+    }
+
+    /// Keeps what was found out about a decision, unless there is a new one
+    /// meanwhile.
+    pub async fn refine(&self, kept: &KeptDecision) -> Result<()> {
+        let decision = &kept.decision;
+        sqlx::query!(
+            r#"
+            UPDATE ferrex.match_decisions
+            SET said = $3, candidates = $4, grade = $5, reasons = $6,
+                measured = $7, compared = $8,
+                waits_since = CASE WHEN $5::text IN ('doubtful','unmatched')
+                              THEN COALESCE(waits_since, now()) END
+            WHERE id = $1 AND decided_at = $2
+            "#,
+            kept.id,
+            kept.decided_at,
+            serde_json::to_value(&decision.said)?,
+            serde_json::to_value(&decision.candidates)?,
+            word(&decision.grade)?,
+            &words(&decision.reasons)?,
+            decision.measured,
+            decision.compared,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn write(&self, decision: &Decision, replace: bool) -> Result<()> {
         sqlx::query!(
             r#"
             WITH file AS (
@@ -106,6 +500,7 @@ impl MatchLog for MatchDecisions {
                 decided_at = now(),
                 waits_since = CASE WHEN EXCLUDED.waits_since IS NOT NULL
                               THEN COALESCE(known.waits_since, now()) END
+            WHERE $13
             "#,
             decision.library_id.to_uuid(),
             word(&decision.subject)?,
@@ -119,10 +514,18 @@ impl MatchLog for MatchDecisions {
             &words(&decision.reasons)?,
             decision.measured,
             decision.compared,
+            replace,
         )
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+}
+
+#[async_trait]
+impl MatchLog for MatchDecisions {
+    async fn keep(&self, decision: &Decision) -> Result<()> {
+        self.write(decision, true).await
     }
 }
 
@@ -219,4 +622,42 @@ fn number(tmdb_id: u64) -> Result<i64> {
     i64::try_from(tmdb_id).map_err(|_| {
         MediaError::InvalidMedia(format!("{tmdb_id} is no number of TMDB"))
     })
+}
+
+fn numbers(
+    tmdb: i64,
+    imdb: Option<String>,
+    tvdb: Option<i64>,
+) -> Vec<ProviderId> {
+    let tmdb = Some(ProviderId::Tmdb(tmdb.unsigned_abs()));
+    let imdb = imdb.map(ProviderId::Imdb);
+    let tvdb = tvdb.map(|id| ProviderId::Tvdb(id.unsigned_abs()));
+    [tmdb, imdb, tvdb].into_iter().flatten().collect()
+}
+
+fn year(date: Option<NaiveDate>) -> Option<u16> {
+    date.and_then(|date| u16::try_from(date.year()).ok())
+}
+
+fn count(votes: Option<i32>) -> u64 {
+    votes.map_or(0, |votes| votes.unsigned_abs().into())
+}
+
+fn whole(minutes: f64) -> u32 {
+    minutes.round().max(0.0) as u32
+}
+
+/// What people speak in a film. Those who talk about it do not count.
+fn languages(audio: Value) -> Vec<String> {
+    let tracks: Vec<Option<AudioTrack>> =
+        serde_json::from_value(audio).unwrap_or_default();
+    let mut languages: Vec<_> = tracks
+        .into_iter()
+        .flatten()
+        .filter(|track| !track.label.commentary)
+        .filter_map(|track| spoken(&track.label.language?))
+        .collect();
+    languages.sort_unstable();
+    languages.dedup();
+    languages
 }

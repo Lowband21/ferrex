@@ -75,7 +75,8 @@ impl DefaultSeriesResolver {
         Self { provider, states }
     }
 
-    fn derive_hint_from_folder(folder_name: &str) -> SeriesHint {
+    /// What the name of a series folder says about the series.
+    pub fn derive_hint_from_folder(folder_name: &str) -> SeriesHint {
         let clues = SeriesFolderClues::from_folder_name(folder_name);
         let normalized_title = clues.normalized_title;
         let slug = slugify_series_title(&normalized_title);

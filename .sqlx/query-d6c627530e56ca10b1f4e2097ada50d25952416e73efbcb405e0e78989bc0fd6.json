@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT decision.id AS \"id!\", episodes.minutes, episodes.episode,\n                   COALESCE(episodes.audio, '[]') AS \"audio!\"\n            FROM ferrex.match_decisions decision\n            CROSS JOIN LATERAL (\n                SELECT count(DISTINCT file.id) AS files,\n                       count(DISTINCT seen.media_file_id) AS tried,\n                       count(DISTINCT seen.media_file_id) FILTER (\n                           WHERE seen.complete AND seen.retry_at IS NULL\n                       ) AS seen,\n                       COALESCE(\n                           percentile_disc(0.5) WITHIN GROUP (\n                               ORDER BY (seen.facts->>'duration')::float8 / 60\n                           ) FILTER (WHERE about.runtime > 0),\n                           percentile_disc(0.5) WITHIN GROUP (\n                               ORDER BY (seen.facts->>'duration')::float8 / 60\n                           )\n                       ) AS minutes,\n                       percentile_disc(0.5) WITHIN GROUP (\n                           ORDER BY about.runtime\n                       ) FILTER (\n                           WHERE about.runtime > 0\n                             AND seen.facts->>'duration' IS NOT NULL\n                       ) AS episode,\n                       jsonb_agg(track.audio) AS audio\n                FROM episode_references episode\n                JOIN media_files file\n                  ON file.id = episode.file_id AND file.is_available\n                LEFT JOIN episode_metadata about\n                  ON about.episode_id = episode.id\n                LEFT JOIN media_inspections seen\n                  ON seen.media_file_id = file.id\n                 AND (\n                     file.updated_at > seen.inspected_at\n                     AND (\n                         file.file_size <> seen.source_size\n                         OR file.fingerprint_mtime_ms\n                             <> seen.source_modified_ms\n                     )\n                 ) IS NOT TRUE\n                LEFT JOIN LATERAL jsonb_array_elements(seen.facts->'audio')\n                  AS track(audio) ON true\n                WHERE episode.series_id = decision.media_id\n                  AND NOT EXISTS (\n                      SELECT 1\n                      FROM episode_references other\n                      WHERE other.file_id = episode.file_id\n                        AND other.id <> episode.id\n                  )\n            ) episodes\n            WHERE decision.subject = 'series'\n              AND NOT decision.measured\n              AND decision.media_id IS NOT NULL\n              AND episodes.seen > 0\n              AND (episodes.seen >= 5 OR episodes.tried = episodes.files)\n            ORDER BY decision.id\n            LIMIT $1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "minutes",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 2,
+        "name": "episode",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "audio!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d6c627530e56ca10b1f4e2097ada50d25952416e73efbcb405e0e78989bc0fd6"
+}

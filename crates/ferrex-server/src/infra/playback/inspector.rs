@@ -8,6 +8,7 @@ use ferrex_core::{
     },
     error::MediaError,
 };
+use ferrex_model::playback::facts::MediaFacts;
 use ferrex_transcode::{
     inspect::{Effort, InspectError, Inspection, Stamp, inspect},
     tools::{ToolError, Tools},
@@ -99,6 +100,12 @@ impl Inspector {
             facts, keyframes, ..
         } = inspection;
         Ok(Facts { facts, keyframes })
+    }
+
+    /// What is in a file that the library does not have, for the background.
+    pub async fn look(&self, path: &Path) -> Result<MediaFacts, InspectError> {
+        let inspection = inspect(&self.tools, path, Effort::Quick).await?;
+        Ok(inspection.facts)
     }
 
     /// Inspects a waiting file and stores what came of it. False when the file
