@@ -374,6 +374,36 @@
             overrideVendorGitCheckout = pinnedGitCheckout;
           };
 
+          # Another machine may order the Mac's build. The Mac takes files from it that
+          # say what they hold, or that carry a signature it trusts. A crate that came
+          # from somebody's cache does neither. So the Mac's crates have names of their
+          # own, which no cache knows, and come from crates.io. One build unpacks them
+          # all: a build for each took five seconds, a thousand times.
+          darwinCrates =
+            let
+              crates = builtins.filter
+                (package: (package.source or "") == "registry+https://github.com/rust-lang/crates.io-index")
+                (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package;
+              unpack = package:
+                let
+                  name = "${package.name}-${package.version}";
+                  crate = import <nix/fetchurl.nix> {
+                    name = "ferrex-crate-${name}";
+                    url = "https://static.crates.io/crates/${package.name}/${package.version}/download";
+                    sha256 = package.checksum;
+                  };
+                in
+                ''
+                  mkdir "$out/${name}"
+                  tar -xzf ${crate} -C "$out/${name}" --strip-components=1 --no-same-owner
+                  echo '{"files":{},"package":"${package.checksum}"}' > "$out/${name}/.cargo-checksum.json"
+                '';
+            in
+            pkgsPlayer.runCommand "ferrex-darwin-crates" { } ''
+              mkdir "$out"
+              ${nixpkgs.lib.concatMapStrings unpack crates}
+            '';
+
           vulkanMpv = mpvVulkanRenderPrototype.mpv;
           vulkanPlayerRuntime = makePlayerRuntimeEnv {
             pkgs = pkgsPlayer;
@@ -400,7 +430,9 @@
 
               overrideVendorCargoPackage =
                 package: checkout:
-                if pkgsPlayer.stdenv.hostPlatform.isLinux && package.name == "winit" then
+                if pkgsPlayer.stdenv.hostPlatform.isDarwin then
+                  "${darwinCrates}/${package.name}-${package.version}"
+                else if pkgsPlayer.stdenv.hostPlatform.isLinux && package.name == "winit" then
                   assert nixpkgs.lib.assertMsg
                     (package.version == winitVersion)
                     "Ferrex's winit Wayland resize patch base version no longer matches Cargo.lock";
