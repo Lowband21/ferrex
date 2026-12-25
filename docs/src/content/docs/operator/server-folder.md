@@ -31,6 +31,8 @@ The first four follow the database: a change is in them about a second later. Do
 
 When accounts, libraries or decisions about titles are deleted, the file from before stays beside the new one, such as `people.previous.json`. If several are deleted within an hour, it is the file from before the first of them.
 
+Ferrex does not use a file that ends in `.old`. A restore gives this ending to what another server left in the folder, and to keys that those from the backup replace.
+
 ## What a new database gets back
 
 | What | How it comes back |

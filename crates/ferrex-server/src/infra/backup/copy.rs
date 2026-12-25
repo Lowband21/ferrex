@@ -8,6 +8,7 @@
 //! Only the record of administrative changes does not go back in time. It has
 //! what was done since the backup, and who had it restored.
 
+use super::waiting;
 use crate::infra::keep;
 use anyhow::{Context, ensure};
 use ferrex_console::backup::Holds;
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{
     Connection, PgConnection, PgPool, PgTransaction, migrate::Migrator,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, path::Path};
 use tracing::warn;
 
 /// Tables whose rows the server finds out again by itself.
@@ -105,7 +106,7 @@ pub async fn holds(pool: &PgPool) -> anyhow::Result<Holds> {
 
 /// Ends what a restore has left that was interrupted. Nothing may use the
 /// database before.
-pub async fn settle(pool: &PgPool) -> anyhow::Result<()> {
+pub async fn settle(pool: &PgPool, home: &Path) -> anyhow::Result<()> {
     let interrupted = sqlx::query_scalar!(
         r#"SELECT to_regclass('ferrex.restoring') IS NOT NULL
                   OR to_regnamespace('ferrex_replaced') IS NOT NULL
@@ -113,10 +114,10 @@ pub async fn settle(pool: &PgPool) -> anyhow::Result<()> {
     )
     .fetch_one(pool)
     .await?;
-    if interrupted {
-        warn!("a restore was interrupted. Putting the database in order");
+    if interrupted || waiting::is_there(home) {
+        warn!("a restore was interrupted. Putting everything in order");
         let mut all = Restore::begin(pool).await?;
-        all.settle().await?;
+        all.settle(home).await?;
         all.close().await?;
     }
     Ok(())
@@ -248,9 +249,9 @@ impl Restore {
         Ok(())
     }
 
-    /// Brings back what was there before a restore that is not complete, or
-    /// drops what a complete one has replaced.
-    pub async fn settle(&mut self) -> anyhow::Result<()> {
+    /// Brings back what was there before a restore that is not complete. A
+    /// complete one gets its files, and what it has replaced goes.
+    pub async fn settle(&mut self, home: &Path) -> anyhow::Result<()> {
         let left = sqlx::query!(
             r#"SELECT to_regclass('ferrex.restoring') IS NOT NULL AS "half!",
                       to_regnamespace('ferrex_replaced') IS NOT NULL
@@ -259,11 +260,15 @@ impl Restore {
         .fetch_one(&mut self.0)
         .await?;
         if left.half {
+            waiting::forget(home)?;
             self.clear("ferrex").await?;
             sqlx::query_file!("src/infra/backup/sql/undo.sql")
                 .execute(&mut self.0)
                 .await?;
-        } else if left.replaced {
+            return Ok(());
+        }
+        waiting::move_in(home)?;
+        if left.replaced {
             self.clear("ferrex_replaced").await?;
             sqlx::query!("DROP SCHEMA ferrex_replaced CASCADE")
                 .execute(&mut self.0)

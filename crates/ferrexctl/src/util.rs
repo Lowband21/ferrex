@@ -3,7 +3,7 @@
 //! Utilities in this module normalize paths and parse compact configuration
 //! strings into strongly typed Ferrex config values.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Parse a boolean value from a raw string, accepting common env-style forms.
 ///
@@ -24,10 +24,20 @@ pub fn parse_bool_var(name: &str) -> Option<bool> {
 /// Whether a folder, or one above it, comes from outside of this container.
 /// `mounts` is what the system says in `/proc/self/mountinfo`.
 pub fn is_mapped(mounts: &str, folder: &Path) -> bool {
+    mapped_places(mounts).any(|place| folder.starts_with(place))
+}
+
+/// Whether somebody mapped exactly this file or folder. Nothing can take its
+/// place then.
+pub fn is_mapped_itself(mounts: &str, file: &Path) -> bool {
+    mapped_places(mounts).any(|place| place == file)
+}
+
+fn mapped_places(mounts: &str) -> impl Iterator<Item = PathBuf> {
     let places = mounts.lines().filter_map(|line| line.split(' ').nth(4));
-    let mut mapped = places.filter(|place| *place != "/");
+    let mapped = places.filter(|place| *place != "/");
     // Spaces separate the fields, so one in a name is written as a number.
-    mapped.any(|place| folder.starts_with(place.replace("\\040", " ")))
+    mapped.map(|place| place.replace("\\040", " ").into())
 }
 
 #[cfg(test)]
@@ -44,5 +54,7 @@ mod tests {
         assert!(mapped("/config") && mapped("/config/postgres"));
         assert!(mapped("/my films/old"));
         assert!(!mapped("/configuration") && !mapped("/var/lib/ferrex"));
+        let itself = |place| is_mapped_itself(mounts, Path::new(place));
+        assert!(itself("/my films") && !itself("/my films/old"));
     }
 }

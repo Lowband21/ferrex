@@ -5,8 +5,11 @@
 //! of each table follow as compressed text, and then the files from the
 //! server's home.
 
-use super::copy::{Counter, Moment, Restore, Table};
-use crate::infra::{keep, keys};
+use super::{
+    copy::{Counter, Moment, Restore, Table},
+    waiting,
+};
+use crate::infra::keep;
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Utc};
 use ferrex_console::backup::{Holds, Why};
@@ -131,7 +134,7 @@ fn add(
 }
 
 /// It holds keys and password hashes, so nobody else may read it.
-fn private(path: &Path) -> io::Result<File> {
+pub(super) fn private(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -140,7 +143,7 @@ fn private(path: &Path) -> io::Result<File> {
 }
 
 /// The files that make this server what it is.
-fn home_files(home: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+pub(super) fn home_files(home: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
     let entries = match fs::read_dir(home) {
         Ok(entries) => entries,
@@ -226,8 +229,8 @@ pub enum Files {
     Missing,
 }
 
-/// Replaces everything in the database with what a backup has. Either all of
-/// it is there afterwards or nothing has changed.
+/// Replaces everything in the database with what a backup has, and the files
+/// beside it. Either all of it is there afterwards or nothing has changed.
 pub async fn restore(
     pool: &PgPool,
     home: &Path,
@@ -238,58 +241,30 @@ pub async fn restore(
     let mut entries = archive.entries()?;
     let about = read_about(entries.next().context("the file is empty")??)?;
     let mut into = Restore::begin(pool).await?;
-    into.settle().await?;
-    let filled = fill(&mut into, entries, &about, files).await;
-    let settled = into.settle().await;
-    let kept = match filled {
-        Ok(kept) => {
-            if let Err(error) = settled {
-                warn!("the next start removes what was replaced: {error:#}");
-            }
-            kept
-        }
-        Err(error) => {
-            settled.context("the database from before is not back yet")?;
-            return Err(error);
-        }
-    };
-    into.close().await?;
-
-    fs::create_dir_all(home)?;
-    for (name, bytes) in kept {
-        let place = home.join(&name);
-        if files == Files::Missing && place.exists() {
-            // The passwords that came back need the key they were set with.
-            if name != keys::FILE || fs::read(&place)? == bytes {
-                continue;
-            }
-            set_aside(&place)?;
-        }
-        let new = home.join(format!(".{name}.new"));
-        let _ = fs::remove_file(&new);
-        let mut file = private(&new)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(new, place)?;
+    into.settle(home).await?;
+    let filled = fill(&mut into, entries, &about, home, files).await;
+    let settled = into.settle(home).await;
+    if let Err(error) = filled {
+        settled.context("the database from before is not back yet")?;
+        return Err(error);
     }
+    // From here on the backup counts, and whatever is left can be done again.
+    if let Err(error) = settled {
+        warn!("not all of the restore is done yet: {error:#}");
+    }
+    let _ = into.close().await;
     Ok(about)
 }
 
-/// Keeps a file that is of no use any more, in case somebody misses it.
-fn set_aside(place: &Path) -> io::Result<()> {
-    let mut aside = place.as_os_str().to_owned();
-    aside.push(".old");
-    fs::rename(place, aside)
-}
-
-/// Puts every row of a backup into the database. Returns the files that are
-/// to be in the server's home.
+/// Puts every row of a backup into the database, and lays the files ready
+/// that are to be in the server's home.
 async fn fill(
     into: &mut Restore,
     entries: tar::Entries<'_, impl Read>,
     about: &About,
+    home: &Path,
     files: Files,
-) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+) -> anyhow::Result<()> {
     into.build(about.migration).await?;
     let mut tables = about.tables.iter();
     let mut kept = Vec::new();
@@ -324,8 +299,8 @@ async fn fill(
         // Whoever joined or changed their password since then is in them.
         into.files_are_newer().await?;
     }
-    into.finish(&about.counters).await?;
-    Ok(kept)
+    waiting::lay_ready(home, &kept, files)?;
+    into.finish(&about.counters).await
 }
 
 /// Fills the buffer as far as it can, since every piece becomes a message.

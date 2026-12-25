@@ -8,6 +8,7 @@
 pub mod archive;
 mod copy;
 pub mod nothing;
+mod waiting;
 
 use crate::infra::{
     app_state::AppState,
@@ -516,7 +517,7 @@ pub async fn before_start(
     clean(&places.folder);
     let keep = store.settings().get(&settings::KEEP);
     let next = places.home.join(NEXT);
-    copy::settle(pool).await?;
+    copy::settle(pool, &places.home).await?;
     let version = copy::version(pool).await?;
     if let Some(Wanted { name, by }) = read_json(&next) {
         // Forgotten first, so that a server that dies of it starts normally.
@@ -556,7 +557,7 @@ pub async fn before_start(
         remember(&places.home, &name, done);
     }
 
-    copy::settle(pool).await?;
+    copy::settle(pool, &places.home).await?;
     let version = copy::version(pool).await?;
     if version.is_some_and(|version| version < copy::latest())
         && !is_empty(pool).await?

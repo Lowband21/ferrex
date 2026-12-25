@@ -164,6 +164,14 @@ async fn before_start(pool: &PgPool, store: &Store) -> Result<News> {
     backup::before_start(pool, store, &NOTHING).await
 }
 
+/// Somebody at the server itself.
+fn operator() -> store::Author {
+    store::Author {
+        id: None,
+        name: "The command line".into(),
+    }
+}
+
 fn home_with(settings: &str) -> Result<(TempDir, Store)> {
     let home = tempfile::tempdir()?;
     fs::write(home.path().join("ferrex.toml"), settings)?;
@@ -381,24 +389,21 @@ async fn a_restore_locks_nobody_out(pool: PgPool) -> Result<()> {
     Backups::default()
         .make(pool.clone(), &old, &pepper, Why::Asked)
         .await?;
-    let by = || store::Author {
-        id: None,
-        name: "The command line".into(),
-    };
 
     // This one made up its own.
     let (home, new) = home_with(EVERY_4)?;
     let keys = "password_pepper = \"what this one made up\"\n";
     fs::write(home.path().join("keys.toml"), keys)?;
     let name = take_along(&old, &new)?;
-    let refused = restore_next(&new, &NOTHING, &name, by()).unwrap_err();
+    let refused = restore_next(&new, &NOTHING, &name, operator());
+    let refused = refused.unwrap_err();
     let needs = |why: &str| why.contains("AUTH_PASSWORD_PEPPER");
     assert!(needs(&refused.to_string()), "{refused}");
 
     // A command without the server's variables cannot tell. The server can.
     let (_shell, unknown) = home_with(EVERY_4)?;
     take_along(&old, &unknown)?;
-    restore_next(&unknown, &NOTHING, &name, by())?;
+    restore_next(&unknown, &NOTHING, &name, operator())?;
     let next = "restore-next.json";
     fs::rename(unknown.home().join(next), home.path().join(next))?;
     before_start(&pool, &new).await?;
@@ -408,7 +413,7 @@ async fn a_restore_locks_nobody_out(pool: PgPool) -> Result<()> {
     assert_eq!(settings(home.path()), EVERY_4);
     assert_eq!(backups(&new).len(), 1, "nothing was about to change");
 
-    restore_next(&new, &pepper, &name, by())?;
+    restore_next(&new, &pepper, &name, operator())?;
     backup::before_start(&pool, &new, &pepper).await?;
     assert_eq!(restored().failed, None);
     assert_eq!(settings(home.path()), EVERY_5);
@@ -502,30 +507,114 @@ async fn a_backup_that_failed_is_missing_until_another_one_works(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn an_interrupted_restore_leaves_what_was_there(
+async fn what_another_server_left_is_set_aside(pool: PgPool) -> Result<()> {
+    fill(&pool).await?;
+    let pepper = given("the same for both");
+    let of = |server: u128| {
+        json!({ "server_id": Uuid::from_u128(server) }).to_string()
+    };
+    let (old_home, old) = home_with(EVERY_5)?;
+    fs::write(old_home.path().join("server.json"), of(1))?;
+    Backups::default()
+        .make(pool.clone(), &old, &pepper, Why::Asked)
+        .await?;
+
+    // The first one is the same server, which began with both since then.
+    for (server, goes) in [(1, false), (2, true)] {
+        let (home, new) = home_with(EVERY_4)?;
+        let place = |name: &str| home.path().join(name);
+        for name in ["server.json", "matches.json", "remote.json"] {
+            fs::write(place(name), of(server))?;
+        }
+        let name = take_along(&old, &new)?;
+        restore_next(&new, &pepper, &name, operator())?;
+        backup::before_start(&pool, &new, &pepper).await?;
+        assert_eq!(fs::read_to_string(place("server.json"))?, of(1));
+        for name in ["matches.json", "remote.json"] {
+            let aside = place(&format!("{name}.old"));
+            assert_eq!((place(name).exists(), aside.exists()), (!goes, goes));
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_file_that_finds_no_place_stops_the_restore(
+    pool: PgPool,
+) -> Result<()> {
+    fill(&pool).await?;
+    let (home, store) = home_with(EVERY_5)?;
+    let accounts = home.path().join("accounts.toml");
+    fs::write(&accounts, "anna = 1\n")?;
+    Backups::default()
+        .make(pool.clone(), &store, &NOTHING, Why::Asked)
+        .await?;
+    let name = backups(&store).remove(0).name;
+
+    sqlx::query("DELETE FROM collection_definitions")
+        .execute(&pool)
+        .await?;
+    let today = everything(&pool).await?;
+    fs::write(home.path().join("ferrex.toml"), EVERY_4)?;
+    // Docker makes a folder of a file that it should map and cannot find.
+    fs::remove_file(&accounts)?;
+    fs::create_dir(&accounts)?;
+    restore_next(&store, &NOTHING, &name, operator())?;
+    before_start(&pool, &store).await?;
+
+    let restored = Backups::default().view(&store).restored.unwrap();
+    let why = restored.failed.unwrap();
+    assert!(why.contains("accounts.toml"), "{why}");
+    let after = everything(&pool).await?;
+    assert_eq!(differences(&today, &after), Vec::<String>::new());
+    assert_eq!(settings(home.path()), EVERY_4);
+    assert!(!home.path().join(".restored").exists());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_interrupted_restore_counts_as_a_whole_or_not_at_all(
     pool: PgPool,
 ) -> Result<()> {
     fill(&pool).await?;
     let before = everything(&pool).await?;
-    let (_home, store) = home_with(EVERY_5)?;
+    let (home, store) = home_with(EVERY_5)?;
     let cut_off = [
         // When only the first migration of the new schema had run.
-        "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
-         CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
-         ALTER FUNCTION public.uuid_generate_v7() SET SCHEMA ferrex",
+        (
+            "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
+             CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
+             ALTER FUNCTION public.uuid_generate_v7() SET SCHEMA ferrex",
+            false,
+        ),
         // While the backup came in.
-        "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
-         CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
-         CREATE TABLE ferrex.users (id uuid PRIMARY KEY); \
-         CREATE TABLE ferrex.films (id uuid REFERENCES ferrex.users)",
+        (
+            "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
+             CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
+             CREATE TABLE ferrex.users (id uuid PRIMARY KEY); \
+             CREATE TABLE ferrex.films (id uuid REFERENCES ferrex.users)",
+            false,
+        ),
         // When it was complete, and the old rows were being dropped.
-        "CREATE SCHEMA ferrex_replaced; \
-         CREATE TABLE ferrex_replaced.users (id uuid PRIMARY KEY); \
-         CREATE TABLE ferrex_replaced.films (LIKE ferrex_replaced.users)",
+        (
+            "CREATE SCHEMA ferrex_replaced; \
+             CREATE TABLE ferrex_replaced.users (id uuid PRIMARY KEY); \
+             CREATE TABLE ferrex_replaced.films (LIKE ferrex_replaced.users)",
+            true,
+        ),
+        // When only files were left to do.
+        ("SELECT 1", true),
     ];
-    for state in cut_off {
+    for (state, counts) in cut_off {
         sqlx::raw_sql(state).execute(&pool).await?;
+        fs::write(home.path().join("ferrex.toml"), EVERY_5)?;
+        let waiting = home.path().join(".restored");
+        fs::create_dir(&waiting)?;
+        fs::write(waiting.join("ferrex.toml"), EVERY_4)?;
         before_start(&pool, &store).await?;
+        let expected = if counts { EVERY_4 } else { EVERY_5 };
+        assert_eq!(settings(home.path()), expected, "{state}");
+        assert!(!waiting.exists());
         let after = everything(&pool).await?;
         assert_eq!(differences(&before, &after), Vec::<String>::new());
         let left: bool = sqlx::query_scalar(
