@@ -280,6 +280,8 @@ pub enum Message {
     TryConverters,
     /// Makes a backup.
     BackUp,
+    /// Goes on without the backups that are missing.
+    GoOn,
     /// Asks before something that cannot be taken back.
     Ask(Question),
     /// The answer was yes.
@@ -678,6 +680,10 @@ impl Desk {
                 self.post("converters", playback::TEST, None)
             }
             Message::BackUp => self.post("backup", backup::BACKUPS, None),
+            Message::GoOn => {
+                let said = Some("The server goes on with what is there now");
+                self.post("go on", backup::GO_ON, said)
+            }
             Message::Ask(question) => {
                 self.question = Some(question);
                 Vec::new()
@@ -745,6 +751,12 @@ impl Desk {
         })
     }
 
+    /// Backups that are not where the server has put them.
+    pub fn missed_backups(&self) -> Option<&Need> {
+        let mut needs = self.needs_on(Page::Backups);
+        needs.find(|need| need.remedy == Some(health::Remedy::OpenBackups))
+    }
+
     /// What the account can do about something, with the word for it, unless
     /// that only leads to the page that is open.
     pub fn remedy(
@@ -755,6 +767,7 @@ impl Desk {
         let there = match remedy {
             health::Remedy::OpenPlayback => Some(Page::Playback),
             health::Remedy::OpenJobs => Some(Page::Jobs),
+            health::Remedy::OpenBackups => Some(Page::Backups),
             health::Remedy::OpenReview => Some(Page::Review),
             health::Remedy::OpenConnections { .. } => Some(Page::Connections),
             _ => None,
@@ -1268,6 +1281,7 @@ impl Desk {
             },
             health::Remedy::OpenPlayback => self.open(Page::Playback),
             health::Remedy::OpenJobs => self.open(Page::Jobs),
+            health::Remedy::OpenBackups => self.open(Page::Backups),
             health::Remedy::OpenReview => self.open(Page::Review),
             health::Remedy::OpenConnections { one } => match one {
                 Some((part, id)) => self.look(Subject::Connection(part, id)),
@@ -1436,6 +1450,26 @@ mod tests {
         let all = serde_json::json!({ "status": "success", "data": all });
         desk.update(Message::Brought(Some(Ok((200, all.to_string())))));
         assert_eq!(desk.console.backups.as_ref().unwrap().folder, "/b");
+    }
+
+    #[test]
+    fn missing_backups_are_told_beside_the_others() {
+        let mut desk = desk();
+        let remedy = health::Remedy::OpenBackups;
+        let mut health = sample::health();
+        let missed = Need {
+            key: "backup:missed".into(),
+            remedy: Some(remedy.clone()),
+            ..health.needs[1].clone()
+        };
+        health.needs.push(missed.clone());
+        desk.console.health = Some(health);
+        assert!(desk.remedy(&missed).is_some());
+        desk.update(Message::Remedy(remedy));
+        assert_eq!(desk.page(), Page::Backups);
+        assert_eq!(desk.missed_backups(), Some(&missed));
+        assert_eq!(desk.remedy(&missed), None, "it leads to this page");
+        assert_eq!(asked(&desk.update(Message::GoOn)), [backup::GO_ON]);
     }
 
     #[test]

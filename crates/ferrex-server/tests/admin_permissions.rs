@@ -366,6 +366,7 @@ async fn each_administrative_route_asks_for_its_own_permission(
         (M::DELETE, of(backup::BACKUP), &[]),
         (M::POST, of(backup::RESTORE), &[]),
         (M::POST, backup::UPLOAD.into(), &[]),
+        (M::POST, backup::GO_ON.into(), &[]),
         // Left to the admin role as well.
         (M::GET, "/api/v1/lab/snapshots".into(), &[]),
         (M::POST, v1::admin::sessions::REGISTER.into(), &[]),

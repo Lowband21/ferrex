@@ -7,6 +7,7 @@
 
 pub mod archive;
 mod copy;
+pub mod missed;
 pub mod nothing;
 mod waiting;
 
@@ -52,6 +53,8 @@ const NEXT: &str = "restore-next.json";
 const LAST: &str = "restored.json";
 /// Why the last backup could not be made, until another one works.
 const FAILED: &str = "backup-failed.json";
+/// What the server notes about its backups is no part of one.
+const NOTES: [&str; 5] = [NEXT, LAST, FAILED, missed::MADE, missed::MISSED];
 /// How many to keep of those that were made before something else.
 const KEPT_BEFORE: usize = 5;
 /// How often a restore may begin.
@@ -218,6 +221,8 @@ async fn make(
         if let Some(why) = trouble(&places.folder) {
             bail!(why);
         }
+        // The new one must not hide that those from before are gone.
+        missed::look(&places, true);
         runtime.block_on(ensure_room(&pool, &places.folder))?;
         let name = name(Utc::now(), why);
         let file = places.folder.join(&name);
@@ -238,8 +243,9 @@ async fn make(
             progress,
         ))?;
         let bytes = fs::metadata(&file)?.len();
-        thin_out(&places.folder, keep);
+        thin_out(&places.folder, keep, missed::begun(&places.home));
         forget_failed(&places.home);
+        missed::remember(&places);
         anyhow::Ok((
             Made {
                 name,
@@ -266,11 +272,16 @@ fn note_failed(home: &Path, why: Why, error: &anyhow::Error) -> Failed {
 
 /// Whatever failed before, there is a backup now.
 fn forget_failed(home: &Path) {
-    match fs::remove_file(home.join(FAILED)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            warn!(%error, "cannot forget that a backup failed");
-        }
-        _ => {}
+    if let Err(error) = forget(&home.join(FAILED)) {
+        warn!(%error, "cannot forget that a backup failed");
+    }
+}
+
+/// Removes a file, if it is there.
+fn forget(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -314,9 +325,11 @@ fn clean(folder: &Path) {
 }
 
 /// Removes the oldest ones. Those that somebody asked for or brought here
-/// stay until somebody removes them.
-fn thin_out(folder: &Path, keep: usize) {
+/// stay until somebody removes them. If a new history has `begun`, those from
+/// before it stay as well, because they can still bring the other one back.
+fn thin_out(folder: &Path, keep: usize, begun: Option<DateTime<Utc>>) {
     let mut all = names(folder);
+    all.retain(|name| parse(name).0 >= begun);
     all.sort();
     for (why, keep) in [
         (Why::Schedule, keep.max(1)),
@@ -588,6 +601,9 @@ pub async fn before_start(
 
     copy::settle(pool, &places.home).await?;
     let version = copy::version(pool).await?;
+    if version.is_none() {
+        missed::lost(&places, answers);
+    }
     if version.is_some_and(|version| version < copy::latest())
         && !is_empty(pool).await?
     {
@@ -637,12 +653,13 @@ async fn bring_back(
     let connections = || Connections::open(&places.home).now();
     let before = connections();
     let runtime = tokio::runtime::Handle::current();
-    let (pool, places) = (pool.clone(), places.clone());
+    let (pool, home) = (pool.clone(), places.home.clone());
     let file = places.folder.join(name);
     let done = spawn_blocking(move || {
-        runtime.block_on(archive::restore(&pool, &places.home, &file, files))
+        runtime.block_on(archive::restore(&pool, &home, &file, files))
     });
     let about = done.await??;
+    missed::restored(&places.home, name);
     let seconds = started.elapsed().as_secs();
     info!(name, seconds, holds = ?about.holds, "restored a backup");
     let keys = restored_keys(&before, &connections(), name);
@@ -830,20 +847,27 @@ mod tests {
     #[test]
     fn only_old_ones_that_nobody_asked_for_are_removed() {
         let folder = tempfile::tempdir().unwrap();
+        let at = |day| Utc.with_ymd_and_hms(2026, 1, day, 4, 0, 0).unwrap();
         let day = |day: u32, why| {
-            let at = Utc.with_ymd_and_hms(2026, 1, day, 4, 0, 0).unwrap();
-            fs::write(folder.path().join(name(at, why)), "").unwrap();
-            name(at, why)
+            let name = name(at(day), why);
+            fs::write(folder.path().join(&name), "").unwrap();
+            name
+        };
+        let left = || {
+            let mut left = names(folder.path());
+            left.sort();
+            left
         };
         let asked = day(1, Why::Asked);
         let old = day(2, Why::Schedule);
-        let kept = [day(3, Why::Schedule), day(4, Why::Schedule)];
+        let kept = [3, 4, 5].map(|one| day(one, Why::Schedule));
         fs::write(folder.path().join("ferrex-notes.tar"), "").unwrap();
-        thin_out(folder.path(), 2);
-        let mut left = names(folder.path());
-        left.sort();
-        assert!(!left.contains(&old));
-        assert_eq!(left, [&[asked][..], &kept[..]].concat());
+        // One from before can still bring a lost history back.
+        thin_out(folder.path(), 2, Some(at(3)));
+        let all = [&[asked.clone(), old][..], &kept[1..]].concat();
+        assert_eq!(left(), all);
+        thin_out(folder.path(), 2, None);
+        assert_eq!(left(), [&[asked][..], &kept[1..]].concat());
         assert!(folder.path().join("ferrex-notes.tar").exists());
     }
 }

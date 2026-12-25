@@ -72,6 +72,8 @@ pub enum Remedy {
     OpenPlayback,
     /// Show what the server does in the background, and what failed.
     OpenJobs,
+    /// Show all backups.
+    OpenBackups,
     /// Show files whose match is missing or doubtful.
     OpenReview,
     /// Show other programs, and where messages go.
@@ -140,6 +142,7 @@ impl Remedy {
             Self::OpenConnections { .. } => "Open connections",
             Self::OpenPlayback => "Open playback",
             Self::OpenJobs => "Open jobs",
+            Self::OpenBackups => "Open backups",
             Self::LookAgain => "Check again",
             Self::Unknown => return None,
         })

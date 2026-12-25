@@ -17,7 +17,7 @@ Ferrex backs up by itself. A backup holds the whole database and the files in th
 | Before starting from nothing | So that this can be undone | All, until you delete them |
 | By hand | In the console under **Backups**, or with `ferrex-server backup make` | All, until you delete them |
 
-[Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later. While the disk with the folder is missing, no backup goes anywhere else.
+[Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later. It also says when the backups are gone: probably their disk is not connected, and new ones would go to the wrong place.
 
 Ferrex makes no backup when it could fill the disk, because a full disk stops the database as well.
 
@@ -43,6 +43,13 @@ A backup from an older version goes through all updates since. One from a newer 
 When Ferrex starts with a new, empty database and finds backups, it restores the latest one by itself. Settings, libraries and accounts also lie in files of their own, which are newer, so those files win.
 
 The database of a container is in `/config/postgres`. If a broken disk damaged it, stop the container, rename that folder, and start the container again: Ferrex makes a new database and restores the backup.
+
+If the backups cannot be reached at that moment, for example because their disk is not connected, the server starts with a new history. The Overview in the console then says what is missing and which backup to restore:
+
+1. Connect the disk. Restart the container if you use one, because it does not see a disk that was connected later.
+2. Restore the backup on the page **Backups**. The server first backs up how it is now.
+
+Until then the server deletes no backup from before. If you would rather go on with the new history, press **Keep what is there now** on that page.
 
 To begin with an empty server on purpose, [start from nothing](#start-from-nothing) instead of deleting the database.
 

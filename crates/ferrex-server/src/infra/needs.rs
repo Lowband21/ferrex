@@ -8,10 +8,10 @@
 use crate::infra::keep::Trouble;
 use crate::infra::{
     app_state::AppState,
-    backup::Places,
+    backup::{Places, missed},
     config::models::Replaced,
     connections,
-    folders::{MISSING, PATIENCE, Wrong},
+    folders::{MISSING, PATIENCE, SILENT, Wrong},
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
@@ -44,7 +44,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
-use tokio::{sync::watch, time::timeout};
+use tokio::{sync::watch, task::spawn_blocking, time::timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -251,7 +251,7 @@ async fn keep_looking(state: &AppState, part: Part) {
             Part::Metadata => Some(key.look(state).await),
             Part::Folder => library_folders(state).await,
             Part::Room => Some(room(state).await),
-            Part::Backup => Some(backups(state)),
+            Part::Backup => Some(backups(state).await),
             Part::Kept => Some(kept(state)),
             Part::Conversion => Some(conversions(state)),
             Part::Jobs => jobs(state).await,
@@ -350,7 +350,20 @@ fn misread(Problem { place, message }: Problem) -> Found {
     }
 }
 
-fn backups(state: &AppState) -> Vec<Found> {
+/// Whether the last backup could be made, and whether all are still there.
+async fn backups(state: &AppState) -> Vec<Found> {
+    let places = Places::of(state.settings_store());
+    let said = state.folders().ask(&places.folder).await;
+    let answers = said.wrong != Some(SILENT);
+    let missed = spawn_blocking(move || missed::look(&places, answers));
+    let missed = missed.await.ok().flatten().map(|missed| Found {
+        key: "backup:missed".into(),
+        weight: missed.weight,
+        title: missed.title.into(),
+        detail: missed.detail,
+        remedy: Some(Remedy::OpenBackups),
+        unnamed: None,
+    });
     let failed = state.backups().failed().map(|failed| Found {
         key: "backup:failed".into(),
         weight: Weight::Attention,
@@ -361,7 +374,7 @@ fn backups(state: &AppState) -> Vec<Found> {
         }),
         unnamed: None,
     });
-    failed.into_iter().collect()
+    missed.into_iter().chain(failed).collect()
 }
 
 /// Whether accounts and libraries would outlive the database.

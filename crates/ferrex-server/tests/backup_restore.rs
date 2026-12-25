@@ -5,13 +5,16 @@ use anyhow::Result;
 use ferrex_console::{
     backup::{Backup, Holds, Why},
     connections::{May, WantedKey},
+    health::Weight,
 };
 use ferrex_core::{
     MIGRATOR,
     domain::server_changes::{Author, Change, Target},
 };
 use ferrex_server::infra::{
-    backup::{self, Backups, Made, News, nothing, restore_next},
+    backup::{
+        self, Backups, Made, News, Places, missed, nothing, restore_next,
+    },
     config::{
         AuthConfig,
         store::{self, Store},
@@ -287,6 +290,75 @@ async fn a_lost_database_comes_back_by_itself(pool: PgPool) -> Result<()> {
     let changed = everything(&pool).await?;
     before_start(&pool, &store).await?;
     assert_eq!(differences(&changed, &everything(&pool).await?).len(), 0);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_lost_history_waits_for_the_disk_with_its_backups(
+    pool: PgPool,
+) -> Result<()> {
+    fill(&pool).await?;
+    let before = everything(&pool).await?;
+    let (home, store) = home_with("[backup]\nkeep = 1\n")?;
+    let places = Places::of(&store);
+    let (folder, away) = (&places.folder, home.path().join("away"));
+    let make = async || {
+        let all = Backups::default();
+        all.make(pool.clone(), &store, &NOTHING, Why::Schedule)
+            .await
+    };
+    let told = || missed::look(&places, true);
+    let left = || {
+        let all = backups(&store).into_iter();
+        all.map(|one| one.name).collect::<BTreeSet<_>>()
+    };
+
+    // Two of them are from long ago.
+    let made = folder.join(make().await?.name);
+    let old = ["20260101", "20260102"];
+    let old = old.map(|day| format!("ferrex-{day}-040000-schedule.tar"));
+    fs::copy(&made, folder.join(&old[0]))?;
+    fs::rename(&made, folder.join(&old[1]))?;
+    missed::remember(&places);
+    assert_eq!(told(), None);
+
+    // The disk is gone, and the database as well.
+    fs::rename(folder, &away)?;
+    lose(&pool).await?;
+    let start = async |why: &str| {
+        before_start(&pool, &store).await?;
+        let told = told().unwrap();
+        assert_eq!(told.weight, Weight::Trouble);
+        assert!(told.detail.contains(why), "{told:?}");
+        assert!(told.detail.contains("Connect the disk"), "{told:?}");
+        anyhow::Ok(())
+    };
+    start("backups was missing").await?;
+    fs::write(folder, "")?;
+    start("backups could not be read: ").await?;
+    fs::remove_file(folder)?;
+    fs::create_dir(folder)?;
+    start("there was no backup in ").await?;
+
+    // The server goes on with a new history.
+    MIGRATOR.run(&pool).await?;
+    make().await?;
+    start("there was no backup in ").await?;
+    fs::remove_dir_all(folder)?;
+    fs::rename(&away, folder)?;
+    let new = make().await?.name;
+    let all: BTreeSet<_> = old.iter().cloned().chain([new]).collect();
+    assert_eq!(left(), all, "the old ones can still bring it back");
+    let help = told().unwrap().detail;
+    assert!(help.contains("There is a backup from "), "{help}");
+
+    restore_next(&store, &NOTHING, &old[1], operator())?;
+    before_start(&pool, &store).await?;
+    let after = everything(&pool).await?;
+    assert_eq!(differences(&before, &after), Vec::<String>::new());
+    assert_eq!(told(), None);
+    make().await?;
+    assert_eq!(left().len(), 1, "nothing waits for the old ones now");
     Ok(())
 }
 

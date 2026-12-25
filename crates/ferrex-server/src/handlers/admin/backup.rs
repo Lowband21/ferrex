@@ -4,7 +4,7 @@ use crate::infra::{
     app_state::AppState,
     author::{recorded, unrecorded},
     backup::{
-        self,
+        self, Places, missed,
         nothing::{self, Refused},
     },
     config::store,
@@ -32,7 +32,7 @@ use ferrex_core::{
 };
 use futures::TryStreamExt;
 use std::{fs, io};
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, task::spawn_blocking};
 use tracing::{error, info, warn};
 
 type Answer = Json<ApiResponse<Backups>>;
@@ -42,7 +42,7 @@ pub async fn read(State(state): State<AppState>) -> AppResult<Answer> {
     let store = state.settings_store().clone();
     let backups = state.backups().clone();
     // Another disk can take a while to wake up.
-    let view = tokio::task::spawn_blocking(move || backups.view(&store));
+    let view = spawn_blocking(move || backups.view(&store));
     let view = view.await.map_err(|e| AppError::internal(e.to_string()))?;
     Ok(Json(ApiResponse::success(view)))
 }
@@ -102,7 +102,7 @@ pub async fn upload(
     body: Body,
 ) -> AppResult<Answer> {
     let store = state.settings_store().clone();
-    let folder = backup::Places::of(&store).folder;
+    let folder = Places::of(&store).folder;
     fs::create_dir_all(&folder).map_err(files)?;
     let new = tempfile::Builder::new()
         .prefix(backup::UPLOADING)
@@ -116,8 +116,7 @@ pub async fn upload(
         file.write_all(&piece).await.map_err(files)?;
     }
     file.sync_all().await.map_err(files)?;
-    let taken =
-        tokio::task::spawn_blocking(move || backup::take_in(&store, new));
+    let taken = spawn_blocking(move || backup::take_in(&store, new));
     let name = taken
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
@@ -139,11 +138,42 @@ pub async fn remove(
     Path(name): Path<String>,
 ) -> AppResult<Answer> {
     let file = existing(&state, &name)?;
+    let places = Places::of(state.settings_store());
     let change = about("backup.delete", "Deleted", &name);
-    let gone = tokio::fs::remove_file(file);
-    let gone = recorded(&state, &author, [change], gone);
+    let gone = recorded(&state, &author, [change], async {
+        let gone = spawn_blocking(move || {
+            fs::remove_file(file)?;
+            // Nobody misses one that was removed on purpose.
+            missed::remember(&places);
+            io::Result::Ok(())
+        });
+        gone.await?
+    });
     gone.await?.map_err(files)?;
     info!(name, by = user.display_name, "removed a backup");
+    read(State(state)).await
+}
+
+/// Goes on with what is there now, without the backups that are missing.
+pub async fn go_on(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
+) -> AppResult<Answer> {
+    let home = state.settings_store().home().to_owned();
+    // If nothing is missing any more, there is nothing to do.
+    if let Some(name) = missed::name(&home) {
+        let change = about("backup.give_up", "Went on without", &name);
+        let done = recorded(&state, &author, [change], async {
+            spawn_blocking(move || missed::give_up(&home)).await?
+        });
+        done.await?.map_err(|error| {
+            let what = "The server cannot write to its own folder";
+            AppError::internal_logged(what, error)
+        })?;
+        info!(name, by = user.display_name, "went on without a backup");
+        state.needs().soon();
+    }
     read(State(state)).await
 }
 
@@ -163,7 +193,7 @@ pub async fn restore(
     let change = about("backup.restore", "Began to restore", &name);
     let server = state.clone();
     let next = recorded(&state, &author, [change], async {
-        let next = tokio::task::spawn_blocking(move || {
+        let next = spawn_blocking(move || {
             let chosen = &server.config().auth;
             backup::restore_next(server.settings_store(), chosen, &name, by)
         });

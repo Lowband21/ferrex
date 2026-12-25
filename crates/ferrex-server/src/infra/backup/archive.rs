@@ -172,9 +172,7 @@ fn is_ours(name: &str) -> bool {
     matches!(kind, Some("toml" | "json" | "jsonl"))
         && !name.starts_with('.')
         && name.chars().all(plain)
-        && name != super::NEXT
-        && name != super::LAST
-        && name != super::FAILED
+        && !super::NOTES.contains(&name)
 }
 
 /// Reads what a backup says about itself.

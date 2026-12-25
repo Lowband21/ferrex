@@ -42,7 +42,8 @@ const NAMES: usize = 500;
 pub const EMPTY: &str = "is empty";
 /// What is said of a folder that is not there.
 pub const MISSING: &str = "is missing";
-const SILENT: &str = "does not answer";
+/// What is said of a folder that takes too long.
+pub const SILENT: &str = "does not answer";
 
 /// Why a folder cannot be used, as in `is missing`.
 pub type Wrong = &'static str;

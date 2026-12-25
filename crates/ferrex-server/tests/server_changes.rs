@@ -15,7 +15,11 @@ use ferrex_core::{
     domain::server_changes::{Author, Change, Target},
     types::LibraryId,
 };
-use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
+use ferrex_server::infra::{
+    app_state::AppState,
+    backup::{Places, missed},
+    startup::NoopStartupHooks,
+};
 use ferrex_settings::wire;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -521,6 +525,17 @@ async fn what_the_console_does_is_recorded_once(pool: PgPool) -> Result<()> {
     let brought = brought.unwrap().name;
     send(M::DELETE, &file, json!({})).await;
 
+    // The disk with the last one is gone for a while.
+    let folder = store.home().join("backups");
+    let away = store.home().join("away");
+    fs::rename(&folder, &away)?;
+    assert!(missed::look(&Places::of(store), true).is_some());
+    for _ in 0..2 {
+        send(M::POST, backup::GO_ON, json!({})).await;
+        assert_eq!(missed::look(&Places::of(store), true), None);
+    }
+    fs::rename(&away, &folder)?;
+
     let media = tempfile::tempdir()?;
     let media = media.path().canonicalize()?;
     let new = json!(wanted("Films", &media));
@@ -560,10 +575,11 @@ async fn what_the_console_does_is_recorded_once(pool: PgPool) -> Result<()> {
 
     let rows = ferrex.since(start).await?;
     let told = rows.iter().map(|row| (&*row.action, &*row.summary));
-    let [downloaded, brought_in, deleted, restored] = [
+    let [downloaded, brought_in, deleted, given_up, restored] = [
         ("Downloaded", &made),
         ("Brought in", &brought),
         ("Deleted", &made),
+        ("Went on without", &brought),
         ("Began to restore", &brought),
     ]
     .map(|(words, name)| format!("{words} the backup {name}"));
@@ -602,6 +618,7 @@ async fn what_the_console_does_is_recorded_once(pool: PgPool) -> Result<()> {
             ("backup.download", &*downloaded),
             ("backup.upload", &*brought_in),
             ("backup.delete", &*deleted),
+            ("backup.give_up", &*given_up),
             ("library.create", "Added the library Films"),
             ("scan.start", "Started a scan of Films"),
             ("scan.pause", "Paused the scan of Films"),

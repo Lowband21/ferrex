@@ -88,7 +88,7 @@ The files behind it are described in [Settings](/operator/settings/).
 
 ## When something needs you
 
-The Overview and the sign at the top show what does not go away by itself: a folder that does not answer, a key that is refused, a disk that fills up, a backup that failed, accounts that are not kept outside the database, a film that could not be converted. Each says since when, what it means and what to do. It disappears once it is solved. **Check again** looks at once.
+The Overview and the sign at the top show what does not go away by itself: a folder that does not answer, a key that is refused, a disk that fills up, a backup that failed, backups that are gone, accounts that are not kept outside the database, a film that could not be converted. Each says since when, what it means and what to do. It disappears once it is solved. **Check again** looks at once.
 
 If the server itself does not answer, the page says so and keeps showing what it knew last.
 

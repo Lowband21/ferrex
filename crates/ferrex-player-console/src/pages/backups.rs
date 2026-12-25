@@ -39,9 +39,15 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         None => head,
     };
 
+    let missed = desk.missed_backups().map(|need| {
+        let keep = action(kit, "Keep what is there now")
+            .busy(desk.console.is_busy("go on"));
+        attention(kit, need.title.as_str(), need.said(clock))
+            .action(desk.offer(keep, Message::GoOn))
+    });
     let trouble = known.trouble(clock);
     let trouble = trouble.map(|(title, why)| attention(kit, title, why));
-    let mut all = Column::new().push(head).push(trouble);
+    let mut all = Column::new().push(head).push(missed).push(trouble);
     if let Some(busy) = &known.busy {
         let words = column![
             label(kit, "Making a backup. The server goes on as usual.")

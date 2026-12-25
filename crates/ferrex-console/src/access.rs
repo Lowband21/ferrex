@@ -181,10 +181,11 @@ const TABLE: &[Row] = &[
         &["server:reset_database"],
     ),
     // A backup holds everything there is, passwords and keys included. So
-    // only administrators take one away, bring one in, delete or restore one.
+    // only administrators take one away, bring one in, delete, restore or
+    // give up one.
     (Get, &[backup::BACKUP], &[]),
     (Delete, &[backup::BACKUP], &[]),
-    (Post, &[backup::UPLOAD, backup::RESTORE], &[]),
+    (Post, &[backup::UPLOAD, backup::RESTORE, backup::GO_ON], &[]),
     // Every connection has a key or a password, and with a new key one can do
     // everything.
     (Get, &[connections::CONNECTIONS], &[]),
@@ -439,6 +440,7 @@ impl Desk {
             Message::Run(_) => (Post, jobs::RUN),
             Message::TryConverters => (Post, playback::TEST),
             Message::BackUp => (Post, backup::BACKUPS),
+            Message::GoOn => (Post, backup::GO_ON),
             Message::Ask(question) => return self.may_ask(question),
         };
         access.allows(method, route)
@@ -454,6 +456,7 @@ impl Desk {
             Remedy::OpenLibrary { .. } => access.reads(libraries::LIBRARIES),
             Remedy::OpenPlayback => access.opens(Page::Playback),
             Remedy::OpenJobs => access.opens(Page::Jobs),
+            Remedy::OpenBackups => access.opens(Page::Backups),
             Remedy::OpenReview => access.opens(Page::Review),
             Remedy::OpenConnections { .. } => access.opens(Page::Connections),
             Remedy::LookAgain => access.allows(Post, health::LOOK_AGAIN),
@@ -749,6 +752,7 @@ mod tests {
             },
             Remedy::OpenPlayback,
             Remedy::OpenJobs,
+            Remedy::OpenBackups,
             Remedy::OpenReview,
             Remedy::OpenConnections { one: None },
             Remedy::OpenConnections {
@@ -842,6 +846,7 @@ mod tests {
             Message::Run("backup".into()),
             Message::TryConverters,
             Message::BackUp,
+            Message::GoOn,
         ]);
         for path in [
             log::REPORT.to_owned(),

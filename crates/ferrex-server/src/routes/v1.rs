@@ -911,6 +911,7 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             get(admin_backup::download).delete(admin_backup::remove),
         )
         .route(backup::RESTORE, post(admin_backup::restore))
+        .route(backup::GO_ON, post(admin_backup::go_on))
         .route(
             backup::START_FROM_NOTHING,
             post(admin_backup::start_from_nothing),

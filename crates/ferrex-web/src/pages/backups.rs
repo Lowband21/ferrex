@@ -36,6 +36,12 @@ pub fn view(bench: Bench) -> Parts {
     let begin = action("Start from nothing").danger().busy(is_busy);
     let begin = begin.on_press(nothing).view(bench);
     let next = known.next(clock);
+    let missed = desk.missed_backups().map(|need| {
+        let keep = action("Keep what is there now");
+        let keep = keep.busy(desk.console.is_busy("go on"));
+        let keep = keep.on_press(Message::GoOn).view(bench);
+        attention(&need.title, &need.said(clock), Some(keep))
+    });
     let trouble = known.trouble(clock);
     let rows = known.list.iter().map(|one| row(bench, one));
     let view = desk.console.settings.view();
@@ -46,6 +52,7 @@ pub fn view(bench: Bench) -> Parts {
     let main = rsx! {
         div { class: "scroll",
             {statement(&known.summary(clock), next.as_deref(), Some(both))}
+            {missed}
             if let Some((title, why)) = trouble {
                 {attention(&title, why, None)}
             }

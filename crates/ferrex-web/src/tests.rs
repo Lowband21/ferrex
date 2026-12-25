@@ -13,11 +13,13 @@ use ferrex_console::{
         draft::{Blank, Edit, Way},
     },
     desk::{Desk, Message, Place, Subject, Tab},
+    health::{Need, Remedy},
     page::Page,
     question::Question,
     sample::{
-        NOW, answer, changes, coverage, devices, history, jobs, key, libraries,
-        new_key, news, only_people, only_reads, people, place, settle,
+        NOW, answer, changes, coverage, devices, health, history, jobs, key,
+        libraries, new_key, news, only_people, only_reads, people, place,
+        settle,
     },
 };
 
@@ -266,6 +268,25 @@ fn whoever_only_looks_finds_no_button_that_changes_something() {
     let overview = draw_for(only_reads(), vec![]);
     shows(&overview, &["Spirited Away", "<h2>Last 24 hours</h2>"]);
     assert!(!overview.contains("<h2>Storage</h2>"), "{overview}");
+}
+
+#[test]
+fn an_administrator_can_go_on_without_backups_that_are_missing() {
+    let mut now = health();
+    now.needs.push(Need {
+        key: "backup:missed".into(),
+        title: "The backups are gone".into(),
+        remedy: Some(Remedy::OpenBackups),
+        ..now.needs[1].clone()
+    });
+    let hears = Message::Answered(Ask::Health, Ok((200, answer(&now))));
+    let happens = vec![Message::Open(Page::Backups), hears];
+    let keep = "Keep what is there now";
+    let drawn = draw_for(Access::all(), happens.clone());
+    shows(&drawn, &["The backups are gone", keep]);
+    let drawn = draw_for(only_reads(), happens);
+    shows(&drawn, &["The backups are gone"]);
+    offers_none(&drawn, &[keep]);
 }
 
 #[test]

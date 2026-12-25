@@ -62,6 +62,14 @@ start() {
 		-v "$WORK/$folder:/config" -v "$WORK/media:/media:ro" "$@" "$IMAGE" >/dev/null
 }
 
+# with_disk [OPTION]: the first server, with a disk that may not be there.
+with_disk() {
+	# What Docker makes is empty. Podman does not start without the folder.
+	if [[ "$RUNTIME" != docker ]]; then mkdir -p "$WORK/disk"; fi
+	start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk${1:-}"
+	wait_until_well
+}
+
 wait_until_well() {
 	local since=$SECONDS
 	until curl -fsS "$ADDRESS/health" >/dev/null 2>&1; do
@@ -146,7 +154,7 @@ databases() { inside sh -c 'cat /proc/[0-9]*/stat 2>/dev/null' | grep -c '^[0-9]
 # sql WORDS: asks the database, which nobody but the server's user can reach.
 sql() {
 	# shellcheck disable=SC2016
-	"$RUNTIME" exec -u 1500:1600 "$NAME" sh -c '
+	"$RUNTIME" exec -u "$(inside stat -c %u:%g /config/postgres)" "$NAME" sh -c '
 		programs="$(tr "\0" "\n" </proc/1/environ | sed -n "s/^FERREX_POSTGRES_BIN=//p")"
 		"$programs/psql" -h "$(sed -n 5p /config/postgres/postmaster.pid)" -U ferrex -qtAc "$1"' sh "$1"
 }
@@ -285,9 +293,7 @@ expect "the console refuses it as well" "$(choose backup.folder /data)" '*"canno
 expect "and a folder inside the container" "$(choose backup.folder /backups)" '*"is inside the container*'
 
 say "A disk that is gone for a while"
-if [[ "$RUNTIME" != docker ]]; then mkdir "$WORK/disk"; fi
-start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk"
-wait_until_well
+with_disk
 expect "a new folder can be chosen" "$(choose folders.cache /disk/cache)" '*"value":"/disk/cache"*'
 expect "for backups as well" "$(choose backup.folder /disk/backups)" '*"value":"/disk/backups"*'
 inside ferrex-server health
@@ -296,8 +302,7 @@ expect "asking for its health makes no folder" "$(ls "$WORK/disk")" ''
 wait_until_well
 expect "it is in use" "$(ls -m "$WORK/disk")" 'backups, cache'
 expect "and belongs to the chosen user" "$(owners disk)" 1700:1700
-start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk:ro"
-wait_until_well
+with_disk :ro
 expect "the usual folder is in use meanwhile" "$(ask GET /admin/settings)" \
 	'*"value":"/disk/cache","instead":"/config/cache"*'
 ask POST /admin/backups >/dev/null
@@ -310,9 +315,49 @@ for need in "The cache folder cannot be used" "The backup folder cannot be writt
 	"The last backup could not be made"; do
 	expect "the Overview says: $need" "$needs" "*$need*"
 done
-start one -e PUID=1700 -e PGID=1700 -v "$WORK/disk:/disk"
-wait_until_well
+with_disk
 expect "it is in use again" "$(ask GET /admin/settings)" '*"value":"/disk/cache","instead":null*'
+
+say "A database that is lost while its backups are away"
+# Accounts and libraries are also in files, but this is not.
+rainy="SELECT title FROM collection_definitions WHERE stable_key = 'trial'"
+sql "INSERT INTO collection_definitions (id, stable_key, title, owner_type, owner_user_id, visibility)
+	SELECT gen_random_uuid(), 'trial', 'Rainy days', 'user', id, 'private' FROM users" >/dev/null
+ask POST /admin/backups >/dev/null
+since=$SECONDS
+until [[ "$(ask GET /admin/backups)" =~ \"list\":\[\{\"name\":\"([^\"]*)\" ]]; do
+	((SECONDS - since < 60))
+	sleep 0.5
+done
+backup="${BASH_REMATCH[1]}"
+"$RUNTIME" stop "$NAME" >/dev/null
+"$RUNTIME" run --rm --entrypoint /bin/rm -v "$WORK/one:/config" "$IMAGE" -r /config/postgres
+mv "$WORK/disk" "$WORK/away"
+with_disk
+rm "$WORK/cookies"
+sign_in
+expect "there is a new history" "$(sql "$rainy")" ''
+expect "the Overview says what is missing" "$(ask POST /admin/health/look)" \
+	'*"The history could not be brought back"*there was no backup in /disk/backups. Connect the disk*'
+"$RUNTIME" stop "$NAME" >/dev/null
+mv "$WORK/disk" "$WORK/instead"
+mv "$WORK/away" "$WORK/disk"
+with_disk
+expect "and that the backup is there again" "$(ask POST /admin/health/look)" \
+	'*"The history could not be brought back"*There is a backup from *'
+ask POST "/admin/backups/$backup/restore" >/dev/null
+since=$SECONDS
+until [[ "$(sql "$rainy" 2>/dev/null)" == 'Rainy days' ]]; do
+	((SECONDS - since < 60))
+	sleep 0.5
+done
+wait_until_well
+ok "the old history is back"
+rm "$WORK/cookies"
+sign_in
+needs="$(ask POST /admin/health/look)"
+[[ "$needs" != *"could not be brought back"* ]]
+ok "nothing is missing any more"
 ask PUT /admin/settings '{"changes": [{"key": "folders.cache"}, {"key": "backup.folder"}]}' >/dev/null
 
 say "Started as a user that has no name"

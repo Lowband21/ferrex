@@ -15,6 +15,8 @@ pub const BACKUP: &str = "/api/v1/admin/backups/{name}";
 pub const RESTORE: &str = "/api/v1/admin/backups/{name}/restore";
 /// Takes a backup from somewhere else, as the body of a POST.
 pub const UPLOAD: &str = "/api/v1/admin/backups/upload";
+/// Goes on with what is there now, without the backups that are missing.
+pub const GO_ON: &str = "/api/v1/admin/backups/go-on";
 /// Deletes every account and library, after a backup of them.
 pub const START_FROM_NOTHING: &str = "/api/v1/admin/backups/start-from-nothing";
 
@@ -174,7 +176,7 @@ impl Backups {
             Some(last) => {
                 format!("The last backup is from {}", clock.say(&last.made_at))
             }
-            None => "There is no backup yet".into(),
+            None => "There is no backup".into(),
         }
     }
 
