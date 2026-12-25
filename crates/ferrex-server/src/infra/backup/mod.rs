@@ -31,7 +31,10 @@ use chrono::{
 };
 use ferrex_console::backup::{self as wire, Holds, Why};
 use ferrex_core::domain::server_changes::{self, Change, Target};
-use ferrex_settings::{catalog::backup as settings, write_size};
+use ferrex_settings::{
+    catalog::{backup as settings, remote},
+    write_size,
+};
 use ferrexctl::folders::{patiently, trouble};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::PgPool;
@@ -44,6 +47,7 @@ use std::{
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 /// How a file begins while it is being uploaded.
 const UPLOADING: &str = ".uploading-";
@@ -74,15 +78,19 @@ pub struct Places {
     pub home: PathBuf,
     /// The folder with the backups.
     pub folder: PathBuf,
+    /// The key for remote access, if somebody chose a place for it.
+    pub key: Option<PathBuf>,
 }
 
 impl Places {
     /// The places that the settings name.
     pub fn of(store: &Store) -> Self {
         let home = store.home().to_path_buf();
-        let folder = store.settings().get(&settings::FOLDER);
+        let chosen = store.settings();
+        let folder = chosen.get(&settings::FOLDER);
         let folder = folder.unwrap_or_else(|| home.join("backups"));
-        Self { home, folder }
+        let key = chosen.get(&remote::IDENTITY);
+        Self { home, folder, key }
     }
 }
 
@@ -268,13 +276,7 @@ async fn make(
             None
         });
         let about = runtime.block_on(archive::write(
-            &pool,
-            &places.home,
-            &file,
-            why,
-            &version,
-            sample,
-            progress,
+            &pool, &places, &file, why, &version, sample, progress,
         ))?;
         let bytes = fs::metadata(&file)?.len();
         thin_out(&places.folder, keep, missed::begun(&places.home));
@@ -536,10 +538,13 @@ fn objection(
     let keys = archive::home_file(file, keys::FILE)?;
     let theirs = archive::home_file(file, keep::SERVER)?;
     let theirs = theirs.and_then(|file| keep::server_in(&file));
-    let ours = fs::read(home.join(keep::SERVER)).ok();
-    let ours = ours.and_then(|file| keep::server_in(&file));
-    let is_foreign = theirs.zip(ours).is_some_and(|(a, b)| a != b);
+    let is_foreign = theirs.zip(server_of(home)).is_some_and(|(a, b)| a != b);
     keys::objection(chosen, home, sample, keys.as_deref(), is_foreign)
+}
+
+/// The server that this home belongs to, if it says so.
+fn server_of(home: &Path) -> Option<Uuid> {
+    keep::server_in(&fs::read(home.join(keep::SERVER)).ok()?)
 }
 
 /// The latest backup that a lost database can come back from.

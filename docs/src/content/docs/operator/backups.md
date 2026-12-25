@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-Ferrex backs up by itself. A backup holds the whole database and the files in the server's own folder: accounts, watch history, collections, channels, uploaded artwork, libraries with their titles, settings, and keys. It does not hold films or artwork that Ferrex can download again.
+Ferrex backs up by itself. A backup holds the whole database and the files in the server's own folder: accounts, watch history, collections, channels, uploaded artwork, libraries with their titles, settings, and keys. It also holds the key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes), even if you keep that somewhere else. It does not hold films or artwork that Ferrex can download again.
 
 ## When one is made
 

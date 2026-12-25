@@ -6,13 +6,18 @@
 //! server's home.
 
 use super::{
+    Places,
     copy::{Counter, Moment, Restore, Table},
-    waiting,
+    server_of, waiting,
 };
-use crate::infra::keep;
+use crate::infra::{direct_identity, keep};
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Utc};
 use ferrex_console::backup::{Holds, Why};
+use ferrexctl::{
+    folders::{SILENT, patiently},
+    models::direct::IDENTITY,
+};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -52,13 +57,14 @@ pub struct About {
     counters: Vec<Counter>,
 }
 
-/// Copies the database and the server's home into a new file.
+/// Copies the database, the server's home and the key for remote access into
+/// a new file.
 ///
 /// It works in the folder of the file, so that a full disk is noticed before
 /// anything has the name of a backup.
 pub async fn write(
     pool: &PgPool,
-    home: &Path,
+    places: &Places,
     file: &Path,
     why: Why,
     version: &str,
@@ -109,8 +115,15 @@ pub async fn write(
         archive.append_path_with_name(&part, name)?;
         fs::remove_file(part)?;
     }
-    for (name, path) in home_files(home)? {
-        add(&mut archive, &format!("{HOME}{name}"), &fs::read(path)?)?;
+    let key = chosen_key(places);
+    for (name, path) in home_files(&places.home)? {
+        // This one can only be left over if there is another one.
+        if name != IDENTITY || key.is_none() {
+            add(&mut archive, &format!("{HOME}{name}"), &fs::read(path)?)?;
+        }
+    }
+    if let Some(key) = key {
+        add(&mut archive, &format!("{HOME}{IDENTITY}"), &key)?;
     }
     let written = archive
         .into_inner()?
@@ -164,6 +177,28 @@ pub(super) fn home_files(home: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     }
     files.sort();
     Ok(files)
+}
+
+/// The key for remote access, if somebody chose a place for it. A backup
+/// without it is better than none.
+fn chosen_key(places: &Places) -> Option<Vec<u8>> {
+    let place = places.key.clone()?;
+    let shown = place.display().to_string();
+    let read = patiently(move || direct_identity::read(&place));
+    let key = match read.unwrap_or_else(|| Err(io::Error::other(SILENT))) {
+        Ok(key) => key,
+        Err(error) => {
+            // Without remote access there is none.
+            if error.kind() != io::ErrorKind::NotFound {
+                warn!("the backup goes without the key in {shown}: {error}");
+            }
+            return None;
+        }
+    };
+    // It can still be that of the server which a restore has replaced.
+    let theirs = keep::server_in(&key)?;
+    let ours = server_of(&places.home);
+    ours.is_none_or(|ours| ours == theirs).then_some(key)
 }
 
 fn is_ours(name: &str) -> bool {

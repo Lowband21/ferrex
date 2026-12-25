@@ -6,8 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Backups take the files that are directly in the server's home.
-const IDENTITY: &str = "remote.json";
+/// The file with the key that paired devices know this server by. It lies in
+/// the server's home unless a setting names another place. A backup has it by
+/// this name in any case, and so a restore puts it into the home.
+pub const IDENTITY: &str = "remote.json";
 
 #[derive(Clone, Debug)]
 pub struct DirectConfig {

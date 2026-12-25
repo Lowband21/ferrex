@@ -13,7 +13,8 @@ use ferrex_core::{
 };
 use ferrex_server::infra::{
     backup::{
-        self, Backups, Made, News, Places, missed, nothing, restore_next,
+        self, Backups, Made, News, Places, archive, missed, nothing,
+        restore_next,
     },
     config::{
         AuthConfig,
@@ -607,6 +608,57 @@ async fn what_another_server_left_is_set_aside(pool: PgPool) -> Result<()> {
             assert_eq!((place(name).exists(), aside.exists()), (!goes, goes));
         }
     }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_backup_has_the_key_for_remote_access_wherever_it_lies(
+    pool: PgPool,
+) -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let place = |name: &str| home.path().join(name);
+    let of = |server: u128, key: &str| {
+        let server = Uuid::from_u128(server);
+        json!({ "server_id": server, "key": key }).to_string()
+    };
+    fs::write(place("server.json"), of(1, ""))?;
+    let chosen = place("direct/identity.json");
+    let settings = format!("[remote]\nidentity = {chosen:?}\n");
+    fs::write(place("ferrex.toml"), settings)?;
+    let store = Store::open(home.path().into());
+    let backed_up = async || {
+        let made = Backups::default()
+            .make(pool.clone(), &store, &NOTHING, Why::Asked)
+            .await?;
+        let file = place("backups").join(made.name);
+        let key = archive::home_file(&file, "remote.json")?;
+        anyhow::Ok(key.map(String::from_utf8).transpose()?)
+    };
+    assert_eq!(backed_up().await?, None, "nobody has turned it on");
+    let before = of(1, "from before somebody chose the place");
+    fs::write(place("remote.json"), &before)?;
+    assert_eq!(backed_up().await?.as_ref(), Some(&before));
+
+    // Whatever is in the chosen place, there is a backup.
+    fs::create_dir_all(&chosen)?;
+    assert_eq!(backed_up().await?.as_ref(), Some(&before));
+    fs::remove_dir(&chosen)?;
+    let too_large = of(1, &"key".repeat(9_999));
+    for of_no_use in [of(2, "key"), too_large, "half a ke".into()] {
+        fs::write(&chosen, of_no_use)?;
+        assert_eq!(backed_up().await?.as_ref(), Some(&before));
+    }
+    let used = of(1, "the one that devices know");
+    fs::write(&chosen, &used)?;
+    assert_eq!(backed_up().await?.as_ref(), Some(&used));
+
+    // A restore puts it where a server looks for it that has none.
+    let name = backups(&store).remove(0).name;
+    restore_next(&store, &NOTHING, &name, operator())?;
+    before_start(&pool, &store).await?;
+    let restored = Backups::default().view(&store).restored.unwrap();
+    assert_eq!(restored.failed, None);
+    assert_eq!(fs::read_to_string(place("remote.json"))?, used);
     Ok(())
 }
 

@@ -72,7 +72,9 @@ async fn ticketed_ranges_and_account_permissions_cross_the_direct_ingress(
     .await?;
     let key_path = temporary.path().join("direct/identity.json");
     let key = ferrex_server::infra::direct_identity::load_or_create(
-        &key_path, server_id,
+        &key_path,
+        temporary.path(),
+        server_id,
     )?;
     let public_key = key.public().to_string();
     let listener = DirectListener::bind(

@@ -249,7 +249,9 @@ pub async fn start(
     .fetch_one(state.postgres().pool())
     .await?;
     let path = &config.key_file;
-    let key = crate::infra::direct_identity::load_or_create(path, server_id);
+    let home = state.settings_store().home();
+    let key =
+        crate::infra::direct_identity::load_or_create(path, home, server_id);
     let key = match key {
         Ok(key) => key,
         // A new database that got nothing back has another identity. People

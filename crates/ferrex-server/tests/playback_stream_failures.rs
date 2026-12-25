@@ -1346,6 +1346,7 @@ async fn native_cookie_hls_over_tls_and_direct_quic(
     .await?;
     let key = ferrex_server::infra::direct_identity::load_or_create(
         &temp.path().join("identity.json"),
+        temp.path(),
         server_id,
     )?;
     let listener = DirectListener::bind(

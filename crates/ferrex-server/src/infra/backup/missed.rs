@@ -286,6 +286,7 @@ mod tests {
         let places = Places {
             home: home.path().into(),
             folder: home.path().join("disk"),
+            key: None,
         };
         let (folder, away) = (&places.folder, home.path().join("away"));
         let add = |at: DateTime<Utc>| {

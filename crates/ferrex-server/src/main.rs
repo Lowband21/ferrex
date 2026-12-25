@@ -1160,6 +1160,7 @@ async fn direct_identity() -> anyhow::Result<(
     .await?;
     let key = ferrex_server::infra::direct_identity::load(
         &config.key_file,
+        store.home(),
         server_id,
     )?;
     pool.close().await;

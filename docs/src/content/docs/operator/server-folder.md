@@ -25,7 +25,7 @@ Every server needs a folder of its own, and must be able to write there. If it c
 | `people.json` | Accounts with their preferences, roles, permissions and the libraries they may see. Passwords and PINs are hashes |
 | `matches.json` | Titles that somebody chose or confirmed for files, and files that somebody ignored |
 | `keys.toml` | What the server made up when it first started, so that nobody can guess passwords from a stolen database. Passwords and PINs only work with it |
-| `remote.json` | The key for [direct remote access](/operator/direct-remote-access/), once that is turned on |
+| `remote.json` | The key for [direct remote access](/operator/direct-remote-access/), once that is turned on. If it has another place, as on NixOS, a restore still puts it here |
 | `ferrex.toml` | [Settings](/operator/settings/) that somebody changed |
 | `secrets.toml` | Settings that are secret, such as the key for The Movie Database |
 | `connections.toml` | [Other programs](/operator/connections/), places that messages go to, and keys |
@@ -72,7 +72,7 @@ Direct remote access stays off in the meantime, because its key belongs to the i
 
 - **The server's folder.** It holds password hashes, and passwords and keys of other programs, so protect the backup like a password.
 - **`AUTH_PASSWORD_PEPPER`, if you chose one.** It takes the place of the one in `keys.toml`. Passwords and PINs only work with the value they were set with. With another one all accounts are there, but nobody can sign in until the old value is back. On NixOS it is in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`.
-- **The key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes)**, if `FERREX_DIRECT_KEY_FILE` names a place outside this folder.
+- **The key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes)**, if `FERREX_DIRECT_KEY_FILE` names a place outside this folder. The server's [own backups](/operator/backups/) have it in any case.
 - **The database**, for watch history, collections and channels.
 
 To move Ferrex to another machine, copy the folder, set the same `AUTH_PASSWORD_PEPPER` if you chose one, and start the server there with an empty database.

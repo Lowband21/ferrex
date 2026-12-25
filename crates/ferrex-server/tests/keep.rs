@@ -461,6 +461,50 @@ async fn a_deleted_database_comes_back_as_the_same_server(
     Ok(())
 }
 
+/// Its key is not in the default place, as on NixOS.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_server_that_moves_with_its_backup_keeps_its_paired_devices(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, work) = api(&pool).await?;
+    common::create_test_account(&server, &state, "anna").await?;
+    let old = Installed::new(&pool, work.path())?;
+    let running = old.start().await?;
+    soon(&old.folder.join(MATCHES), |_| true).await?;
+    let paired = old.link()?;
+    drop(running);
+    let made = old.command().args(["backup", "make"]).output()?;
+    ensure!(made.status.success(), "{made:?}");
+
+    // The new machine gets the backup and nothing else.
+    delete_database(&pool).await?;
+    let backups = old.folder.join("backups");
+    let new = Installed {
+        folder: work.path().join("new home"),
+        ..old
+    };
+    fs::create_dir(&new.folder)?;
+    fs::rename(backups, new.folder.join("backups"))?;
+    let still_paired = async || {
+        let _running = new.start().await?;
+        let device = Bridge::start(paired.clone()).await?;
+        sign_in(device.base_url(), "anna").await?;
+        assert_eq!(new.link()?, paired);
+        anyhow::Ok(())
+    };
+    still_paired().await?;
+
+    // If it had a server of its own before, the key of that is in the way.
+    let place = new.folder.join("direct/identity.json");
+    let [ours, other] =
+        [paired.server_id, Uuid::new_v4()].map(|id| id.to_string());
+    let theirs = fs::read_to_string(&place)?.replace(&ours, &other);
+    fs::write(&place, &theirs)?;
+    still_paired().await?;
+    assert_eq!(fs::read_to_string(&place)?, theirs);
+    Ok(())
+}
+
 /// TMDB has no poster of this film and of this series.
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_chosen_title_comes_back_with_a_scan(pool: PgPool) -> Result<()> {

@@ -195,13 +195,17 @@ The directory caps request bodies at 16 KiB, signed records at eight public addr
 
 ## Backup, recovery, and identity changes
 
-[The server's backups](/operator/backups/) include the database and, in its default place, the identity. An identity elsewhere has to be backed up together with the database. For `remote.json`, publication state is `remote.publication/` and runtime status is `remote.status.json`. Publication state includes the reserved sequence and last public receipt. Without it, the server continues with a sequence above all earlier ones. Runtime status is only an observation and is not authority to re-pair a client. Protect backups like other server secrets.
+[The server's backups](/operator/backups/) include the database and the identity, also if `FERREX_DIRECT_KEY_FILE` names another place for it. Backups that earlier versions of Ferrex made only have it if it was in the default place.
+
+A restore puts the identity into the server's own folder as `remote.json`. If you chose another place and nothing is there, the server copies it there when it starts. If the identity of another server is there, for example because the new server had already made its own, the one from the backup counts, and the log says which file to move away. The server never changes an identity file that exists.
+
+For `remote.json`, publication state is `remote.publication/` and runtime status is `remote.status.json`. Publication state includes the reserved sequence and last public receipt. Without it, the server continues with a sequence above all earlier ones. Runtime status is only an observation and is not authority to re-pair a client. Protect backups like other server secrets.
 
 After ordinary restart, retain the same database UUID and identity key. If the host address changes, update the advertised address/DNS or mapping and publish a fresh signed record. A client can retry or reopen the same profile; directory lookup supplies a new address without replacing the pin. With no directory, give viewers an updated full descriptor containing the same UUID/key.
 
 If only the database is lost, a new one gets the same UUID back from [the server's folder](/operator/server-folder/), so the key still fits. Without that, the key belongs to another UUID: the server starts, but direct access stays off and the log says so.
 
-If a key is lost or deliberately replaced, clients must explicitly import a new owner-supplied descriptor and sign in again. The same UUID with a different key does not prove continuity. Do not overwrite a mismatching identity file or silently reset a corrupt publication sequence. Restore a consistent backup; if the directory has already accepted a higher sequence, reconcile its durable state or explicitly rotate/re-pair instead of replaying an older record.
+If a key is lost or deliberately replaced, clients must explicitly import a new owner-supplied descriptor and sign in again. The same UUID with a different key does not prove continuity. To replace a key on purpose, stop the server and remove its file. If you chose another place for it, also remove `remote.json` from the server's own folder, or the old key comes back from there. Do not overwrite a mismatching identity file or silently reset a corrupt publication sequence. Restore a consistent backup; if the directory has already accepted a higher sequence, reconcile its durable state or explicitly rotate/re-pair instead of replaying an older record.
 
 To disable the feature, set direct access and publication off and apply the normal service configuration. Remove an owner-created manual forward when it is no longer wanted. Preserve the database/key/profile records so re-enabling does not accidentally create a different identity. Existing HTTP/HTTPS configuration remains usable. This rollback does not require clearing application data or restoring the whole database.
 
