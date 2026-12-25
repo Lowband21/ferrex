@@ -122,7 +122,7 @@ pub enum FolderScanOutcome {
     Changed,
     /// The persisted cursor matched the current listing hash, so scanning was short-circuited.
     UnchangedCursor,
-    /// The folder no longer exists, or is no longer a directory, and was reconciled as tombstoned.
+    /// The folder no longer exists, is no longer a directory, or is hidden, and was reconciled as tombstoned.
     Missing,
     /// The folder was readable but contained no entries.
     Empty,

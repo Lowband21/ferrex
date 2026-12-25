@@ -50,6 +50,37 @@ pub(in crate::domain::scan) fn is_ignore_marker(path: &Path) -> bool {
         })
 }
 
+/// Folders that computers make for themselves: recycle bins, old versions of
+/// files, small copies of pictures and films, and what a disk needs.
+const FOR_COMPUTERS: [&str; 8] = [
+    "lost+found",
+    "System Volume Information",
+    "$RECYCLE.BIN",
+    "#recycle",
+    "#snapshot",
+    "@eaDir",
+    "@Recycle",
+    "@Recently-Snapshot",
+];
+
+/// Whether a file or folder with this name is hidden from people. Nobody
+/// chooses such a folder for a library, and no scan looks into it.
+pub fn is_hidden(name: &str) -> bool {
+    let mut names = FOR_COMPUTERS.iter();
+    name.starts_with('.') || names.any(|one| one.eq_ignore_ascii_case(name))
+}
+
+/// Whether something in a library is hidden or lies in a hidden folder. The
+/// library itself may well be in one.
+pub(in crate::domain::scan) fn is_hidden_in(
+    library: &Path,
+    path: &Path,
+) -> bool {
+    path.strip_prefix(library).is_ok_and(|inside| {
+        inside.iter().any(|name| is_hidden(&name.to_string_lossy()))
+    })
+}
+
 /// Whether this is the folder of a Blu-ray. It holds its film in pieces, among
 /// trailers and menus. None of the pieces is something to list.
 pub(in crate::domain::scan) fn is_blu_ray(folder: &Path) -> bool {
@@ -233,6 +264,26 @@ async fn read_rules(path: &Path) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycle_bins_are_hidden_and_films_with_odd_names_are_not() {
+        for name in [
+            ".recycle",
+            "#recycle",
+            "@Recycle",
+            "$Recycle.Bin",
+            "@eaDir",
+            "lost+found",
+        ] {
+            assert!(is_hidden(name), "{name}");
+        }
+        for name in ["#Alive (2020)", "$9.99 (2008)", "Lost and Found (1979)"] {
+            assert!(!is_hidden(name), "{name}");
+        }
+        let library = Path::new("/home/anna/.media/films");
+        assert!(!is_hidden_in(library, &library.join("Heat/heat.mkv")));
+        assert!(is_hidden_in(library, &library.join("#recycle/heat.mkv")));
+    }
 
     #[tokio::test]
     async fn inherited_rules_keep_each_files_scope() -> Result<()> {

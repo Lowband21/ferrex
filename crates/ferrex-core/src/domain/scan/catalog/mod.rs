@@ -11,7 +11,7 @@ pub use metadata::{LocalFields, Upload};
 pub use probe::{MediaTools, StreamFacts};
 
 use super::actors::folder::{
-    ScannerFileFilterPolicy, ignore_rules::IgnoreRules,
+    ScannerFileFilterPolicy, ignore_rules::IgnoreRules, is_hidden, is_hidden_in,
 };
 use crate::{
     api::types::catalog::{ItemKind, LibraryFamily},
@@ -120,6 +120,12 @@ pub(crate) async fn list_selected(
         return Err(MediaError::InvalidMedia("invalid_catalog_folder".into()));
     }
     let dir = root.join(relative);
+    if is_hidden_in(root, &dir) {
+        return Ok(Folder {
+            directories: Vec::new(),
+            candidates: Vec::new(),
+        });
+    }
     if tokio::fs::canonicalize(&dir).await? != dir {
         return Err(MediaError::InvalidMedia("catalog_root_moved".into()));
     }
@@ -132,7 +138,7 @@ pub(crate) async fn list_selected(
     while let Some(entry) = listing.next_entry().await? {
         let kind = entry.file_type().await?;
         let path = relative.join(entry.file_name());
-        if entry.file_name().to_string_lossy().starts_with('.')
+        if is_hidden(&entry.file_name().to_string_lossy())
             || kind.is_symlink()
             || !path::safe_relative(&path)
             || rules.excludes(root, &entry.path(), kind.is_dir())

@@ -26,9 +26,10 @@ use crate::error::{MediaError, Result};
 use ferrex_model::{MediaID, VideoMediaType};
 
 pub(in crate::domain::scan) mod ignore_rules;
+pub use ignore_rules::is_hidden;
 use ignore_rules::{IgnoreRules, is_blu_ray};
 pub(in crate::domain::scan) use ignore_rules::{
-    is_ignore_marker, is_scan_sidecar,
+    is_hidden_in, is_ignore_marker, is_scan_sidecar,
 };
 
 use super::messages::{
@@ -69,13 +70,23 @@ pub struct FolderListingPlan {
     /// Number of raw directory entries observed before scan-context filtering.
     #[serde(default)]
     pub total_entries: usize,
-    /// True when the requested folder no longer exists or is no longer a directory.
-    /// Missing folders reconcile as recursive tombstones instead of dead-lettering.
+    /// True when the requested folder no longer exists, is no longer a
+    /// directory, or is hidden. Missing folders reconcile as recursive
+    /// tombstones instead of dead-lettering.
     #[serde(default)]
     pub folder_missing: bool,
 }
 
 impl FolderListingPlan {
+    /// The listing of a folder that is gone, or that no scan looks into.
+    fn missing() -> Self {
+        Self {
+            generated_listing_hash: compute_listing_hash(&[]),
+            folder_missing: true,
+            ..Self::default()
+        }
+    }
+
     /// Whether the folder has neither a video nor the folder of a season.
     pub fn nothing_fits(&self) -> bool {
         self.media_files.is_empty() && self.directories.is_empty()
@@ -477,9 +488,7 @@ impl DefaultFolderScanActor {
             let (path, kind) = (entry.path(), entry.file_type().await?);
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.')
-                || ignore.excludes(root, &path, kind.is_dir())
-            {
+            if is_hidden(&name) || ignore.excludes(root, &path, kind.is_dir()) {
                 continue;
             }
             if kind.is_file() && self.is_media_file(&path) {
@@ -504,6 +513,12 @@ impl FolderScanActor for DefaultFolderScanActor {
     ) -> Result<FolderListingPlan> {
         let context = &job.context;
         let folder_path = PathBuf::from(context.folder_path_norm());
+        let library_root = context.library_root_path();
+        // The library can have films from a recycle bin. They leave it as if
+        // the bin was gone.
+        if is_hidden_in(library_root, &folder_path) {
+            return Ok(FolderListingPlan::missing());
+        }
         match fs::metadata(&folder_path).await {
             Ok(metadata) if !metadata.is_dir() => {
                 tracing::warn!(
@@ -511,16 +526,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                     path = %folder_path.display(),
                     "folder scan path is no longer a directory; reconciling as deleted"
                 );
-                return Ok(FolderListingPlan {
-                    directories: Vec::new(),
-                    unknown_folders: Vec::new(),
-                    media_files: Vec::new(),
-                    ancillary_files: Vec::new(),
-                    excluded_paths: Vec::new(),
-                    generated_listing_hash: compute_listing_hash(&[]),
-                    total_entries: 0,
-                    folder_missing: true,
-                });
+                return Ok(FolderListingPlan::missing());
             }
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -529,16 +535,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                     path = %folder_path.display(),
                     "folder scan path no longer exists; reconciling as deleted"
                 );
-                return Ok(FolderListingPlan {
-                    directories: Vec::new(),
-                    unknown_folders: Vec::new(),
-                    media_files: Vec::new(),
-                    ancillary_files: Vec::new(),
-                    excluded_paths: Vec::new(),
-                    generated_listing_hash: compute_listing_hash(&[]),
-                    total_entries: 0,
-                    folder_missing: true,
-                });
+                return Ok(FolderListingPlan::missing());
             }
             Err(err) => {
                 return Err(MediaError::Io(std::io::Error::other(format!(
@@ -549,7 +546,6 @@ impl FolderScanActor for DefaultFolderScanActor {
             }
         }
 
-        let library_root = context.library_root_path();
         let ignore = IgnoreRules::load(
             library_root,
             &folder_path,
@@ -586,7 +582,7 @@ impl FolderScanActor for DefaultFolderScanActor {
             .collect();
         for entry in &entries {
             let entry_path = folder_path.join(&entry.name);
-            if entry.name.starts_with('.') {
+            if is_hidden(&entry.name) {
                 continue;
             }
             if ignore.excludes(library_root, &entry_path, entry.is_dir) {

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Duration, Utc};
 use tokio::fs;
 
-use crate::domain::scan::actors::folder::is_media_file_path;
+use crate::domain::scan::actors::folder::{is_hidden, is_media_file_path};
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieFolderScanContext, MovieRootPath, SeasonFolderPath,
     SeasonFolderScanContext, SeriesFolderScanContext, SeriesRootPath,
@@ -488,8 +488,7 @@ async fn discover_new_root_folders(
             };
 
             let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
+            if is_hidden(&name.to_string_lossy()) {
                 continue;
             }
 
@@ -702,6 +701,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().to_path_buf();
         std::fs::create_dir_all(root.join("New Movie")).expect("movie dir");
+        std::fs::create_dir(root.join("#recycle")).expect("recycle bin");
         let library = test_library(root, None, false);
         let repo = FakeCursorRepository::default();
 

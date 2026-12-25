@@ -21,6 +21,7 @@ use crate::api::types::MarkSystemCollectionsStaleRequest;
 use crate::database::repository_ports::{
     collections::CollectionRepository, intelligence::IntelligenceRepository,
 };
+use crate::domain::scan::actors::folder::is_hidden_in;
 use crate::error::Result;
 use crate::types::ids::LibraryId;
 
@@ -154,11 +155,17 @@ impl MissingMediaSettler {
             let mut expired = Vec::new();
             for file in batch {
                 match on_disk(&file.path_norm).await {
-                    OnDisk::Present => returned.push(file.id),
-                    OnDisk::Gone if root_reachable(&file, &mut roots).await => {
+                    OnDisk::Present if !in_hidden(&file, &mut roots).await => {
+                        returned.push(file.id)
+                    }
+                    OnDisk::Present | OnDisk::Gone
+                        if root_reachable(&file, &mut roots).await =>
+                    {
                         expired.push(file)
                     }
-                    OnDisk::Gone | OnDisk::Unknown => settlement.deferred += 1,
+                    OnDisk::Present | OnDisk::Gone | OnDisk::Unknown => {
+                        settlement.deferred += 1
+                    }
                 }
             }
 
@@ -282,6 +289,24 @@ async fn ask_once<'a>(
         Entry::Occupied(known) => known.into_mut(),
         Entry::Vacant(new) => new.insert(Root::ask(folder).await),
     }
+}
+
+/// Whether a file lies in a hidden folder of its library, such as a recycle
+/// bin. It is as good as gone there.
+async fn in_hidden(
+    file: &MissingMediaFile,
+    roots: &mut HashMap<String, Root>,
+) -> bool {
+    let path = Path::new(&file.path_norm);
+    let mut hidden = false;
+    for folder in &file.library_roots {
+        match ask_once(roots, folder).await.around(path) {
+            Some(library) if !is_hidden_in(library, path) => return false,
+            Some(_) => hidden = true,
+            None => {}
+        }
+    }
+    hidden
 }
 
 /// A file under a root that cannot be listed, or lists nothing, waits: the
@@ -432,6 +457,31 @@ mod tests {
             taken_out,
         ];
         assert_eq!(leave(files).await, [false, false, true, true]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_film_in_a_recycle_bin_is_gone_although_it_is_on_the_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        // That the library itself is in a hidden folder says nothing.
+        let home = temp.path().canonicalize().unwrap().join(".media");
+        let (films, link) = (home.join("films"), home.join("link"));
+        let long_ago = Utc::now() - Duration::hours(1);
+        let film_in = |folder: &str| {
+            std::fs::create_dir_all(films.join(folder)).unwrap();
+            let film = films.join(folder).join("film.mkv");
+            std::fs::write(film, b"film").unwrap();
+            missing(&films, &format!("{folder}/film.mkv"), long_ago)
+        };
+        let deleted = film_in("#recycle");
+        std::os::unix::fs::symlink(&films, &link).unwrap();
+        let deleted_through_a_link = MissingMediaFile {
+            id: Uuid::now_v7(),
+            library_roots: vec![link.to_string_lossy().into_owned()],
+            ..deleted.clone()
+        };
+        let files = [deleted, deleted_through_a_link, film_in("Film (2001)")];
+        assert_eq!(leave(files).await, [true, true, false]);
     }
 
     #[tokio::test]

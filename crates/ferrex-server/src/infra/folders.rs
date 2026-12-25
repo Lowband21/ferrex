@@ -7,7 +7,9 @@
 use ferrex_console::libraries::{Disk, Place};
 use ferrex_core::{
     database::repositories::library_facts::{self, FolderSize},
-    domain::content_access::AuthorizedCorpus,
+    domain::{
+        content_access::AuthorizedCorpus, scan::actors::folder::is_hidden,
+    },
     error::Result,
     types::LibraryId,
 };
@@ -31,14 +33,6 @@ const FRESH: Duration = Duration::from_secs(90);
 const SIZES_FRESH: Duration = Duration::from_secs(15);
 /// More folders than that are no use to choose from.
 const NAMES: usize = 500;
-/// Folders that computers make for themselves.
-const NOT_FOR_PEOPLE: [&str; 5] = [
-    "lost+found",
-    "@eaDir",
-    "#recycle",
-    "$RECYCLE.BIN",
-    "System Volume Information",
-];
 
 /// What a folder says that has nothing in it.
 pub const EMPTY: &str = "is empty";
@@ -258,7 +252,7 @@ fn list(root: &Path, path: &Path) -> io::Result<Place> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if name.starts_with('.') || NOT_FOR_PEOPLE.contains(&name.as_str()) {
+        if is_hidden(&name) {
             continue;
         }
         let kind = entry.file_type().and_then(|kind| {

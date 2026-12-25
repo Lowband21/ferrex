@@ -672,6 +672,69 @@ async fn missing_file_waits_out_its_grace_period() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_film_from_a_recycle_bin_leaves_the_library() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let root = temp.path().join("library");
+    let bin = root.join("#recycle");
+    tokio::fs::create_dir_all(&bin).await?;
+    let library_id = LibraryId(Uuid::now_v7());
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+    let grace = Duration::from_secs(15 * 60);
+    let dispatcher = harness.dispatcher.with_missing_file_grace(grace);
+
+    // An earlier version took the bin of a NAS for the folder of a film.
+    let film = bin.join("Movie (2001).mkv");
+    tokio::fs::write(&film, b"deleted film").await?;
+    let fingerprint = fingerprint_for_path(&film)?;
+    seed_media_file(&db.pool, library_id, &film, &fingerprint).await?;
+    let now = Utc::now();
+    let yesterday = now - chrono::Duration::days(1);
+    upsert_cursor(&harness.cursors, library_id, &bin, yesterday, "old-hash")
+        .await?;
+
+    let library = MaintenanceLibrary {
+        id: library_id,
+        name: "Films".into(),
+        library_type: LibraryType::Movies,
+        paths: vec![root.clone()],
+        scan_interval_minutes: 60,
+        last_scan: Some(yesterday),
+        enabled: true,
+        auto_scan: true,
+        watch_for_changes: false,
+    };
+    let sweep = async || {
+        let limits = MaintenancePlanningLimits::new(16, 64);
+        let cursors = harness.cursors.as_ref();
+        plan_maintenance_sweep(&library, cursors, limits, now).await
+    };
+    harness.queue.enqueue_many(sweep().await?.requests).await?;
+    let folder_scan = JobKind::FolderScan;
+    let scanned =
+        dispatch_ready_jobs(&harness.queue, &dispatcher, folder_scan, 2)
+            .await?;
+    assert_eq!(scanned, 1);
+    assert!(is_missing(&db.pool, library_id, &film).await?);
+    assert!(
+        sweep().await?.requests.is_empty(),
+        "no other scan of the bin"
+    );
+
+    let settler = MissingMediaSettler::new(
+        Arc::new(PostgresMediaRepository::new(db.pool.clone())),
+        grace,
+    );
+    let settled = settler.settle(now + chrono::Duration::minutes(16)).await?;
+    assert_eq!((settled.tombstoned, settled.returned), (1, 0));
+    assert!(film.exists());
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn maintenance_uses_db_cursors_and_unchanged_folders_short_circuit()
 -> Result<()> {
     let db = TestDatabase::create().await?;

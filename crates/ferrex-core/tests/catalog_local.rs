@@ -261,6 +261,18 @@ async fn creator_fields_are_optional_and_a_shared_stem_requires_an_explicit_targ
         .to_string(),
     )
     .unwrap();
+    // A NAS keeps small copies of films in a folder of its own.
+    fs::create_dir(root.join("@eaDir")).unwrap();
+    fs::copy(root.join("Clip.avi"), root.join("@eaDir/Clip.avi")).unwrap();
+    let copies = list_folder(
+        root,
+        Path::new("@eaDir"),
+        family,
+        &ScannerFileFilterPolicy::default(),
+    )
+    .await
+    .unwrap();
+    assert!(copies.candidates.is_empty());
     let folder = list_folder(
         root,
         Path::new(""),
@@ -269,6 +281,7 @@ async fn creator_fields_are_optional_and_a_shared_stem_requires_an_explicit_targ
     )
     .await
     .unwrap();
+    assert!(folder.directories.is_empty());
     assert_eq!(folder.candidates.len(), 2);
     for candidate in folder.candidates {
         let selected = candidate.relative == Path::new("Clip.avi");

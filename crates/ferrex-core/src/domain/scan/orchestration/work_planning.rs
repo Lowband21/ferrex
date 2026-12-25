@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use crate::domain::media::tv_parser::TvParser;
 use crate::domain::scan::actors::folder::{
-    ScannerFileFilterPolicy, is_ignore_marker, is_scan_sidecar,
+    ScannerFileFilterPolicy, is_hidden, is_hidden_in, is_ignore_marker,
+    is_scan_sidecar,
 };
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieFolderScanContext, MovieRootPath,
@@ -303,7 +304,7 @@ pub async fn plan_fs_event_burst(
     let root_path = input.root.path;
     let root_path_norm = input.root.path_norm;
     let total_changes = changes.len();
-    let renamed_within_root = rename_sources_within_root(&changes);
+    let renamed_within_root = rename_sources_within_root(&root_path, &changes);
     let classify_root = root_path.clone();
     // Watched roots may be NFS/SMB mounts where a stat can stall, so classify
     // the whole burst in one trip to the blocking pool.
@@ -365,12 +366,14 @@ pub async fn plan_fs_event_burst(
         }
         // Review can have a line about a folder in the wrong place. It has to
         // go when somebody moves that folder. The files of a season are first
-        // looked for where they are now, so that nobody misses them.
+        // looked for where they are now, so that nobody misses them. That is
+        // of no use if they are in a recycle bin.
         let was_unknown = |old: &Path| {
             let films = crate::types::LibraryType::Movies;
             *state == EventPathState::Directory
                 && old.parent() != Some(root_path.as_path())
                 && (input.library.library_type == films
+                    || is_hidden_in(&root_path, &event.path)
                     || TvParser::parse_season_from_parent(old).is_none())
         };
         if let Some(old) = &event.old_path
@@ -639,7 +642,7 @@ async fn enumerate_first_level_folders(
             visited_entries += 1;
 
             let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
+            if is_hidden(&name.to_string_lossy()) {
                 continue;
             }
 
@@ -711,13 +714,18 @@ impl EventPathState {
 /// root. inotify reports such a rename as `From` (path and old path are the
 /// source) followed by `Both` (path is the destination). The destination's
 /// folder scan moves the stored media, so the source must not also be
-/// reconciled as missing.
+/// reconciled as missing. No scan finds what went into a hidden folder, such
+/// as a recycle bin, so that has to be.
 fn rename_sources_within_root(
+    root_path: &Path,
     events: &[ScanFilesystemEvent],
 ) -> HashSet<PathBuf> {
     events
         .iter()
-        .filter(|event| event.kind == ScanFilesystemEventKind::Moved)
+        .filter(|event| {
+            event.kind == ScanFilesystemEventKind::Moved
+                && !is_hidden_in(root_path, &event.path)
+        })
         .filter_map(|event| {
             event
                 .old_path
@@ -805,6 +813,7 @@ mod tests {
         let root = temp.path().to_path_buf();
         let movie = root.join("Seed Movie");
         std::fs::create_dir_all(&movie).expect("movie dir");
+        std::fs::create_dir(root.join("#recycle")).expect("recycle bin");
         std::fs::write(root.join("root-video.mkv"), b"fixture")
             .expect("root media file");
         let library = test_library(root.clone());
@@ -1173,6 +1182,33 @@ mod tests {
             let mut jobs = folder_jobs(&plan).into_iter();
             let looks = jobs.any(|job| job.context.folder_path_norm() == old);
             assert_eq!(looks, is_unknown, "{folder}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_burst_looks_where_something_was_that_is_in_a_recycle_bin()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?);
+        let library = LibraryReference {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone())
+        };
+        std::fs::create_dir(root.join("Show B"))?;
+        let deleted = [("Show A", "Show A"), ("Show B/Season 1", "Show B")];
+        for (folder, show) in deleted {
+            let was = root.join(folder);
+            let bin = root.join("#recycle").join(folder);
+            std::fs::create_dir_all(&bin)?;
+            let events = vec![moved(was.clone(), was.clone()), moved(bin, was)];
+            let plan =
+                plan_watcher_burst(&library, root.clone(), events).await?;
+            let show = root.join(show);
+            let mut jobs = folder_jobs(&plan).into_iter();
+            let looks = jobs
+                .any(|job| Path::new(job.context.folder_path_norm()) == show);
+            assert!(looks, "{folder}");
         }
         Ok(())
     }
