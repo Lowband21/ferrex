@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Duration, Utc};
 use tokio::fs;
 
-use crate::domain::scan::actors::folder::{is_hidden, is_media_file_path};
+use crate::domain::scan::actors::folder::{
+    ScannerFileFilterPolicy, is_hidden, is_media_file_path, links::LibraryLinks,
+};
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieFolderScanContext, MovieRootPath, SeasonFolderPath,
     SeasonFolderScanContext, SeriesFolderScanContext, SeriesRootPath,
@@ -39,6 +41,8 @@ pub struct MaintenanceLibrary {
     pub enabled: bool,
     pub auto_scan: bool,
     pub watch_for_changes: bool,
+    /// What scans leave out. A library does not say that by itself.
+    pub file_filters: ScannerFileFilterPolicy,
 }
 
 impl MaintenanceLibrary {
@@ -53,6 +57,7 @@ impl MaintenanceLibrary {
             enabled: library.enabled,
             auto_scan: library.auto_scan,
             watch_for_changes: library.watch_for_changes,
+            file_filters: ScannerFileFilterPolicy::default(),
         }
     }
 
@@ -123,8 +128,8 @@ pub struct MaintenancePlan {
     /// more. What is remembered about them can go.
     pub abandoned_folders: Vec<String>,
     pub errors: Vec<PlanningError>,
-    /// Folders in the wrong place, which no scan looks at. Somebody has to
-    /// hear of them, but the sweep has not failed.
+    /// Folders in the wrong place and links, which no scan looks at. Somebody
+    /// has to hear of them, but the sweep has not failed.
     pub left_out: Vec<PlanningError>,
 }
 
@@ -228,6 +233,7 @@ pub async fn plan_maintenance_sweep_from_summaries(
     plan.deferred_root_entries = root_discovery.deferred_entries;
     let roots_are_there = root_discovery.errors.is_empty();
     plan.errors.extend(root_discovery.errors);
+    plan.left_out.extend(root_discovery.left_out);
 
     for folder_path_norm in root_discovery.folders {
         if plan.requests.len() >= input.limits.max_jobs_per_library {
@@ -443,6 +449,7 @@ struct RootDiscovery {
     truncated: bool,
     deferred_entries: usize,
     errors: Vec<PlanningError>,
+    left_out: Vec<PlanningError>,
 }
 
 async fn discover_new_root_folders(
@@ -474,6 +481,12 @@ async fn discover_new_root_folders(
             }
         };
 
+        let mut links = LibraryLinks::new(
+            library.library_type,
+            Path::new(&root_norm),
+            &library.file_filters,
+        )
+        .await;
         loop {
             let entry = match rd.next_entry().await {
                 Ok(Some(entry)) => entry,
@@ -505,6 +518,9 @@ async fn discover_new_root_folders(
             };
 
             if !file_type.is_dir() {
+                if file_type.is_symlink() && links.finds(&entry.path()).await {
+                    discovery.left_out.push(PlanningError::links(&root_norm));
+                }
                 // The movie root scan handles files directly in the library.
                 if is_media_file_path(&entry.path()) {
                     if library.library_type == LibraryType::Movies {
@@ -679,6 +695,7 @@ mod tests {
             enabled: true,
             auto_scan: true,
             watch_for_changes,
+            file_filters: ScannerFileFilterPolicy::default(),
         }
     }
 
@@ -965,5 +982,45 @@ mod tests {
         let without_root = plan().await;
         assert_eq!(without_root.errors.len(), 1, "only the root itself");
         assert!(without_root.abandoned_folders.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_to_series_are_named_and_fail_no_sweep() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?).join("series");
+        std::fs::create_dir_all(&root)?;
+        for name in ["Show A", "Show B"] {
+            std::os::unix::fs::symlink(temp.path(), root.join(name))?;
+        }
+        let mut library = MaintenanceLibrary {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone(), None, false)
+        };
+        let now = Utc::now();
+        let left = [MaintenanceCursorSummary {
+            folder_path_norm: "/synthetic/elsewhere/Show".into(),
+            last_scan_at: now - Duration::days(1),
+        }];
+        let sweep = async |library: &MaintenanceLibrary| {
+            let input = MaintenanceSweepPlanningInput {
+                library,
+                cursor_summaries: &left,
+                limits: MaintenancePlanningLimits::new(16, 16),
+                now,
+            };
+            plan_maintenance_sweep_from_summaries(input).await
+        };
+        let plan = sweep(&library).await?;
+        assert!(plan.requests.is_empty());
+        assert!(!plan.has_errors(), "{:?}", plan.errors);
+        assert_eq!(plan.left_out, [PlanningError::links(root.display())]);
+        assert_eq!(plan.abandoned_folders, ["/synthetic/elsewhere/Show"]);
+
+        // Somebody leaves them out.
+        library.file_filters = ScannerFileFilterPolicy::default()
+            .with_ignored_path_patterns(vec!["Show *".into()]);
+        assert!(sweep(&library).await?.left_out.is_empty());
+        Ok(())
     }
 }

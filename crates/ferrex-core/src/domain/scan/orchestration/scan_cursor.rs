@@ -167,7 +167,9 @@ pub fn as_it_lies(folder: &Path, path: &Path) -> PathBuf {
     found
 }
 
-fn normalize_path_lexically(path: &Path) -> std::path::PathBuf {
+pub(in crate::domain::scan) fn normalize_path_lexically(
+    path: &Path,
+) -> std::path::PathBuf {
     use std::path::{Component, PathBuf};
 
     let mut out = PathBuf::new();

@@ -2103,7 +2103,8 @@ impl ScanRun {
                 summary.enrolled_job_ids.iter().copied().for_each(|job_id| {
                     state.tracked_job_ids.insert(job_id);
                 });
-                for error in &summary.unplanned {
+                let unplanned = summary.unplanned.iter();
+                for error in unplanned.filter(|error| error.is_failure()) {
                     state.update_item_status(
                         &format!("{UNPLANNED_ITEM}{}", error.path),
                         None,

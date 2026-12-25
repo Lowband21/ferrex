@@ -250,8 +250,10 @@ impl MaintenanceScheduler {
                 break;
             }
 
-            let maintenance_library =
-                MaintenanceLibrary::from_library(&library);
+            let maintenance_library = MaintenanceLibrary {
+                file_filters: self.orchestrator.file_filters().clone(),
+                ..MaintenanceLibrary::from_library(&library)
+            };
             if unsettled.contains(&maintenance_library.id)
                 || self.is_in_flight(maintenance_library.id).await
                 || self.is_backing_off(maintenance_library.id, now).await

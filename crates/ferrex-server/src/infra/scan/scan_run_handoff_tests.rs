@@ -996,6 +996,11 @@ async fn sweeps_name_what_they_leave_out_and_do_not_fail(pool: PgPool) {
     assert_eq!(sweep().await, ["folder_not_scannable"]);
     assert_eq!(sweep().await, ["folder_not_scannable"]);
     std::fs::remove_dir(season).unwrap();
+    // Nor does it follow a link.
+    let link = fixture.root.join("Linked Show");
+    std::os::unix::fs::symlink(fixture.root.parent().unwrap(), &link).unwrap();
+    assert_eq!(sweep().await, ["folder_with_links"]);
+    std::fs::remove_file(link).unwrap();
     assert!(sweep().await.is_empty());
     // None of that is worth an entry in the history.
     let kept =

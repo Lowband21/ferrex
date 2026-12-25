@@ -113,6 +113,10 @@ If a screen loses its connection to the party, it can keep playing as long
 as it has video. The server saves its seat for 30 seconds after detecting the
 disconnect. If the seat expires, join again with the code.
 
+## Why are films behind symbolic links missing?
+
+Ferrex does not follow symbolic links, because one could show somebody files of a library that they may not see. **Review** lists every folder with links to videos or to other folders. Add the folder with the real files to the library, or use hard links.
+
 ## What’s the default server port?
 
 `3000` (HTTP). Configure via `SERVER_PORT` (and `SERVER_HOST`) in `.env`. See [Configuration](/operator/configuration/) for more.

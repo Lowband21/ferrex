@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::domain::media::tv_parser::TvParser;
 use crate::domain::scan::actors::folder::{
     ScannerFileFilterPolicy, is_hidden, is_hidden_in, is_ignore_marker,
-    is_scan_sidecar,
+    is_scan_sidecar, links::LibraryLinks,
 };
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieFolderScanContext, MovieRootPath,
@@ -27,7 +27,7 @@ use crate::domain::scan::orchestration::context::{
 use crate::domain::scan::orchestration::job::{
     EnqueueRequest, FolderScanJob, JobPayload, JobPriority, ScanReason,
 };
-use crate::domain::scan::orchestration::problem::ProblemCode;
+use crate::domain::scan::orchestration::problem::{ProblemCode, links_in};
 use crate::domain::scan::orchestration::scan_cursor::normalize_path;
 use crate::error::{MediaError, Result};
 use crate::types::prelude::LibraryReference;
@@ -156,6 +156,21 @@ impl PlanningError {
             message: error.to_string(),
         }
     }
+
+    /// Links in this folder of a library lead to other folders.
+    pub(super) fn links(folder: impl Display) -> Self {
+        let code = ProblemCode::FolderWithLinks;
+        Self {
+            path: links_in(folder),
+            code,
+            message: code.brief().into(),
+        }
+    }
+
+    /// Links are left out on purpose, so nothing has failed because of them.
+    pub fn is_failure(&self) -> bool {
+        self.code != ProblemCode::FolderWithLinks
+    }
 }
 
 impl Display for PlanningError {
@@ -185,6 +200,7 @@ pub struct LibraryStartPlanningInput<'a> {
     pub roots: &'a [ScanPlanningRoot],
     pub mode: ScanStartPlanningMode,
     pub correlation_id: Option<Uuid>,
+    pub file_filters: &'a ScannerFileFilterPolicy,
     pub limits: ScanPlanningLimits,
     pub now: DateTime<Utc>,
 }
@@ -228,6 +244,7 @@ pub async fn plan_library_start(
                 JobPriority::P1,
                 ScanReason::BulkSeed,
                 input.correlation_id,
+                input.file_filters,
                 input.limits,
                 input.now,
             )
@@ -242,6 +259,7 @@ pub async fn plan_library_start(
 /// The places in a library that a scan could not look at if it began now.
 pub async fn find_unplanned(
     library: &LibraryReference,
+    file_filters: &ScannerFileFilterPolicy,
 ) -> Result<Vec<PlanningError>> {
     let roots = library.paths.iter().zip(0..);
     let roots: Vec<_> = roots
@@ -252,6 +270,7 @@ pub async fn find_unplanned(
         roots: &roots,
         mode: ScanStartPlanningMode::Bulk,
         correlation_id: None,
+        file_filters,
         limits: ScanPlanningLimits::unbounded(),
         now: Utc::now(),
     });
@@ -288,6 +307,7 @@ pub async fn plan_fs_event_burst(
             JobPriority::P0,
             ScanReason::WatcherOverflow,
             burst_correlation,
+            input.file_filters,
             input.limits,
             input.now,
         )
@@ -424,11 +444,17 @@ async fn plan_root_child_folder_scans(
     priority: JobPriority,
     reason: ScanReason,
     correlation_id: Option<Uuid>,
+    file_filters: &ScannerFileFilterPolicy,
     limits: ScanPlanningLimits,
     now: DateTime<Utc>,
 ) -> Result<ScanWorkPlan> {
-    let enumeration =
-        enumerate_first_level_folders(roots, limits.max_root_entries).await;
+    let enumeration = enumerate_first_level_folders(
+        library,
+        roots,
+        file_filters,
+        limits.max_root_entries,
+    )
+    .await;
     let mut plan = ScanWorkPlan {
         skipped_entries: enumeration.skipped_entries,
         errors: enumeration.errors,
@@ -586,7 +612,9 @@ pub fn folder_around(
 }
 
 async fn enumerate_first_level_folders(
+    library: &LibraryReference,
     roots: &[ScanPlanningRoot],
+    file_filters: &ScannerFileFilterPolicy,
     max_root_entries: usize,
 ) -> RootFolderEnumeration {
     let mut enumeration = RootFolderEnumeration::default();
@@ -616,6 +644,10 @@ async fn enumerate_first_level_folders(
         };
 
         enumeration.readable_roots.push(root_path_norm.clone());
+        let root_path = Path::new(&root_path_norm);
+        let mut links =
+            LibraryLinks::new(library.library_type, root_path, file_filters)
+                .await;
         loop {
             if visited_entries >= max_root_entries {
                 break 'roots;
@@ -654,6 +686,13 @@ async fn enumerate_first_level_folders(
                             root_path_norm: root_path_norm.clone(),
                             folder_path_norm,
                         });
+                    }
+                }
+                Ok(meta) if meta.is_symlink() => {
+                    if links.finds(&entry.path()).await {
+                        enumeration
+                            .errors
+                            .push(PlanningError::links(&root_path_norm));
                     }
                 }
                 Ok(_) => {}
@@ -774,6 +813,7 @@ fn scan_target_under_root(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::scan::orchestration::problem::folder_of_links;
     use crate::types::{LibraryType, ids::LibraryId};
 
     fn test_library(root: PathBuf) -> LibraryReference {
@@ -826,6 +866,7 @@ mod tests {
             roots: &roots,
             mode: ScanStartPlanningMode::Bulk,
             correlation_id: Some(correlation),
+            file_filters: &ScannerFileFilterPolicy::default(),
             limits: ScanPlanningLimits::new(8, 8),
             now,
         })
@@ -863,6 +904,7 @@ mod tests {
             roots: &[ScanPlanningRoot::new(0, root.clone())],
             mode: ScanStartPlanningMode::Bulk,
             correlation_id: None,
+            file_filters: &ScannerFileFilterPolicy::default(),
             limits: ScanPlanningLimits::unbounded(),
             now: Utc::now(),
         })
@@ -900,6 +942,7 @@ mod tests {
             roots: &[ScanPlanningRoot::new(0, link)],
             mode: ScanStartPlanningMode::Bulk,
             correlation_id: None,
+            file_filters: &ScannerFileFilterPolicy::default(),
             limits: ScanPlanningLimits::unbounded(),
             now: Utc::now(),
         })
@@ -924,7 +967,8 @@ mod tests {
             paths: vec![root.clone(), away.clone()],
             ..test_library(root.clone())
         };
-        let found = find_unplanned(&library).await?.into_iter();
+        let filters = ScannerFileFilterPolicy::default();
+        let found = find_unplanned(&library, &filters).await?.into_iter();
         let found: Vec<_> = found
             .map(|error| (PathBuf::from(error.path), error.code))
             .collect();
@@ -933,6 +977,36 @@ mod tests {
             (root.join("Season 1"), ProblemCode::FolderNotScannable),
         ];
         assert_eq!(found, expected);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_to_series_are_named_once_and_not_followed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?).join("series");
+        std::fs::create_dir_all(root.join("Show A"))?;
+        for name in ["Show B", "Show C"] {
+            std::os::unix::fs::symlink(temp.path(), root.join(name))?;
+        }
+        let mut library = LibraryReference {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone())
+        };
+        let mut filters = ScannerFileFilterPolicy::default();
+        let found = find_unplanned(&library, &filters).await?;
+        assert_eq!(found, [PlanningError::links(root.display())]);
+        assert_eq!(folder_of_links(&found[0].path), root.to_str());
+        // The folder of a film library has a scan that finds them.
+        library.library_type = LibraryType::Movies;
+        assert!(find_unplanned(&library, &filters).await?.is_empty());
+
+        // Somebody leaves out one of them, and then both.
+        library.library_type = LibraryType::Series;
+        std::fs::write(root.join(".ignore"), "Show B/\n")?;
+        assert_eq!(find_unplanned(&library, &filters).await?, found);
+        filters = filters.with_ignored_path_patterns(vec!["Show C".into()]);
+        assert!(find_unplanned(&library, &filters).await?.is_empty());
         Ok(())
     }
 

@@ -32,12 +32,15 @@ use ferrex_core::{
     },
     domain::{
         scan::{
-            actors::provider::{
-                choice::Catalog,
-                decision::{Candidate, Decision},
-                evidence::{Fit, Said, Subject},
+            actors::{
+                folder::without_ending,
+                provider::{
+                    choice::Catalog,
+                    decision::{Candidate, Decision},
+                    evidence::{Fit, Said, Subject},
+                },
             },
-            orchestration::problem::ProblemCode,
+            orchestration::problem::{ProblemCode, folder_of_links},
         },
         server_changes::{Author, Change, Target},
         users::user::User,
@@ -280,10 +283,14 @@ fn decided_item(
         .unwrap_or_default();
     let title = said.title.as_ref().map(|(_, title)| titled(title));
     let title = title.unwrap_or_default();
+    let ignored = match folder_of_links(&said.path) {
+        Some(_) => "Links ignored",
+        None => "Ignored",
+    };
     let why = match said.verdict {
         match_verdicts::Verdict::Choose => format!("{title}, chosen{by}"),
         match_verdicts::Verdict::Confirm => format!("{title}, confirmed{by}"),
-        match_verdicts::Verdict::Ignore => format!("Ignored{by}"),
+        match_verdicts::Verdict::Ignore => format!("{ignored}{by}"),
     };
     let poster =
         decision.and_then(|decision| posters.get(&decision.media_id?).cloned());
@@ -308,18 +315,14 @@ fn name_of(path: &str, decision: Option<&Decision>) -> String {
     said.map_or_else(|| without_ending(file_name(path)).into(), str::to_owned)
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
+/// The file or the folder that people find at a place.
+fn shown(path: &str) -> &str {
+    folder_of_links(path).unwrap_or(path)
 }
 
-/// Folders can have a dot in their name.
-fn without_ending(name: &str) -> &str {
-    let parts = name.rsplit_once('.').filter(|(stem, ending)| {
-        !stem.is_empty()
-            && (2..=4).contains(&ending.len())
-            && ending.bytes().all(|one| one.is_ascii_alphanumeric())
-    });
-    parts.map_or(name, |(stem, _)| stem)
+fn file_name(path: &str) -> &str {
+    let path = shown(path);
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 /// Everything about one of them.
@@ -443,7 +446,7 @@ impl Desk {
         Ok(File {
             name: file_name(&place.path).into(),
             place: self.reviews.whereabouts(place).await?.join(" / "),
-            path: place.path.clone(),
+            path: shown(&place.path).into(),
             holds,
             title: said.title().map(str::to_owned),
             year: said.year().map(i32::from),
@@ -725,7 +728,10 @@ impl Desk {
         let folders = self.reviews.whereabouts(place).await?;
         let folders = folders.iter().skip(1).map(String::as_str);
         let name = folders.chain([file_name(&place.path)]);
-        let name = name.collect::<Vec<_>>().join("/");
+        let mut name = name.collect::<Vec<_>>().join("/");
+        if folder_of_links(&place.path).is_some() {
+            name = format!("the links in {name}");
+        }
         Ok(match verdict {
             Verdict::Choose { tmdb } => {
                 let title = corrections.choose(turn, *tmdb, by).await?;
@@ -799,6 +805,7 @@ mod tests {
             ("/films/Dr. Strangelove", "Dr. Strangelove"),
             ("/series/Mr. Robot", "Mr. Robot"),
             ("/series/S.W.A.T", "S.W.A.T"),
+            ("/films/Dune.2021", "Dune.2021"),
             ("/films/.hidden", ".hidden"),
         ] {
             assert_eq!(name_of(path, None), name);

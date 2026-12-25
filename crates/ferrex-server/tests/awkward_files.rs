@@ -22,6 +22,7 @@ use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -57,6 +58,10 @@ type Row = (&'static str, Title, Said);
 
 const TITLE_ONLY: Said = Some((Doubtful, "Only the title fits"));
 const TWO_NAMES: Said = Some((Unmatched, "File and folder disagree"));
+const LINKS: Said = Some((
+    Unreadable,
+    "Ferrex does not follow the links in this folder",
+));
 
 const FALL: &str = "The Fall/The Fall.mkv";
 const NOTES: &str = "Papers/notes.txt";
@@ -64,6 +69,11 @@ const BELOW: &str = "Old Films/Rocky Set/Rocky.mkv";
 const DAMAGED: &str = "1917 (2019)/1917.mkv";
 const EMPTY: &str = "Rocky (1976)/Rocky.mkv";
 const OFFICE: &str = "The Office/Season 1/The Office S01E01.mkv";
+const LINKED_FILM: &str = "Dune (2021)/Dune 4K.mkv";
+const LINKED_SEASON: &str = "The Office (2010)/Season 2";
+const LINKED_FOLDER: &str = "On Another Disk";
+/// Stands for all links in a folder, which have a line of their own.
+const ALL_LINKS: &str = "*";
 
 const FILMS: &[Row] = &[
     // Their names say the title and the year, each in its own way.
@@ -249,6 +259,10 @@ const FILMS: &[Row] = &[
         Never,
         Some((Unreadable, "The folder has no video that fits")),
     ),
+    // Nobody follows links. Another line about their folder says so.
+    ("Dune (2021)/Dune (2021).mkv", Always("Dune (2021)"), None),
+    (LINKED_FILM, Never, LINKS),
+    (LINKED_FOLDER, Never, LINKS),
     // What comes along with a film needs no title.
     ("Dune (1984)/Dune (1984)-trailer.mkv", Never, None),
     ("Dune (1984)/sample.mkv", Never, None),
@@ -383,6 +397,8 @@ const SERIES: &[Row] = &[
         Never,
         Some((Unmatched, "Nothing fits")),
     ),
+    (LINKED_SEASON, Never, LINKS),
+    (LINKED_FOLDER, Never, LINKS),
     // Nothing says which series it is.
     (
         "Season 1/S01E01.mkv",
@@ -443,9 +459,13 @@ impl Scanned {
             ensure!(review.next.is_none(), "{group:?} has another page");
             for item in review.items {
                 let path = self.case(&item).await.file.path;
+                let mut place = self.place(&path)?;
+                if Some((item.group, &*item.why)) == LINKS {
+                    place.push(ALL_LINKS);
+                }
                 // Pictures do not come without a network.
                 if !item.why.contains("artwork") {
-                    listed.insert(self.place(&path)?, item);
+                    listed.insert(place, item);
                 }
             }
         }
@@ -478,12 +498,15 @@ impl Scanned {
                 Some((_, title)) => (*title, None),
                 None => (title.now(), said),
             };
-            let path = Path::new(kind).join(file);
+            let mut path = Path::new(kind).join(file);
+            let found = titles.get(&path).map_or("", String::as_str);
+            if self.folder.join(&path).is_symlink() {
+                path.set_file_name(ALL_LINKS);
+            }
             // The folder of a series waits for all its files.
             let mut places = path.ancestors();
             let place = places.find(|place| listed.contains_key(*place));
             let item = place.map(|place| &listed[place]);
-            let found = titles.get(&path).map_or("", String::as_str);
             let is = (found, item.map(|item| (item.group, item.why.as_str())));
             if is != expected {
                 surprises.push(format!("{file}: {is:?}"));
@@ -508,6 +531,7 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     }
     let mut desk = Scanned::open(&pool, &[]).await?;
     let films = desk.folder.join("Films");
+    let series = desk.folder.join("Series");
     // Nothing is in there yet.
     fs::create_dir_all(films.join("Blade Runner/More/Box"))?;
     for file in [FALL, NOTES, DAMAGED, EMPTY] {
@@ -518,9 +542,23 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     fs::write(films.join(NOTES), "Buy popcorn")?;
     fs::write(films.join(DAMAGED), "This was a film once")?;
     fs::write(films.join(EMPTY), "")?;
+    let elsewhere = desk.folder.join("Elsewhere");
+    fs::create_dir_all(&elsewhere)?;
+    film(&elsewhere.join("Rocky.mkv"), 1)?;
+    let links = [
+        (elsewhere.join("Rocky.mkv"), films.join(LINKED_FILM)),
+        (elsewhere.clone(), films.join(LINKED_FOLDER)),
+        (elsewhere.clone(), series.join(LINKED_SEASON)),
+        (elsewhere, series.join(LINKED_FOLDER)),
+    ];
+    for (target, link) in &links {
+        fs::create_dir_all(link.parent().context("a folder")?)?;
+        symlink(target, link)?;
+    }
     for (kind, rows) in [(Kind::Films, FILMS), (Kind::Series, SERIES)] {
+        let folder = desk.folder.join(format!("{kind:?}"));
         let files = rows.iter().map(|row| row.0);
-        let new = files.filter(|file| !films.join(file).exists());
+        let new = files.filter(|file| !folder.join(file).exists());
         desk.add(kind, &new.collect::<Vec<_>>()).await?;
     }
     desk.rest().await?;
@@ -547,6 +585,8 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     let fall = &listed[&Path::new("Films").join(FALL)];
     let hint = desk.case(fall).await.hint;
     assert_eq!(hint.as_deref(), Some("The length points to 2019"));
+    let library = desk.case(&listed[Path::new("Films/*")]).await.file;
+    assert_eq!((&*library.name, &*library.place), ("Films", "Films"));
 
     desk.decide(fall, Verdict::ChooseBest).await?;
     let office = &listed[Path::new("Series/The Office")];
@@ -554,7 +594,7 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     desk.rest().await?;
     // The scan has to look at both files again.
     film(&films.join(FALL), 3)?;
-    film(&desk.folder.join("Series").join(OFFICE), 3)?;
+    film(&series.join(OFFICE), 3)?;
     desk.scan().await?;
     let chosen = [
         (FALL, "The Fall (2019)"),
@@ -562,11 +602,49 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     ];
     assert_eq!(desk.surprises(&chosen).await?, nothing);
 
+    // Somebody knows of the links in the folder of a series. It waits for a
+    // title all the same, and scans still see what is new in there.
+    let folder = Path::new("Series/The Office (2010)");
+    let (links_here, new) = (folder.join(ALL_LINKS), folder.join("More"));
+    fs::create_dir(desk.folder.join(&new))?;
+    film(&desk.folder.join(&new).join("Rocky.mkv"), 1)?;
+    desk.decide(&listed[&links_here], Verdict::Ignore).await?;
+    desk.scan().await?;
+    let now = desk.listed().await?;
+    assert!(!now.contains_key(&links_here));
+    assert_eq!(now[folder].why, "Nothing fits");
+    assert_eq!(now[&new].why, "The folder is not named like a season");
+    let decided = format!("{REVIEW}?group={}", Group::Decided.name());
+    let decided: Review = desk.console.get(&decided).await;
+    let mut decided = decided.items.iter();
+    assert!(decided.any(|item| item.why == "Links ignored by Anna"));
+    desk.decide(&listed[&links_here], Verdict::Undo).await?;
+    assert!(desk.listed().await?.contains_key(&links_here));
+    let recorded: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM server_changes WHERE summary LIKE '%links%' ORDER BY changed_at",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let expected = [
+        "Ignored the links in The Office (2010)",
+        "Stopped ignoring the links in The Office (2010)",
+    ];
+    assert_eq!(recorded, expected);
+    // No scan looks at the folder of a library with series itself.
+    let library = &listed[Path::new("Series/*")];
+    let still = desk.decide(library, Verdict::LookAgain).await;
+    let still = still.unwrap_err().to_string();
+    assert!(still.contains("does not follow the links"), "{still}");
+
     // Somebody puts one film where it belongs, and another one far below the
     // folder of a film. That one still has the same things in it as before.
+    // The links go away.
     let below = Path::new(BELOW).parent().context("a folder")?;
     fs::rename(films.join(below), films.join("Rocky Set"))?;
     film(&films.join("Blade Runner/More/Box/Rocky.mkv"), 1)?;
+    for (_, link) in &links {
+        fs::remove_file(link)?;
+    }
     desk.scan().await?;
     let listed = desk.listed().await?;
     let why = |place: &Path| {
@@ -578,5 +656,7 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     assert_eq!(set, Some("Only the title fits"));
     let more = why(Path::new("Blade Runner/More"));
     assert_eq!(more, Some("The folder is in the wrong place"));
+    let mut left = listed.values().map(|item| (item.group, &*item.why));
+    assert!(left.all(|said| Some(said) != LINKS));
     Ok(())
 }

@@ -155,6 +155,8 @@ pub enum ScanExclusion {
     /// A folder with a video in it, in the one of a series, that is not named
     /// like a season.
     FolderWithoutSeason,
+    /// A folder with links to videos or to other folders.
+    FolderWithLinks,
     Unreadable,
     InvalidSidecar,
     EpisodeAddressMissing,
@@ -162,13 +164,14 @@ pub enum ScanExclusion {
 }
 
 impl ScanExclusion {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Sample,
         Self::Extra,
         Self::IgnoreRule,
         Self::EpisodeInMovieLibrary,
         Self::MisplacedFolder,
         Self::FolderWithoutSeason,
+        Self::FolderWithLinks,
         Self::Unreadable,
         Self::InvalidSidecar,
         Self::EpisodeAddressMissing,
@@ -187,6 +190,7 @@ impl ScanExclusion {
             Self::EpisodeInMovieLibrary => "scan_episode_in_movie_library",
             Self::MisplacedFolder => "folder_not_scannable",
             Self::FolderWithoutSeason => "folder_without_season",
+            Self::FolderWithLinks => "folder_with_links",
             Self::Unreadable => "file_unreadable",
             Self::InvalidSidecar => "sidecar_invalid",
             Self::EpisodeAddressMissing => "episode_address_missing",

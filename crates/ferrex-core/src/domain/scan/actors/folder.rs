@@ -31,6 +31,9 @@ use ignore_rules::{IgnoreRules, is_blu_ray};
 pub(in crate::domain::scan) use ignore_rules::{
     is_hidden_in, is_ignore_marker, is_scan_sidecar,
 };
+pub(in crate::domain::scan) mod links;
+use links::leads_to_folder;
+pub use links::without_ending;
 
 use super::messages::{
     FolderScanOutcome, FolderScanSummary, MediaFileDiscovered, ScanExclusion,
@@ -38,6 +41,7 @@ use super::messages::{
 use crate::domain::scan::orchestration::job::{
     FolderScanJob, MediaFingerprint,
 };
+use crate::domain::scan::orchestration::problem::links_in;
 use crate::domain::scan::orchestration::scan_cursor::{
     ListingEntry, compute_listing_hash,
 };
@@ -386,6 +390,7 @@ impl DefaultFolderScanActor {
         &self,
         path: &Path,
         unreadable: &mut Vec<(String, ScanExclusion)>,
+        links: &mut Vec<ListingEntry>,
     ) -> Result<Vec<ListingEntry>> {
         let mut entries = Vec::new();
         let mut dir = fs::read_dir(path).await.map_err(|e| {
@@ -415,6 +420,15 @@ impl DefaultFolderScanActor {
                     // Alias files can cross library audiences, even when the
                     // configured roots themselves are disjoint.
                     if metadata.file_type().is_symlink() {
+                        let path = entry.path();
+                        let is_dir = !self.is_media_file(&path)
+                            && leads_to_folder(&path).await;
+                        links.push(ListingEntry {
+                            name: name_string,
+                            is_dir,
+                            size: 0,
+                            modified_ms: 0,
+                        });
                         continue;
                     }
                     let is_dir = metadata.is_dir();
@@ -552,9 +566,9 @@ impl FolderScanActor for DefaultFolderScanActor {
             &self.filters.ignored_path_patterns,
         )
         .await?;
-        let mut excluded_paths = Vec::new();
+        let (mut excluded_paths, mut links) = (Vec::new(), Vec::new());
         let entries = self
-            .list_directory(&folder_path, &mut excluded_paths)
+            .list_directory(&folder_path, &mut excluded_paths, &mut links)
             .await?;
 
         let mut directories = Vec::new();
@@ -655,6 +669,32 @@ impl FolderScanActor for DefaultFolderScanActor {
             }
         }
 
+        // What would count if it was no link is missing in the library.
+        links.retain(|link| {
+            let path = folder_path.join(&link.name);
+            if is_hidden(&link.name)
+                || ignore.names(library_root, &path, link.is_dir)
+            {
+                return false;
+            }
+            if link.is_dir {
+                return is_library
+                    || (excluded_folder_reason(&link.name).is_none()
+                        && !belongs_to(&link.name, title));
+            }
+            self.is_media_file(&path)
+                && !matches!(
+                    self.excluded_video_reason(context, &path, link, &stems),
+                    Some(ScanExclusion::Sample | ScanExclusion::Extra)
+                )
+        });
+        if !links.is_empty() {
+            excluded_paths.push((
+                links_in(folder_path.display()),
+                ScanExclusion::FolderWithLinks,
+            ));
+        }
+
         // Only the accepted roles contribute to this cursor. A prior scanner
         // included extras as primary files, so its hash must be re-evaluated.
         let tracked_names: BTreeSet<_> = directories
@@ -669,6 +709,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                 tracked_names.contains(std::ffi::OsStr::new(&entry.name))
                     || is_scan_sidecar(Path::new(&entry.name))
             })
+            .chain(&links)
             .cloned()
             .collect();
         let generated_listing_hash = compute_listing_hash(&tracked_entries);
@@ -1287,6 +1328,56 @@ mod tests {
         let films = films.map(str::to_owned);
         assert_eq!(lost().await?, BTreeSet::from(films));
         assert_ne!(hash().await?, before);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_to_films_and_folders_are_noticed_but_not_followed()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let disk = temp.path().join("disk");
+        let folder = temp.path().join("films/Rocky (1976)");
+        fs::create_dir_all(disk.join("Rocky II (1979)")).await?;
+        fs::create_dir_all(&folder).await?;
+        fs::write(disk.join("film.mkv"), b"fixture").await?;
+        fs::write(folder.join("Rocky.mkv"), b"fixture").await?;
+        let link = |name: &str, target: &str| {
+            std::os::unix::fs::symlink(disk.join(target), folder.join(name))
+        };
+        let actor = DefaultFolderScanActor::new();
+        let job = movie_scan_job(folder.parent().unwrap(), &folder);
+        let mut hash = actor.plan_listing(&job).await?.generated_listing_hash;
+
+        for (name, target) in [
+            ("poster.jpg", "film.mkv"),
+            ("Rocky.srt", "gone.srt"),
+            ("Rocky-trailer.mkv", "film.mkv"),
+            ("Extras", "Rocky II (1979)"),
+        ] {
+            link(name, target)?;
+        }
+        let plan = actor.plan_listing(&job).await?;
+        assert!(plan.excluded_paths.is_empty(), "{:?}", plan.excluded_paths);
+        assert_eq!(plan.generated_listing_hash, hash);
+
+        let place = links_in(folder.display());
+        let missed = [(place, ScanExclusion::FolderWithLinks)];
+        for (name, target) in [
+            ("Rocky 4K.mkv", "film.mkv"),
+            ("Rocky 720p.mkv", "gone.mkv"),
+            ("Rocky II (1979)", "Rocky II (1979)"),
+            ("Rocky III (1982)", "gone"),
+        ] {
+            link(name, target)?;
+            let plan = actor.plan_listing(&job).await?;
+            assert_eq!(plan.excluded_paths, missed, "{name}");
+            assert_eq!(plan.media_files, [folder.join("Rocky.mkv")]);
+            assert!(plan.unknown_folders.is_empty(), "{name}");
+            // The next scan looks at the folder again.
+            assert_ne!(plan.generated_listing_hash, hash, "{name}");
+            hash = plan.generated_listing_hash;
+        }
         Ok(())
     }
 

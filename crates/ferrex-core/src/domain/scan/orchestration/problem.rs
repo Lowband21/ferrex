@@ -3,7 +3,10 @@
 //! Every problem has a stable code. It tells programs what to offer, and it
 //! stands for one sentence that tells people what happened and what to do next.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Display,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -53,6 +56,7 @@ pub enum ProblemCode {
     FolderNotScannable,
     FolderWithoutSeason,
     FolderWithoutVideo,
+    FolderWithLinks,
     EpisodeInMovieLibrary,
     TimedOut,
     Interrupted,
@@ -60,7 +64,7 @@ pub enum ProblemCode {
 }
 
 impl ProblemCode {
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::FileUnreadable,
         Self::FileNotPermitted,
         Self::FileEmpty,
@@ -95,6 +99,7 @@ impl ProblemCode {
         Self::FolderNotScannable,
         Self::FolderWithoutSeason,
         Self::FolderWithoutVideo,
+        Self::FolderWithLinks,
         Self::EpisodeInMovieLibrary,
         Self::TimedOut,
         Self::Interrupted,
@@ -312,6 +317,12 @@ impl ProblemCode {
                 "The folder has no video that fits",
                 "This folder has no video that the library can use. Films belong directly in their folder, episodes in folders with a name such as Season 1.",
             ),
+            Self::FolderWithLinks => (
+                "folder_with_links",
+                Folder,
+                "Ferrex does not follow the links in this folder",
+                "This folder has links to videos or to other folders, and Ferrex does not follow links. Add the folder with the real files to the library, or use hard links, then scan again.",
+            ),
             Self::EpisodeInMovieLibrary => (
                 "scan_episode_in_movie_library",
                 Folder,
@@ -375,6 +386,7 @@ impl ProblemCode {
             ScanExclusion::FolderWithoutSeason => {
                 Some(Self::FolderWithoutSeason)
             }
+            ScanExclusion::FolderWithLinks => Some(Self::FolderWithLinks),
             ScanExclusion::Unreadable => Some(Self::FileUnreadable),
             ScanExclusion::InvalidSidecar => Some(Self::SidecarInvalid),
             ScanExclusion::EpisodeAddressMissing => {
@@ -486,6 +498,17 @@ impl ProblemCode {
             _ => Self::InternalError,
         }
     }
+}
+
+/// Where Review lists the links in a folder. The folder itself can be in there
+/// as well, because it waits for the title of a series.
+pub fn links_in(folder: impl Display) -> String {
+    format!("{folder}/")
+}
+
+/// The folder whose links are listed at a place, if that is about links.
+pub fn folder_of_links(place: &str) -> Option<&str> {
+    place.strip_suffix('/')
 }
 
 /// The readers of NFO, .plexmatch and hint files all name what they read.

@@ -969,10 +969,11 @@ where
             // is in the wrong place, and not each of them.
             .filter(|(_, reason)| !(nothing_fits && is_lost(reason)))
             .filter_map(|(path, reason)| {
-                let code = if path == folder {
-                    ProblemCode::FolderUnreadable
-                } else {
-                    ProblemCode::of_exclusion(*reason)?
+                let code = match reason {
+                    ScanExclusion::Unreadable if path == folder => {
+                        ProblemCode::FolderUnreadable
+                    }
+                    _ => ProblemCode::of_exclusion(*reason)?,
                 };
                 Some((path.clone(), code))
             })

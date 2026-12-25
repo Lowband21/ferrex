@@ -317,6 +317,11 @@ impl ScanOrchestrator {
         Arc::clone(&self.actors)
     }
 
+    /// Which files the scans look at.
+    pub fn file_filters(&self) -> &ScannerFileFilterPolicy {
+        &self.actors.file_filters
+    }
+
     pub fn subscribe_job_events(
         &self,
     ) -> tokio::sync::broadcast::Receiver<JobEvent> {

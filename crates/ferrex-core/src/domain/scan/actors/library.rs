@@ -433,6 +433,7 @@ where
             roots: &roots,
             mode: Self::planning_start_mode(mode),
             correlation_id,
+            file_filters: &self.file_filters,
             limits: ScanPlanningLimits::unbounded(),
             now: Utc::now(),
         })

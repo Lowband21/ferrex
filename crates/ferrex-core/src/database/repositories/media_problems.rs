@@ -163,16 +163,23 @@ impl MediaProblems {
             correlation_id,
         };
         store(&mut tx, &reporter, &problems).await?;
-        let paths: Vec<String> =
-            problems.into_iter().map(|(path, _)| path).collect();
+        // A folder can have another problem than before.
+        let (paths, codes): (Vec<_>, Vec<_>) = problems
+            .into_iter()
+            .map(|(path, code)| (path, code.as_str().to_owned()))
+            .unzip();
         sqlx::query!(
             r#"
             UPDATE ferrex.media_problems
             SET resolved_at = NOW()
-            WHERE source = $1 AND path <> ALL($2) AND resolved_at IS NULL
+            WHERE source = $1 AND resolved_at IS NULL
+              AND (path, code) NOT IN (
+                  SELECT * FROM unnest($2::text[], $3::text[])
+              )
             "#,
             source,
             &paths,
+            &codes,
         )
         .execute(&mut *tx)
         .await?;

@@ -351,7 +351,8 @@ impl Corrections {
     async fn look_without_a_scan(&self, place: &Place) -> Result<(), Refusal> {
         let id = place.library_id;
         let library = self.libraries.get_library_reference(id.to_uuid());
-        let unplanned = find_unplanned(&library.await?).await?;
+        let filters = self.scans.file_filters();
+        let unplanned = find_unplanned(&library.await?, filters).await?;
         let path = &place.path;
         if let Some(still) = unplanned.iter().find(|one| one.path == *path) {
             return Err(Refusal::Still(still.code));

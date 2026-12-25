@@ -8,13 +8,14 @@ use ferrex_core::{
     database::repositories::{
         match_verdicts::{MatchVerdicts, Place},
         media_problems::{MediaProblemFilter, MediaProblems},
+        reviews::Reviews,
     },
     domain::scan::{
         FolderScanOutcome,
         actors::FolderScanResult,
         orchestration::{
-            NewLibraryScanRun, PostgresScanRunRepository, ScanRunRepository,
-            build_root_scan_context,
+            NewLibraryScanRun, PlanningError, PostgresScanRunRepository,
+            ScanRunRepository, build_root_scan_context,
             context::{MovieRootPath, MovieScanHierarchy, ScanNodeKind},
             job::{
                 AnalyzeScanHierarchy, EnqueueRequest, FolderScanJob,
@@ -26,6 +27,7 @@ use ferrex_core::{
             persistence::PostgresQueueService,
             problem::{
                 FileStamp, Ignored, IgnoredFile, MediaProblemLog, ProblemCode,
+                links_in,
             },
             queue::{
                 FailOutcome, LeaseExpiryScanner, QueueService,
@@ -409,6 +411,56 @@ async fn problems_of_removed_folders_and_lost_workers(pool: PgPool) {
         .await
         .unwrap();
     assert!(fixture.open().await.is_empty());
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_library_can_have_another_problem_than_before(pool: PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let path = fixture.library.paths[0].display().to_string();
+    let codes = [ProblemCode::FolderUnreadable, ProblemCode::FolderWithLinks];
+    for code in codes.map(Some).into_iter().chain([None]) {
+        let errors = code.map(|code| PlanningError {
+            path: path.clone(),
+            code,
+            message: String::new(),
+        });
+        fixture
+            .problems
+            .report_planning(fixture.library.id, None, errors.as_slice())
+            .await
+            .unwrap();
+        let open = fixture.open().await.into_values().flatten();
+        let open: Vec<_> = open.collect();
+        assert_eq!(open, Vec::from_iter(code.map(ProblemCode::as_str)));
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_can_be_entered_with_a_slash_at_its_end(pool: PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let reviews = Reviews::new(pool.clone());
+    for entered in ["/mnt/films", "/mnt/films/"] {
+        sqlx::query("UPDATE libraries SET name = 'Films', paths = ARRAY[$1]")
+            .bind(entered)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (path, expected) in [
+            ("/mnt/films", "Films"),
+            ("/mnt/films/Old Films/Rocky", "Films / Old Films"),
+        ] {
+            for path in [path.to_owned(), links_in(path)] {
+                let place = Place {
+                    id: Uuid::nil(),
+                    library_id: fixture.library.id,
+                    path,
+                    subject: None,
+                };
+                let around = reviews.whereabouts(&place).await.unwrap();
+                assert_eq!(around.join(" / "), expected, "{place:?}");
+            }
+        }
+    }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

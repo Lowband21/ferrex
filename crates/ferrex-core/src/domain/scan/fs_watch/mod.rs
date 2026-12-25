@@ -1386,8 +1386,8 @@ fn effective_watch_strategy(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn decode_mountinfo_path(encoded: &str) -> PathBuf {
+/// A path as the list of mounts writes it, with `\040` for a space.
+pub(super) fn decode_mountinfo_path(encoded: &str) -> PathBuf {
     let bytes = encoded.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0usize;

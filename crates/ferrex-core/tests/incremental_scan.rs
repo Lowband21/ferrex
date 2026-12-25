@@ -704,6 +704,7 @@ async fn a_film_from_a_recycle_bin_leaves_the_library() -> Result<()> {
         enabled: true,
         auto_scan: true,
         watch_for_changes: false,
+        file_filters: Default::default(),
     };
     let sweep = async || {
         let limits = MaintenancePlanningLimits::new(16, 64);
@@ -815,6 +816,7 @@ async fn maintenance_uses_db_cursors_and_unchanged_folders_short_circuit()
         enabled: true,
         auto_scan: true,
         watch_for_changes: false,
+        file_filters: Default::default(),
     };
     let plan = plan_maintenance_sweep(
         &library,

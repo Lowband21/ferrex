@@ -310,7 +310,11 @@ impl Reviews {
     pub async fn whereabouts(&self, place: &Place) -> Result<Vec<String>> {
         let row = sqlx::query!(
             r#"
-            SELECT name, ferrex.place_in(id, $2) AS "place!"
+            -- With a slash at its end, the folder of the library itself is
+            -- inside of it as well.
+            SELECT name,
+                   rtrim(ferrex.place_in(id, rtrim($2, '/') || '/'), '/')
+                       AS "place!"
             FROM ferrex.libraries
             WHERE id = $1
             "#,
