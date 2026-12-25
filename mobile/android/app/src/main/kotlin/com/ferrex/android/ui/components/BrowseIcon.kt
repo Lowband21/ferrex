@@ -60,6 +60,7 @@ internal fun browseIconPath(name: String): android.graphics.Path {
         "mark-watched" -> "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M8 12.5l2.7 2.7L16 9.5"
         "watched" -> "M8 12.5l2.7 2.7L16 9.5"
         "episodes" -> "M3 5h13v10H3ZM7 19h14V8"
+        "warning" -> "M12 3.5 2 20.5h20ZM12 10v5M12 17.6v.1"
         "wifi" -> "M12 20h.01M2 8.8a15 15 0 0 1 20 0M5 12.9a10 10 0 0 1 14 0M8.5 16.4a5 5 0 0 1 7 0"
         else -> "M5 12h1M11 12h1M17 12h1"
     }

@@ -1432,6 +1432,9 @@ internal fun PhoneHomeScreen(
     BackHandler(enabled = routes.navigation.view.systemBack != BackAction.EXIT_APP) { handleBack(BackSource.SYSTEM) }
     BackHandler(enabled = companionRoot.nowPlaying && !companionRoot.modalVisible) { companionRoot.back() }
 
+    val server = adminTransport?.let { com.ferrex.android.ui.admin.rememberServerWatch(state, it) }
+    if (server != null) com.ferrex.android.ui.admin.ServerGlance(server, state.online)
+
     com.ferrex.android.ui.watch.PhoneWatchHost(
         controller=watchRepository?.bulkWatch,
         available=bulkWatchAvailable && personalFolder == null,
@@ -1619,6 +1622,7 @@ internal fun PhoneHomeScreen(
                     (browseVisible && (browseEditorOpen || browsePanels.open != null)),
                 onOpenNowPlaying = companionRoot.openNowPlaying,
                 onOpenWatchParty = connectedPlayback?.remote?.party?.let { it::open },
+                serverCalls = server?.calls ?: 0,
                 onRefreshCollections = { collectionSaveController?.loadDirectory() },
                 onManageHome = homeController?.let { { approvedAuthoring.openHome(false) } },
                 onSaveBrowse = browseQuery.admittedOrder?.takeIf { personalFolder == null && !awaitingLibrary }?.let { { approvedAuthoring.createBrowse() } },

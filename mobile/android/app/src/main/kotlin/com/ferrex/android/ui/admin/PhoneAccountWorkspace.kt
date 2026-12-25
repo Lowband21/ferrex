@@ -77,6 +77,7 @@ internal fun PhoneAccountWorkspace(
     val scanContext = LocalContext.current.applicationContext
     val scanStore = remember(scanContext) { AdminScanFileStore(directory = { scanContext.noBackupFilesDir.toPath().resolve("ferrex/admin-scans/v1") }) }
     val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity, scanStore) } })
+    val server = rememberServerWatch(state, transport)
     val libraryPage = model.route == "libraries" || model.route == "library:new"
     val personal = if (libraryPage && state.online && transport.isCurrent(identity)) {
         rememberPersonalLibraries(libraryBinding, libraryTransport) { created ->
@@ -137,6 +138,11 @@ internal fun PhoneAccountWorkspace(
                     Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     TextButton(enabled = !model.busy && !libraryBusy, onClick = model::overview) { Text("Overview") }
+                    if (model.canAdmin) TextButton(enabled = !model.busy && !libraryBusy,
+                        onClick = { if (model.route != "server") model.open("server") }) {
+                        Text("Server")
+                        ServerSign(server.calls, Modifier.padding(start = 8.dp))
+                    }
                     Text("Changes stay with this account.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -172,7 +178,12 @@ internal fun PhoneAccountWorkspace(
                     LaunchedEffect(model.notice, model.createMatch) {
                         if (model.notice != null || model.createMatch != null) scroll.animateScrollToItem(0)
                     }
+                    val serverPage = model.route == "server" && model.canAdmin
+                    val serverClock = if (serverPage) rememberServerClock(server) else null
+                    val openConsole = rememberConsoleOpener(state.serverUrl, server)
+                    val roomy = (if (expanded) policy.width - 264.dp else policy.width) >= (340 * policy.fontScale).dp
                     CompositionLocalProvider(LocalAccountInputFocus provides inputFocus) {
+                    ServerFrame(server.takeIf { serverPage }) {
                     LazyColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item("account:header") {
                             // Keep transient read/feedback chrome in this fixed
@@ -184,10 +195,12 @@ internal fun PhoneAccountWorkspace(
                                     Text(pageTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
                                     TextButton(onClick = {
                                         model.refresh()
+                                        if (serverPage) server.refresh()
                                         if (personal != null && screen != null) personal.send(screen.visit, CatalogCommand.Refresh)
                                     }, enabled = !model.busy && !libraryBusy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
                                 }
-                                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                // The Server page says itself what it waits for, and would jump when this goes away.
+                                if (model.busy && !serverPage) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 model.notice?.let { message ->
                                     Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,6 +226,10 @@ internal fun PhoneAccountWorkspace(
                                 item { AccountLink("App & connection", "Display, connection and downloaded library data") { model.open("settings") } }
                                 if (model.managesUsers || model.canAdmin) {
                                     item { SectionLabel("Administration") }
+                                    if (model.canAdmin) item("account:server") {
+                                        AccountLink("Server", if (server.calls > 0) needsYou(server.calls) else "How it is, who is watching and what it does",
+                                            sign = { ServerSign(server.calls, said = false) }) { model.open("server") }
+                                    }
                                     item { AccountLink("Users", "Accounts, roles and library access") { model.open("users") } }
                                     if (model.allowed("users:manage_roles")) item { AccountLink("Roles & permissions", "Review the permissions in each role") { model.open("roles") } }
                                     if (model.canAdmin) item { AccountLink("Security", "Passwords, PINs and device trust") { model.open("security") } }
@@ -220,6 +237,7 @@ internal fun PhoneAccountWorkspace(
                                 if (listOf("libraries:create", "libraries:update", "libraries:delete", "libraries:scan").any(model::allowed)) item { AccountLink("Libraries & scans", "Manage folders and scanning") { model.open("libraries") } }
                                 item { OutlinedButton(onClick = { ask("Sign out all sessions?", "This account will be signed out on all devices.") { model.signOutAll(onSignOut) } }, modifier = Modifier.fillMaxWidth()) { Text("Sign out all sessions") } }
                             }
+                            model.route == "server" -> if (serverClock != null) serverItems(server, serverClock, consoleAddress(state.serverUrl), roomy, openConsole)
                             model.route == "profile" -> item {
                                 val d = model.draft()
                                 FormColumn {
@@ -465,6 +483,7 @@ internal fun PhoneAccountWorkspace(
                         item("account:bottom-space") { Spacer(Modifier.height(24.dp)) }
                     }
                     }
+                    }
                 }
             }
         }
@@ -568,7 +587,7 @@ private fun accountLibraryStatus(freshness: LibraryFreshness): String = when (fr
     is LibraryFreshness.CorruptRebuilding -> "Downloaded library information needs repair. Refresh to try again."
     is LibraryFreshness.ErrorRetryable -> "Library information could not be refreshed. Try again or open Diagnostics."
 }
-private fun accountTitle(route: String) = when (route.substringBefore(':')) { "account" -> "Account"; "profile" -> "Profile"; "settings" -> "App & connection"; "users" -> "Users"; "user" -> if (route.endsWith(":new")) "Create user" else "Edit account"; "content" -> "Library access"; "permissions" -> "Permission overrides"; "roles" -> "Roles & permissions"; "devices" -> "Devices"; "sessions" -> "Sessions"; "libraries" -> "Libraries & scans"; "library" -> if (route.endsWith(":new")) "Add library" else "Library settings"; "folders" -> "Choose folder"; "scans" -> "Scans"; "security" -> "Security"; else -> "Account" }
+private fun accountTitle(route: String) = when (route.substringBefore(':')) { "account" -> "Account"; "server" -> "Server"; "profile" -> "Profile"; "settings" -> "App & connection"; "users" -> "Users"; "user" -> if (route.endsWith(":new")) "Create user" else "Edit account"; "content" -> "Library access"; "permissions" -> "Permission overrides"; "roles" -> "Roles & permissions"; "devices" -> "Devices"; "sessions" -> "Sessions"; "libraries" -> "Libraries & scans"; "library" -> if (route.endsWith(":new")) "Add library" else "Library settings"; "folders" -> "Choose folder"; "scans" -> "Scans"; "security" -> "Security"; else -> "Account" }
 private fun overrideExplanation(name: String, allow: Boolean) = when {
     name != "users:share_with" -> "This overrides the account's role settings."
     allow -> "This account can see other active users’ names and choose who can access its collections and channels."
@@ -580,8 +599,14 @@ private fun permissionLabel(name: String) = if (name == "users:share_with") "Sha
 
 @Composable private fun FormColumn(content: @Composable ColumnScope.() -> Unit) { Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content) }
 @Composable private fun SectionLabel(text: String) { Text(text, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp)) }
-@Composable private fun AccountLink(title: String, subtitle: String, action: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 64.dp).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary); Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+@Composable private fun AccountLink(title: String, subtitle: String, action: () -> Unit) = AccountLink(title, subtitle, {}, action)
+@Composable private fun AccountLink(title: String, subtitle: String, sign: @Composable () -> Unit, action: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 64.dp).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary); sign()
+        }
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
 }
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)

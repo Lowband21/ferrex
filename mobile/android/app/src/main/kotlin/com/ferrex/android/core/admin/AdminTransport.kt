@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.Authenticator
+import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,6 +30,10 @@ class AdminTransport(
     private val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false)
         .callTimeout(30, TimeUnit.SECONDS).build()
+    private val visitor by lazy {
+        client.newBuilder().apply { interceptors().clear(); networkInterceptors().clear() }
+            .cookieJar(CookieJar.NO_COOKIES).callTimeout(10, TimeUnit.SECONDS).build()
+    }
     val json = FerrexApiClient.DefaultJson
     fun isCurrent(expected: AdminIdentity) = identity() == expected
 
@@ -79,6 +84,14 @@ class AdminTransport(
             } catch (failure: IOException) {
                 throw AdminFailure(null, if (method == "GET") "Couldn't reach the server. Check the connection and try again." else "The result is uncertain. Refresh to check what was saved before trying again.", method != "GET")
             }
+        }
+    }
+    /** The status that a browser gets at [address] before anybody signs in, or nothing without an answer. */
+    internal suspend fun visit(address: String): Int? = withContext(Dispatchers.IO) {
+        try {
+            visitor.newCall(Request.Builder().url(address).head().build()).execute().use { it.code }
+        } catch (_: IOException) {
+            null
         }
     }
     suspend inline fun <reified T> read(expected: AdminIdentity, path: String): T = json.decodeFromJsonElement(request(expected, path))

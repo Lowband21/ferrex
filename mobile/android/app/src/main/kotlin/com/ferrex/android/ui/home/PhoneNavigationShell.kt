@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.ui.admin.ServerIconSign
+import com.ferrex.android.ui.admin.ServerSign
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
@@ -89,6 +91,8 @@ internal fun AuthenticatedPhoneShell(
     onManageHome: (() -> Unit)? = null,
     onSaveBrowse: (() -> Unit)? = null,
     onOpenWatchParty: (() -> Unit)? = null,
+    /** How many things on the server need its administrator. */
+    serverCalls: Int = 0,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -141,7 +145,7 @@ internal fun AuthenticatedPhoneShell(
                     }
                     Column(Modifier.padding(12.dp)) {
                         DrawerRow("Search", "search", selectedDestination == PhoneShellDestination.Search) { select(PhoneShellDestination.Search) }
-                        DrawerRow("Account", "account", selectedDestination == PhoneShellDestination.AccountServer) { select(PhoneShellDestination.AccountServer) }
+                        DrawerRow("Account", "account", selectedDestination == PhoneShellDestination.AccountServer, serverCalls = serverCalls) { select(PhoneShellDestination.AccountServer) }
                         if (connection != null) Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(connection.connectionColor()))
                             Text(connection.title, color = ModernBrowseTheme.Muted, fontSize = 12.sp)
@@ -186,7 +190,10 @@ internal fun AuthenticatedPhoneShell(
                                     Modifier.fillMaxWidth().height(PhoneShellHeaderHeight).headerBaseline(),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
+                                    // Account has an icon of its own on Home and once it is open.
+                                    val accountIcon = inspectionTitle == null && !nowPlayingSelected &&
+                                        (selectedDestination == PhoneShellDestination.AccountServer || selectedDestination == PhoneShellDestination.Home && connection != null)
+                                    ShellIconButton("menu", "Open navigation", enabled = !modalVisible, serverCalls = if (accountIcon) 0 else serverCalls) { scope.launch { drawer.open() } }
                                     if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
                                     if (inspectionTitle != null) ShellIconButton("back", "Back", onClick = onInspectionBack)
                                     // The global row identifies the destination, never the current library.
@@ -218,15 +225,16 @@ internal fun AuthenticatedPhoneShell(
                                                     onClick = { more = false; currentBrowse.panels.open = PhoneBrowsePanel.Recovery },
                                                     modifier = Modifier.testTag(FerrexQaTags.Phone.LibraryRecovery),
                                                 )
-                                            } else DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) })
+                                            } else DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) },
+                                                trailingIcon = if (serverCalls > 0) ({ ServerSign(serverCalls) }) else null)
                                             DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
                                         }
                                     }
                                     if (selectedDestination == PhoneShellDestination.AccountServer && inspectionTitle == null && !nowPlayingSelected) {
-                                        ShellIconButton("account", "Account", enabled = !modalVisible, selected = true) { select(PhoneShellDestination.AccountServer) }
+                                        ShellIconButton("account", "Account", enabled = !modalVisible, selected = true, serverCalls = serverCalls) { select(PhoneShellDestination.AccountServer) }
                                     }
                                     if (selectedDestination == PhoneShellDestination.Home && inspectionTitle == null && !nowPlayingSelected && connection != null) {
-                                        PhoneHomeConnectionIndicator(connection, enabled = !modalVisible) { select(PhoneShellDestination.AccountServer) }
+                                        PhoneHomeConnectionIndicator(connection, enabled = !modalVisible, serverCalls = serverCalls) { select(PhoneShellDestination.AccountServer) }
                                     }
                                 }
                                 if (currentBrowse != null) {
@@ -362,7 +370,7 @@ private fun Modifier.headerCell(selected: Boolean = false, selectionUnderline: B
 }
 
 @Composable
-internal fun PhoneHomeConnectionIndicator(health: AuthenticatedConnectionUi, enabled: Boolean = true, onOpenAccount: () -> Unit) {
+internal fun PhoneHomeConnectionIndicator(health: AuthenticatedConnectionUi, enabled: Boolean = true, serverCalls: Int = 0, onOpenAccount: () -> Unit) {
     Box(Modifier.width(PhoneShellHeaderHeight).height(PhoneShellHeaderHeight).headerCell()
         .clickable(enabled = enabled, role = Role.Button, onClick = onOpenAccount)
         .testTag("phone-header-connection").semantics {
@@ -371,6 +379,7 @@ internal fun PhoneHomeConnectionIndicator(health: AuthenticatedConnectionUi, ena
         }, contentAlignment = Alignment.Center) {
         BrowseIcon("account")
         Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(health.connectionColor()))
+        ServerIconSign(serverCalls, Modifier.align(Alignment.BottomEnd).padding(3.dp))
     }
 }
 
@@ -382,17 +391,18 @@ private fun AuthenticatedConnectionUi.connectionColor(): Color = when {
 }
 
 @Composable
-private fun ShellIconButton(icon: String, label: String, enabled: Boolean = true, selected: Boolean = false, onClick: () -> Unit) {
+private fun ShellIconButton(icon: String, label: String, enabled: Boolean = true, selected: Boolean = false, serverCalls: Int = 0, onClick: () -> Unit) {
     Box(Modifier.size(PhoneShellHeaderHeight).headerCell(selected, selectionUnderline = false)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics { contentDescription = label; this.selected = selected }
         .testTag("phone-header-$icon"), contentAlignment = Alignment.Center) {
         BrowseIcon(icon, tint = if (enabled) ModernBrowseTheme.Text else ModernBrowseTheme.Muted.copy(alpha = .4f))
+        ServerIconSign(serverCalls, Modifier.align(Alignment.BottomEnd).padding(3.dp))
     }
 }
 
 @Composable
-private fun DrawerRow(label: String, icon: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+private fun DrawerRow(label: String, icon: String, selected: Boolean, enabled: Boolean = true, serverCalls: Int = 0, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(4.dp))
         .drawWithContent {
             drawContent()
@@ -402,6 +412,7 @@ private fun DrawerRow(label: String, icon: String, selected: Boolean, enabled: B
         .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         BrowseIcon(icon, tint = if (!enabled) ModernBrowseTheme.Muted.copy(alpha = .4f) else if (selected) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
         Text(label, fontSize = 14.sp, color = if (!enabled) ModernBrowseTheme.Muted.copy(alpha = .4f) else if (selected) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
+        ServerSign(serverCalls)
     }
 }
 

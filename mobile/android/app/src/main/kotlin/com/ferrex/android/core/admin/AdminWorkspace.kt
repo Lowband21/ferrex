@@ -166,6 +166,8 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         val id = page.substringAfter(':', identity.userId)
         when {
             page == "account" -> Unit
+            // What it shows is asked for by ServerWatch, again and again.
+            page == "server" -> checkAdmin()
             page == "profile" -> {
                 val me = pageRequest(page, generation, "/users/me").objectValue()
                 profileDisplayName = me.text("display_name")
