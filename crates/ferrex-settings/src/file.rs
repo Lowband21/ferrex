@@ -190,6 +190,17 @@ pub fn rewrite(
     })
 }
 
+/// A new file with everything that a layer has. `head` is what it says about
+/// itself first.
+pub fn write_all(head: &str, layer: &Layer) -> String {
+    let mut document = DocumentMut::new();
+    for (key, value) in layer.iter() {
+        let path: Vec<&str> = key.split('.').collect();
+        write(document.as_table_mut(), &path, value);
+    }
+    format!("{head}\n{}", document.to_string().trim_start())
+}
+
 fn write(table: &mut dyn TableLike, path: &[&str], value: &Value) {
     let (name, rest) = path.split_first().expect("a key has a name");
     if rest.is_empty() {
@@ -314,6 +325,8 @@ mode = \"timer\"
         let reading = read(&new, "ferrex.toml").unwrap();
         assert!(reading.problems.is_empty());
         assert_eq!(reading.layer.get(WATCH_EVERY.name()), text("5m").as_ref());
+        let own = write_all("# Mine.\n", &reading.layer);
+        assert_eq!(own, "# Mine.\n\n[scanning.watch]\nevery = \"5m\"\n");
         // Dotted keys and inline tables are other ways to write the same.
         for file in [
             "scanning.watch.every = \"2m\"",

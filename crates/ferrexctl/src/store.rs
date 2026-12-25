@@ -24,6 +24,7 @@ use std::{
     collections::BTreeSet,
     env, fs,
     io::{self, ErrorKind, Write},
+    mem,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     time::SystemTime,
@@ -34,6 +35,8 @@ use uuid::Uuid;
 const SETTINGS: &str = "ferrex.toml";
 const SECRETS: &str = "secrets.toml";
 const HISTORY: &str = "history.jsonl";
+/// What the server uses, for a start with a mistake in the first two.
+const IN_USE: &str = ".settings-in-use.toml";
 /// Older entries go once there are twice as many.
 const HISTORY_LENGTH: usize = 1_000;
 
@@ -134,10 +137,19 @@ pub struct Store {
     home: PathBuf,
     declared_problems: Vec<Problem>,
     /// Held by whoever writes, however long the disk takes for it.
-    writing: Mutex<()>,
+    writing: Mutex<InUse>,
     /// Held only for a moment, so that nobody waits for a disk who needs a
     /// setting.
     state: Mutex<State>,
+}
+
+/// What is written down as being in use.
+#[derive(Debug)]
+struct InUse {
+    /// Nothing, if nobody knows.
+    written: Option<Layer>,
+    /// Whether the log says already that it cannot be written.
+    told: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +157,8 @@ struct State {
     settings: Arc<Settings>,
     problems: Vec<Problem>,
     revision: u64,
-    seen: Seen,
+    /// Nothing before the first look, and after one that failed.
+    seen: Option<Seen>,
     next: u64,
 }
 
@@ -167,18 +180,23 @@ impl Store {
     ) -> Self {
         let next = 1 + read_history(&home).last().map_or(0, |entry| entry.id);
         let start = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let written = last_in_use(&home);
+        let set = written.clone().unwrap_or_default();
         let state = State {
-            settings: Arc::new(Settings::new(declared, Layer::default())),
+            settings: Arc::new(Settings::new(declared, set)),
             problems: Vec::new(),
             // Larger than any that an earlier run gave out.
             revision: start.map_or(1, |time| time.as_millis() as u64),
-            seen: [None, None],
+            seen: None,
             next,
         };
         let store = Self {
             home,
             declared_problems,
-            writing: Mutex::default(),
+            writing: Mutex::new(InUse {
+                written,
+                told: false,
+            }),
             state: Mutex::new(state),
         };
         store.read_files(&mut store.state());
@@ -304,7 +322,7 @@ impl Store {
                 new.push((path, text));
             }
         }
-        if self.look() != state.seen {
+        if Some(self.look()) != state.seen {
             return Err(ChangeError::Edited);
         }
         for (path, text) in new {
@@ -314,7 +332,7 @@ impl Store {
 
         state.settings = Arc::new(checked.settings.clone());
         state.revision += 1;
-        state.seen = self.look();
+        state.seen = Some(self.look());
         let entry = Entry {
             id: state.next,
             at: Utc::now(),
@@ -383,7 +401,7 @@ impl Store {
         self.read_files(&mut after);
         // What is being changed or was changed meanwhile is newer than the
         // copy. If the files say yet something else, the next look finds it.
-        let _alone = match self.writing.try_lock() {
+        let mut in_use = match self.writing.try_lock() {
             Err(TryLockError::WouldBlock) => return Vec::new(),
             Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
             Ok(lock) => lock,
@@ -394,25 +412,58 @@ impl Store {
         }
         let changed = before.settings.differences(&after.settings);
         *state = after;
+        let settings = Arc::clone(&state.settings);
+        drop(state);
+        self.write_in_use(&mut in_use, settings.set());
         changed
+    }
+
+    /// Writes down what is in use, if something else is written there.
+    fn write_in_use(&self, in_use: &mut InUse, now: &Layer) {
+        if in_use.written.as_ref() == Some(now) {
+            return;
+        }
+        let path = self.home.join(IN_USE);
+        let head = "# The server keeps this for itself. Edit ferrex.toml.\n";
+        match replace(&path, &file::write_all(head, now)) {
+            Ok(()) => {
+                *in_use = InUse {
+                    written: Some(now.clone()),
+                    told: false,
+                };
+            }
+            Err(error) => {
+                // What was removed since must not come back from there.
+                let _ = fs::remove_file(&path);
+                in_use.written = None;
+                if !mem::replace(&mut in_use.told, true) {
+                    tracing::warn!(
+                        %error,
+                        "cannot write {IN_USE}. If the server starts with a \
+                         mistake in {SETTINGS}, it does not know what was \
+                         there"
+                    );
+                }
+            }
+        }
     }
 
     /// Reads the files if they are not the ones it knows.
     fn read_files(&self, state: &mut State) {
-        let mut seen = self.look();
-        if seen == state.seen {
+        let mut seen = Some(self.look());
+        if state.seen == seen {
             return;
         }
         let mut set = Layer::default();
         let mut problems = Vec::new();
-        for (name, seen) in [SETTINGS, SECRETS].into_iter().zip(&mut seen) {
+        for name in [SETTINGS, SECRETS] {
             let reading = match fs::read_to_string(self.home.join(name)) {
                 Ok(text) => file::read(&text, name),
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(error) => {
                     // Nobody knows what is in it, so the next look tries
                     // again.
-                    *seen = None;
+                    seen = None;
                     Err(Problem {
                         place: name.into(),
                         message: format!("cannot be read: {error}"),
@@ -463,6 +514,15 @@ impl Store {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
+}
+
+/// What the server used last, or nothing, if nobody can tell.
+fn last_in_use(home: &Path) -> Option<Layer> {
+    let text = match fs::read_to_string(home.join(IN_USE)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        text => text.ok()?,
+    };
+    file::read(&text, IN_USE).ok().map(|reading| reading.layer)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -707,6 +767,39 @@ mod tests {
     }
 
     #[test]
+    fn a_mistake_changes_nothing_after_a_restart_either() {
+        let home = TempDir::new().unwrap();
+        let key = "0123456789abcdef-secret";
+        let every = change(WATCH_EVERY.name(), "5m");
+        let changes = [every, change(TMDB_KEY.name(), key)];
+        let first = store(&home);
+        first.change(None, &changes, &anna()).unwrap();
+        first.refresh();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let about = fs::metadata(home.path().join(IN_USE)).unwrap();
+            assert_eq!(about.permissions().mode() & 0o777, 0o600);
+        }
+
+        let wrong = "[scanning.watch]\nevery = \"soon\"\nmode = \"timer\"\n";
+        edit(&home, SETTINGS, wrong);
+        edit(&home, SECRETS, "[metadata\n");
+        let again = store(&home);
+        let settings = again.settings();
+        assert_eq!(again.problems().len(), 2);
+        assert_eq!(settings.get(&WATCH_EVERY), Duration::from_secs(300));
+        assert_eq!(settings.get(&TMDB_KEY).as_deref(), Some(key));
+        // The other line counts.
+        assert!(settings.set().get(WATCH_MODE.name()).is_some());
+
+        // Whoever removes something does not want it any more.
+        edit(&home, SETTINGS, "");
+        fs::remove_file(home.path().join(SECRETS)).unwrap();
+        assert!(store(&home).settings().set().is_empty());
+    }
+
+    #[test]
     fn an_edit_that_could_not_be_read_is_read_later() {
         let home = TempDir::new().unwrap();
         let store = store(&home);
@@ -728,6 +821,49 @@ mod tests {
         let seven = Duration::from_secs(420);
         assert_eq!(store.settings().get(&WATCH_EVERY), seven);
         assert!(store.problems().is_empty());
+    }
+
+    #[test]
+    fn whoever_removes_a_file_that_nobody_can_read_is_rid_of_it() {
+        let home = TempDir::new().unwrap();
+        let store = store(&home);
+        let five = [change(WATCH_EVERY.name(), "5m")];
+        store.change(None, &five, &anna()).unwrap();
+        let path = home.path().join(SETTINGS);
+        fs::write(&path, [0xff]).unwrap();
+        assert!(store.refresh().is_empty());
+        assert_eq!(store.problems().len(), 1);
+
+        fs::remove_file(path).unwrap();
+        assert_eq!(store.refresh().len(), 1);
+        assert!(store.settings().set().is_empty());
+        assert!(store.problems().is_empty());
+    }
+
+    #[test]
+    fn what_was_removed_does_not_come_back_from_what_was_in_use() {
+        let home = TempDir::new().unwrap();
+        let first = store(&home);
+        let key = change(TMDB_KEY.name(), "0123456789abcdef-secret");
+        first.change(None, &[key], &anna()).unwrap();
+        first.refresh();
+        let in_use = home.path().join(IN_USE);
+        // Something keeps the server from writing it down.
+        let in_the_way = in_use.with_extension("new");
+        fs::create_dir(&in_the_way).unwrap();
+        let none = Change {
+            key: TMDB_KEY.name().into(),
+            value: None,
+        };
+        first.change(None, &[none], &anna()).unwrap();
+        first.refresh();
+        edit(&home, SECRETS, "[metadata\n");
+        assert!(store(&home).settings().set().is_empty());
+
+        // It tries again until it can.
+        fs::remove_dir(in_the_way).unwrap();
+        first.refresh();
+        assert!(in_use.exists());
     }
 
     /// A pipe says nothing until somebody writes into it, like a disk that
