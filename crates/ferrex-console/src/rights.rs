@@ -174,6 +174,12 @@ pub fn all() -> Vec<Right> {
     rights.collect()
 }
 
+/// What to call the right with this name.
+pub fn title(name: &str) -> Option<&'static str> {
+    let right = RIGHTS.iter().find(|(_, one, ..)| *one == name);
+    right.map(|(_, _, title, _)| *title)
+}
+
 /// A right as somebody has it, or lacks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held<'a> {

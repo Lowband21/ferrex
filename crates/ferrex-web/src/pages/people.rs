@@ -4,8 +4,8 @@ use super::{Parts, device};
 use crate::{
     bench::Bench,
     controls::{
-        Field, action, attention, bar, entry, facts, footer, sign, statement,
-        switch,
+        Field, action, attention, bar, entry, facts, footer, segments, sign,
+        statement, switch,
     },
     seam::{Seam, details as details_seam},
 };
@@ -15,6 +15,7 @@ use ferrex_console::{
     desk::{Message, Subject},
     people::{Account, Device, Draft, Edit, People},
     question::Question,
+    rights::{CHOICES, Held, Rights},
 };
 
 const DETAILS: Seam = details_seam("people.details");
@@ -66,8 +67,12 @@ fn explained(bench: Bench, all: &People, one: &Account) -> Element {
             name: used.name.clone(),
         };
         let busy = desk.console.is_busy(&ask.about());
-        owned(bench, used, &clock.ago(&used.seen_at), busy, ask)
+        owned(bench, used, &used.seen(clock), busy, ask)
     });
+    let rights = one.rights(all);
+    // An older server does not tell.
+    let told = rights != Rights::default();
+    let rights = rights_of(bench, rights, explained_right);
     let (id, name) = (one.id, one.name.clone());
     let remove = Question::RemoveAccount {
         id,
@@ -87,6 +92,9 @@ fn explained(bench: Bench, all: &People, one: &Account) -> Element {
         {bar(&one.name, "", vec![])}
         div { class: "scroll",
             {facts(all.facts(one, clock))}
+            if told {
+                section { class: "why rights", h3 { "Rights" } {rights} }
+            }
             section { class: "why devices",
                 h3 { "Devices" }
                 if one.devices.is_empty() {
@@ -99,6 +107,93 @@ fn explained(bench: Bench, all: &People, one: &Account) -> Element {
     }
 }
 
+/// What somebody may do: what was decided for them alone, and the rest once
+/// somebody wants to see it. `row` draws a right.
+fn rights_of(
+    bench: Bench,
+    rights: Rights<'_>,
+    row: impl Fn(Held<'_>) -> Element,
+) -> Element {
+    let open = bench.desk.read().all_rights;
+    let more = rights.more(open).map(|word| {
+        let more = action(word).on_press(Message::AllRights(!open));
+        rsx! { div { class: "all-rights", {more.view(bench)} } }
+    });
+    let own = rights.own.into_iter().map(&row);
+    let others = rights.others.into_iter().filter(|_| open);
+    let others = others.map(|(group, some)| {
+        let some = some.into_iter().map(&row);
+        rsx! { div { key: "{group}", h4 { "{group}" } {some} } }
+    });
+    rsx! {
+        if let Some(said) = &rights.said { p { class: "dim", "{said}" } }
+        {own}
+        {more}
+        {others}
+    }
+}
+
+/// Whether somebody may do something, and why.
+fn explained_right(held: Held<'_>) -> Element {
+    let Held {
+        right,
+        allowed,
+        why,
+        ..
+    } = held;
+    rsx! {
+        div {
+            key: "{right.name}",
+            class: "device",
+            class: if allowed { "may" },
+            title: "{right.help}",
+            {sign(if allowed { "check" } else { "x" })}
+            div { b { "{right.title}" } p { class: "dim", "{why}" } }
+        }
+    }
+}
+
+/// A right, and what is decided about it for one person.
+fn choose_right(bench: Bench, held: Held<'_>) -> Element {
+    let edit = move |edit| bench.act(Message::EditAccount(edit));
+    let right = held.right;
+    let (name, choice) = (right.name.clone(), held.choice());
+    let choices = CHOICES.map(|(choice, word)| (choice, word.to_owned()));
+    let choices = segments(choices, &choice, false, move |choice| {
+        edit(Edit::Right(name.clone(), choice));
+    });
+    let reason = held.exception.map(|one| {
+        let field = Field {
+            id: format!("why-{}", right.name.replace([':', '_'], "-")),
+            name: format!("Why: {}", right.title),
+            text: one.reason.clone().unwrap_or_default(),
+            placeholder: "Why, for whoever looks later".into(),
+            ..Field::default()
+        };
+        let name = right.name.clone();
+        let save: Box<dyn Fn()> =
+            Box::new(move || bench.act(Message::SaveAccount));
+        let typed = move |why| edit(Edit::Reason(name.clone(), why));
+        field.view(typed, Some(save), None)
+    });
+    rsx! {
+        div {
+            key: "{right.name}",
+            class: "right-choice",
+            role: "group",
+            "aria-label": "{right.title}",
+            b { "{right.title}" }
+            p { class: "dim", "{right.help}" }
+            {choices}
+            if let Some(reason) = reason {
+                {reason}
+            } else {
+                p { class: "dim", "{held.why}" }
+            }
+        }
+    }
+}
+
 fn owned(
     bench: Bench,
     used: &Device,
@@ -107,16 +202,18 @@ fn owned(
     ask: Question,
 ) -> Element {
     let name = device(Some(&used.name), used.platform.as_deref());
-    let detail = match &used.version {
-        Some(version) => format!("Seen {seen}, {version}"),
-        None => format!("Seen {seen}"),
-    };
     let leave = action("Sign out").quiet().busy(busy);
     let leave = leave.on_press(Message::Ask(ask)).view(bench);
     rsx! {
         div { key: "{used.id}", class: "device",
             {sign(name)}
-            div { b { "{used.name}" } p { class: "dim", "{detail}" } }
+            div {
+                b { "{used.name}" }
+                p { class: "dim", "{seen}" }
+                if let Some(place) = used.place() {
+                    p { class: "dim", "{place}" }
+                }
+            }
             {leave}
         }
     }
@@ -152,8 +249,20 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
         password.view(move |text| edit(Edit::Password(text)), save(), None);
     let roles = all.roles.iter().map(|role| {
         let (id, on) = (role.id, draft.roles.contains(&role.id));
-        choose(&role.title(), on, move |on| edit(Edit::Role(id, on)))
+        let explained = all.explained(role).filter(|_| on);
+        let name =
+            choose(&role.title(), on, move |on| edit(Edit::Role(id, on)));
+        rsx! {
+            div { key: "{id}",
+                {name}
+                if let Some(words) = explained {
+                    p { class: "dim explained", "{words}" }
+                }
+            }
+        }
     });
+    let rights =
+        rights_of(bench, draft.rights(all), |held| choose_right(bench, held));
     let some = draft.libraries.iter().flat_map(|some| {
         all.libraries.iter().map(move |library| {
             let (id, on) = (library.id, some.contains(&library.id));
@@ -198,6 +307,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             {some}
             h3 { "They may" }
             {active}
+            {rights}
         }
         {wrong}
         {footer(bench, actions)}

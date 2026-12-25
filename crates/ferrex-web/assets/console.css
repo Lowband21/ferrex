@@ -82,6 +82,7 @@ h1, h2, h3, b {
 
 h1 { font-size: 24px; line-height: 30px; letter-spacing: -.01em; }
 h2, h3 { font-size: 14px; line-height: 20px; }
+h4 { font-size: 13px; line-height: 20px; font-weight: 600; margin: 12px 0 6px; }
 ul { list-style: none; }
 
 :focus-visible {
@@ -486,6 +487,12 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .form label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--dim); }
 .form h3 { font-size: 13px; margin: 20px 0 4px; }
 .choose { display: flex; align-items: center; justify-content: space-between; }
+.explained { font-size: 13px; margin: -2px 0 8px; }
+.device.may > .sign { color: var(--good); }
+.all-rights { padding: 10px 0; }
+.right-choice { display: grid; justify-items: start; gap: 8px; padding: 12px 0; border-top: 1px solid var(--seam); }
+.right-choice p { font-size: 13px; }
+.right-choice .holder { justify-self: stretch; }
 .field .action { height: 100%; width: 36px; }
 
 /* The wall */

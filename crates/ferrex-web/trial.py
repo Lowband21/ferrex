@@ -408,6 +408,26 @@ def visit(page, server, pictures, engine):
     verdict = {"do": "choose", "tmdb": 652004}
     assert body == {"ids": ["the-fall"], "verdict": verdict}, body
 
+    # What was decided about somebody stands first, and more can be decided.
+    open_page("People")
+    page.get_by_role("button", name="Clara").click()
+    expect(details.get_by_text("Allowed by Anna: Shares with Ben")).to_be_visible()
+    expect(details.get_by_text("Run jobs")).to_have_count(0)
+    details.get_by_role("button", name="All rights").click()
+    expect(details.get_by_text("Run jobs")).to_be_visible()
+    keep("people-rights")
+    details.get_by_role("button", name="Change", exact=True).click()
+    scans = details.get_by_role("group", name="Scan libraries")
+    scans.get_by_role("radio", name="Allow", exact=True).click()
+    scans.get_by_role("textbox").fill("Helps with the scans")
+    keep("people-change")
+    details.get_by_role("button", name="Save").click()
+    expect(page.get_by_text("Clara is saved")).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert method == "PUT" and path.startswith("/api/v1/admin/people/"), path
+    scan = {"right": "libraries:scan", "allowed": True, "reason": "Helps with the scans"}
+    assert len(body["exceptions"]) == 3 and scan in body["exceptions"], body
+
     # A change waits until it is applied.
     open_page("Libraries")
     page.get_by_role("tab", name="Folders and scanning").click()
@@ -424,7 +444,7 @@ def visit(page, server, pictures, engine):
 
     # The way back works as everywhere else, and the search finds settings.
     page.go_back()
-    expect(page.get_by_role("heading", name="Review", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Add a person")).to_be_visible()
     page.keyboard.press("Control+k")
     page.keyboard.type("time")
     expect(page.get_by_role("heading", name="Found")).to_be_visible()

@@ -98,6 +98,9 @@ pub struct Desk {
     pub find: String,
     /// The one field with a secret whose text can be read at the moment.
     pub revealed: Option<String>,
+    /// Whether all rights of somebody are listed, and not only those that
+    /// were decided for them alone.
+    pub all_rights: bool,
     /// A setting that somebody was led to, until its row is there.
     wanted: Option<String>,
     /// Something that waits for a yes.
@@ -166,6 +169,8 @@ pub enum Message {
     EditAccount(people::Edit),
     /// Saves it.
     SaveAccount,
+    /// Lists all rights of somebody, or only what was decided for them alone.
+    AllRights(bool),
     /// Begins a new library, or a change of the one with this id.
     WriteLibrary(Option<Uuid>),
     /// Something about it was typed or chosen.
@@ -405,6 +410,10 @@ impl Desk {
                 Vec::new()
             }
             Message::SaveAccount => self.save_account(),
+            Message::AllRights(all) => {
+                self.all_rights = all;
+                Vec::new()
+            }
             Message::WriteLibrary(id) => self.write_library(id),
             Message::EditLibrary(edit) => {
                 if let Some(draft) = &mut self.library {
@@ -649,6 +658,7 @@ impl Desk {
         self.search.clear();
         self.question = None;
         self.revealed = None;
+        self.all_rights = false;
         self.subject = None;
         self.account = None;
         self.library = None;

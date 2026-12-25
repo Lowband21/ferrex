@@ -11,7 +11,7 @@ use ferrex_console::{
     question::Question,
     sample::{
         answer, changes, coverage, devices, history, jobs, key, libraries,
-        news, place, settle,
+        news, people, place, settle,
     },
 };
 
@@ -167,6 +167,26 @@ fn a_change_says_who_made_it_and_what_was_different() {
         &drawn,
         &["/mnt/media/films, /mnt/archive/films", "Show older"],
     );
+}
+
+#[test]
+fn what_somebody_may_do_is_told_and_decided() {
+    let clara = people().accounts.remove(2).id;
+    let look = Message::Look(Subject::Account(clara));
+    let drawn = draw(vec![look.clone()]);
+    shows(&drawn, &["Allowed by Anna: Shares with Ben", "All rights"]);
+    shows(&drawn, &["Signed in from 192.168.1.24"]);
+    assert!(!drawn.contains("Run jobs"), "nothing was decided about it");
+    let drawn = draw(vec![look.clone(), Message::AllRights(true)]);
+    shows(
+        &drawn,
+        &["Run jobs", "Not in the role Viewer", "Fewer rights"],
+    );
+    let drawn = draw(vec![look, Message::WriteAccount(Some(clara))]);
+    shows(&drawn, &["As the role says", "Deny", "Not on school days"]);
+    let viewer = "Play films and series, host watch parties, join watch \
+                  parties.";
+    shows(&drawn, &[viewer]);
 }
 
 #[test]

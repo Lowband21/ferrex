@@ -7,12 +7,14 @@ use ferrex_console::{
     desk::{Message, Subject},
     people::{Account, Device, Draft, Edit, People},
     question::Question,
+    rights::{CHOICES, Held, Rights},
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Seam, Type, action, attention, bar, entry, field, footer,
     icon, label,
     paint::{Paint, Side},
-    panel, prose, ruled, scroll, space, statement, surface, switch, tone,
+    panel, prose, ruled, scroll, segments, space, statement, surface, switch,
+    tip, tone,
     workbench::inspector_seam,
 };
 use iced::{
@@ -69,10 +71,18 @@ fn explained<'a>(
     one: &'a Account,
 ) -> Element<'a, Message> {
     let clock = desk.console.clock();
-    let title = surface(Paint::none(), label(kit, "Devices").strong())
-        .padding(kit.pad(space::GAP, space::EDGE))
-        .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM);
+    let title = |words: &'static str| {
+        surface(Paint::none(), label(kit, words).strong())
+            .padding(kit.pad(space::GAP, space::EDGE))
+            .width(Length::Fill)
+            .edge(Side::Top, tone::SEAM)
+    };
+    let rights = one.rights(all);
+    // An older server does not tell.
+    let told = (rights != Rights::default()).then(|| title("Rights"));
+    let rights = rights_of(desk, kit, rights, space::EDGE, |held| {
+        explained_right(kit, held)
+    });
     let none = one.devices.is_empty().then(|| {
         let words = "They have not signed in with an app yet.";
         surface(Paint::none(), prose(kit, words, Type::Small, Ink::Dim))
@@ -85,7 +95,7 @@ fn explained<'a>(
             name: used.name.clone(),
         };
         let busy = desk.console.is_busy(&ask.about());
-        owned(kit, used, &clock.ago(&used.seen_at), busy, ask)
+        owned(kit, used, used.seen(clock), busy, ask)
     });
     let content = Column::new()
         .push(
@@ -93,7 +103,9 @@ fn explained<'a>(
                 .padding(kit.pad(space::GAP, space::EDGE))
                 .width(Length::Fill),
         )
-        .push(title)
+        .push(told)
+        .push(rights)
+        .push(title("Devices"))
         .push(none)
         .extend(devices);
     let (id, name) = (one.id, one.name.clone());
@@ -120,24 +132,111 @@ fn explained<'a>(
     surface(Paint::fill(tone::RAISED), all).fill().into()
 }
 
+/// What somebody may do: what was decided for them alone, and the rest once
+/// somebody wants to see it. `row` draws a right, and everything else keeps
+/// `inset` from the sides.
+fn rights_of<'a>(
+    desk: &Window,
+    kit: &Kit,
+    rights: Rights<'a>,
+    inset: f32,
+    row: impl Fn(Held<'a>) -> Element<'a, Message>,
+) -> Column<'a, Message> {
+    let open = desk.all_rights;
+    let within = |content: Element<'a, Message>| -> Element<'a, Message> {
+        surface(Paint::none(), content)
+            .padding(kit.pad(space::SMALL, inset))
+            .width(Length::Fill)
+            .into()
+    };
+    let more = rights.more(open).map(|word| {
+        let more = action(kit, word).id("account:rights");
+        within(more.on_press(Message::AllRights(!open)).into())
+    });
+    let said = rights
+        .said
+        .map(|said| within(prose(kit, said, Type::Small, Ink::Dim).into()));
+    let mut others = Vec::new();
+    for (group, some) in rights.others.into_iter().filter(|_| open) {
+        let name = label(kit, group).size(Type::Small).strong();
+        others.push(within(name.into()));
+        others.extend(some.into_iter().map(&row));
+    }
+    let own: Vec<_> = rights.own.into_iter().map(&row).collect();
+    Column::new()
+        .push(said)
+        .extend(own)
+        .push(more)
+        .extend(others)
+}
+
+/// Whether somebody may do something, and why.
+fn explained_right<'a>(kit: &Kit, held: Held<'a>) -> Element<'a, Message> {
+    let (sign, ink) = match held.allowed {
+        true => (Icon::Check, Ink::Good),
+        false => (Icon::X, Ink::Dim),
+    };
+    let words = column![
+        label(kit, held.right.title.as_str())
+            .size(Type::Small)
+            .fill(),
+        prose(kit, held.why, Type::Small, Ink::Dim),
+    ]
+    .width(Length::Fill);
+    let line = Row::new()
+        .push(icon(kit, sign).ink(ink))
+        .push(words)
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    let line = ruled(kit, line).padding(kit.pad(space::SMALL, space::EDGE));
+    tip(kit, line, held.right.help.as_str()).into()
+}
+
+/// A right, and what is decided about it for one person.
+fn choose_right<'a>(kit: &Kit, held: Held<'a>) -> Element<'a, Message> {
+    let name = held.right.name.as_str();
+    let choice = segments(kit, CHOICES, &held.choice(), move |choice| {
+        Message::EditAccount(Edit::Right(name.to_owned(), choice))
+    });
+    let why: Element<'a, Message> = match held.exception {
+        Some(one) => {
+            field::text(kit, one.reason.as_deref().unwrap_or_default())
+                .placeholder("Why, for whoever looks later")
+                .id(format!("why:{name}"))
+                .on_input(move |why| {
+                    Message::EditAccount(Edit::Reason(name.to_owned(), why))
+                })
+                .on_submit(Message::SaveAccount)
+                .into()
+        }
+        None => prose(kit, held.why, Type::Small, Ink::Dim).into(),
+    };
+    let all = column![
+        label(kit, held.right.title.as_str()).fill(),
+        prose(kit, held.right.help.as_str(), Type::Small, Ink::Dim),
+        choice.id(format!("right:{name}")),
+        why,
+    ]
+    .spacing(kit.px(space::SMALL));
+    ruled(kit, all).padding(kit.pad(space::GAP, 0.0)).into()
+}
+
 fn owned<'a>(
     kit: &Kit,
     used: &'a Device,
-    seen: &str,
+    seen: String,
     busy: bool,
     ask: Question,
 ) -> Element<'a, Message> {
     let sign = device(Some(&used.name), used.platform.as_deref());
-    let version = used.version.as_deref();
-    let detail = match version {
-        Some(version) => format!("Seen {seen}, {version}"),
-        None => format!("Seen {seen}"),
-    };
-    let words = column![
-        label(kit, used.name.as_str()).size(Type::Small).fill(),
-        label(kit, detail).size(Type::Small).ink(Ink::Dim).fill(),
-    ]
-    .width(Length::Fill);
+    let place = used
+        .place()
+        .map(|place| label(kit, place).size(Type::Small).ink(Ink::Dim).fill());
+    let words = Column::new()
+        .push(label(kit, used.name.as_str()).size(Type::Small).fill())
+        .push(label(kit, seen).size(Type::Small).ink(Ink::Dim).fill())
+        .push(place)
+        .width(Length::Fill);
     let line = Row::new()
         .push(icon(kit, sign).ink(Ink::Dim))
         .push(words)
@@ -149,7 +248,10 @@ fn owned<'a>(
         )
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
-    ruled(kit, line).height(56.0).into()
+    ruled(kit, line)
+        .padding(kit.pad(space::SMALL, space::EDGE))
+        .height(56.0)
+        .into()
 }
 
 /// A new account, or one that somebody changes.
@@ -188,9 +290,14 @@ fn form<'a>(
         let turn = move |on| Message::EditAccount(turn(on, id));
         choose(kit, name, on, turn)
     };
-    let roles = all.roles.iter().map(|role| {
+    let roles = all.roles.iter().flat_map(|role| {
         let on = draft.roles.contains(&role.id);
-        choice(role.title(), on, |on, id| Edit::Role(id, on), role.id)
+        let explained = all.explained(role).filter(|_| on);
+        let explained = explained
+            .map(|words| prose(kit, words, Type::Small, Ink::Dim).into());
+        let name =
+            choice(role.title(), on, |on, id| Edit::Role(id, on), role.id);
+        std::iter::once(name).chain(explained)
     });
     let everything = draft.libraries.is_none();
     let some = draft.libraries.iter().flat_map(|some| {
@@ -230,6 +337,9 @@ fn form<'a>(
             draft.active,
             turn(Edit::Active),
         ))
+        .push(rights_of(desk, kit, draft.rights(all), 0.0, |held| {
+            choose_right(kit, held)
+        }))
         .spacing(kit.px(space::SMALL));
     let content = surface(Paint::none(), content)
         .padding(kit.px(space::EDGE))

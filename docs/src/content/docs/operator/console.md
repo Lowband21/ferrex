@@ -23,7 +23,7 @@ On a phone the browser version fits too. Rarely used pages are easier on a large
 | Libraries | What each library holds, its folders and the disks under them, and its scans: start, pause or stop one. Add a library, or change how it is kept up to date. |
 | Review | Files without a title or with a doubtful one, files that cannot be read, and what somebody decided about them. |
 | Playback, Metadata, Network | The settings of each area, and for Playback also the hardware and how your library plays on each device. |
-| People | Accounts, what they may do and see, and their devices. |
+| People | Accounts, what they may do and see, and their devices with the address they signed in from. |
 | Backups | When they are made, what is in them, and the way back. See [Backups](/operator/backups/). |
 | All settings | Every setting, by section. |
 
@@ -57,6 +57,14 @@ Scans keep what you decide, also if the database is lost. **Decided** lists it, 
 
 A folder that is named as the page suggests, title and year as in `The Fall (2006)`, matches without help next time.
 
+## People and their rights
+
+A role decides what somebody may do. Choose it under **Change**, and it says what it allows. **Administrator** allows everything.
+
+For one person you can decide differently. Under **They may**, each right has three choices: **As the role says**, **Allow** and **Deny**. **All rights** shows those that nobody has decided about yet. Add why, so that whoever looks later knows. The details of an account show such decisions first, with who made them.
+
+Nobody can give a right that they do not have themselves. Every change is in the [record of changes](/operator/auth-security/#record-of-changes).
+
 ## Change a setting
 
 A change waits at the bottom of the page until you press **Apply**, so you can make several and see what they do first. Beside each setting stands where its value comes from:
@@ -80,6 +88,6 @@ If the server itself does not answer, the page says so and keeps showing what it
 
 ## Who may open it
 
-Administrators, and accounts whose role lets them look after a part of the server: its settings, its log and jobs, its libraries or its people. They see the pages that their role allows.
+Administrators, and accounts whose role or own rights let them look after a part of the server: its settings, its log and jobs, its libraries or its people. They see the pages that these allow. Libraries that an account may not see are not named to it. Only the log and its report are complete, so whoever may read them is trusted with everything in them.
 
 A browser stays signed in for 30 days after its last visit. **Sign out** ends that for this browser, and **People** for any device.

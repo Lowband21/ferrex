@@ -5,11 +5,13 @@ use crate::{
     ask::{Ask, Method, Request, Trouble},
     capital,
     clock::Clock,
+    rights,
 };
 use ferrex_api_types::api::{
     routes::v1::admin::CHANGES,
     types::server_changes::{ServerChange, ServerChangesPage},
 };
+use ferrex_settings::catalog;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -247,11 +249,19 @@ pub fn differences(change: &ServerChange) -> Vec<Difference> {
     let (before, after) = (fields(&change.before), fields(&change.after));
     let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
     let all = names.into_iter().map(|name| Difference {
-        name: capital(&name.replace('_', " ")),
+        name: title(name),
         before: before.get(name).map(say),
         after: after.get(name).map(say),
     });
     all.collect()
+}
+
+/// What to call a value. The record knows settings and rights by the names
+/// that never change.
+fn title(name: &str) -> String {
+    let setting = catalog::find(name).map(|setting| setting.title);
+    let known = setting.or_else(|| rights::title(name));
+    known.map_or_else(|| capital(&name.replace('_', " ")), str::to_owned)
 }
 
 fn say(value: &Value) -> String {
@@ -309,6 +319,10 @@ mod tests {
         ];
         assert_eq!(said, expected);
         assert_eq!(differences(&change(Value::Null, Value::Null)), []);
+        let after = json!({ "scanning.watch.every": "5m", "users:read": true });
+        let names = differences(&change(Value::Null, after)).into_iter();
+        let names: Vec<_> = names.map(|one| one.name).collect();
+        assert_eq!(names, ["Time between checks", "See accounts"]);
     }
 
     #[test]

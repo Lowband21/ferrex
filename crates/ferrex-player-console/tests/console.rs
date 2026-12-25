@@ -211,6 +211,15 @@ fn tour(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     let anna = people().accounts.remove(0).id;
     act(&mut desk, Do::Look(Subject::Account(anna)));
     show("people", &desk, &kit, usual);
+    let tall = Size::new(1440.0, 1800.0);
+    let clara = people().accounts.remove(2).id;
+    act(&mut desk, Do::Look(Subject::Account(clara)));
+    show("people-rights", &desk, &kit, usual);
+    act(&mut desk, Do::AllRights(true));
+    show("people-rights-all", &desk, &kit, tall);
+    act(&mut desk, Do::WriteAccount(Some(clara)));
+    show("people-change", &desk, &kit, tall);
+    act(&mut desk, Do::AllRights(false));
     act(&mut desk, Do::WriteAccount(None));
     act(&mut desk, Do::EditAccount(Edit::Name("Dora".into())));
     act(&mut desk, Do::EditAccount(Edit::Everything(false)));
@@ -369,6 +378,27 @@ fn a_file_gets_another_title() {
     press(&mut stage, &mut desk, "2019, short film");
     let effects = press(&mut stage, &mut desk, "Use The Fall (2019)");
     assert_eq!(asked(&effects), ["POST /api/v1/admin/review/decide"]);
+}
+
+#[test]
+fn a_right_is_denied_to_one_person() {
+    let mut stage = Stage::new(1440.0, 1800.0);
+    let mut desk = desk();
+    act(&mut desk, Do::Open(Page::People));
+    press(&mut stage, &mut desk, "Ben");
+    press(&mut stage, &mut desk, "Change");
+    press(&mut stage, &mut desk, "All rights");
+    // The first one is about playing films.
+    press(&mut stage, &mut desk, "Deny");
+    let ben = people().accounts[1].id;
+    let effects = press(&mut stage, &mut desk, "Save");
+    assert_eq!(asked(&effects), [format!("PUT /api/v1/admin/people/{ben}")]);
+    let bodies = effects.iter().filter_map(|effect| match effect {
+        Effect::Desk(desk::Effect::Ask(request)) => request.body.as_deref(),
+        _ => None,
+    });
+    let denied = r#""exceptions":[{"right":"media:stream","allowed":false}]"#;
+    assert!(bodies.collect::<String>().contains(denied));
 }
 
 #[test]
