@@ -325,6 +325,9 @@ unix_socket_permissions = 0700
 log_statement = 'none'
 log_connections = off
 log_disconnections = off
+# Many tests at once each migrate a database of their own.
+max_connections = 500
+max_locks_per_transaction = 512
 fsync = off
 synchronous_commit = off
 full_page_writes = off
