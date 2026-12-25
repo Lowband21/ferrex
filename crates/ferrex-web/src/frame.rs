@@ -82,8 +82,8 @@ fn Top() -> Element {
                 input {
                     id: "search",
                     r#type: "search",
-                    "aria-label": "Find a setting or a page",
-                    placeholder: "Find a setting or a page",
+                    "aria-label": "Find a setting, person, title or log line",
+                    placeholder: "Find a setting, person, title or log line",
                     autocomplete: "off",
                     spellcheck: "false",
                     value: "{text}",

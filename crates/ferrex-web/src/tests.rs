@@ -132,6 +132,17 @@ fn a_library_shows_its_scan_and_is_put_together_from_folders() {
 }
 
 #[test]
+fn a_name_finds_somebody_and_words_can_be_looked_for_elsewhere() {
+    let drawn = draw(vec![Message::Search("ann".into())]);
+    shows(
+        &drawn,
+        &["Anna", "Person", "in what was watched", "in the log"],
+    );
+    let drawn = draw(vec![Message::Search("series".into())]);
+    shows(&drawn, &["Library", "Look for it elsewhere"]);
+}
+
+#[test]
 fn a_question_and_a_change_wait_for_an_answer() {
     let question = Question::RemoveBackup {
         name: "a.tar".into(),

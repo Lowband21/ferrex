@@ -78,10 +78,14 @@ fn top<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Do> {
         Some(version) if !room.signs => server.note(version, Ink::Dim),
         _ => server,
     };
-    let search = field::search(kit, &desk.search, "Find a setting or a page")
-        .id("console:search")
-        .shortcut("Ctrl K")
-        .on_input(Do::Search);
+    let search = field::search(
+        kit,
+        &desk.search,
+        "Find a setting, person, title or log line",
+    )
+    .id("console:search")
+    .shortcut("Ctrl K")
+    .on_input(Do::Search);
     let alarm = (needs > 0).then(|| {
         cell(kit, needs.to_string())
             .icon(Icon::TriangleAlert)

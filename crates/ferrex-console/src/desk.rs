@@ -14,7 +14,7 @@ use crate::{
     jobs::{self, Which},
     libraries::{self, Order, Place as Folder},
     log::Level,
-    page::{MENU, Page},
+    page::Page,
     people::{self, Draft},
     question::Question,
 };
@@ -164,6 +164,10 @@ pub enum Message {
     Title(String),
     /// Goes further back in what was watched.
     OlderViewings,
+    /// Shows when films and series with these words were watched.
+    FindWatched(String),
+    /// Shows the lines of the log with these words.
+    FindLines(String),
     /// Adds up the viewings of so many days.
     Days(u32),
     /// Does what helps with something that needs someone.
@@ -267,7 +271,7 @@ impl Desk {
             Message::Search(text) => {
                 self.subject = None;
                 self.search = text;
-                Vec::new()
+                self.console.search(!self.search.trim().is_empty())
             }
             Message::Section(id) => {
                 self.search.clear();
@@ -375,6 +379,21 @@ impl Desk {
                 self.console.viewing.look_for(person, title)
             }
             Message::OlderViewings => self.console.viewing.go_back(),
+            Message::FindWatched(title) => {
+                let mut requests = self.open(Page::Activity);
+                self.tab = Tab::History;
+                requests.extend(self.console.viewing.look_for(None, title));
+                let days = self.console.viewing.days();
+                requests.extend(self.console.add_up(days));
+                requests
+            }
+            Message::FindLines(find) => {
+                let mut requests = self.open(Page::Log);
+                self.find.clone_from(&find);
+                let level = self.console.log.question().level;
+                requests.extend(self.console.log.look_for(level, None, find));
+                requests
+            }
             Message::Days(days) => self.console.add_up(days),
             Message::Remedy(remedy) => self.help(remedy),
             Message::LogLevel(level) => {
@@ -512,15 +531,6 @@ impl Desk {
         needs
             .filter(|need| need.weight >= Weight::Attention)
             .count()
-    }
-
-    /// The pages that fit what is typed into the search at the top.
-    pub fn found_pages(&self) -> impl Iterator<Item = Page> {
-        let wanted = self.search.trim().to_lowercase();
-        let pages = MENU.iter().flat_map(|group| group.pages.iter().copied());
-        pages
-            .filter(|page| page.is_ready())
-            .filter(move |page| page.title().to_lowercase().contains(&wanted))
     }
 
     fn open(&mut self, page: Page) -> Vec<Request> {

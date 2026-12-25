@@ -216,7 +216,7 @@ def visit(browser, server, pictures, engine):
     page.keyboard.type("time")
     expect(page.get_by_role("heading", name="Found")).to_be_visible()
     keep("search")
-    page.get_by_label("Find a setting or a page").fill("")
+    page.get_by_label("Find a setting, person, title or log line").fill("")
 
     # Only what can be seen of the log is there.
     open_page("Log")

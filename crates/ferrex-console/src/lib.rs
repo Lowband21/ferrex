@@ -11,6 +11,7 @@ pub mod clock;
 pub mod console;
 pub mod day;
 pub mod desk;
+pub mod find;
 pub mod first;
 pub mod health;
 pub mod jobs;

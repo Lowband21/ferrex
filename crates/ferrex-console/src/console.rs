@@ -33,6 +33,8 @@ pub struct Console {
     page: Page,
     /// Whether the log is open below every page.
     log_open: bool,
+    /// Whether somebody types into the search at the top.
+    searching: bool,
     clock: Clock,
     feeds: BTreeMap<Feed, Timing>,
     /// Since when the server does not answer.
@@ -177,6 +179,7 @@ impl Console {
     /// Opens a page and asks for what it shows.
     pub fn open(&mut self, page: Page) -> Vec<Request> {
         self.page = page;
+        self.searching = false;
         for feed in Feed::ALL {
             if self.every(feed).is_some() {
                 let timing = self.feeds.entry(feed).or_default();
@@ -189,6 +192,13 @@ impl Console {
     /// The log is open below every page, or no longer.
     pub fn open_log(&mut self, open: bool) {
         self.log_open = open;
+    }
+
+    /// Somebody looks for something, or no longer. Returns what to ask, so
+    /// that everything there is can be found.
+    pub fn search(&mut self, searching: bool) -> Vec<Request> {
+        self.searching = searching;
+        self.due()
     }
 
     /// Time goes on. Returns what to ask now.
@@ -220,6 +230,7 @@ impl Console {
             Feed::Backups if page == Page::Backups => 3_000,
             Feed::Backups => return None,
             Feed::People if page == Page::People => 10_000,
+            Feed::People if self.searching => 60_000,
             Feed::People => return None,
             Feed::Libraries if page == Page::Libraries => {
                 if self.is_scanning() { 2_000 } else { 10_000 }

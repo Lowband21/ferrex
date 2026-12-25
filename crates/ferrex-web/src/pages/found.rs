@@ -3,42 +3,57 @@
 use super::{Parts, settings};
 use crate::{
     bench::Bench,
-    controls::{bar, empty, entry},
+    controls::{bar, entry, statement},
 };
 use dioxus::prelude::*;
-use ferrex_console::desk::Message;
+use ferrex_console::{find::Find, libraries::Kind};
 
 /// More would not be read.
 const MOST: usize = 40;
 
 pub fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
-    let pages: Vec<_> = desk
-        .found_pages()
-        .map(|page| {
-            entry(page.title())
-                .sign(page.icon())
-                .detail("Page", "dim")
-                .on_press(Message::Open(page))
-                .view(bench)
-        })
-        .collect();
+    let leads = |one: &Find| {
+        entry(one.name())
+            .sign(match one {
+                Find::Page(page) => page.icon(),
+                Find::Library(_, _, Kind::Films) => "film",
+                Find::Library(_, _, Kind::Series) => "tv",
+                Find::Person(..) => "user",
+                Find::Watched(_) => "history",
+                Find::Lines(_) => "text",
+            })
+            .detail(one.what(), "dim")
+            .on_press(one.message())
+            .view(bench)
+    };
+    let others = desk.found();
     let found = desk.console.settings.find(&desk.search);
-    if pages.is_empty() && found.is_empty() {
-        let words = "Try one word of what it does, or the name of a variable.";
-        return Parts::new(empty("search", "Nothing fits", words));
-    }
+    let nothing = others.is_empty() && found.is_empty();
     let note = match found.len() {
         0 => String::new(),
         1 => "1 setting".into(),
         count => format!("{count} settings"),
     };
     let rows = found.iter().take(MOST).map(|one| settings::row(bench, one));
+    let elsewhere = desk.elsewhere();
     let main = rsx! {
         {bar("Found", &note, vec![])}
         div { class: "scroll",
-            for page in pages { {page} }
+            if nothing {
+                {statement(
+                    "Nothing here has that name",
+                    Some(
+                        "Try one word of what it does, or the name of a \
+                         variable.",
+                    ),
+                    None,
+                )}
+            }
+            {others.iter().map(leads)}
             {rows}
+            {statement("Look for it elsewhere", None, None)}
+            {elsewhere.iter().map(leads)}
         }
         {settings::changes(bench)}
     };
