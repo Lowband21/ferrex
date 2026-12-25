@@ -68,19 +68,37 @@ pub async fn login(
 ) -> AppResult<Response> {
     require_ours(&headers)?;
     let tokens = enter(&state, &login.username, &login.password).await?;
-    let (cookies, person) = signed_in(&state, https, tokens).await?;
-    Ok(welcome(cookies, person))
+    let person = known(&state, tokens.user_id).await?;
+    Ok(welcome(signed_in(https, &tokens), person))
+}
+
+/// What a browser got for a renewal.
+#[derive(Clone)]
+struct Renewed {
+    at: Instant,
+    account: Uuid,
+    cookies: HeaderMap,
 }
 
 /// Sign-ins that were just renewed, by the renewal that was used up.
-type Renewed = HashMap<String, (Instant, HeaderMap, Person)>;
+///
+/// It works only once, and using it again looks like a theft. But several
+/// pages of a browser notice at the same moment that their sign-in has run
+/// out, and an answer can get lost on its way. So whoever comes again with
+/// the same renewal soon gets what the first one got.
+static RENEWED: LazyLock<Mutex<HashMap<String, Renewed>>> =
+    LazyLock::new(Mutex::default);
+const SOON: Duration = Duration::from_secs(5 * 60);
 
-/// Several pages of a browser notice at the same moment that their sign-in
-/// has run out, and ask with the same renewal. It works only once, and using
-/// it again would look like a theft. So the later ones get what the first one
-/// got.
-static RENEWED: LazyLock<Mutex<Renewed>> = LazyLock::new(Mutex::default);
-const SAME_MOMENT: Duration = Duration::from_secs(20);
+/// What came of this renewal, unless that is too long ago.
+fn again(
+    renewed: &mut HashMap<String, Renewed>,
+    renewal: &str,
+    now: Instant,
+) -> Option<Renewed> {
+    renewed.retain(|_, one| now.duration_since(one.at) < SOON);
+    renewed.get(renewal).cloned()
+}
 
 /// Renews a sign-in that has run out.
 pub async fn renew(
@@ -92,23 +110,28 @@ pub async fn renew(
     let renewal = cookie(&headers, &named(RENEWAL, is_over(https)))
         .ok_or_else(|| AppError::unauthorized("Nobody is signed in"))?;
     let mut renewed = RENEWED.lock().await;
-    renewed.retain(|_, (at, ..)| at.elapsed() < SAME_MOMENT);
-    if let Some((_, cookies, person)) = renewed.get(&renewal) {
-        return Ok(welcome(cookies.clone(), person.clone()));
-    }
-    match go_on(&state, &renewal).await {
-        Ok(tokens) => {
-            let (cookies, person) = signed_in(&state, https, tokens).await?;
-            let known = (Instant::now(), cookies.clone(), person.clone());
-            renewed.insert(renewal, known);
-            Ok(welcome(cookies, person))
+    let one = match again(&mut renewed, &renewal, Instant::now()) {
+        Some(one) => one,
+        None => {
+            // A refusal can arrive when somebody has signed in again. So it
+            // leaves the cookies alone, whatever they are by then.
+            let tokens = go_on(&state, &renewal).await?;
+            let one = Renewed {
+                at: Instant::now(),
+                account: tokens.user_id,
+                cookies: signed_in(https, &tokens),
+            };
+            renewed.insert(renewal, one.clone());
+            one
         }
-        // It will not work next time either.
-        Err(error) if error.status == StatusCode::UNAUTHORIZED => {
-            Ok((signed_out(https), error).into_response())
-        }
-        Err(error) => Err(error),
-    }
+    };
+    drop(renewed);
+    // Whatever goes wrong now, the browser needs the new cookies. The old
+    // ones are used up.
+    Ok(match known(&state, one.account).await {
+        Ok(person) => welcome(one.cookies, person),
+        Err(error) => (one.cookies, error).into_response(),
+    })
 }
 
 fn welcome(cookies: HeaderMap, person: Person) -> Response {
@@ -146,30 +169,24 @@ fn person(user: &User, rights: &UserPermissions) -> Person {
     }
 }
 
-async fn signed_in(
-    state: &AppState,
-    https: Https,
-    tokens: TokenBundle,
-) -> AppResult<(HeaderMap, Person)> {
-    let person = known(state, tokens.user_id).await?;
-    let left = |until: chrono::DateTime<Utc>| {
-        (until - Utc::now()).num_seconds().max(0)
-    };
-    let (token, renewal) = (tokens.session_token, tokens.refresh_token);
-    let cookies = cookies(
-        https,
-        (token.as_str(), left(token.expires_at())),
-        (renewal.as_str(), left(renewal.expires_at())),
-    );
-    Ok((cookies, person))
-}
-
 async fn known(state: &AppState, id: Uuid) -> AppResult<Person> {
     let work = state.unit_of_work();
     let user = work.users.get_user_by_id(id).await?;
     let user = user.ok_or_else(|| AppError::unauthorized("Unknown account"))?;
     let rights = work.rbac.get_user_permissions(id).await?;
     Ok(person(&user, &rights))
+}
+
+fn signed_in(https: Https, tokens: &TokenBundle) -> HeaderMap {
+    let left = |until: chrono::DateTime<Utc>| {
+        (until - Utc::now()).num_seconds().max(0)
+    };
+    let (token, renewal) = (&tokens.session_token, &tokens.refresh_token);
+    cookies(
+        https,
+        (token.as_str(), left(token.expires_at())),
+        (renewal.as_str(), left(renewal.expires_at())),
+    )
 }
 
 fn signed_out(https: Https) -> HeaderMap {
@@ -255,6 +272,20 @@ mod tests {
         // A connection that stays open can change things later.
         let upgrade = [("upgrade", "websocket")];
         assert!(!found(request(Method::GET, &upgrade)));
+    }
+
+    #[test]
+    fn a_used_up_renewal_is_forgotten_and_counts_as_a_theft_again() {
+        let at = Instant::now();
+        let one = Renewed {
+            at,
+            account: Uuid::nil(),
+            cookies: HeaderMap::new(),
+        };
+        let mut renewed = HashMap::from([("old".to_owned(), one)]);
+        let still = at + SOON - Duration::from_secs(1);
+        assert!(again(&mut renewed, "old", still).is_some());
+        assert!(again(&mut renewed, "old", at + SOON).is_none());
     }
 
     #[test]

@@ -1,15 +1,26 @@
 //! A browser signs in with cookies, and only our own pages can use them.
 
 use anyhow::Result;
-use axum::http::{HeaderValue, StatusCode, header::SET_COOKIE};
+use axum::{
+    body::Body,
+    http::{
+        HeaderValue, Request, StatusCode,
+        header::{COOKIE, SET_COOKIE},
+    },
+};
 use axum_test::TestResponse;
 use console::{Console, data};
 use ferrex_console::{
     browser::{GO_ON, LOGIN, OURS, Person, SESSION},
     health,
 };
+use ferrex_core::api::routes::v1;
+use ferrex_server::infra::http_app::create_app;
 use serde_json::json;
 use sqlx::PgPool;
+use std::time::Duration;
+use tokio::time::sleep;
+use tower::ServiceExt;
 
 mod common;
 #[path = "fixtures/console.rs"]
@@ -87,5 +98,93 @@ async fn a_browser_signs_in_goes_on_and_leaves(pool: PgPool) -> Result<()> {
     assert_eq!(cookies(&leave), "ferrex_session=; ferrex_renewal=");
     let who = server.get(SESSION).add_header("cookie", &second).await;
     assert_eq!(who.status_code(), StatusCode::UNAUTHORIZED);
+    // By the time this refusal arrives the browser may have new cookies.
+    let late = server.post(GO_ON).add_header("cookie", &second);
+    let late = late.add_header(OURS, &ours).await;
+    assert_eq!(late.status_code(), StatusCode::UNAUTHORIZED);
+    assert_eq!(cookies(&late), "");
+    Ok(())
+}
+
+/// Waits until the server waits for a lock of the test.
+async fn until_it_waits(pool: &PgPool) -> Result<()> {
+    let waits = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE \
+                 datname = current_database() AND wait_event_type = 'Lock')";
+    while !sqlx::query_scalar::<_, bool>(waits).fetch_one(pool).await? {
+        sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
+
+/// A renewal works only once, so a browser that never hears what came of it
+/// comes again with the same one. That is no theft.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_lost_answer_does_not_end_a_sign_in(pool: PgPool) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let server = &console.server;
+    let ours = HeaderValue::from_static("1");
+    let login = json!({"username": "anna", "password": "Password#123"});
+    let login = server.post(LOGIN).add_header(OURS, &ours).json(&login);
+    let first = cookies(&login.await);
+    let renew = |has: &str| {
+        let next = server.post(GO_ON).add_header("cookie", has);
+        next.add_header(OURS, &ours)
+    };
+    let who = |has: &str| server.get(SESSION).add_header("cookie", has);
+
+    // The browser goes away at the worst moment, when the database is about
+    // to write down that the renewal is used up. A server drops whatever it
+    // does for a browser that has gone away.
+    sqlx::raw_sql(
+        "CREATE FUNCTION wait_for_test() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END $$;
+         CREATE CONSTRAINT TRIGGER at_the_end
+             AFTER UPDATE ON auth_refresh_tokens
+             DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW EXECUTE FUNCTION wait_for_test()",
+    )
+    .execute(&pool)
+    .await?;
+    let mut held = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(1)")
+        .execute(&mut *held)
+        .await?;
+    let request = Request::post(GO_ON)
+        .header(COOKIE, &first)
+        .header(OURS, "1")
+        .body(Body::empty())?;
+    tokio::select! {
+        _ = create_app(console.state.clone(), false).oneshot(request) => {
+            panic!("nothing is written down yet")
+        }
+        waits = until_it_waits(&pool) => waits?,
+    }
+    held.commit().await?;
+    let next = renew(&first).await;
+    next.assert_status_ok();
+    let second = cookies(&next);
+    who(&second).await.assert_status_ok();
+
+    // The answer fails, but the renewal is used up all the same.
+    let lose = "ALTER TABLE user_permissions RENAME TO lost";
+    sqlx::query(lose).execute(&pool).await?;
+    let broken = renew(&second).await;
+    let find = "ALTER TABLE lost RENAME TO user_permissions";
+    sqlx::query(find).execute(&pool).await?;
+    assert_eq!(broken.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+    let third = cookies(&broken);
+    who(&third).await.assert_status_ok();
+    let again = renew(&second).await;
+    again.assert_status_ok();
+    assert_eq!(cookies(&again), third);
+
+    // Where nobody remembers what came of it, it is a theft, and that ends
+    // the sign-in.
+    let (_, used_up) = second.split_once("ferrex_renewal=").unwrap();
+    let theft = json!({"refresh_token": used_up});
+    let theft = server.post(v1::auth::REFRESH).json(&theft).await;
+    assert_eq!(theft.status_code(), StatusCode::UNAUTHORIZED);
+    let end = renew(&third).await;
+    assert_eq!(end.status_code(), StatusCode::UNAUTHORIZED);
     Ok(())
 }
