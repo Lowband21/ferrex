@@ -70,14 +70,13 @@ pub enum Ask {
     LogPage(u64),
     /// Everybody with an account.
     People,
-    /// To add an account or to change one.
-    Account,
+    /// To save an account or a library that somebody wrote about. The number
+    /// tells the forms apart.
+    Form(u64),
     /// Every library.
     Libraries,
     /// What the server did in the last 24 hours.
     Day,
-    /// To add a library or to change one.
-    Library,
     /// The folders in a folder of the server.
     Folders(String),
     /// All backups.

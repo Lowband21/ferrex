@@ -86,6 +86,9 @@ pub struct Desk {
     pub account: Option<Draft>,
     /// The same for a library.
     pub library: Option<libraries::Draft>,
+    /// Forms that have no answer yet, and how many were sent in all.
+    sent: Vec<Sent>,
+    forms: u64,
     /// What is typed into the search of the log.
     pub find: String,
     /// The one field with a secret whose text can be read at the moment.
@@ -96,6 +99,17 @@ pub struct Desk {
     pub question: Option<Question>,
     /// Artwork that was asked for.
     pictures: BTreeSet<Uuid>,
+}
+
+/// A form that is on its way to the server. Whoever sent it may write another
+/// one by now.
+#[derive(Debug)]
+struct Sent {
+    number: u64,
+    /// What it is about.
+    name: String,
+    /// What to tell once it is saved.
+    said: String,
 }
 
 /// Something happened.
@@ -257,9 +271,8 @@ impl Desk {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let requests = match message {
             Message::Tick(clock) => self.console.tick(clock),
-            Message::Answered(Ask::Account, answer) => self.saved(answer),
-            Message::Answered(Ask::Library, answer) => {
-                self.saved_library(answer)
+            Message::Answered(Ask::Form(number), answer) => {
+                self.saved(number, answer)
             }
             Message::Answered(Ask::Folders(path), answer) => {
                 self.looked_into(&path, answer);
@@ -558,6 +571,8 @@ impl Desk {
             }
         };
         draft.sending = true;
+        let name = draft.name.trim().to_owned();
+        let said = format!("{name} is saved");
         let (method, path) = match draft.id {
             None => (Method::Post, people::PEOPLE.to_owned()),
             Some(id) => {
@@ -567,28 +582,52 @@ impl Desk {
         };
         let body = serde_json::to_string(&wanted).ok();
         vec![Request {
-            ask: Ask::Account,
+            ask: self.send(name, said),
             method,
             path,
             body,
         }]
     }
 
-    fn saved(&mut self, answer: Answer) -> Vec<Request> {
-        let Some(draft) = &mut self.account else {
+    fn send(&mut self, name: String, said: String) -> Ask {
+        self.forms += 1;
+        let number = self.forms;
+        self.sent.push(Sent { number, name, said });
+        Ask::Form(number)
+    }
+
+    /// What came of a form that was sent.
+    fn saved(&mut self, number: u64, answer: Answer) -> Vec<Request> {
+        let sent = self.sent.iter().position(|one| one.number == number);
+        let Some(sent) = sent.map(|at| self.sent.remove(at)) else {
             return Vec::new();
         };
-        draft.sending = false;
-        match done(answer) {
-            Ok(()) => {
-                let said = format!("{} is saved", draft.name.trim());
-                self.account = None;
-                self.console.tell(said, false);
+        // Only the last one can still be open.
+        let is_last = number == self.forms;
+        let is_open = |sending: bool| sending && is_last;
+        let account = self.account.as_mut().filter(|one| is_open(one.sending));
+        let library = self.library.as_mut().filter(|one| is_open(one.sending));
+        let account = account.map(|one| (&mut one.sending, &mut one.wrong));
+        let library = library.map(|one| (&mut one.sending, &mut one.wrong));
+        match (done(answer), account.or(library)) {
+            (Ok(()), form) => {
+                if form.is_some() {
+                    self.account = None;
+                    self.library = None;
+                }
+                self.console.tell(sent.said, false);
                 // The list should have it at once.
                 self.console.open(self.console.page())
             }
-            Err(trouble) => {
-                draft.wrong = Some(trouble.message);
+            (Err(trouble), Some((sending, wrong))) => {
+                *sending = false;
+                *wrong = Some(trouble.message);
+                Vec::new()
+            }
+            (Err(trouble), None) => {
+                let (name, why) = (sent.name, trouble.message);
+                let text = format!("{name} is not saved. {why}.");
+                self.console.tell(text, true);
                 Vec::new()
             }
         }
@@ -644,6 +683,11 @@ impl Desk {
         };
         draft.sending = true;
         draft.wrong = None;
+        let name = draft.name.trim().to_owned();
+        let said = match draft.id {
+            None => format!("{name} is there and is being scanned"),
+            Some(_) => format!("{name} is saved"),
+        };
         let (method, path) = match draft.id {
             None => (Method::Post, libraries::LIBRARIES.to_owned()),
             Some(id) => {
@@ -653,34 +697,11 @@ impl Desk {
         };
         let body = serde_json::to_string(&wanted).ok();
         vec![Request {
-            ask: Ask::Library,
+            ask: self.send(name, said),
             method,
             path,
             body,
         }]
-    }
-
-    fn saved_library(&mut self, answer: Answer) -> Vec<Request> {
-        let Some(draft) = &mut self.library else {
-            return Vec::new();
-        };
-        draft.sending = false;
-        match done(answer) {
-            Ok(()) => {
-                let name = draft.name.trim();
-                let said = match draft.id {
-                    None => format!("{name} is there and is being scanned"),
-                    Some(_) => format!("{name} is saved"),
-                };
-                self.library = None;
-                self.console.tell(said, false);
-                self.console.open(self.console.page())
-            }
-            Err(trouble) => {
-                draft.wrong = Some(trouble.message);
-                Vec::new()
-            }
-        }
     }
 
     /// Whether the inspector explains this.
@@ -957,14 +978,64 @@ mod tests {
         assert!(desk.is_subject(&Subject::Setting(key.into())));
     }
 
-    #[test]
-    fn an_account_is_saved_once_and_stays_open_if_it_is_refused() {
+    /// A desk whose page for people is open.
+    fn with_people() -> Desk {
         let mut desk = desk();
         desk.update(Message::Open(Page::People));
         let people = r#"{"accounts":[],"libraries":[],"roles":[{"id":
             "00000000-0000-0000-0000-00000000000b","name":"user","help":null}]}"#;
         let body = format!(r#"{{"status":"success","data":{people}}}"#);
         desk.update(Message::Answered(Ask::People, Ok((200, body))));
+        desk
+    }
+
+    fn refused() -> Answer {
+        let why = r#"{"error":{"message":"The name is taken"}}"#;
+        Ok((409, why.to_owned()))
+    }
+
+    /// The form that was just sent.
+    fn form(effects: &[Effect]) -> Ask {
+        let [Effect::Ask(request)] = effects else {
+            panic!("{effects:?}")
+        };
+        request.ask.clone()
+    }
+
+    #[test]
+    fn a_form_hears_only_what_came_of_itself() {
+        let mut desk = with_people();
+        let [ben, clara] = ["Ben", "Clara"].map(|name| {
+            desk.update(Message::WriteAccount(None));
+            for edit in [
+                people::Edit::Name(name.into()),
+                people::Edit::Password("secret words".into()),
+            ] {
+                desk.update(Message::EditAccount(edit));
+            }
+            form(&desk.update(Message::SaveAccount))
+        });
+        let told = |desk: &Desk| {
+            let last = desk.console.notices().last().unwrap();
+            (last.text.clone(), last.wrong)
+        };
+        desk.update(Message::Answered(ben, refused()));
+        let open = desk.account.as_ref().unwrap();
+        assert!(open.sending && open.wrong.is_none(), "that was Ben");
+        let expected = "Ben is not saved. The name is taken.";
+        assert_eq!(told(&desk), (expected.into(), true));
+
+        // Whoever went on to something else still hears how it ended.
+        desk.update(Message::Open(Page::Libraries));
+        desk.update(Message::WriteLibrary(None));
+        desk.update(Message::Answered(clara, Ok((200, "{}".into()))));
+        assert!(desk.library.is_some());
+        assert_eq!(told(&desk), ("Clara is saved".into(), false));
+    }
+
+    #[test]
+    fn an_account_is_saved_once_and_stays_open_if_it_is_refused() {
+        let mut desk = with_people();
         desk.update(Message::WriteAccount(None));
         assert_eq!(desk.update(Message::SaveAccount), [], "it has no name");
         assert!(desk.account.as_ref().unwrap().wrong.is_some());
@@ -977,14 +1048,12 @@ mod tests {
         let effects = desk.update(Message::SaveAccount);
         assert_eq!(asked(&effects), [people::PEOPLE]);
         assert_eq!(desk.update(Message::SaveAccount), [], "once is enough");
-        let refused = r#"{"error":{"message":"The name is taken"}}"#;
-        let refused = Ok((409, refused.to_owned()));
-        desk.update(Message::Answered(Ask::Account, refused));
+        desk.update(Message::Answered(form(&effects), refused()));
         let wrong = desk.account.as_ref().unwrap().wrong.as_deref();
         assert_eq!(wrong, Some("The name is taken"));
-        desk.update(Message::SaveAccount);
-        let effects = desk
-            .update(Message::Answered(Ask::Account, Ok((200, "{}".into()))));
+        let effects = desk.update(Message::SaveAccount);
+        let ok = Ok((200, "{}".into()));
+        let effects = desk.update(Message::Answered(form(&effects), ok));
         assert_eq!(desk.account, None);
         assert_eq!(asked(&effects), [people::PEOPLE], "the list has it now");
     }
@@ -1029,7 +1098,8 @@ mod tests {
             body.contains(r#""folders":["/media/Films & more"]"#),
             "{body}"
         );
-        desk.update(Message::Answered(Ask::Library, Ok((200, "{}".into()))));
+        let sent = request.ask.clone();
+        desk.update(Message::Answered(sent, Ok((200, "{}".into()))));
         assert_eq!(desk.library, None);
     }
 

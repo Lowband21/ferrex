@@ -318,7 +318,7 @@ impl Console {
             Ask::Libraries => put(&mut self.libraries, answer),
             Ask::Day => put(&mut self.day, answer),
             // Whoever draws the form hears of it, not the console.
-            Ask::Account | Ask::Library | Ask::Folders(_) => None,
+            Ask::Form(_) | Ask::Folders(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Viewing(number) => {
