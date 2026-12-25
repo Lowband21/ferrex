@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT max(last_seen)\n        FROM media_problems\n        WHERE resolved_at IS NULL AND code = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "45df31a9148e5cbff228b8e88bceeecbe924b999499ef54f85f0c8942a8b974c"
+}

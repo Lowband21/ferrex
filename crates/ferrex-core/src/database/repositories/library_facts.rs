@@ -1,7 +1,7 @@
 //! What libraries hold and how their scans went, for whoever looks after the
 //! server. A reader only learns of libraries that they may see.
 
-use crate::error::Result;
+use crate::{domain::scan::orchestration::ProblemCode, error::Result};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -194,6 +194,21 @@ pub async fn scans_since(
     .fetch_all(pool)
     .await?;
     Ok(scans)
+}
+
+/// When the metadata provider last refused a scan because of the key.
+pub async fn key_refused(pool: &PgPool) -> Result<Option<DateTime<Utc>>> {
+    let refused = sqlx::query_scalar!(
+        r#"
+        SELECT max(last_seen)
+        FROM media_problems
+        WHERE resolved_at IS NULL AND code = $1
+        "#,
+        ProblemCode::ProviderKeyRefused.as_str()
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(refused)
 }
 
 /// The latest work that crashed and was not finished since.

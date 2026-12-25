@@ -5,7 +5,7 @@
 //! has to find it in the log.
 
 use crate::infra::{app_state::AppState, folders::PATIENCE};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::health::{Need, Remedy, Weight};
 use ferrex_core::{
     database::repositories::library_facts,
@@ -17,9 +17,11 @@ use ferrex_settings::{
 };
 use std::{
     collections::BTreeMap,
+    fs,
+    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{sync::Notify, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -27,8 +29,10 @@ use tracing::{info, warn};
 
 /// Between two looks.
 const PAUSE: Duration = Duration::from_secs(30);
-/// A key that worked keeps working.
-const KEY_TRUSTED: Duration = Duration::from_secs(6 * 3_600);
+/// A key that worked keeps working, unless a scan learns otherwise.
+const KEY_TRUSTED: TimeDelta = TimeDelta::hours(6);
+/// A key that was refused may be allowed again.
+const REFUSAL_TRUSTED: TimeDelta = TimeDelta::minutes(5);
 /// Below this, a disk fills up within days.
 const LITTLE_ROOM: u64 = 5 << 30;
 /// Below this, the server cannot work for long.
@@ -240,12 +244,12 @@ fn conversions(state: &AppState) -> Vec<Found> {
 /// What the metadata provider said about the key, and when.
 #[derive(Default)]
 struct KeyCheck {
-    last: Option<(String, Instant, Answer)>,
+    last: Option<(String, DateTime<Utc>, Answer)>,
     /// One lost connection is not worth telling.
     lost: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Accepted,
     Refused,
@@ -255,6 +259,25 @@ enum Answer {
 impl KeyCheck {
     fn again(&mut self) {
         self.last = None;
+    }
+
+    /// What was said about this key, for as long as that counts. That a key
+    /// was accepted does not count once a scan was `refused` with it.
+    fn known(
+        &self,
+        key: &str,
+        refused: Option<DateTime<Utc>>,
+    ) -> Option<Answer> {
+        let (about, at, answer) = self.last.as_ref()?;
+        let holds = match answer {
+            Answer::Accepted if refused.is_some_and(|when| when > *at) => {
+                return None;
+            }
+            Answer::Accepted => KEY_TRUSTED,
+            Answer::Refused => REFUSAL_TRUSTED,
+            Answer::Unknown => return None,
+        };
+        (about == key && Utc::now() - *at < holds).then_some(*answer)
     }
 
     async fn look(&mut self, state: &AppState) -> Vec<Found> {
@@ -273,24 +296,20 @@ impl KeyCheck {
                 remedy,
             }];
         };
-        let known = self.last.as_ref().and_then(|(asked, when, answer)| {
-            let holds = match answer {
-                Answer::Accepted => KEY_TRUSTED,
-                Answer::Refused => Duration::from_secs(300),
-                Answer::Unknown => PAUSE,
-            };
-            (*asked == key && when.elapsed() < holds).then_some(*answer)
-        });
-        let answer = match known {
+        let postgres = state.postgres();
+        // A database that does not answer is told already.
+        let refused = library_facts::key_refused(postgres.pool()).await;
+        let answer = match self.known(&key, refused.unwrap_or_default()) {
             Some(answer) => answer,
             None => {
+                let asked = Utc::now();
                 let answer = match state.metadata_provider().try_key(&key).await
                 {
                     Ok(()) => Answer::Accepted,
                     Err(ProviderError::InvalidApiKey) => Answer::Refused,
                     Err(_) => Answer::Unknown,
                 };
-                self.last = Some((key, Instant::now(), answer));
+                self.last = Some((key, asked, answer));
                 self.lost = match answer {
                     Answer::Unknown => self.lost.saturating_add(1),
                     _ => 0,
@@ -373,21 +392,36 @@ async fn library_folders(state: &AppState) -> Vec<Found> {
 
 /// Whether the disks with the server's own files have room.
 fn room(state: &AppState) -> Vec<Found> {
-    let config = state.config();
     let places = [
         (
             "the server's own folder",
             state.settings_store().home(),
-            None,
+            Remedy::LookAgain,
         ),
         (
             "the cache folder",
-            config.cache_root(),
-            Some(&folders::CACHE),
+            state.config().cache_root(),
+            Remedy::OpenSetting {
+                key: folders::CACHE.name().into(),
+            },
         ),
     ];
-    let mut found: Vec<Found> = Vec::new();
-    for (name, path, setting) in places {
+    full(places, free)
+}
+
+/// The places whose disk is full, or nearly. Often they are all on one disk,
+/// which is told once.
+fn full(
+    places: [(&str, &Path, Remedy); 2],
+    free: impl Fn(&Path) -> Option<u64>,
+) -> Vec<Found> {
+    let (mut disks, mut found) = (Vec::new(), Vec::new());
+    for (name, path, remedy) in places {
+        let disk = fs::metadata(path).map(|about| about.dev()).ok();
+        if disks.contains(&disk) {
+            continue;
+        }
+        disks.push(disk);
         let Some(free) = free(path) else { continue };
         let weight = match free {
             free if free < NO_ROOM => Weight::Trouble,
@@ -399,14 +433,12 @@ fn room(state: &AppState) -> Vec<Found> {
             weight,
             title: format!("The disk of {name} is almost full"),
             detail: format!(
-                "{} has {} left. Ferrex cannot store artwork, history or \
-                 settings on a full disk.",
+                "{} has {} left. Make room there: on a full disk Ferrex \
+                 cannot store artwork, history or settings.",
                 path.display(),
                 write_size(free >> 20 << 20)
             ),
-            remedy: setting.map(|key| Remedy::OpenSetting {
-                key: key.name().into(),
-            }),
+            remedy: Some(remedy),
         });
     }
     found
@@ -434,6 +466,41 @@ mod tests {
             detail: String::new(),
             remedy: None,
         }
+    }
+
+    #[test]
+    fn a_scan_that_was_refused_ends_the_trust_in_a_key() {
+        let ago = |minutes| Utc::now() - TimeDelta::minutes(minutes);
+        let said = |answer| KeyCheck {
+            last: Some(("key".into(), ago(10), answer)),
+            lost: 0,
+        };
+        let accepted = said(Answer::Accepted);
+        assert_eq!(accepted.known("key", None), Some(Answer::Accepted));
+        let before = accepted.known("key", Some(ago(20)));
+        assert_eq!(before, Some(Answer::Accepted), "it was corrected since");
+        assert_eq!(accepted.known("key", Some(ago(1))), None);
+        assert_eq!(accepted.known("another", None), None);
+        let refused = said(Answer::Refused).known("key", None);
+        assert_eq!(refused, None, "it may be allowed again");
+    }
+
+    #[test]
+    fn a_full_disk_is_told_once_with_what_to_do() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let places = [
+            ("the server's own folder", home.path(), Remedy::LookAgain),
+            ("the cache folder", cache.as_path(), Remedy::LookAgain),
+        ];
+        let found = full(places.clone(), |_| Some(NO_ROOM - 1));
+        let [one] = found.as_slice() else {
+            panic!("{found:?}")
+        };
+        assert_eq!(one.weight, Weight::Trouble);
+        assert!(one.remedy.is_some());
+        assert!(full(places, |_| Some(LITTLE_ROOM)).is_empty());
     }
 
     #[test]
