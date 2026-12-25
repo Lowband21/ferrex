@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.libraries\n             (id, name, library_type, paths, enabled, auto_scan,\n              scan_interval_minutes, watch_for_changes, analyze_on_scan,\n              max_retry_attempts, movie_ref_batch_size, created_at,\n              private_owner_id)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Varchar",
+        "TextArray",
+        "Bool",
+        "Bool",
+        "Int4",
+        "Bool",
+        "Bool",
+        "Int4",
+        "Int4",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4c88bdd56b71885fd27d0260c7e07d9b9a8b6bc71169c8ac8c7848ec02901778"
+}

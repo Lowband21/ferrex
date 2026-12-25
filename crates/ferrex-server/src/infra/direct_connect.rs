@@ -234,7 +234,8 @@ async fn remote_request(
 }
 
 /// Start only when explicitly enabled. The disabled path touches no identity file
-/// and opens no UDP socket or router mapping.
+/// and opens no UDP socket or router mapping. Without the right identity it
+/// stays off, because saved servers would refuse another one.
 pub async fn start(
     state: &crate::infra::app_state::AppState,
 ) -> anyhow::Result<Option<DirectListener>> {
@@ -251,7 +252,16 @@ pub async fn start(
         .key_file
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("direct key path is required"))?;
-    let key = crate::infra::direct_identity::load_or_create(path, server_id)?;
+    let key = crate::infra::direct_identity::load_or_create(path, server_id);
+    let key = match key {
+        Ok(key) => key,
+        // A new database that got nothing back has another identity. People
+        // at home still need the server, and its operator needs to see why.
+        Err(error) => {
+            tracing::error!("direct remote access stays off. {error:#}");
+            return Ok(None);
+        }
+    };
     let relay = config
         .relay_url
         .as_deref()

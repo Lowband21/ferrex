@@ -31,6 +31,8 @@ pub mod errors;
 /// FlatBuffers request body parsing helpers.
 pub mod fb_request_parsing;
 pub mod jobs;
+/// The identity, libraries and accounts in files, in case the database is lost.
+pub mod keep;
 /// Bounded HTTP/HTTPS draining using the shared shutdown owner.
 pub mod lifecycle;
 pub mod log;

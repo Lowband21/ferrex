@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT server_id,\n               EXISTS (\n                   SELECT FROM ferrex.kept_outside WHERE NOT files_newer\n               ) AS \"joined!\",\n               EXISTS (SELECT FROM ferrex.users)\n                   OR EXISTS (SELECT FROM ferrex.libraries) AS \"used!\"\n        FROM ferrex.content_access_server\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "joined!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "used!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "2dcab98a59f1db90e6451a228ce321b81dfa673d5a44946daff619b96bb51ad5"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.content_access_server\n         SET server_id = $1,\n             corpus_revision = extract(epoch FROM now())::bigint",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b90fa62ad6b8f44914b9dcf408112edc035c3fd44b855af4c5a2b7d32e7dfa3"
+}

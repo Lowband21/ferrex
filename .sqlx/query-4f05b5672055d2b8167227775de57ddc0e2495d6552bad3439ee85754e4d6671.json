@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.private_library_members\n             (library_id, owner_id, account_id)\n         SELECT l.id, l.private_owner_id, u.id\n         FROM ferrex.libraries l, ferrex.users u\n         WHERE l.id = $1 AND u.id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4f05b5672055d2b8167227775de57ddc0e2495d6552bad3439ee85754e4d6671"
+}

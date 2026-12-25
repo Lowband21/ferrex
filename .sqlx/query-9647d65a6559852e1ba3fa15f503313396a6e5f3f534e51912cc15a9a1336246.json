@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.user_permissions\n                 (user_id, permission_id, granted, granted_by, granted_at,\n                  reason)\n             SELECT $1, id, $3, $4, $5, $6 FROM ferrex.permissions\n             WHERE name = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9647d65a6559852e1ba3fa15f503313396a6e5f3f534e51912cc15a9a1336246"
+}

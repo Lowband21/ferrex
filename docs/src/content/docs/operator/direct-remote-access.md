@@ -198,6 +198,8 @@ Back up the database, private transport identity, and the sibling publication-st
 
 After ordinary restart, retain the same database UUID and identity key. If the host address changes, update the advertised address/DNS or mapping and publish a fresh signed record. A client can retry or reopen the same profile; directory lookup supplies a new address without replacing the pin. With no directory, give viewers an updated full descriptor containing the same UUID/key.
 
+If only the database is lost, a new one gets the same UUID back from [the server's folder](/operator/server-folder/), so the key still fits. Without that, the key belongs to another UUID: the server starts, but direct access stays off and the log says so.
+
 If a key is lost or deliberately replaced, clients must explicitly import a new owner-supplied descriptor and sign in again. The same UUID with a different key does not prove continuity. Do not overwrite a mismatching identity file or silently reset a corrupt publication sequence. Restore a consistent backup; if the directory has already accepted a higher sequence, reconcile its durable state or explicitly rotate/re-pair instead of replaying an older record.
 
 To disable the feature, set direct access and publication off and apply the normal service configuration. Remove an owner-created manual forward when it is no longer wanted. Preserve the database/key/profile records so re-enabling does not accidentally create a different identity. Existing HTTP/HTTPS configuration remains usable. This rollback does not require clearing application data or restoring the whole database.

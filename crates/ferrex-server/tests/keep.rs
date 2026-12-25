@@ -1,0 +1,791 @@
+//! What comes back after somebody deleted the database, and what must not.
+
+use anyhow::{Context, Result, anyhow, bail};
+use axum::Router;
+use axum_test::TestServer;
+use ferrex_connect::{Bridge, ConnectionDescriptor};
+use ferrex_core::{
+    api::{routes::v1, types::admin::ResetDatabaseRequest},
+    database::PostgresDatabase,
+};
+use ferrex_server::infra::{
+    app_state::AppState,
+    keep::{Keeper, Start, Trouble},
+    startup::NoopStartupHooks,
+};
+use serde_json::{Value, json};
+use sqlx::{
+    ConnectOptions, PgPool,
+    postgres::{PgListener, PgPoolOptions},
+};
+use std::{
+    fs,
+    net::{SocketAddr, TcpListener, UdpSocket},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+mod common;
+
+const SERVER: &str = "server.json";
+const LIBRARIES: &str = "libraries.json";
+const PEOPLE: &str = "people.json";
+const FILES: [&str; 3] = [SERVER, LIBRARIES, PEOPLE];
+
+async fn api(pool: &PgPool) -> Result<(TestServer, AppState, TempDir)> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, work) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|error| anyhow!(error.to_string()))?;
+    Ok((server, state, work))
+}
+
+async fn make_admin(pool: &PgPool, account: Uuid) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO user_roles (user_id, role_id, granted_by)
+         SELECT $1, id, $1 FROM roles WHERE name = 'admin'",
+    )
+    .bind(account)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn person(pool: &PgPool, name: &str) -> Result<Uuid> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO users (username, display_name) VALUES ($1, $1)
+         RETURNING id",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn library(pool: &PgPool, name: &str, folder: &Path) -> Result<Uuid> {
+    fs::create_dir_all(folder)?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO libraries (name, library_type, paths)
+         VALUES ($1, 'movies', ARRAY[$2]) RETURNING id",
+    )
+    .bind(name)
+    .bind(folder.to_string_lossy())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Somebody deletes the database and makes a new one with the same name.
+async fn delete_database(pool: &PgPool) -> Result<PgPool> {
+    sqlx::raw_sql(
+        "DROP SCHEMA ferrex CASCADE; DROP SCHEMA public CASCADE;
+         CREATE SCHEMA public;",
+    )
+    .execute(pool)
+    .await?;
+    // Open connections still know the types of the old one.
+    let options = (*pool.connect_options()).clone();
+    Ok(PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+
+async fn new_database(pool: &PgPool) -> Result<PgPool> {
+    let pool = delete_database(pool).await?;
+    PostgresDatabase::from_pool(pool.clone())
+        .initialize_schema()
+        .await?;
+    Ok(pool)
+}
+
+async fn count(pool: &PgPool, table: &str) -> Result<i64> {
+    let count = format!("SELECT count(*) FROM ferrex.{table}");
+    Ok(sqlx::query_scalar(&count).fetch_one(pool).await?)
+}
+
+async fn server_id(pool: &PgPool) -> Result<Uuid> {
+    let id = "SELECT server_id FROM ferrex.content_access_server";
+    Ok(sqlx::query_scalar(id).fetch_one(pool).await?)
+}
+
+fn read(folder: &Path) -> [Option<String>; 3] {
+    FILES.map(|name| fs::read_to_string(folder.join(name)).ok())
+}
+
+fn parsed(path: &Path) -> Result<Value> {
+    Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
+}
+
+/// The server as it is installed, with direct access for paired devices.
+struct Installed {
+    database: String,
+    work: PathBuf,
+    /// Its own folder.
+    folder: PathBuf,
+    direct: SocketAddr,
+}
+
+struct Running {
+    child: Child,
+    url: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Installed {
+    fn new(pool: &PgPool, work: &Path) -> Result<Self> {
+        let folder = work.join("home");
+        fs::create_dir_all(&folder)?;
+        // The passwords were set by the app in this process.
+        let settings = fs::read_to_string(work.join("test.env"))?
+            .replace("test-pepper", "integration-test-pepper")
+            .replace("test-token-key", "integration-test-hmac");
+        fs::write(work.join("server.env"), settings)?;
+        Ok(Self {
+            database: pool.connect_options().to_url_lossy().into(),
+            work: work.into(),
+            folder,
+            direct: UdpSocket::bind("127.0.0.1:0")?.local_addr()?,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferrex-server"));
+        command
+            .env_clear()
+            .current_dir(&self.work)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("FERREX_ENV_FILE", self.work.join("server.env"))
+            .env("DATABASE_URL", &self.database)
+            .env("DB_MAX_CONNECTIONS", "10")
+            .env("DB_MIN_CONNECTIONS", "1")
+            .env("FERREX_POSTGRES_AUTO_TUNE", "false")
+            .env("FERREX_DISABLE_FFMPEG", "1")
+            .env("STATE_DIRECTORY", &self.folder)
+            .env("FERREX_DIRECT_ENABLED", "true")
+            .env("FERREX_DIRECT_BIND", self.direct.to_string())
+            .env("FERREX_DIRECT_ADDRESSES", self.direct.to_string())
+            .env(
+                "FERREX_DIRECT_KEY_FILE",
+                self.folder.join("direct/identity.json"),
+            );
+        command
+    }
+
+    /// Fails if the server does not come up by itself.
+    async fn start(&self) -> Result<Running> {
+        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let log = self.work.join("server.log");
+        let output = fs::File::create(&log)?;
+        let mut running = Running {
+            child: self
+                .command()
+                .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+                .stdin(Stdio::null())
+                .stdout(output.try_clone()?)
+                .stderr(output)
+                .spawn()?,
+            url: format!("http://127.0.0.1:{port}"),
+        };
+        let began = Instant::now();
+        while reqwest::get(format!("{}/ping", running.url)).await.is_err() {
+            let ended = running.child.try_wait()?;
+            if ended.is_some() || began.elapsed() > Duration::from_secs(60) {
+                bail!("no server: {}", fs::read_to_string(log)?);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(running)
+    }
+
+    /// The link that a device saves when it is paired.
+    fn link(&self) -> Result<ConnectionDescriptor> {
+        let link = self.command().args(["direct", "descriptor"]).output()?;
+        ConnectionDescriptor::from_link(std::str::from_utf8(&link.stdout)?)
+    }
+}
+
+async fn sign_in(server: &str, name: &str) -> Result<String> {
+    let answer: Value = reqwest::Client::new()
+        .post(format!("{server}{}", v1::auth::LOGIN))
+        .json(&json!({"username": name, "password": "Password#123"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let token = answer["data"]["access_token"].as_str();
+    Ok(token.context("no token")?.into())
+}
+
+async fn get(server: &str, path: &str, token: &str) -> Result<Value> {
+    let answer = reqwest::Client::new()
+        .get(format!("{server}{path}"))
+        .bearer_auth(token)
+        .send()
+        .await?;
+    Ok(answer.error_for_status()?.json().await?)
+}
+
+async fn until(holds: impl Fn() -> bool) -> Result<()> {
+    let wait = async {
+        while !holds() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), wait)
+        .await
+        .context("nothing happened")
+}
+
+/// Waits until the server has written what it was told.
+async fn soon(file: &Path, wanted: impl Fn(&Value) -> bool) -> Result<()> {
+    until(|| parsed(file).is_ok_and(|content| wanted(&content)))
+        .await
+        .with_context(|| format!("{file:?} has {:?}", parsed(file)))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_deleted_database_comes_back_as_the_same_server(
+    pool: PgPool,
+) -> Result<()> {
+    const ACCESS: &str = "/api/v1/users/me/content-access";
+
+    let (server, state, work) = api(&pool).await?;
+    let work = work.path();
+    let (anna, token) =
+        common::create_test_account(&server, &state, "anna").await?;
+    let (ben, _) = common::create_test_account(&server, &state, "ben").await?;
+    make_admin(&pool, anna).await?;
+    let films = library(&pool, "Films", &work.join("films")).await?;
+    library(&pool, "Series", &work.join("series")).await?;
+    server
+        .put(&format!("/api/v1/admin/users/{ben}/content-access"))
+        .add_header("authorization", format!("Bearer {token}"))
+        .json(&json!({
+            "expected_revision": 1,
+            "all_libraries": false,
+            "library_ids": [films],
+        }))
+        .await
+        .assert_status_ok();
+    // Nothing has its default, so that whatever is forgotten shows.
+    sqlx::raw_sql(&format!(
+        "UPDATE libraries SET scan_interval_minutes = 1440, auto_scan = false,
+             watch_for_changes = false, analyze_on_scan = true,
+             max_retry_attempts = 7, movie_ref_batch_size = 100,
+             created_at = '2020-02-03 04:05:06.789+00', last_scan = now()
+         WHERE name = 'Films';
+         UPDATE libraries SET enabled = false WHERE name = 'Series';
+         INSERT INTO libraries (name, library_type, paths, private_owner_id)
+         VALUES ('Home', 'personal_videos', ARRAY['{home}'], '{anna}');
+         INSERT INTO private_library_members
+         SELECT id, '{anna}', '{ben}' FROM libraries WHERE name = 'Home';
+         UPDATE users SET email = 'ben@example.org', avatar_url = '/ben.png',
+             display_name = 'Ben B.', preferences = '{{\"theme\": \"dark\"}}',
+             created_at = '2021-02-03 04:05:06+00'
+         WHERE id = '{ben}';
+         INSERT INTO users (username, display_name, is_active)
+         VALUES ('carl', 'Carl', false);
+         UPDATE user_credentials SET pin_hash = 'a hash', pin_updated_at = now()
+         WHERE user_id = '{ben}';
+         INSERT INTO roles (name, description) VALUES ('kids', 'Only films');
+         INSERT INTO role_permissions
+         SELECT r.id, p.id FROM roles r, permissions p
+         WHERE r.name = 'kids' AND p.name = 'media:read';
+         INSERT INTO user_roles (user_id, role_id, granted_by)
+         SELECT '{ben}', id, '{anna}' FROM roles WHERE name = 'kids';
+         INSERT INTO user_permissions
+             (user_id, permission_id, granted, granted_by, reason)
+         SELECT '{ben}', id, false, '{anna}', 'Too young' FROM permissions
+         WHERE name = 'media:download';",
+        home = work.join("home videos").display(),
+    ))
+    .execute(&pool)
+    .await?;
+
+    let installed = Installed::new(&pool, work)?;
+    let folder = &installed.folder;
+    let running = installed.start().await?;
+    soon(&folder.join(LIBRARIES), |all| {
+        all["libraries"][2] != json!(null)
+    })
+    .await?;
+    soon(&folder.join(PEOPLE), |all| {
+        all["accounts"][2] != json!(null)
+    })
+    .await?;
+    let paired = installed.link()?;
+    let token = sign_in(&running.url, "ben").await?;
+    let before = get(&running.url, ACCESS, &token).await?;
+    drop(running);
+    let kept = read(folder);
+    let people = kept[2].clone().context("people")?;
+
+    // Files that are of no use must not keep the server from starting, not
+    // even with the key of a server that this database does not know.
+    let pool = delete_database(&pool).await?;
+    let half = &people[..people.len() / 2];
+    fs::write(folder.join(PEOPLE), half)?;
+    let running = installed.start().await?;
+    let setup = get(&running.url, v1::setup::STATUS, "").await?;
+    assert_eq!(setup["data"]["needs_setup"], true);
+    drop(running);
+    assert_eq!(fs::read_to_string(folder.join(PEOPLE))?, half);
+
+    // With the file in order it is the same server again. The device uses the
+    // link that it saved, and refuses any other server behind it.
+    fs::write(folder.join(PEOPLE), &people)?;
+    let running = installed.start().await?;
+    let device = Bridge::start(paired).await?;
+    let device = device.base_url();
+    let token = sign_in(device, "anna").await?;
+    let mine = get(device, v1::roles::MY_PERMISSIONS, &token).await?;
+    assert_eq!(mine["data"]["roles"][0]["name"], "admin");
+    let token = sign_in(device, "ben").await?;
+    let seen = get(device, v1::libraries::COLLECTION, &token).await?;
+    let seen = seen["data"].as_array().context("libraries")?;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["name"], "Films");
+    assert_eq!(seen[0]["id"], json!(films));
+
+    // Clients ignore an answer that is older than what they know.
+    let after = get(device, ACCESS, &token).await?;
+    assert_eq!(after["data"]["server_id"], before["data"]["server_id"]);
+    for revision in ["policy_revision", "corpus_revision"] {
+        assert!(
+            after["data"][revision].as_i64()
+                > before["data"][revision].as_i64()
+        );
+    }
+    drop(running);
+
+    // Whatever was kept is in the database as it was, or the files would
+    // have to change.
+    let copy = TempDir::new()?;
+    for (name, content) in FILES.iter().zip(&kept) {
+        fs::write(copy.path().join(name), content.as_ref().context(*name)?)?;
+    }
+    let keeper = Keeper::start(&pool, copy.path()).await;
+    assert_eq!(keeper.write().await, Ok(Vec::new()));
+    let scanned: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT last_scan FROM libraries WHERE id = $1")
+            .bind(films)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(scanned, None, "its titles are gone and have to be found");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_somebody_cleared_stays_cleared(pool: PgPool) -> Result<()> {
+    let folder = TempDir::new()?;
+    let path = folder.path();
+    let (server, state, work) = api(&pool).await?;
+    let (anna, token) =
+        common::create_test_account(&server, &state, "anna").await?;
+    common::create_test_account(&server, &state, "ben").await?;
+    make_admin(&pool, anna).await?;
+    for name in ["Films", "Series"] {
+        library(&pool, name, &work.path().join(name)).await?;
+    }
+    let keeper = Keeper::start(&pool, path).await;
+    assert_eq!(keeper.started(), &Ok(Start::Joined));
+    keeper.write().await?;
+    let before = read(path);
+
+    let cleared = server
+        .post(v1::admin::dev::RESET_DATABASE)
+        .add_header("authorization", format!("Bearer {token}"))
+        .json(&ResetDatabaseRequest::clear_all_data())
+        .await;
+    cleared.assert_status_ok();
+    assert_eq!(cleared.json::<Value>()["data"]["users_deleted"], 2);
+
+    // The first start may come before the files were written, or after.
+    for written in [vec![LIBRARIES, PEOPLE], vec![]] {
+        let keeper = Keeper::start(&pool, path).await;
+        assert_eq!(keeper.started(), &Ok(Start::Joined));
+        assert_eq!(count(&pool, "users").await?, 0);
+        assert_eq!(count(&pool, "libraries").await?, 0);
+        let mut names = keeper.write().await?;
+        names.sort_unstable();
+        assert_eq!(names, written);
+    }
+    // Whoever did not mean it finds everything beside the files.
+    let previous = |name| fs::read_to_string(path.join(name)).ok();
+    assert_eq!(previous("libraries.previous.json"), before[1]);
+    assert_eq!(previous("people.previous.json"), before[2]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn files_that_cannot_be_put_back_change_nothing_and_stay(
+    pool: PgPool,
+) -> Result<()> {
+    type Expected = fn(&Trouble) -> bool;
+
+    let folder = TempDir::new()?;
+    let path = folder.path();
+    person(&pool, "anna").await?;
+    library(&pool, "Films", &path.join("films")).await?;
+    let keeper = Keeper::start(&pool, path).await;
+    keeper.write().await?;
+    let id = server_id(&pool).await?.to_string();
+    let [server, libraries, people] = read(path).map(Option::unwrap);
+
+    let damaged: Expected =
+        |trouble| matches!(trouble, Trouble::Damaged { .. });
+    let cases: [(&str, Option<String>, Expected); 7] = [
+        // A disk lost the end of it.
+        (PEOPLE, Some(people[..people.len() / 2].into()), damaged),
+        (SERVER, Some(String::new()), damaged),
+        // A newer server wrote what this one does not know.
+        (
+            LIBRARIES,
+            Some(libraries.replace("auto_scan", "scans_by_itself")),
+            damaged,
+        ),
+        (
+            LIBRARIES,
+            Some(libraries.replace("\"version\": 1", "\"version\": 2")),
+            |trouble| matches!(trouble, Trouble::Version { version: 2, .. }),
+        ),
+        (
+            SERVER,
+            None,
+            |trouble| matches!(trouble, Trouble::Missing(path) if path.ends_with(SERVER)),
+        ),
+        (
+            PEOPLE,
+            Some(people.replace(&id, &Uuid::new_v4().to_string())),
+            |trouble| matches!(trouble, Trouble::OtherServer(_)),
+        ),
+        // The database refuses it when half of the rest is in already.
+        (
+            LIBRARIES,
+            Some(libraries.replace("\"movies\"", "\"tapes\"")),
+            |trouble| matches!(trouble, Trouble::Database(_)),
+        ),
+    ];
+    let pool = new_database(&pool).await?;
+    let new_id = server_id(&pool).await?;
+    for (name, content, expected) in cases {
+        for (name, content) in FILES.iter().zip([&server, &libraries, &people])
+        {
+            fs::write(path.join(name), content)?;
+        }
+        match content {
+            Some(content) => fs::write(path.join(name), content)?,
+            None => fs::remove_file(path.join(name))?,
+        }
+        let before = read(path);
+
+        let keeper = Keeper::start(&pool, path).await;
+        let trouble = keeper.trouble().context("it was put back")?;
+        assert!(expected(&trouble), "{name}: {trouble}");
+        assert_eq!(keeper.started(), &Err(trouble.clone()));
+        for table in ["users", "libraries", "roles", "kept_outside"] {
+            assert_eq!(count(&pool, table).await?, 0, "{table} after {name}");
+        }
+        assert_eq!(server_id(&pool).await?, new_id);
+
+        // Nothing is written now, nor after somebody set the server up anew.
+        assert_eq!(keeper.write().await, Err(trouble));
+        keeper.run(CancellationToken::new()).await;
+        assert_eq!(read(path), before);
+    }
+
+    let stranger = person(&pool, "stranger").await?;
+    let before = read(path);
+    let keeper = Keeper::start(&pool, path).await;
+    assert!(keeper.started().is_err() && keeper.write().await.is_err());
+    assert_eq!(read(path), before);
+
+    // Once they are in order, and nobody lives there yet, they are put back.
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(stranger)
+        .execute(&pool)
+        .await?;
+    fs::write(path.join(LIBRARIES), libraries)?;
+    let keeper = Keeper::start(&pool, path).await;
+    let restored = Start::Restored {
+        accounts: 1,
+        libraries: 1,
+    };
+    assert_eq!(keeper.started(), &Ok(restored));
+    assert_eq!(server_id(&pool).await?.to_string(), id);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_that_arrives_later_is_put_back_but_never_written_over(
+    pool: PgPool,
+) -> Result<()> {
+    // The files of another server.
+    let old = TempDir::new()?;
+    person(&pool, "anna").await?;
+    let id = server_id(&pool).await?;
+    Keeper::start(&pool, old.path()).await.write().await?;
+    let files = read(old.path());
+
+    // This one was started without them, because their share was not there.
+    let pool = new_database(&pool).await?;
+    let folder = TempDir::new()?;
+    let keeper = Keeper::start(&pool, folder.path()).await;
+    assert_eq!(keeper.started(), &Ok(Start::Joined));
+    keeper.write().await?;
+    let stranger = person(&pool, "stranger").await?;
+
+    let keeper = Keeper::start(&pool, old.path()).await;
+    let trouble = keeper.write().await.unwrap_err();
+    assert!(matches!(trouble, Trouble::OtherServer(_)), "{trouble}");
+    assert_eq!(read(old.path()), files);
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(stranger)
+        .execute(&pool)
+        .await?;
+    let keeper = Keeper::start(&pool, old.path()).await;
+    assert!(matches!(keeper.started(), Ok(Start::Restored { .. })));
+    assert_eq!(server_id(&pool).await?, id);
+
+    // The database is replaced under a server that goes on running.
+    sqlx::raw_sql("DELETE FROM users; DELETE FROM kept_outside")
+        .execute(&pool)
+        .await?;
+    assert_eq!(keeper.write().await, Err(Trouble::Replaced));
+    assert_eq!(read(old.path()), files);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_what_changed_is_written(pool: PgPool) -> Result<()> {
+    let folder = TempDir::new()?;
+    let path = folder.path();
+    let mut people = Vec::new();
+    for name in ["anna", "ben", "carl"] {
+        people.push(person(&pool, name).await?);
+    }
+    let films = library(&pool, "Films", &path.join("films")).await?;
+    let keeper = Keeper::start(&pool, path).await;
+    assert_eq!(keeper.write().await?.len(), 3);
+    assert_eq!(keeper.write().await, Ok(Vec::new()));
+
+    // A scan and a sign-in leave their traces in the database only.
+    sqlx::raw_sql(
+        "UPDATE libraries SET last_scan = now(), updated_at = now();
+         UPDATE users SET last_login = now(), failed_login_attempts = 2;",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(keeper.write().await, Ok(Vec::new()));
+
+    // One after the other, as in the console. What was there before the first
+    // one went is what somebody may want back.
+    let before = fs::read_to_string(path.join(PEOPLE))?;
+    for account in people {
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        assert_eq!(keeper.write().await, Ok(vec![PEOPLE]));
+    }
+    let previous = fs::read_to_string(path.join("people.previous.json"))?;
+    assert_eq!(previous, before);
+    assert!(!path.join("libraries.previous.json").exists());
+
+    // The database knows better than a damaged file.
+    fs::write(path.join(LIBRARIES), "{")?;
+    assert_eq!(keeper.write().await, Ok(vec![LIBRARIES]));
+    let kept = parsed(&path.join(LIBRARIES))?;
+    assert_eq!(kept["libraries"][0]["id"], json!(films));
+
+    #[cfg(unix)]
+    for file in fs::read_dir(path)? {
+        use std::os::unix::fs::PermissionsExt;
+        let file = file?;
+        let about = file.metadata()?;
+        if about.is_file() {
+            let mode = about.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{:?}", file.file_name());
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_change_by_plain_sql_reaches_the_files(pool: PgPool) -> Result<()> {
+    let work = TempDir::new()?;
+    let anna = person(&pool, "anna").await?;
+    let keeper = Keeper::start(&pool, work.path()).await;
+    assert_eq!(keeper.started(), &Ok(Start::Joined));
+
+    // Something is in the way of the folder. That is no reason to give up.
+    let folder = work.path().join("home");
+    fs::write(&folder, "")?;
+    let keeper = Keeper::start(&pool, &folder).await;
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(keeper.clone().run(stop.clone()));
+    until(|| keeper.trouble().is_some()).await?;
+    fs::remove_file(&folder)?;
+    library(&pool, "Films", &work.path().join("films")).await?;
+    let people = folder.join(PEOPLE);
+    soon(&people, |all| all["accounts"][0]["id"] == json!(anna)).await?;
+    soon(&folder.join(LIBRARIES), |all| {
+        all["libraries"][0]["name"] == "Films"
+    })
+    .await?;
+    until(|| keeper.trouble().is_none()).await?;
+
+    // A connection that breaks is made anew, and nothing is missed.
+    let ended: i64 = sqlx::query_scalar(
+        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+         WHERE datname = current_database() AND query LIKE 'LISTEN%'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ended, 1);
+    sqlx::query("UPDATE users SET display_name = 'Anna B.'")
+        .execute(&pool)
+        .await?;
+    soon(&people, |all| {
+        all["accounts"][0]["display_name"] == "Anna B."
+    })
+    .await?;
+    stop.cancel();
+    timeout(Duration::from_secs(5), running).await??;
+    Ok(())
+}
+
+/// The columns of every table that is kept, and those that are left out on
+/// purpose: what a scan or a sign-in leaves behind, what only means something
+/// inside one database, and revisions, which begin anew.
+const COLUMNS: [(&str, &str, &str); 12] = [
+    (
+        "content_access_server",
+        "server_id",
+        "singleton corpus_revision",
+    ),
+    (
+        "libraries",
+        "id name library_type paths scan_interval_minutes enabled created_at \
+         auto_scan watch_for_changes analyze_on_scan max_retry_attempts \
+         movie_ref_batch_size private_owner_id",
+        "last_scan updated_at",
+    ),
+    (
+        "private_library_members",
+        "library_id account_id",
+        "owner_id",
+    ),
+    (
+        "users",
+        "id username display_name created_at avatar_url is_active email \
+         preferences",
+        "updated_at last_login failed_login_attempts is_locked locked_until",
+    ),
+    (
+        "user_credentials",
+        "user_id password_hash pin_hash pin_client_salt pin_updated_at",
+        "updated_at",
+    ),
+    ("user_roles", "user_id role_id granted_by granted_at", ""),
+    (
+        "user_permissions",
+        "user_id permission_id granted granted_by granted_at reason",
+        "",
+    ),
+    ("roles", "id name description is_system created_at", ""),
+    ("permissions", "name category description", "id created_at"),
+    ("role_permissions", "role_id permission_id", "granted_at"),
+    (
+        "account_content_policies",
+        "account_id all_libraries updated_at updated_by",
+        "revision",
+    ),
+    ("account_library_grants", "account_id library_id", ""),
+];
+
+/// Whether a statement wakes the server to write files.
+async fn wakes(
+    pool: &PgPool,
+    listener: &mut PgListener,
+    statement: &str,
+) -> Result<bool> {
+    sqlx::query(statement).execute(pool).await?;
+    sqlx::query("NOTIFY test_end").execute(pool).await?;
+    let mut woken = false;
+    loop {
+        let told = timeout(Duration::from_secs(10), listener.recv()).await??;
+        if told.channel() == "test_end" {
+            return Ok(woken);
+        }
+        woken = true;
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn every_column_is_kept_or_left_out_on_purpose(
+    pool: PgPool,
+) -> Result<()> {
+    let mut listener = PgListener::connect_with(&pool).await?;
+    listener.listen_all(["ferrex_kept", "test_end"]).await?;
+    for (table, kept, left_out) in COLUMNS {
+        let kept: Vec<&str> = kept.split_whitespace().collect();
+        let left_out: Vec<&str> = left_out.split_whitespace().collect();
+        let mut known = [&kept[..], &left_out[..]].concat();
+        known.sort_unstable();
+        let mut found: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns
+             WHERE table_schema = 'ferrex' AND table_name = $1",
+        )
+        .bind(table)
+        .fetch_all(&pool)
+        .await?;
+        found.sort_unstable();
+        assert_eq!(
+            found, known,
+            "Keep a new column of {table} in infra/keep and add it to the \
+             trigger kept_changed, or add it here if a new database can do \
+             without it."
+        );
+
+        let update = |column: &str| {
+            format!("UPDATE ferrex.{table} SET {column} = {column} WHERE false")
+        };
+        let wake = |statement: String| (statement, true);
+        let mut statements: Vec<_> =
+            kept.iter().map(|column| wake(update(column))).collect();
+        statements
+            .push(wake(format!("DELETE FROM ferrex.{table} WHERE false")));
+        statements.push(wake(format!(
+            "INSERT INTO ferrex.{table} SELECT * FROM ferrex.{table}
+             WHERE false"
+        )));
+        // These change all the time.
+        if matches!(table, "content_access_server" | "libraries" | "users") {
+            let quiet = left_out.iter().map(|column| (update(column), false));
+            statements.extend(quiet);
+        }
+        for (statement, expected) in statements {
+            let woken = wakes(&pool, &mut listener, &statement).await?;
+            assert_eq!(woken, expected, "{statement}");
+        }
+    }
+    Ok(())
+}

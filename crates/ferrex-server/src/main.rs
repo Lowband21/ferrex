@@ -76,6 +76,7 @@ use ferrex_server::{
             },
             store::Store,
         },
+        keep::Keeper,
         orchestration::ScanOrchestrator,
         postgres_tuning,
         scan::scan_manager::ScanControlPlane,
@@ -540,6 +541,7 @@ async fn load_runtime_config(
 struct ResourceBootstrap {
     context: Arc<AppContext>,
     state: AppState,
+    keeper: Option<Keeper>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -592,6 +594,18 @@ async fn wire_app_resources(
             return Err(anyhow::anyhow!("Database migration failed: {}", e));
         }
     }
+
+    // Before anything reads the identity, the libraries or the accounts.
+    let folder = Some(settings.home());
+    // The demo's database must not take in or write over the real accounts.
+    #[cfg(feature = "demo")]
+    let folder = folder.filter(|_| demo_coordinator.is_none());
+    let keeper = match folder {
+        Some(folder) => {
+            Some(Keeper::start(postgres_backend.pool(), folder).await)
+        }
+        None => None,
+    };
 
     let unit_of_work = ferrex_server::infra::settings::with_sign_in_rules(
         &db_context.unit_of_work(),
@@ -875,6 +889,7 @@ async fn wire_app_resources(
     Ok(ResourceBootstrap {
         context: app_context,
         state,
+        keeper,
     })
 }
 
@@ -1322,7 +1337,11 @@ where
     let tuning_statements =
         resolve_postgres_tuning_statements(&database_url).await;
 
-    let ResourceBootstrap { context, state } = wire_app_resources(
+    let ResourceBootstrap {
+        context,
+        state,
+        keeper,
+    } = wire_app_resources(
         Arc::clone(&config),
         settings,
         &database_url,
@@ -1383,6 +1402,9 @@ where
         state.settings_store().home().to_path_buf(),
         log_ends.clone(),
     ));
+    if let Some(keeper) = keeper {
+        tokio::spawn(keeper.run(shutdown.child_token()));
+    }
     let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
         context.postgres().pool().clone(), shutdown.child_token());
     let inspection = ferrex_server::infra::playback::inspector::spawn(

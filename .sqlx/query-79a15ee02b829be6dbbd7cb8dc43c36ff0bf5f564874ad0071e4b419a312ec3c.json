@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.roles\n                 (id, name, description, is_system, created_at)\n             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name) DO UPDATE\n             SET description = EXCLUDED.description,\n                 is_system = EXCLUDED.is_system,\n                 created_at = EXCLUDED.created_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Text",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "79a15ee02b829be6dbbd7cb8dc43c36ff0bf5f564874ad0071e4b419a312ec3c"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.account_content_policies\n         SET all_libraries = $2, updated_at = COALESCE($3, now()),\n             updated_by = $4, revision = extract(epoch FROM now())::bigint\n         WHERE account_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c4ddee8188e62b60c992b3c86345c2185bc2ef82c7c627c09a8a7d95de8fab4"
+}

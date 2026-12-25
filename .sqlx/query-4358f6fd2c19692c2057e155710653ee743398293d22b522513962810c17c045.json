@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.permissions (name, category, description)\n             VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE\n             SET category = EXCLUDED.category,\n                 description = EXCLUDED.description",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Varchar",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4358f6fd2c19692c2057e155710653ee743398293d22b522513962810c17c045"
+}

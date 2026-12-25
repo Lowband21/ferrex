@@ -1,0 +1,69 @@
+---
+title: "If the database is lost"
+description: "What Ferrex keeps in the server's own folder, what a new database gets back from it and what it does not, and what belongs in a backup."
+sidebar:
+  order: 3
+---
+
+Ferrex works with a PostgreSQL database. It also keeps the server's identity, the libraries and the accounts in a folder of its own. If the database is lost, start the server with an empty one: it puts these back by itself. Paired devices still find the server, and everybody signs in with the password they had.
+
+## The server's folder
+
+| Installation | Folder |
+| --- | --- |
+| NixOS | `/var/lib/ferrex` |
+| Another systemd service | The one that `StateDirectory=` names |
+| Container | `/config`. Mount a folder there that the server's account may write |
+| Anything else | The one that `FERREX_CONFIG_DIR` names |
+
+Without such a folder, accounts and libraries are only in the database. The server says so in its log when it starts. Every server needs a folder of its own.
+
+| File | What is in it |
+| --- | --- |
+| `server.json` | The identity by which paired devices know the server |
+| `libraries.json` | Libraries with their folders, their scan settings and whom a private one is shared with |
+| `people.json` | Accounts with their preferences, roles, permissions and the libraries they may see. Passwords and PINs are hashes |
+
+The files follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. Only the account that the server runs as can read them.
+
+When accounts or libraries are deleted, the file from before stays beside the new one as `people.previous.json` or `libraries.previous.json`. If several are deleted within an hour, it is the file from before the first of them.
+
+## What a new database gets back
+
+| What | How it comes back |
+| --- | --- |
+| The server's identity, libraries, accounts, passwords, PINs, roles and access to libraries | At once |
+| Titles, artwork and everything else that Ferrex finds in your folders | After a scan. Libraries that are scanned automatically start by themselves |
+| Sign-ins | Everybody signs in again, on every device |
+| Watch history, collections, channels and artwork that you added | Only from a backup of the database |
+
+The log says `the database was empty, and everything is back`, with the number of accounts and libraries.
+
+### If nothing comes back
+
+The server also starts if it cannot use the files, and then looks like a new one. Do not set it up again. The files are as they were, and the log names the reason:
+
+| The log says that a file | What to do |
+| --- | --- |
+| is missing | Put it back from the same backup as the others |
+| is damaged | Replace it with the `.previous.json` beside it or with one from a backup |
+| cannot be read | Give it to the account that the server runs as |
+| has a version that this server does not know | Update Ferrex |
+| belongs to another server | This database already has accounts or libraries of its own. To keep them, move the files out of the folder. To get back what is in the files, start with an empty database |
+
+Then restart the server. Until this is settled, nothing new is written to the folder.
+
+Direct remote access stays off in the meantime, because its key belongs to the identity in `server.json`.
+
+### After clearing everything in the app
+
+Whoever clears all data in the app does not get it back with the next start. If that was a mistake, stop the server and delete the database. Rename `people.previous.json` and `libraries.previous.json` to `people.json` and `libraries.json`, and start the server with an empty database.
+
+## Back up
+
+- **The server's folder.** It holds password hashes, so protect the backup like a password.
+- **`AUTH_PASSWORD_PEPPER`.** Passwords and PINs only work with the value they were set with. With another one all accounts are there, but nobody can sign in until the old value is back. On NixOS it is in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`.
+- **The key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes)**, if you use it. `FERREX_DIRECT_KEY_FILE` says where it is.
+- **The database**, for watch history, collections and channels.
+
+To move Ferrex to another machine, copy the folder, set the same `AUTH_PASSWORD_PEPPER`, and start the server there with an empty database.

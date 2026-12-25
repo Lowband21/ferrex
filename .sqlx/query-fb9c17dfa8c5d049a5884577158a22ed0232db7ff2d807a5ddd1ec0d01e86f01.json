@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, name, description,\n               COALESCE(is_system, false) AS \"is_system!\", created_at,\n               ARRAY(\n                   SELECT p.name::text FROM ferrex.role_permissions rp\n                   JOIN ferrex.permissions p ON p.id = rp.permission_id\n                   WHERE rp.role_id = r.id ORDER BY p.name\n               ) AS \"permissions!\"\n        FROM ferrex.roles r\n        ORDER BY id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_system!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "permissions!",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "fb9c17dfa8c5d049a5884577158a22ed0232db7ff2d807a5ddd1ec0d01e86f01"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.role_permissions (role_id, permission_id)\n             SELECT r.id, p.id FROM ferrex.roles r, ferrex.permissions p\n             WHERE r.name = $1 AND p.name = ANY($2) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "40c235ef623ed943d767cf1f5e519b5cd4becad7c09d1b832cd92b155aa0f2c2"
+}
