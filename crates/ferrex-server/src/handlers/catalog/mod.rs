@@ -5,7 +5,7 @@ use crate::{
         scan::record::{ScanCommand, record_scan},
         users::auth::middleware::auth_middleware,
     },
-    infra::{app_state::AppState, demo_mode},
+    infra::{app_state::AppState, author::to_the_end, demo_mode},
 };
 use axum::{
     Extension, Json, Router,
@@ -36,11 +36,18 @@ mod delivery;
 mod management;
 
 pub fn routes(state: AppState) -> Router<AppState> {
+    let orders = middleware::from_fn(to_the_end);
     Router::new()
-        .route(route::LIBRARIES, get(directory).post(register))
-        .route(route::MANAGE, post(management::manage))
+        .route(
+            route::LIBRARIES,
+            get(directory).post(register).layer(orders.clone()),
+        )
+        .route(
+            route::MANAGE,
+            post(management::manage).layer(orders.clone()),
+        )
         .route(route::MEMBERSHIP, put(membership))
-        .route(route::SCAN, post(scan))
+        .route(route::SCAN, post(scan).layer(orders))
         .route(route::PAGE, post(page))
         .route(route::CHANGES, post(changes))
         .route(route::CHILDREN, post(children))

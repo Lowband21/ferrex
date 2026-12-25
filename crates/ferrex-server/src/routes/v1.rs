@@ -77,6 +77,7 @@ use crate::{
     },
     infra::{
         app_state::AppState,
+        author::to_the_end,
         middleware::{api_compression_layer, playlist_compression_layer},
         scan::folder_inventory::{get_folder_inventory, get_scan_progress},
     },
@@ -93,7 +94,12 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .route(v1::auth::LOGIN, post(auth::handlers::login))
         .route(v1::auth::REFRESH, post(auth::handlers::refresh))
         .route(browser::LOGIN, post(auth::browser::login))
-        .route(browser::GO_ON, post(auth::browser::renew))
+        // A renewal works only once. So what comes of it is kept for the
+        // browser even if that went away meanwhile.
+        .route(
+            browser::GO_ON,
+            post(auth::browser::renew).layer(middleware::from_fn(to_the_end)),
+        )
         // Device authentication endpoints
         .route(
             v1::auth::device::LOGIN,
@@ -603,22 +609,26 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
 
 /// Create libraries routes
 fn create_libraries_routes(state: AppState) -> Router<AppState> {
+    let orders = middleware::from_fn(to_the_end);
     Router::new()
         //.route("/library/events/sse", get(media_events_sse_handler))
         .route(
             v1::libraries::COLLECTION,
-            get(get_libraries_with_media_handler).post(create_library_handler),
-        )
-        .route(v1::libraries::ITEM, get(get_library_handler))
-        .route(
-            v1::libraries::ITEM,
-            axum::routing::put(update_library_handler),
+            get(get_libraries_with_media_handler)
+                .post(create_library_handler)
+                .layer(orders.clone()),
         )
         .route(
             v1::libraries::ITEM,
-            axum::routing::delete(delete_library_handler),
+            get(get_library_handler)
+                .put(update_library_handler)
+                .delete(delete_library_handler)
+                .layer(orders.clone()),
         )
-        .route(v1::libraries::RESET, post(reset_library_handler))
+        .route(
+            v1::libraries::RESET,
+            post(reset_library_handler).layer(orders),
+        )
         .route(
             v1::libraries::DISCOVERY,
             get(discovery::get_library_discovery_handler),
@@ -723,6 +733,7 @@ fn create_scan_routes(state: AppState) -> Router<AppState> {
         .route(v1::transcripts::PURGE, post(purge_transcript_handler))
         .route(v1::transcripts::REBUILD, post(rebuild_transcript_handler))
         .route(v1::events::MEDIA, get(media_events_sse_handler))
+        .route_layer(middleware::from_fn(to_the_end))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware::auth_middleware,
@@ -746,7 +757,9 @@ fn create_image_routes(state: AppState) -> Router<AppState> {
 /// Create the administrative routes, for those who have the permission
 fn create_admin_routes(state: AppState) -> Router<AppState> {
     admin_routes()
-        // route_layer applies inside-out; add admin guard first so auth runs before it
+        // route_layer applies inside-out, so that nothing begins before both
+        // guards have agreed.
+        .route_layer(middleware::from_fn(to_the_end))
         .route_layer(middleware::from_fn(auth::middleware::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state,

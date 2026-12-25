@@ -2,12 +2,17 @@
 
 use std::net::IpAddr;
 
-use axum::http::{HeaderMap, header::USER_AGENT};
+use axum::{
+    extract::Request,
+    http::{HeaderMap, header::USER_AGENT},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
 use ferrex_core::{
     domain::server_changes::{Author, Change},
     error::MediaError,
 };
-use tracing::error;
+use tracing::{Instrument, error};
 
 use crate::infra::{
     app_state::AppState,
@@ -48,6 +53,19 @@ fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
     last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
 }
 
+/// Carries out what somebody orders to its end, even if they go away before
+/// the answer. Otherwise it could be done without getting on record.
+pub async fn to_the_end(request: Request, next: Next) -> Response {
+    if request.method().is_safe() {
+        return next.run(request).await;
+    }
+    let order = tokio::spawn(next.run(request).in_current_span());
+    order.await.unwrap_or_else(|error| {
+        let words = "This broke off. The server's log says why.";
+        AppError::internal_logged(words, error).into_response()
+    })
+}
+
 /// Makes a change outside the database. It is recorded first, but that only
 /// counts once it is made. So nothing changes that cannot be recorded.
 pub async fn recorded<T, E>(
@@ -78,4 +96,31 @@ pub const UNRECORDED: &str =
 /// Answers with [`UNRECORDED`]. The reason is in the log already.
 pub fn unrecorded(_: MediaError) -> AppError {
     AppError::internal(UNRECORDED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, http, middleware::from_fn, routing::post};
+    use tokio::sync::mpsc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn an_order_is_carried_out_even_if_nobody_waits_for_it() {
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let order = move || async move {
+            tell.send("begun").unwrap();
+            tokio::task::yield_now().await;
+            tell.send("done").unwrap();
+        };
+        let app = Router::new()
+            .route("/", post(order))
+            .route_layer(from_fn(to_the_end));
+        let request = http::Request::post("/").body(Body::empty()).unwrap();
+        let asks = tokio::spawn(app.oneshot(request));
+        assert_eq!(told.recv().await, Some("begun"));
+        asks.abort();
+        let _ = asks.await;
+        assert_eq!(told.recv().await, Some("done"));
+    }
 }

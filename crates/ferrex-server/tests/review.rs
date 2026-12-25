@@ -1001,6 +1001,36 @@ async fn two_people_can_decide_about_a_film_at_once(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_decision_counts_even_if_nobody_waits_for_it(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_server::infra::corrections::Corrections;
+
+    let files = ["Rocky/Rocky.mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Doubtful, 1).await?;
+    desk.decide(&items, Verdict::Choose { tmdb: 841 }).await?;
+
+    // It takes longer than an app has patience.
+    let corrections = Corrections::of(&desk.console.state);
+    let place = corrections.place(items[0].id.parse()?).await?;
+    let turn = corrections.turn(place).await?;
+    let undo = desk.decide(&items, Verdict::Undo);
+    let answer = tokio::time::timeout(Duration::from_secs(1), undo).await;
+    assert!(answer.is_err());
+    assert_eq!(desk.numbers().await?, [841]);
+    drop(turn);
+    let recorded = desk.on_record(2).await?;
+    assert_eq!(
+        recorded[1],
+        "anna library.undo_title: Took back Dune (1984) for Rocky/Rocky.mkv"
+    );
+    assert_eq!(desk.numbers().await?, [1366]);
+    assert_eq!(desk.wait(Group::Doubtful, 1).await?, items);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_title_without_poster_can_be_chosen(pool: PgPool) -> Result<()> {
     let films = ["Nachtzug/Nachtzug.mkv"];
     let shows = ["Hafenlichter/Season 1/Hafenlichter S01E01.mkv"];
