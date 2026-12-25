@@ -23,6 +23,8 @@ import com.ferrex.presentation.ffi.selectPlaybackTracks
 
 /** Runs before renderers start. Native explicit overrides are applied by Media3 after this policy. */
 internal class FerrexTrackSelector(context: Context,
+    /** Speakers came or went. */
+    private val outputChanged: () -> Unit = {},
     private val outputFit: ((Format) -> AudioOutputFit)? = null,
 ) : DefaultTrackSelector(context, FilmQualities) {
     private val output = AndroidAudioOutput(context.applicationContext)
@@ -31,8 +33,8 @@ internal class FerrexTrackSelector(context: Context,
     @Volatile private var film: FilmStart? = null
     private val manager = context.getSystemService(AudioManager::class.java)
     private val routeChanges = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = invalidate()
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = invalidate()
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { outputChanged(); invalidate() }
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { outputChanged(); invalidate() }
     }
     // Media3's own spatializer invalidation intentionally excludes TVs. Our policy does not.
     private val spatializerChanges = if (Build.VERSION.SDK_INT >= 32) SpatializerChanges(manager, ::invalidate) else null

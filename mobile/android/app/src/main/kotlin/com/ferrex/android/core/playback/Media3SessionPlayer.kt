@@ -9,6 +9,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -81,7 +82,7 @@ internal interface SessionPlayer {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
     private val renderers = FerrexRenderersFactory(context)
-    private val selector = FerrexTrackSelector(context)
+    private val selector = FerrexTrackSelector(context, outputChanged = renderers::outputChanged)
     private var preparedMediaId: String? = null
     private var playbackDefaults: PlaybackDefaults? = null
     private var startTrackPreferences: PlaybackTrackPreferences? = null
@@ -127,7 +128,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private val watchdog = object : Runnable {
         override fun run() { sampleWatchdog(); handler.postDelayed(this, 250) }
     }
-    private val audioRecovery = AudioDecoderRecovery(renderers::preferSoftware)
+    private val audioRecovery = AudioDecoderRecovery(renderers::preferSoftware, outputRefused = renderers::outputRefused)
     private var recoveringAudio = false
     private var errorDelivered = false
     private var released = false
@@ -178,6 +179,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                     override fun onRenderedFirstFrame(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) { firstVideoFrame = true; renderingObserved = true; videoReadiness = VideoReadiness() }
                     override fun onAudioPositionAdvancing(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
                         audioAdvancing = true
+                        stalls.soundMoves(eventTime.realtimeMs)
                         if (!hasVideo && media3.currentTracks.groups.isNotEmpty() && media3.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) renderingObserved = true
                     }
                     override fun onRendererReadyChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, rendererIndex: Int, rendererTrackType: Int, isRendererReady: Boolean) {
@@ -190,6 +192,16 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                         oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                         if (reason == Player.DISCONTINUITY_REASON_SEEK)
                             stalls.seek(eventTime.realtimeMs, oldPosition.positionMs, newPosition.positionMs, media3.bufferedPosition)
+                    }
+                    override fun onIsPlayingChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, isPlaying: Boolean) =
+                        stalls.playing(eventTime.realtimeMs, isPlaying)
+                    override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, config: AudioSink.AudioTrackConfig) =
+                        stalls.soundOutput(config.encoding, config.channelConfig, config.sampleRate, config.bufferSize)
+                    override fun onAudioUnderrun(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) =
+                        stalls.soundGap(eventTime.realtimeMs)
+                    override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, error: Exception) {
+                        val jump = error as? AudioSink.UnexpectedDiscontinuityException ?: return
+                        stalls.soundGap(eventTime.realtimeMs, (jump.actualPresentationTimeUs - jump.expectedPresentationTimeUs) / 1_000)
                     }
                     override fun onPlaybackStateChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, state: Int) {
                         stalls.stateChanged(eventTime.realtimeMs, state, stallProbe(eventTime.realtimeMs))
@@ -416,6 +428,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val still = StandstillPolicy.reduce(standstill, now, media3.isPlaying && !recoveringAudio, positionMs, telemetry.sample(now).failure)
         standstill = still.state
         still.failure?.let(::deliverFailure)
+        stalls.soundClock(now, media3.currentPosition, media3.isPlaying && media3.playbackParameters.speed == 1f)
         if (now - lastDiagnosticMs >= 1_000) {
             lastDiagnosticMs = now
             val sample = signals(now)

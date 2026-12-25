@@ -49,6 +49,50 @@ class PlaybackStallLogTest {
         assertEquals(listOf("start", "underrun", "seek", "seek", "other", "start"), causes())
     }
 
+    @Test fun soundThatStartsLateOrBreaksOffIsNamedWithoutALineForEachTime() {
+        log.playing(1_000, true)
+        log.soundMoves(3_600)
+        log.soundMoves(3_610) // Media3 says so once for each start. Another one is not a wait.
+        log.playing(9_000, false)
+        log.soundMoves(9_500)
+        assertEquals(listOf("sound_start waitMs=2600"), lines)
+
+        lines.clear()
+        for (at in 20_000L..22_000L step 100) log.soundGap(at)
+        log.soundGap(30_000, jumpMs = -250)
+        assertEquals(listOf("sound_gap cause=dry count=1", "sound_gap cause=dry count=10", "sound_gap cause=dry count=10",
+            "sound_gap cause=jump jumpMs=-250 count=1"), lines)
+    }
+
+    @Test fun soundThatTheOutputLosesOrTheFileLacksIsToldByTheClock() {
+        var position = 0L
+        fun played(ms: Long) = ms * 999_960 / 1_000_000 // No two clocks run alike.
+        fun play(from: Long, to: Long, lost: Long = 0) {
+            for (at in from until to step 250) log.soundClock(at, position + played(at - from), plays = true)
+            position += played(to - from) - lost
+        }
+        log.playing(0, true)
+        log.soundMoves(100)
+        lines.clear()
+        // Media3 closes in on the right position within a second.
+        position = -80; play(0, 1_000); position = 1_000
+        play(1_000, 180_000, lost = 40)
+        assertEquals(emptyList<String>(), lines)
+        play(180_000, 181_000, lost = -150)
+        play(181_000, 182_000)
+        assertEquals(2, lines.size)
+        assertTrue(lines[0], lines[0].startsWith("sound_shift ms=-"))
+        assertTrue(lines[1], lines[1].startsWith("sound_shift ms=15") || lines[1].startsWith("sound_shift ms=14"))
+        // A pause, a jump and another speed move the position in ways of their own.
+        lines.clear()
+        log.playing(182_000, false)
+        log.soundClock(182_000, position, plays = false)
+        log.playing(200_000, true)
+        log.soundMoves(200_500)
+        play(200_500, 210_000)
+        assertEquals(listOf("sound_start waitMs=500"), lines)
+    }
+
     @Test fun reconnectWhileBufferingClosesTheStallAndReleaseClosesAnOpenOne() {
         log.stateChanged(0, Player.STATE_BUFFERING, probe(0, 0))
         log.stateChanged(1_000, Player.STATE_READY, probe(5_000, 5_000, bytes = 500_000))

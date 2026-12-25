@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 /** One local decoder retry per prepared item, never a new controller or server operation. */
 internal class AudioDecoderRecovery(
     private val preferSoftware: (String) -> Unit,
+    private val outputRefused: (String) -> Unit = {},
     private val softwareSupports: (String) -> Boolean = FfmpegLibrary::supportsFormat,
 ) {
     private var attempted = false
@@ -33,6 +34,7 @@ internal class AudioDecoderRecovery(
         val playWhenReady = player.playWhenReady
         attempted = true
         preferSoftware(mime)
+        if (passthroughOutputFailed(failure)) outputRefused(mime)
         PlaybackDiagnosticLog.warn("Media3Playback", "Retrying audio with FFmpeg mime=$mime at ${position}ms")
         // Stop retains the existing item and track parameters. The Runtime
         // owner supplies authorization and fences this mutation; no ticket,

@@ -44,8 +44,8 @@ object PlaybackDiagnosticLog {
 
     fun redact(value: String): String = DiagnosticsRedactor.redactText(value)
 
-    // Release logcat keeps only bounded lines: one per session end, stall edge or applied seek.
-    private val releaseLogcatPrefixes = listOf("session_end ", "stall_start ", "stall_end ", "seek_applied ")
+    // Release logcat keeps only bounded lines: one per session end, stall edge, applied seek or change of the sound output.
+    private val releaseLogcatPrefixes = listOf("session_end ", "stall_start ", "stall_end ", "seek_applied ", "sound_")
 
     private fun record(level: Level, tag: String, message: String, throwable: Throwable?) {
         if (com.ferrex.android.BuildConfig.DEBUG || releaseLogcatPrefixes.any { message.startsWith(it) }) {

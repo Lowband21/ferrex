@@ -2,9 +2,10 @@ package com.ferrex.android.core.playback
 
 import androidx.media3.common.Player
 import java.util.Locale
+import kotlin.math.abs
 
 /**
- * Release-visible BUFFERING episodes and applied seeks: a few lines per episode, nothing per frame
+ * Release-visible BUFFERING episodes, applied seeks and the sound output: a few lines per episode, nothing per frame
  * or per event. A field capture then tells start-up, seeks and underruns apart, and compares
  * delivery (fill: buffer-front advance per wall second) with consumption. Positions, sizes and
  * rates only; never URLs, titles or tokens.
@@ -26,6 +27,11 @@ internal class PlaybackStallLog(private val emit: (String) -> Unit = { PlaybackD
     private var stall: Stall? = null
     private var lastSeekAtMs: Long? = null
     private var starting = true
+    private var silentSinceMs: Long? = null
+    private var gapAtMs: Long? = null
+    private var gaps = 0
+    private var movedAtMs = 0L
+    private var clock: Pair<Long, Long>? = null
 
     /**
      * A new item or retry, before its byte counter resets. Re-preparing a BUFFERING player (a
@@ -34,7 +40,7 @@ internal class PlaybackStallLog(private val emit: (String) -> Unit = { PlaybackD
      */
     fun prepared(nowMs: Long, probe: Probe) {
         finish(nowMs, "RESTART", probe)
-        starting = true; lastSeekAtMs = null
+        starting = true; lastSeekAtMs = null; silentSinceMs = null
     }
 
     /** Media3 drops its listeners before it goes IDLE on release, so an open episode ends here. */
@@ -46,9 +52,46 @@ internal class PlaybackStallLog(private val emit: (String) -> Unit = { PlaybackD
      * measures from it, so a skip within buffered media does not read as delivery.
      */
     fun seek(nowMs: Long, fromMs: Long, toMs: Long, bufferedPositionMs: Long) {
-        lastSeekAtMs = nowMs
+        lastSeekAtMs = nowMs; movedAtMs = nowMs
         stall?.let { it.fillFromMs = bufferedPositionMs; it.fillAtMs = nowMs }
         emit("seek_applied targetMs=$toMs deltaMs=${toMs - fromMs}")
+    }
+
+    /** The player says that it plays, or no longer. The clock only moves once the output does. */
+    fun playing(nowMs: Long, playing: Boolean) { silentSinceMs = if (playing) nowMs else null }
+
+    /** The output has begun, at the start and after every pause and jump. */
+    fun soundMoves(nowMs: Long) {
+        movedAtMs = nowMs
+        val since = silentSinceMs ?: return
+        silentSinceMs = null
+        emit("sound_start waitMs=${nowMs - since}")
+    }
+
+    /** Android has opened an output. [bufferBytes] have to be there before it begins. */
+    fun soundOutput(encoding: Int, channelMask: Int, sampleRate: Int, bufferBytes: Int) =
+        emit("sound_output encoding=$encoding channels=${Integer.bitCount(channelMask)} rate=$sampleRate bufferBytes=$bufferBytes")
+
+    /** The viewer hears a gap: the output ran dry, or the file goes on [jumpMs] from where it should. One line a second. */
+    fun soundGap(nowMs: Long, jumpMs: Long? = null) {
+        gaps += 1
+        if (nowMs - (gapAtMs ?: Long.MIN_VALUE / 2) < 1_000) return
+        emit("sound_gap cause=${if (jumpMs == null) "dry" else "jump jumpMs=$jumpMs"} count=$gaps")
+        gapAtMs = nowMs; gaps = 0
+    }
+
+    /**
+     * The film's position follows the sound output, which Media3 reads every ten seconds while a film plays on. It falls
+     * behind by the time for which the output had nothing to play, though the app had given it enough, and runs ahead by
+     * what is missing from the soundtrack. One line at most for each of those readings. [plays] at the usual speed.
+     */
+    fun soundClock(nowMs: Long, positionMs: Long, plays: Boolean) {
+        if (!plays || silentSinceMs != null || nowMs - movedAtMs < 3_000) { clock = null; return } // It is still settling.
+        val (since, from) = clock ?: (nowMs to positionMs).also { clock = it }
+        val shift = positionMs - from - (nowMs - since)
+        if (abs(shift) < 10 && nowMs - since < 60_000) return // No two clocks run alike.
+        clock = nowMs to positionMs
+        if (abs(shift) >= 10) emit("sound_shift ms=$shift afterMs=${nowMs - since}")
     }
 
     /** Repeating the current state is harmless: an open episode is never reopened. */

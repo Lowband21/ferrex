@@ -34,6 +34,8 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
     @Volatile var outputReady: Boolean = false
         private set
     @Volatile private var softwareMime: String? = null
+    /** What the speakers in use have refused to take as it is, whatever Android says of them. */
+    @Volatile private var refused = emptySet<String>()
 
     init {
         // Explicitly add only the audio extension. No experimental FFmpeg video renderer.
@@ -50,8 +52,17 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
     /** Called only by the current player's bounded, owner-authorized audio recovery. */
     fun preferSoftware(mime: String) { softwareMime = mime }
 
+    /** The next film with such sound would only start twice as well. */
+    fun outputRefused(mime: String) { refused = refused + mime }
+
+    /** Other speakers may take it. */
+    fun outputChanged() { refused = emptySet() }
+
     /** A genuinely new prepared item starts with the platform decoder again. */
     fun resetForMediaItem() { softwareMime = null }
+
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+        soundOutput(context, enableFloatOutput, enableAudioTrackPlaybackParams)
 
     override fun buildVideoRenderers(
         context: Context,
@@ -116,7 +127,7 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
             context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
             audioSink, eventHandler, eventListener, out,
         )
-        for (index in first until out.size) out[index] = softwareGated(out[index]) { softwareMime }
+        for (index in first until out.size) out[index] = softwareGated(out[index]) { it == softwareMime || it in refused }
         out += software
     }
 
@@ -178,10 +189,10 @@ internal fun subtitleRenderer(output: TextOutput, looper: Looper): Renderer =
  * the platform renderer implements (release of its audio sink, capability listeners) are
  * forwarded explicitly. Its speed and scheduling defaults keep their previous no-op behaviour.
  */
-internal fun softwareGated(platform: Renderer, softwareMime: () -> String?): Renderer {
+internal fun softwareGated(platform: Renderer, software: (String?) -> Boolean): Renderer {
     val capabilities = object : RendererCapabilities by platform.capabilities {
         override fun supportsFormat(format: Format): Int =
-            if (format.sampleMimeType == softwareMime()) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
+            if (software(format.sampleMimeType)) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
             else platform.capabilities.supportsFormat(format)
         override fun setListener(listener: RendererCapabilities.Listener) = platform.capabilities.setListener(listener)
         override fun clearListener() = platform.capabilities.clearListener()

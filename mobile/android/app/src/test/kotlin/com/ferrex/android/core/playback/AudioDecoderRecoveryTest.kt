@@ -96,8 +96,10 @@ class AudioDecoderRecoveryTest {
         // A route (e.g. USB speakers) advertised DTS passthrough and then refused the encoded AudioTrack.
         val state = PlayerState(outputError(sinkMime = "audio/vnd.dts"))
         val selected = mutableListOf<String>()
-        assertTrue(AudioDecoderRecovery(selected::add) { true }.retry(state.player, state.error) { true })
+        val refused = mutableListOf<String>()
+        assertTrue(AudioDecoderRecovery(selected::add, refused::add) { true }.retry(state.player, state.error) { true })
         assertEquals(listOf("audio/vnd.dts"), selected)
+        assertEquals("The next film need not try it", listOf("audio/vnd.dts"), refused)
         assertEquals(listOf("stop", "seek:2:12345", "prepare", "play:false"), state.calls)
         // Decoded PCM that cannot open its output would fail the same way in software.
         val pcm = PlayerState(outputError(sinkMime = MimeTypes.AUDIO_RAW))

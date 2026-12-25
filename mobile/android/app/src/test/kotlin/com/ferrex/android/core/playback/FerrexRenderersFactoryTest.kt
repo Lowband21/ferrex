@@ -35,7 +35,7 @@ class FerrexRenderersFactoryTest {
     @Test fun gatedPlatformRendererKeepsMedia3LifecycleAndCapabilityListener() {
         val platform = Platform()
         var softwareMime: String? = null
-        val gated = softwareGated(platform) { softwareMime }
+        val gated = softwareGated(platform) { it == softwareMime }
         val changed = mutableListOf<Renderer>()
         gated.capabilities.setListener { changed += it }
         platform.capabilitiesChanged()

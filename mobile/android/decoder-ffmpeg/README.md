@@ -3,7 +3,8 @@
 This is the audio-only AndroidX Media3 FFmpeg extension from upstream **1.5.1**,
 matching the application's Media3 version. The four Java files come from that
 tag. The internal decoder adds a standalone lint opt-in annotation and skips an
-empty sample that FFmpeg would otherwise reject, ending playback. If its
+empty sample that FFmpeg would otherwise reject, ending playback. It decodes at
+audio priority, so that loading a large file does not hold up the sound. If its
 constructor fails, it stops the decode thread that SimpleDecoder already started.
 The JNI source has four local fixes. TrueHD reset captures the requested PCM
 format before releasing its old codec context. When a decoder such as AC-3

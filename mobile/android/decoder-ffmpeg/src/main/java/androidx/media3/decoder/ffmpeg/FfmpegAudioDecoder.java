@@ -17,6 +17,7 @@ package androidx.media3.decoder.ffmpeg;
 
 import static androidx.media3.common.util.Assertions.checkNotNull;
 
+import android.os.Process;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -47,6 +48,7 @@ import java.util.List;
 
   private long nativeContext; // May be reassigned on resetting the codec.
   private boolean hasOutputFormat;
+  private boolean hasAudioPriority; // Only used on the decode thread.
   private volatile int channelCount;
   private volatile int sampleRate;
 
@@ -114,6 +116,12 @@ import java.util.List;
   @Nullable
   protected FfmpegDecoderException decode(
       DecoderInputBuffer inputBuffer, SimpleDecoderOutputBuffer outputBuffer, boolean reset) {
+    if (!hasAudioPriority) {
+      // SimpleDecoder leaves its thread at the default priority. The loading of a large file must not
+      // hold up the sound, which platform decoders make in a process of their own.
+      Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+      hasAudioPriority = true;
+    }
     if (reset) {
       nativeContext = ffmpegReset(nativeContext, extraData);
       if (nativeContext == 0) {
