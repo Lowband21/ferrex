@@ -632,6 +632,61 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .difference span { min-width: 0; }
 .difference .sign { width: 14px; height: 14px; margin-top: 3px; color: var(--dim); }
 
+/* Review */
+
+.groups { flex: none; display: flex; flex-direction: column; min-height: 0; }
+.groups .scroll button { width: 100%; height: 36px; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--edge); color: var(--soft); white-space: nowrap; }
+.groups .scroll button + button { border-top: 1px solid var(--seam); }
+.groups .scroll button:hover { background: var(--hover); }
+.groups .scroll button b { font-size: 13px; font-weight: 400; color: var(--dim); }
+.groups .scroll .selected { background: var(--selected); box-shadow: inset 3px 0 var(--live); color: var(--text); font-weight: 600; }
+.groups .scroll .selected .warn { font-weight: 600; color: var(--attention); }
+.list .filters { padding: 8px 12px; }
+.list .filters .choice { width: 100%; }
+
+.file { display: flex; border-bottom: 1px solid var(--seam); }
+.file > button:first-child { flex: 1; min-width: 0; min-height: 62px; display: flex; align-items: center; gap: 14px; padding: 7px 0 7px var(--edge); }
+.file:hover { background: var(--hover); }
+.file.selected { background: var(--selected); box-shadow: inset 3px 0 var(--live); }
+.file .words { flex: 1; min-width: 0; display: grid; }
+.file .words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .words > span { font-size: 13px; }
+.file .tick { width: 54px; flex: none; display: grid; place-items: center; }
+.tick i { width: 18px; height: 18px; display: grid; place-items: center; background: var(--well); border: 1px solid var(--seam-strong); }
+.tick:hover i { border-color: var(--dim); }
+.tick[aria-checked="true"] i { border-color: var(--live); color: var(--live); }
+.tick .sign { width: 13px; height: 13px; stroke-width: 2.5; }
+.thumb.tall { width: 32px; }
+
+.compared { border-top: 1px solid var(--seam-strong); }
+.across { overflow-x: auto; }
+.across table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.across td, .across th { height: 42px; padding: 0 16px; border-bottom: 1px solid var(--seam); text-align: left; }
+.across td + *, .across th + * { border-left: 1px solid var(--seam); }
+.across tr > :first-child { width: 122px; padding: 0 8px 0 var(--edge); font-weight: 400; color: var(--dim); position: sticky; left: 0; z-index: 1; background: var(--panel); }
+.across thead th { padding: 16px; vertical-align: top; }
+.across thead th > b, .across thead th > span, .across thead button > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.across thead th > b, .across thead button > b { margin-top: 12px; font-size: 17px; line-height: 24px; font-weight: 600; }
+.across thead button { width: 100%; }
+.across td > span { display: flex; align-items: center; gap: 8px; }
+.across td .same .sign { color: var(--live); }
+.across td .close .sign { color: var(--dim); }
+.across td .warn { color: var(--attention); }
+.across tbody td + td + td { cursor: pointer; }
+.across .chosen { background: color-mix(in srgb, var(--panel) 91%, var(--live)); }
+.across thead .chosen { box-shadow: inset 0 3px var(--live); }
+.across .poster { width: 118px; height: 176px; display: grid; place-items: center; color: var(--dim); background: var(--well); box-shadow: inset 0 1px 5px #000; }
+.across thead th .poster { display: grid; }
+.another { display: grid; grid-template-columns: 94px 1fr auto; align-items: center; gap: 10px; padding: 14px var(--edge); font-size: 13px; }
+.another .field { font-size: 14px; }
+.inline { display: none; }
+.taken { display: flex; margin-top: 8px; }
+.taken pre { flex: 1; min-width: 0; padding: 8px 12px; }
+.taken .action { height: auto; border-color: var(--seam); border-left: 0; }
+.changes.decision { border-color: var(--seam-strong); }
+.decision > div { display: grid; align-content: center; }
+.decision .action:not(.lead) { background: none; }
+
 /* Activity */
 
 .tabs { height: 44px; flex: none; display: flex; background: var(--track); border-bottom: 1px solid var(--seam-strong); }
@@ -736,6 +791,10 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .details > .close { display: flex; height: 36px; justify-content: flex-end; padding: 0 var(--edge); border: 0; border-bottom: 1px solid var(--seam-strong); background: var(--track); }
   .setting { grid-template-columns: minmax(160px, 1fr) minmax(200px, 1fr); }
   .setting .origin { grid-column: 2; margin-top: -8px; padding-bottom: 12px; }
+  /* Something is always picked there, so its details would always lie over
+     the work. They follow it instead. */
+  .review > .details { display: none; }
+  .review .inline { display: block; border-top: 1px solid var(--seam-strong); }
 }
 
 @media (max-width: 759px) {
@@ -775,6 +834,17 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .pane.list { width: auto !important; max-height: 38%; border-bottom: 1px solid var(--seam-strong); }
   .work > .seam { display: none; }
   .pane.details { width: auto !important; max-width: none; inset: 0; }
+  .review > .pane.list { max-height: 44%; }
+  .list .seam { display: none; }
+  .groups { height: auto !important; }
+  .groups .bar { display: none; }
+  .groups .scroll { flex: none; display: flex; border-bottom: 1px solid var(--seam-strong); }
+  .groups .scroll button { width: auto; flex: none; height: 44px; gap: 10px; padding: 0 14px; }
+  .groups .scroll button + button { border: 0; border-left: 1px solid var(--seam); }
+  .groups .scroll .selected { box-shadow: inset 0 -2px var(--live); }
+  .across tr > :first-child { width: 88px; }
+  .another { grid-template-columns: 1fr auto; }
+  .another > .dim { display: none; }
   .setting { grid-template-columns: 1fr; gap: 0; padding: 0 var(--edge); }
   .setting .words { padding: 13px 0 8px; }
   .setting .control { padding: 0 0 8px; }

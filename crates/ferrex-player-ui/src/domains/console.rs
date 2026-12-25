@@ -17,14 +17,11 @@ use ferrex_client_core::feature::{
     FeatureMethod, FeatureParameter, FeatureRequest,
 };
 use ferrex_console::{
-    activity,
     ask::{Answer, Method, Request, Trouble},
     clock::Clock,
     desk::{self, Download, Place},
     page::{Page, RIGHTS},
 };
-use ferrex_model::image::{BackdropSize, ImageQuery, ImageSize};
-use ferrex_player_api::services::api::ImageFetchResult;
 use ferrex_player_console::{Effect, Window};
 use ferrex_player_kit::{Kit, Panes, focus};
 use iced::{
@@ -195,11 +192,15 @@ fn carry_out(
                 on_desk(desk::Message::Answered(ask.clone(), answer))
             })
         }
-        desk::Effect::Picture(id) => {
-            Task::perform(picture(api, id), move |picture| match picture {
-                Some(picture) => in_window(
-                    ferrex_player_console::Message::Picture(id, picture),
-                ),
+        desk::Effect::Picture(address) => {
+            let known = picture(api, address.clone());
+            Task::perform(known, move |picture| match picture {
+                Some(picture) => {
+                    let address = address.clone();
+                    in_window(ferrex_player_console::Message::Picture(
+                        address, picture,
+                    ))
+                }
                 None => DomainMessage::NoOp,
             })
         }
@@ -230,49 +231,67 @@ fn host(address: &str) -> String {
 }
 
 async fn send(api: Arc<dyn ApiService>, request: Request) -> Answer {
-    let (path, query) = match request.path.split_once('?') {
-        Some((path, query)) => (path.to_owned(), query),
-        None => (request.path, ""),
-    };
+    let Request {
+        ask: _,
+        method,
+        path,
+        body,
+    } = request;
+    let request = outgoing(method, &path, body.map(String::into_bytes));
+    let reply = api.send_console_request(request, patience(&path)).await;
+    let reply = reply.ok_or_else(Trouble::unreachable)?;
+    let body = String::from_utf8_lossy(&reply.body).into_owned();
+    Ok((reply.status, body))
+}
+
+/// How long to wait for an answer.
+fn patience(path: &str) -> Duration {
+    Duration::from_secs(match path {
+        // The server asks TMDB several times about each file, and somebody
+        // can decide about hundreds of them.
+        ferrex_console::review::DECIDE => 10 * 60,
+        // It may ask somebody else first, such as TMDB about a key.
+        _ => 25,
+    })
+}
+
+fn outgoing(
+    method: Method,
+    address: &str,
+    body: Option<Vec<u8>>,
+) -> FeatureRequest {
+    let (path, query) = address.split_once('?').unwrap_or((address, ""));
     let query = url::form_urlencoded::parse(query.as_bytes());
-    let request = FeatureRequest {
-        method: match request.method {
+    FeatureRequest {
+        method: match method {
             Method::Get => FeatureMethod::Get,
             Method::Post => FeatureMethod::Post,
             Method::Put => FeatureMethod::Put,
             Method::Delete => FeatureMethod::Delete,
         },
-        read_only: request.method == Method::Get,
-        path,
+        read_only: method == Method::Get,
+        path: path.to_owned(),
         query: query
             .map(|(name, value)| FeatureParameter {
                 name: name.into_owned(),
                 value: value.into_owned(),
             })
             .collect(),
-        body: request.body.map(String::into_bytes),
+        body,
         maximum_bytes: MOST,
-    };
-    let reply = api.send_console_request(request).await;
-    let reply = reply.ok_or_else(Trouble::unreachable)?;
-    let body = String::from_utf8_lossy(&reply.body).into_owned();
-    Ok((reply.status, body))
+    }
 }
 
-async fn picture(api: Arc<dyn ApiService>, id: Uuid) -> Option<Handle> {
-    let path = activity::picture(id);
-    let size = ImageSize::Backdrop(BackdropSize::W1280);
-    let query = ImageQuery { iid: id, imz: size };
+async fn picture(api: Arc<dyn ApiService>, address: String) -> Option<Handle> {
     // The server may still have to fetch it itself.
-    for _ in 0..4 {
-        match api.get_image(&path, query).await.ok()? {
-            ImageFetchResult::Ready(bytes) => {
-                return Some(Handle::from_bytes(bytes));
-            }
-            ImageFetchResult::Pending { retry_after } => {
-                let pause = retry_after.unwrap_or(Duration::from_secs(2));
-                tokio::time::sleep(pause.min(Duration::from_secs(10))).await;
-            }
+    for pause in [1, 2, 4, 8] {
+        let request = outgoing(Method::Get, &address, None);
+        let patience = patience(&address);
+        let reply = api.send_console_request(request, patience).await?;
+        match reply.status {
+            200 => return Some(Handle::from_bytes(reply.body)),
+            202 => tokio::time::sleep(Duration::from_secs(pause)).await,
+            _ => return None,
         }
     }
     None
@@ -323,6 +342,25 @@ fn store_panes(panes: &Panes) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_follows_the_question_mark_goes_out_as_parameters() {
+        let sent = outgoing(Method::Get, "/a/b?for=fall%20%26%20rise", None);
+        assert_eq!(sent.path, "/a/b");
+        let [only] = sent.query.as_slice() else {
+            panic!()
+        };
+        assert_eq!((&*only.name, &*only.value), ("for", "fall & rise"));
+        assert!(sent.read_only);
+    }
+
+    #[test]
+    fn only_decisions_about_files_may_take_minutes() {
+        use ferrex_console::review::{DECIDE, REVIEW};
+
+        assert_eq!(patience(DECIDE).as_secs(), 600);
+        assert_eq!(patience(REVIEW).as_secs(), 25);
+    }
 
     #[test]
     fn a_server_is_called_by_its_host() {

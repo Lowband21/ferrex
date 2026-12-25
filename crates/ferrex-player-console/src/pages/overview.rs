@@ -273,7 +273,7 @@ fn tile<'a>(
                 bottom: kit.px(20.0),
                 left: kit.px(space::EDGE),
             });
-    let still = backdrop(kit, desk.picture(one.backdrop), words);
+    let still = backdrop(kit, desk.still(one), words);
     let still = match activity::progress(one) {
         Some(done) => still.progress(done),
         None => still,

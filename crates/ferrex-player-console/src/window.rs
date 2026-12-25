@@ -1,7 +1,9 @@
 //! The console in one window: what the shared desk does not know, which is how
 //! large the panes are, and what the artwork looks like.
 
+use ferrex_api_types::api::types::playback::Watching;
 use ferrex_console::{
+    activity,
     ask::Ask,
     day,
     desk::{self, Desk, Place},
@@ -10,7 +12,6 @@ use ferrex_console::{
 use ferrex_player_kit::{Change, Kit, Panes, workbench::STRIP};
 use iced::{Element, widget::image::Handle};
 use std::{collections::BTreeMap, ops::Deref};
-use uuid::Uuid;
 
 /// A desk that Iced draws.
 #[derive(Debug, Default)]
@@ -21,7 +22,8 @@ pub struct Window {
     pub(crate) lanes: Vec<Samples>,
     /// The times below the last day.
     pub(crate) times: [String; 5],
-    pictures: BTreeMap<Uuid, Handle>,
+    /// Artwork by its address.
+    pictures: BTreeMap<String, Handle>,
 }
 
 /// Something happened in the window.
@@ -29,8 +31,8 @@ pub struct Window {
 pub enum Message {
     /// Something happened on the desk.
     Desk(desk::Message),
-    /// Artwork arrived.
-    Picture(Uuid, Handle),
+    /// The artwork at this address arrived.
+    Picture(String, Handle),
     /// A seam was moved.
     Moved(Change),
     /// Opens or closes the log below every page.
@@ -86,8 +88,8 @@ impl Window {
                 }
                 effects.into_iter().map(Effect::Desk).collect()
             }
-            Message::Picture(id, picture) => {
-                self.pictures.insert(id, picture);
+            Message::Picture(address, picture) => {
+                self.pictures.insert(address, picture);
                 Vec::new()
             }
             Message::Moved(change) => {
@@ -114,8 +116,13 @@ impl Window {
         crate::frame::view(self, kit)
     }
 
-    /// Artwork by its id, if it is here.
-    pub(crate) fn picture(&self, id: Option<Uuid>) -> Option<Handle> {
-        self.pictures.get(&id?).cloned()
+    /// The wide picture behind a stream, if it is here.
+    pub(crate) fn still(&self, one: &Watching) -> Option<Handle> {
+        self.picture(Some(&activity::picture(one.backdrop?)))
+    }
+
+    /// The artwork at an address, if it is here.
+    pub(crate) fn picture(&self, address: Option<&str>) -> Option<Handle> {
+        self.pictures.get(address?).cloned()
     }
 }

@@ -9,6 +9,7 @@ pub(crate) mod log;
 mod overview;
 mod people;
 mod playback;
+mod review;
 mod settings;
 
 use crate::window::{self, Window};
@@ -18,7 +19,7 @@ use ferrex_console::{
     page::Page,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, cell, empty, facts, loading, panel, tabs,
+    Icon, Ink, Kit, Room, Seam, cell, empty, facts, loading, panel, tabs,
 };
 use iced::{Element, widget::column};
 
@@ -80,6 +81,7 @@ impl<'a, M: Clone + 'static> Parts<'a, M> {
 pub(crate) fn view<'a>(
     desk: &'a Window,
     kit: &Kit,
+    room: Room,
 ) -> (&'static str, Parts<'a, window::Message>) {
     let page = desk.page();
     let (name, parts) = if !desk.search.trim().is_empty() {
@@ -94,6 +96,8 @@ pub(crate) fn view<'a>(
         )
     } else if page == Page::Overview {
         return (page.name(), overview::view(desk, kit));
+    } else if page == Page::Review {
+        return (page.name(), review::view(desk, kit, room));
     } else {
         (page.name(), with_tabs(page, desk, kit))
     };

@@ -16,6 +16,7 @@ use crate::{
     machine::{self, Machine, Measurements},
     page::Page,
     people::{self, People},
+    review::{About, Heard, ReviewDesk},
     settings::SettingsDesk,
     viewing::{self, History, Statistics, Viewing},
 };
@@ -66,6 +67,8 @@ pub struct Console {
     pub people: Option<People>,
     /// Every library.
     pub libraries: Option<Libraries>,
+    /// Files whose match is missing or doubtful.
+    pub review: ReviewDesk,
     /// What the server did in the last 24 hours.
     pub day: Option<Day>,
     /// All backups.
@@ -321,6 +324,21 @@ impl Console {
             Ask::Form(_) | Ask::Folders(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
+            Ask::Review(number, about) => {
+                let heard = match about {
+                    About::List { .. } => read(answer).map(Heard::List),
+                    About::Case => read(answer).map(Heard::Case),
+                    About::Search(_) => read(answer).map(Heard::Titles),
+                    About::Effect(_) => read(answer).map(Heard::Effect),
+                    About::Decision => read(answer).map(Heard::Decided),
+                };
+                let about = about.clone();
+                let (requests, told) = self.review.hear(*number, about, heard);
+                if let Some(told) = told {
+                    self.say(told.text, told.wrong);
+                }
+                return requests;
+            }
             Ask::Viewing(number) => {
                 self.viewing.turn(*number, read::<History>(answer));
                 None

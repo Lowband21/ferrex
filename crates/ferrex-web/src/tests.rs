@@ -11,6 +11,7 @@ use ferrex_console::{
     question::Question,
     sample::{
         answer, coverage, devices, history, jobs, key, libraries, news, place,
+        settle,
     },
 };
 
@@ -38,7 +39,9 @@ fn stage() -> Element {
         };
         let mut desk = Desk::new(place);
         for message in news().into_iter().chain(happens) {
-            desk.update(message);
+            // Whatever a page asks for is there when it is drawn.
+            let effects = desk.update(message);
+            settle(&mut desk, effects);
         }
         Bench {
             state: Signal::new(State::In(person)),
@@ -130,6 +133,24 @@ fn a_library_shows_its_scan_and_is_put_together_from_folders() {
         Message::Answered(begin, Ok((200, answer(&place())))),
     ]);
     shows(&drawn, &["New library", "Concerts", "Take this folder"]);
+}
+
+#[test]
+fn a_file_is_compared_with_the_titles_it_could_be() {
+    let drawn = draw(vec![Message::Open(Page::Review)]);
+    shows(
+        &drawn,
+        &["Two films have this title", "The length points to 2006"],
+    );
+    shows(&drawn, &["Would settle it", "0:07", "Use The Fall (2006)"]);
+    shows(&drawn, &["Name the folder like this in Film finder:"]);
+    let other = [Message::Open(Page::Review), Message::ChooseTitle(652_004)];
+    shows(&draw(other.to_vec()), &["Use The Fall (2019)"]);
+    let more = [Message::Open(Page::Review), Message::Also("export".into())];
+    shows(
+        &draw(more.to_vec()),
+        &["2 files", "Nothing fits well", "Ignore"],
+    );
 }
 
 #[test]

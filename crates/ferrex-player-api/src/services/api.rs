@@ -95,11 +95,12 @@ pub trait ApiService: Send + Sync + Debug {
         None
     }
 
-    /// Send what the server console asks for. `None` when no answer came in
-    /// time.
+    /// Send what the server console asks for. `None` when no answer came
+    /// before the caller lost patience.
     async fn send_console_request(
         &self,
         _request: FeatureRequest,
+        _patience: Duration,
     ) -> Option<FilmReply> {
         None
     }

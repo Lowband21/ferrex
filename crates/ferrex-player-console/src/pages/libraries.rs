@@ -257,7 +257,9 @@ fn explained<'a>(
         .width(Length::Fill);
     let problems = one.problems().map(|words| {
         let detail = "They are missing until that is solved.";
+        let look = Message::ReviewLibrary(Some(one.id));
         attention(kit, words, detail)
+            .action(action(kit, "Look at them").on_press(look))
     });
     let facts = surface(Paint::none(), known(kit, one.facts()))
         .padding(kit.pad(space::GAP, space::EDGE))

@@ -1770,10 +1770,13 @@ impl ApiClient {
     }
 
     /// Send a request that the shared client rules made, and hand back
-    /// whatever the server says to it.
+    /// whatever the server says to it. The caller stops waiting for that after
+    /// `patience`. The connection has to last longer: one that ends by itself
+    /// means that the server is out of reach.
     pub(crate) async fn send_feature(
         &self,
         request: FeatureRequest,
+        patience: Duration,
     ) -> Result<FilmReply> {
         let method = match request.method {
             FeatureMethod::Get => reqwest::Method::GET,
@@ -1786,7 +1789,8 @@ impl ApiClient {
         let mut builder = self
             .client
             .request(method, self.build_url(&request.path))
-            .query(&query.collect::<Vec<_>>());
+            .query(&query.collect::<Vec<_>>())
+            .timeout(patience * 2);
         if let Some(body) = request.body {
             let json = "application/json";
             builder = builder.header(reqwest::header::CONTENT_TYPE, json);

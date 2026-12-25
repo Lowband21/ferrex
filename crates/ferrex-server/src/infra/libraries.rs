@@ -64,6 +64,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
             titles: number(holding.titles),
             episodes: number(holding.episodes),
             problems: number(holding.problems),
+            doubtful: 0,
             scan,
             ended: ended.map(over).collect(),
             people: people

@@ -6,6 +6,7 @@
 //! is open.
 
 use crate::{
+    activity,
     ask::{Answer, Ask, Method, Request, done, read},
     backup,
     clock::Clock,
@@ -17,6 +18,7 @@ use crate::{
     page::Page,
     people::{self, Draft},
     question::Question,
+    review::{Group, Verdict},
 };
 use ferrex_api_types::api::{
     routes::v1::admin::playback, types::playback::WatchingKey,
@@ -97,8 +99,8 @@ pub struct Desk {
     wanted: Option<String>,
     /// Something that waits for a yes.
     pub question: Option<Question>,
-    /// Artwork that was asked for.
-    pictures: BTreeSet<Uuid>,
+    /// Where the artwork is that was asked for.
+    pictures: BTreeSet<String>,
 }
 
 /// A form that is on its way to the server. Whoever sent it may write another
@@ -178,6 +180,24 @@ pub enum Message {
     Title(String),
     /// Goes further back in what was watched.
     OlderViewings,
+    /// Shows one group of the files that somebody should look at.
+    ReviewGroup(Group),
+    /// Shows those of one library, or of all, on whatever page this is.
+    ReviewLibrary(Option<Uuid>),
+    /// Goes further back in them.
+    OlderReview,
+    /// Looks at one of them.
+    Pick(String),
+    /// Adds one to those that are decided about together, or takes it out.
+    Also(String),
+    /// Chooses a title for it, by its number.
+    ChooseTitle(u64),
+    /// Something was typed into the search for another title.
+    TypeTitle(String),
+    /// Searches for it.
+    FindTitle,
+    /// Decides about everything that is picked.
+    Decide(Verdict),
     /// Shows when films and series with these words were watched.
     FindWatched(String),
     /// Shows the lines of the log with these words.
@@ -235,8 +255,9 @@ pub struct Download {
 pub enum Effect {
     /// Send this and come back with [`Message::Answered`].
     Ask(Request),
-    /// This artwork is shown for the first time.
-    Picture(Uuid),
+    /// This artwork is shown for the first time. It lies below the server's
+    /// address.
+    Picture(String),
     /// Fetch this file and save it, and come back with [`Message::Saved`].
     Save(Download),
     /// Put this on the clipboard.
@@ -393,6 +414,23 @@ impl Desk {
                 self.console.viewing.look_for(person, title)
             }
             Message::OlderViewings => self.console.viewing.go_back(),
+            Message::ReviewGroup(group) => self.console.review.open(group),
+            Message::ReviewLibrary(library) => {
+                // The page asks for all of them if it is not open yet.
+                let mut requests = match self.page() {
+                    Page::Review => Vec::new(),
+                    _ => self.open(Page::Review),
+                };
+                requests.extend(self.console.review.open_library(library));
+                requests
+            }
+            Message::OlderReview => self.console.review.go_back(),
+            Message::Pick(id) => self.console.review.pick(id),
+            Message::Also(id) => self.console.review.also(id),
+            Message::ChooseTitle(tmdb) => self.console.review.choose(tmdb),
+            Message::TypeTitle(text) => self.console.review.type_find(text),
+            Message::FindTitle => self.console.review.search(),
+            Message::Decide(verdict) => self.console.review.decide(verdict),
             Message::FindWatched(title) => {
                 let mut requests = self.open(Page::Activity);
                 self.tab = Tab::History;
@@ -497,7 +535,8 @@ impl Desk {
             Page::Backups => &["backup:"],
             Page::Playback => &["conversion:"],
             Page::Jobs => &["jobs:"],
-            Page::AllSettings => &["settings:", "room:"],
+            Page::Connections => &["connection:", "key:"],
+            Page::AllSettings => &["settings:", "room:", "kept:"],
             _ => &[],
         };
         let needs = self.console.health.iter().flat_map(|one| &one.needs);
@@ -514,6 +553,8 @@ impl Desk {
         let there = match remedy {
             health::Remedy::OpenPlayback => Some(Page::Playback),
             health::Remedy::OpenJobs => Some(Page::Jobs),
+            health::Remedy::OpenReview => Some(Page::Review),
+            health::Remedy::OpenConnections => Some(Page::Connections),
             _ => None,
         };
         let word = remedy.word().filter(|_| there != Some(self.page()))?;
@@ -531,6 +572,13 @@ impl Desk {
             Page::Jobs => {
                 let work = console.jobs.iter().flat_map(|jobs| &jobs.work);
                 work.map(|one| one.running).sum()
+            }
+            Page::Review => {
+                let libraries = console.libraries.iter();
+                let all = libraries.flat_map(|known| &known.all);
+                let all = all.map(|one| one.problems + one.doubtful).sum();
+                let known = console.review.known();
+                known.map_or(all, |known| known.open())
             }
             _ => 0,
         };
@@ -556,7 +604,12 @@ impl Desk {
         self.library = None;
         self.wanted = None;
         self.tab = page.tabs().first().copied().unwrap_or_default();
-        self.console.open(page)
+        let mut requests = self.console.open(page);
+        if page == Page::Review {
+            let library = self.console.review.library();
+            requests.extend(self.console.review.open_library(library));
+        }
+        requests
     }
 
     fn save_account(&mut self) -> Vec<Request> {
@@ -781,6 +834,8 @@ impl Desk {
             },
             health::Remedy::OpenPlayback => self.open(Page::Playback),
             health::Remedy::OpenJobs => self.open(Page::Jobs),
+            health::Remedy::OpenReview => self.open(Page::Review),
+            health::Remedy::OpenConnections => self.open(Page::Connections),
             health::Remedy::LookAgain => {
                 self.post("look again", health::LOOK_AGAIN, None)
             }
@@ -859,10 +914,14 @@ impl Desk {
     }
 
     /// Artwork that is shown for the first time.
-    fn new_pictures(&mut self) -> Vec<Uuid> {
+    fn new_pictures(&mut self) -> Vec<String> {
         let watching = self.console.activity.iter().flat_map(|a| &a.watching);
-        let shown = watching.filter_map(|one| one.backdrop);
-        shown.filter(|id| self.pictures.insert(*id)).collect()
+        let behind = watching.filter_map(|one| one.backdrop);
+        let shown = self.console.review.pictures().cloned();
+        let shown = behind.map(activity::picture).chain(shown);
+        shown
+            .filter(|path| self.pictures.insert(path.clone()))
+            .collect()
     }
 }
 

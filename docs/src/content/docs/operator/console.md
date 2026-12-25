@@ -21,6 +21,7 @@ On a phone the browser version fits too. Rarely used pages are easier on a large
 | Jobs | What runs in the background, what failed and why, and what happens every day. |
 | Log | What the server wrote down, as it happens. **Report** saves a text file for someone who helps you. It has no passwords or keys in it. |
 | Libraries | What each library holds, its folders and the disks under them, and its scans: start, pause or stop one. Add a library, or change how it is kept up to date. |
+| Review | Files without a title or with a doubtful one, files that cannot be read, and what somebody decided about them. |
 | Playback, Metadata, Network | The settings of each area, and for Playback also the hardware and how your library plays on each device. |
 | People | Accounts, what they may do and see, and their devices. |
 | Backups | When they are made, what is in them, and the way back. See [Backups](/operator/backups/). |
@@ -46,6 +47,16 @@ Give films and series a library each. The names of folders and files decide how 
 
 **Start over** forgets everything Ferrex knows about the files of a library and scans it from the start. **Delete** forgets the library. Neither touches a file.
 
+## A title is missing or wrong
+
+**Review** lists what needs a decision: files without a title, titles that could be wrong, files that cannot be read, and titles without details or artwork. Choose one to see what its name and the file itself say, beside the titles it could be. A check stands where both agree.
+
+**Use** takes the title that is marked. If the right one is not among them, search for it by its name, or paste its link or number from TMDB, IMDb or TVDB. The page says what a choice changes before you make it. What people watched moves along.
+
+Scans keep what you decide, also if the database is lost. **Decided** lists it, and **Take back** asks again. Tick several files to decide about them together.
+
+A folder that is named as the page suggests, title and year as in `The Fall (2006)`, matches without help next time.
+
 ## Change a setting
 
 A change waits at the bottom of the page until you press **Apply**, so you can make several and see what they do first. Beside each setting stands where its value comes from:
@@ -63,7 +74,7 @@ The files behind it are described in [Settings](/operator/settings/).
 
 ## When something needs you
 
-The Overview and the sign at the top show what does not go away by itself: a folder that does not answer, a key that is refused, a disk that fills up, a backup that failed, a film that could not be converted. Each says since when, what it means and what to do. It disappears once it is solved. **Check again** looks at once.
+The Overview and the sign at the top show what does not go away by itself: a folder that does not answer, a key that is refused, a disk that fills up, a backup that failed, accounts that are not kept outside the database, a film that could not be converted. Each says since when, what it means and what to do. It disappears once it is solved. **Check again** looks at once.
 
 If the server itself does not answer, the page says so and keeps showing what it knew last.
 

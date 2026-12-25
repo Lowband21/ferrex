@@ -58,6 +58,9 @@ pub struct Library {
     pub bytes: u64,
     /// Files and folders that no scan could use.
     pub problems: u64,
+    /// Titles that could be wrong.
+    #[serde(default)]
+    pub doubtful: u64,
     /// The scan that is going on.
     pub scan: Option<Scan>,
     /// Scans that ended, the latest first.
@@ -853,6 +856,7 @@ mod tests {
             episodes: 0,
             bytes: 5 << 40,
             problems: 0,
+            doubtful: 0,
             scan: None,
             ended: Vec::new(),
             people: Vec::new(),

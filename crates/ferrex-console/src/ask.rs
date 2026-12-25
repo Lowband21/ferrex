@@ -1,5 +1,6 @@
 //! What the console asks the server, and what comes back.
 
+use crate::review::About;
 use serde::{Deserialize, de::DeserializeOwned};
 
 /// Something to send to the server. Whoever draws the console sends it, with
@@ -79,6 +80,9 @@ pub enum Ask {
     Day,
     /// The folders in a folder of the server.
     Folders(String),
+    /// Files whose match is missing or doubtful. The number tells a late
+    /// answer from one that still matters.
+    Review(u64, About),
     /// All backups.
     Backups,
     /// What works in the background.

@@ -75,7 +75,7 @@ fn stream<'a>(
 ) -> Element<'a, Message> {
     let size =
         Size::new(Length::Fixed(kit.px(85.0)), Length::Fixed(kit.px(48.0)));
-    let picture = artwork(kit, desk.picture(one.backdrop), "", size);
+    let picture = artwork(kit, desk.still(one), "", size);
     let ink = if one.converted { Ink::Live } else { Ink::Dim };
     let row = entry(kit, one.title.as_str())
         .lead(picture)
@@ -114,7 +114,7 @@ fn details<'a>(
     let title = surface(Paint::none(), title)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill);
-    let head: Element<'a, Message> = match desk.picture(one.backdrop) {
+    let head: Element<'a, Message> = match desk.still(one) {
         Some(picture) => backdrop(kit, Some(picture), title)
             .height(kit.px(150.0))
             .onto(tone::RAISED)

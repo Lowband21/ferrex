@@ -2,12 +2,13 @@
 //! fails and backups are made.
 
 use crate::{
-    ask::Ask,
+    activity,
+    ask::{Answer, Ask, Method, Request},
     backup::{self, Backup, Backups, Holds, Why},
     browser::{self, Person},
     clock::Clock,
     day::{self, Work as Done},
-    desk::Message,
+    desk::{self, Desk, Message},
     health::{self, Health, Need, Remedy, Weight},
     jobs::{self, Failure, Jobs, Regular, Which, Work},
     libraries::{
@@ -16,12 +17,16 @@ use crate::{
     log::{self, Level, Line, Page as LogPage},
     machine::{self, Lane, Measurements, Unit},
     people::{self, Account, Device, Library, People, Role},
+    review::{
+        self, Candidate, Case, Compared, Effect, Evidence, Fits, Group, Item,
+        Review, Verdict,
+    },
     rights::{self, Exception},
     viewing::{self, Counted, Day, History, Hour, Statistics, Viewing},
 };
 use chrono::DateTime;
 use ferrex_api_types::api::{
-    routes::v1::admin::playback,
+    routes::v1::{admin::playback, images},
     types::playback::{
         ConversionLimits, ConverterStatus, CoverageReason, PlaybackActivity,
         PlaybackCoverage, PlaybackDevice, UnplayableFile, Watching,
@@ -150,7 +155,7 @@ pub fn health() -> Health {
             Need {
                 key: "backup:failed".into(),
                 weight: Weight::Attention,
-                since: "2026-12-24T03:00:00Z".into(),
+                since: "2026-12-25T03:00:00Z".into(),
                 title: "The last backup could not be made".into(),
                 detail: "The disk is full. The server tries again in an hour."
                     .into(),
@@ -285,13 +290,16 @@ pub fn backups() -> Backups {
         folder: "/var/lib/ferrex/backups".into(),
         next_at: Some("2026-12-26T03:00:00Z".into()),
         busy: None,
-        failed: None,
+        failed: Some("The disk is full".into()),
         restored: None,
         list: vec![
-            one(25, Why::Schedule, 8_120),
             one(24, Why::Schedule, 8_112),
-            one(23, Why::Update, 8_104),
+            Backup {
+                made_at: "2026-12-23T20:14:05Z".into(),
+                ..one(23, Why::Update, 8_110)
+            },
             one(23, Why::Schedule, 8_104),
+            one(22, Why::Schedule, 8_097),
             one(12, Why::Asked, 7_990),
         ],
     }
@@ -552,6 +560,7 @@ pub fn libraries() -> Libraries {
         episodes: 0,
         bytes: 0,
         problems: 0,
+        doubtful: 0,
         scan: None,
         ended: Vec::new(),
         people: [(1, "Anna"), (2, "Ben")]
@@ -697,6 +706,164 @@ pub fn place() -> Place {
     }
 }
 
+/// Where a poster of this household is.
+pub fn poster(number: u128) -> String {
+    let id = Uuid::from_u128(number);
+    images::IID_ITEM.replace("{iid}", &id.to_string())
+}
+
+/// Files that need somebody.
+pub fn review() -> Review {
+    let (films, series) = (20, 22);
+    let item = |id: &str, name: &str, why: &str, library| Item {
+        id: id.into(),
+        group: Group::Unmatched,
+        name: name.into(),
+        why: why.into(),
+        library: Uuid::from_u128(library),
+        poster: None,
+        best: None,
+    };
+    let counted = |(group, count)| review::Counted { group, count };
+    let groups = [
+        (Group::Unmatched, 6),
+        (Group::Doubtful, 8),
+        (Group::Unreadable, 2),
+        (Group::Details, 3),
+        (Group::Decided, 12),
+    ];
+    let office = "The Office 1\u{d7}04";
+    let items = vec![
+        Item {
+            poster: Some(poster(4)),
+            best: Some("The Fall (2006)".into()),
+            ..item("the-fall", "The Fall", "Two films have this title", films)
+        },
+        item(
+            "s02e14",
+            "S02E14E15 part 2",
+            "Episode number is unclear",
+            series,
+        ),
+        item("export", "holiday_export_final", "Nothing found", films),
+        item("himmel", "Der Himmel ueber", "Name was cut short", films),
+        item("extras", "Extras disc 3", "Not a film or episode", series),
+        item("office", office, "Two series have this title", series),
+    ];
+    Review {
+        groups: groups.map(counted).into(),
+        libraries: 2,
+        items,
+        next: None,
+    }
+}
+
+/// Everything about two of them: one with two titles that fit, and one
+/// without any.
+pub fn cases() -> Vec<Case> {
+    let compared = |fits: [Fits; 5]| {
+        let evidence = [
+            Evidence::Title,
+            Evidence::Year,
+            Evidence::Length,
+            Evidence::Spoken,
+            Evidence::Notes,
+        ];
+        let compared = evidence.into_iter().zip(fits);
+        let compared =
+            compared.map(|(evidence, fits)| Compared { evidence, fits });
+        compared.collect::<Vec<_>>()
+    };
+    let title = Candidate {
+        tmdb: 14_784,
+        title: "The Fall".into(),
+        year: Some(2006),
+        note: None,
+        by: Some("Tarsem Singh".into()),
+        minutes: Some(117),
+        spoken: vec!["English".into()],
+        poster: Some(poster(4)),
+        backdrop: Some(activity::picture(Uuid::from_u128(5))),
+        fits: compared([
+            Fits::Same,
+            Fits::Unknown,
+            Fits::Same,
+            Fits::Same,
+            Fits::Unknown,
+        ]),
+    };
+    let other = Candidate {
+        tmdb: 652_004,
+        year: Some(2019),
+        note: Some("Short film".into()),
+        by: Some("Jonathan Glazer".into()),
+        minutes: Some(7),
+        spoken: Vec::new(),
+        poster: None,
+        backdrop: None,
+        fits: compared([
+            Fits::Same,
+            Fits::Unknown,
+            Fits::Different,
+            Fits::Unknown,
+            Fits::Unknown,
+        ]),
+        ..title.clone()
+    };
+    let items = review().items;
+    let can = vec![Verdict::LookAgain, Verdict::Ignore];
+    vec![
+        Case {
+            item: items[0].clone(),
+            hint: Some("The length points to 2006".into()),
+            story: "Both films fit the name equally well, so Ferrex asked \
+                    instead of guessing."
+                .into(),
+            file: review::File {
+                name: "The.Fall.1080p.BluRay.mkv".into(),
+                place: "Films / The Fall".into(),
+                path: "/mnt/media/films/The Fall/The.Fall.1080p.BluRay.mkv"
+                    .into(),
+                title: Some("The Fall".into()),
+                minutes: Some(117),
+                spoken: vec!["English".into()],
+                ..review::File::default()
+            },
+            candidates: vec![title, other],
+            now: None,
+            can: can.clone(),
+        },
+        Case {
+            item: items[2].clone(),
+            hint: None,
+            story: "No film at TMDB has a name like this. If it is a video of \
+                    your own, it can stay as it is named."
+                .into(),
+            file: review::File {
+                name: "holiday_export_final.mp4".into(),
+                place: "Films".into(),
+                path: "/mnt/media/films/holiday_export_final.mp4".into(),
+                title: Some("holiday export final".into()),
+                minutes: Some(14),
+                ..review::File::default()
+            },
+            candidates: Vec::new(),
+            now: None,
+            can,
+        },
+    ]
+}
+
+/// What it changes that the first one is the older film.
+pub fn effect() -> Effect {
+    Effect {
+        files: 1,
+        folder: Some("The Fall (2006)".into()),
+        program: Some("Film finder".into()),
+        ..Effect::default()
+    }
+}
+
 /// Devices that have played something.
 pub fn devices() -> Vec<PlaybackDevice> {
     let names = [
@@ -751,6 +918,26 @@ pub fn answer(data: &impl Serialize) -> String {
     serde_json::json!({ "status": "success", "data": data }).to_string()
 }
 
+/// What a server with this household answers when it is asked something.
+pub fn reply(request: &Request) -> Option<Answer> {
+    let address = request.path.split('?').next()?;
+    let mut all = answers().into_iter();
+    let (_, answer) = all.find(|(known, _)| known == address)?;
+    (request.method == Method::Get).then_some(Ok((200, answer)))
+}
+
+/// Has that server answer what a desk asks, and what it asks because of that.
+pub fn settle(desk: &mut Desk, mut effects: Vec<desk::Effect>) {
+    while let Some(effect) = effects.pop() {
+        let desk::Effect::Ask(request) = effect else {
+            continue;
+        };
+        if let Some(answer) = reply(&request) {
+            effects.extend(desk.update(Message::Answered(request.ask, answer)));
+        }
+    }
+}
+
 /// Everything that a console hears in its first moments.
 pub fn news() -> Vec<Message> {
     let heard = [
@@ -775,12 +962,12 @@ pub fn news() -> Vec<Message> {
 }
 
 /// What a server with this household answers, by the address that is asked.
-pub fn answers() -> Vec<(&'static str, String)> {
+pub fn answers() -> Vec<(String, String)> {
     let anna = Person {
         name: "Anna".into(),
         looks_after: true,
     };
-    vec![
+    let pages = [
         (browser::SESSION, answer(&anna)),
         (health::HEALTH, answer(&health())),
         (machine::MACHINE, answer(&machine())),
@@ -798,5 +985,16 @@ pub fn answers() -> Vec<(&'static str, String)> {
         (jobs::JOBS, answer(&jobs())),
         (viewing::HISTORY, answer(&history())),
         (viewing::STATISTICS, answer(&statistics())),
-    ]
+        (review::REVIEW, answer(&review())),
+    ];
+    let pages = pages.map(|(address, answer)| (address.to_owned(), answer));
+    let cases = cases().into_iter().flat_map(|case| {
+        let at = |address: &str| address.replace("{id}", &case.item.id);
+        [
+            (at(review::CASE), answer(&case)),
+            (at(review::SEARCH), answer(&case.candidates)),
+            (at(review::EFFECT), answer(&effect())),
+        ]
+    });
+    pages.into_iter().chain(cases).collect()
 }

@@ -4,6 +4,7 @@
 //! Set `FERREX_CONSOLE_PICTURES` to a folder to keep what was drawn.
 
 use ferrex_console::{
+    activity,
     ask::{Answer, Ask},
     desk::{self, Message as Do, Place, Subject, Tab},
     libraries::Edit as Change,
@@ -11,7 +12,7 @@ use ferrex_console::{
     people::Edit,
     sample::{
         answer, coverage, devices, history, jobs, key, libraries, news, people,
-        place, settings, statistics,
+        place, poster, reply, settings, statistics,
     },
 };
 use ferrex_player_console::{Effect, Message, Window};
@@ -41,10 +42,13 @@ fn desk() -> Window {
         act(&mut desk, message);
     }
     if let Some(folder) = std::env::var_os("FERREX_CONSOLE_ART") {
-        for number in 1..=3_u128 {
+        for number in 1..=5_u128 {
             let file = PathBuf::from(&folder).join(format!("{number}.jpg"));
             let picture = Handle::from_bytes(std::fs::read(file).unwrap());
-            desk.update(Message::Picture(Uuid::from_u128(number), picture));
+            let wide = activity::picture(Uuid::from_u128(number));
+            for address in [poster(number), wide] {
+                desk.update(Message::Picture(address, picture.clone()));
+            }
         }
     }
     desk
@@ -58,6 +62,19 @@ fn act(window: &mut Window, message: Do) -> Vec<desk::Effect> {
         Effect::KeepPanes(_) => None,
     });
     effects.collect()
+}
+
+/// Has the server answer what the desk asks, and what it asks because of
+/// that.
+fn settle(window: &mut Window, mut effects: Vec<desk::Effect>) {
+    while let Some(effect) = effects.pop() {
+        let desk::Effect::Ask(request) = effect else {
+            continue;
+        };
+        if let Some(answer) = reply(&request) {
+            effects.extend(act(window, Do::Answered(request.ask, answer)));
+        }
+    }
 }
 
 fn keep(name: &str, desk: &Window, kit: &Kit, size: Size) {
@@ -150,6 +167,18 @@ fn every_page_can_be_drawn() {
     let history = Ask::History("scanning.watch.every".into());
     act(&mut desk, Do::Answered(history, ok(&Vec::<()>::new())));
     keep("libraries-scanning", &desk, &kit, usual);
+
+    let effects = act(&mut desk, Do::Open(Page::Review));
+    settle(&mut desk, effects);
+    keep("review", &desk, &kit, usual);
+    keep("review-small", &desk, &kit, Size::new(900.0, 640.0));
+    let effects = act(&mut desk, Do::Pick("export".into()));
+    settle(&mut desk, effects);
+    keep("review-nothing", &desk, &kit, usual);
+    for also in ["himmel", "the-fall"] {
+        act(&mut desk, Do::Also(also.into()));
+    }
+    keep("review-together", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::AllSettings));
     act(&mut desk, Do::Section("sign_in".into()));
@@ -245,6 +274,17 @@ fn a_library_is_added_and_its_scan_is_stopped() {
     press(&mut stage, &mut desk, "Take this folder");
     let effects = press(&mut stage, &mut desk, "Save");
     assert_eq!(asked(&effects), ["POST /api/v1/admin/libraries"]);
+}
+
+#[test]
+fn a_file_gets_another_title() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    let effects = act(&mut desk, Do::Open(Page::Review));
+    settle(&mut desk, effects);
+    press(&mut stage, &mut desk, "2019, short film");
+    let effects = press(&mut stage, &mut desk, "Use The Fall (2019)");
+    assert_eq!(asked(&effects), ["POST /api/v1/admin/review/decide"]);
 }
 
 #[test]

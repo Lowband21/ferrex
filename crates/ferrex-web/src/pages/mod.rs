@@ -10,6 +10,7 @@ pub mod log;
 mod overview;
 mod people;
 mod playback;
+mod review;
 pub mod settings;
 
 use crate::{
@@ -163,6 +164,7 @@ fn of(page: Page, bench: Bench) -> Parts {
         Page::Libraries if bench.desk.read().tab == Tab::Libraries => {
             libraries::view(bench)
         }
+        Page::Review => review::view(bench),
         Page::AllSettings => settings::all(bench),
         page => settings::page(bench, page),
     }

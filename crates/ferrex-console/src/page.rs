@@ -142,7 +142,7 @@ impl Page {
 
     /// Whether there is something on it. An empty page is not in the menu.
     pub fn is_ready(self) -> bool {
-        !matches!(self, Self::Review | Self::Connections)
+        self != Self::Connections
     }
 
     /// Its parts, if it has several. The first one opens with it.

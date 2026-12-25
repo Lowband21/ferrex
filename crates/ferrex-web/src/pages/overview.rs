@@ -5,7 +5,7 @@ use crate::{
     bench::Bench,
     charts::{Lane, capacity, ribbon},
     controls::{
-        Picture, action, attention, bar, empty, ink, loading, progress, sign,
+        action, attention, bar, empty, ink, loading, picture, progress, sign,
     },
     seam::{Line, Seam, share},
 };
@@ -125,7 +125,7 @@ fn tile(bench: Bench, at: usize, one: &Watching) -> Element {
             onclick: move |_| {
                 if let Some(look) = look.clone() { bench.act(look); }
             },
-            Picture { id: one.backdrop }
+            {picture(one.backdrop.map(activity::picture).as_deref())}
             span { class: "words",
                 b { "{one.title}" }
                 span { class: "who", {sound} "{activity::who(one)}" }

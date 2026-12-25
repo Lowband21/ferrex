@@ -1737,19 +1737,18 @@ impl ApiService for ApiClientAdapter {
         request: FeatureRequest,
     ) -> Option<FilmReply> {
         // A film the server has not looked into before takes it a while.
-        let answer = self.client.send_feature(request);
-        let answer = tokio::time::timeout(Duration::from_secs(10), answer);
-        answer.await.ok()?.ok()
+        let patience = Duration::from_secs(10);
+        let answer = self.client.send_feature(request, patience);
+        tokio::time::timeout(patience, answer).await.ok()?.ok()
     }
 
     async fn send_console_request(
         &self,
         request: FeatureRequest,
+        patience: Duration,
     ) -> Option<FilmReply> {
-        // The server may ask somebody else first, such as TMDB about a key.
-        let answer = self.client.send_feature(request);
-        let answer = tokio::time::timeout(Duration::from_secs(25), answer);
-        answer.await.ok()?.ok()
+        let answer = self.client.send_feature(request, patience);
+        tokio::time::timeout(patience, answer).await.ok()?.ok()
     }
 
     async fn download(
@@ -2128,5 +2127,35 @@ mod home_layout_service_tests {
             Err(RepositoryError::HttpStatus { status: 503, .. })
         ));
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod patience_tests {
+    use super::*;
+    use crate::testing::http::{Http, Reply};
+    use ferrex_client_core::feature::FeatureMethod;
+
+    #[tokio::test]
+    async fn the_console_waits_as_long_as_it_has_patience() {
+        let server = Http::new(|_| {
+            std::thread::sleep(Duration::from_millis(500));
+            Reply::raw(200, "{}".into())
+        });
+        let client = Arc::new(ApiClient::new(server.url.clone()));
+        let adapter = ApiClientAdapter::new(client);
+        for (patience, status) in [(50, None), (10_000, Some(200))] {
+            let request = FeatureRequest {
+                method: FeatureMethod::Post,
+                read_only: false,
+                path: "/api/v1/admin/review/decide".into(),
+                query: Vec::new(),
+                body: None,
+                maximum_bytes: 100,
+            };
+            let patience = Duration::from_millis(patience);
+            let reply = adapter.send_console_request(request, patience).await;
+            assert_eq!(reply.map(|reply| reply.status), status);
+        }
     }
 }

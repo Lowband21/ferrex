@@ -1,0 +1,1590 @@
+//! Files whose match is missing or doubtful, and what to do about them.
+
+use crate::{
+    ask::{Ask, Method, Request, Trouble},
+    clock::{count, many},
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// What there is to look at. The answer is a [`Review`]. `?group=` names the
+/// group that is wanted, `?library=` a library, and `?after=` where to go on.
+pub const REVIEW: &str = "/api/v1/admin/review";
+/// Everything about one of them, as a [`Case`].
+pub const CASE: &str = "/api/v1/admin/review/{id}";
+/// Titles that fit some words, a year, or a link or number of TMDB, IMDb or
+/// TVDB, as a list of [`Candidate`]s. `?for=` has the words.
+pub const SEARCH: &str = "/api/v1/admin/review/{id}/search";
+/// What it would change to choose a title, as an [`Effect`]. `?tmdb=` names
+/// the title.
+pub const EFFECT: &str = "/api/v1/admin/review/{id}/effect";
+/// Carries out a [`Decision`]. The answer is [`Decided`].
+pub const DECIDE: &str = "/api/v1/admin/review/decide";
+
+/// What there is to look at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    /// How many there are in each group, also where there are none.
+    pub groups: Vec<Counted>,
+    /// In how many libraries they are.
+    pub libraries: u64,
+    /// Those of the group that was asked for, the latest first.
+    pub items: Vec<Item>,
+    /// Asks for those after these.
+    pub next: Option<String>,
+}
+
+/// How many there are in a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counted {
+    /// The group.
+    pub group: Group,
+    /// How many are in it.
+    pub count: u64,
+}
+
+/// Why something is here.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    /// Nothing fits, or several titles fit equally well.
+    #[default]
+    Unmatched,
+    /// Something was chosen, but not everything speaks for it.
+    Doubtful,
+    /// The file or folder cannot be read or used.
+    Unreadable,
+    /// The title is right, but its details or artwork are missing.
+    Details,
+    /// Somebody decided about it.
+    Decided,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A film, a series or a file that somebody should look at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    /// Its name in addresses, which stays the same.
+    pub id: String,
+    /// Why it is here.
+    pub group: Group,
+    /// The title that the file says, or else the name of the file.
+    pub name: String,
+    /// The same in a few words, such as `Two films have this title`.
+    pub why: String,
+    /// The library it is in.
+    pub library: Uuid,
+    /// Where artwork for it is, below the server's address.
+    pub poster: Option<String>,
+    /// The title that fits best, if one fits well enough to take it without
+    /// a closer look, such as `The Fall (2006)`.
+    pub best: Option<String>,
+}
+
+/// Everything about one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Case {
+    /// What it is.
+    pub item: Item,
+    /// What speaks for one of the titles, as in `The length points to 2006`.
+    pub hint: Option<String>,
+    /// What happened, in one or two sentences.
+    pub story: String,
+    /// What the file says about itself.
+    pub file: File,
+    /// Titles that it could be, the best one first.
+    pub candidates: Vec<Candidate>,
+    /// The number of the title that it has at the moment.
+    pub now: Option<u64>,
+    /// What can be done about it, without choosing a title.
+    pub can: Vec<Verdict>,
+}
+
+/// What a file, or the folder of a series, says about itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    /// The name of the file or folder.
+    pub name: String,
+    /// The library and the folders it is in, as in `Films / The Fall`.
+    pub place: String,
+    /// Where it is on the server.
+    pub path: String,
+    /// What a series has, as in `3 seasons with 41 episodes`.
+    pub holds: Option<String>,
+    /// The title in its name.
+    pub title: Option<String>,
+    /// The year in its name.
+    pub year: Option<i32>,
+    /// How long it is, in minutes.
+    pub minutes: Option<u32>,
+    /// What is spoken in it, such as `English`.
+    pub spoken: Vec<String>,
+    /// What notes beside it say, as in `TMDB 14784 in the NFO file`.
+    pub notes: Vec<String>,
+}
+
+/// A title that it could be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    /// Its number at TMDB.
+    pub tmdb: u64,
+    /// Its title.
+    pub title: String,
+    /// When it came out.
+    pub year: Option<i32>,
+    /// What else tells it from others, such as `Short film`.
+    pub note: Option<String>,
+    /// Who made it.
+    pub by: Option<String>,
+    /// How long it is, in minutes.
+    pub minutes: Option<u32>,
+    /// What is spoken in it.
+    pub spoken: Vec<String>,
+    /// Where its poster is, below the server's address.
+    pub poster: Option<String>,
+    /// Where a wide picture of it is.
+    pub backdrop: Option<String>,
+    /// How it compares with the file. What is missing cannot be compared.
+    pub fits: Vec<Compared>,
+}
+
+/// How a title compares with a file in one respect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compared {
+    /// In which.
+    pub evidence: Evidence,
+    /// How well.
+    pub fits: Fits,
+}
+
+/// What titles and files have in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    /// The title.
+    Title,
+    /// The year.
+    Year,
+    /// How long it is.
+    Length,
+    /// What is spoken.
+    Spoken,
+    /// What notes beside the file say.
+    Notes,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How well something fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fits {
+    /// It is the same.
+    Same,
+    /// It is almost the same.
+    Close,
+    /// It is something else.
+    Different,
+    /// Nobody can say.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What somebody decides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Verdict {
+    /// It is this title.
+    Choose {
+        /// Its number at TMDB.
+        tmdb: u64,
+    },
+    /// Each of them is the title that fits it best.
+    ChooseBest,
+    /// The title that it has is right.
+    Confirm,
+    /// Nobody needs to hear of it again.
+    Ignore,
+    /// What was decided about it no longer counts.
+    Undo,
+    /// It was moved, renamed or repaired, so it is worth another look.
+    LookAgain,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What somebody decided about one or more of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    /// Which.
+    pub ids: Vec<String>,
+    /// What.
+    pub verdict: Verdict,
+}
+
+/// What came of a decision.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decided {
+    /// Those it was carried out for.
+    pub done: Vec<String>,
+    /// Those it was not carried out for, and why.
+    pub refused: Vec<Refused>,
+}
+
+/// Something that a decision was not carried out for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    /// Which.
+    pub id: String,
+    /// Why, in a sentence without a full stop.
+    pub why: String,
+}
+
+/// What it would change to choose a title.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effect {
+    /// How many files get another title.
+    pub files: u64,
+    /// The title that they have now, as in `The Fall (2019)`.
+    pub replaces: Option<String>,
+    /// A title in the library that they join, because it is the same.
+    pub joins: Option<String>,
+    /// How many people have watched some of it.
+    pub people: u64,
+    /// How to name the folder so that it is found without help next time.
+    pub folder: Option<String>,
+    /// What people call the program that names the folders here.
+    pub program: Option<String>,
+}
+
+impl Group {
+    /// Those to choose from, in the order they are listed.
+    pub const ALL: [Self; 5] = [
+        Self::Unmatched,
+        Self::Doubtful,
+        Self::Unreadable,
+        Self::Details,
+        Self::Decided,
+    ];
+
+    /// What to call it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Unmatched => "Not matched",
+            Self::Doubtful => "Could be wrong",
+            Self::Unreadable => "Cannot be read",
+            Self::Details => "Details missing",
+            Self::Decided => "Decided",
+            Self::Unknown => "Other",
+        }
+    }
+
+    /// Its name in addresses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unmatched => "unmatched",
+            Self::Doubtful => "doubtful",
+            Self::Unreadable => "unreadable",
+            Self::Details => "details",
+            Self::Decided => "decided",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// What to say when nothing is in it.
+    pub fn nothing(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Unmatched => (
+                "Every file has its title",
+                "Files that Ferrex cannot find a title for appear here.",
+            ),
+            Self::Doubtful => (
+                "Every title fits",
+                "Titles that Ferrex is not sure about appear here.",
+            ),
+            Self::Unreadable => (
+                "Every file can be read",
+                "Files that are damaged or locked away appear here.",
+            ),
+            Self::Details => (
+                "Nothing is missing",
+                "Titles without details or artwork appear here.",
+            ),
+            Self::Decided | Self::Unknown => (
+                "Nobody has decided anything yet",
+                "What you choose, confirm or ignore appears here, and can \
+                 be taken back.",
+            ),
+        }
+    }
+}
+
+impl Review {
+    /// How many wait for somebody.
+    pub fn open(&self) -> u64 {
+        let open = self.groups.iter();
+        let open = open.filter(|one| one.group != Group::Decided);
+        open.map(|one| one.count).sum()
+    }
+
+    /// `19 files in 4 libraries`.
+    pub fn summary(&self) -> String {
+        match self.open() {
+            0 => "Nothing waits for you".into(),
+            open => format!(
+                "{} in {}",
+                many(open, "file", "files"),
+                many(self.libraries, "library", "libraries"),
+            ),
+        }
+    }
+}
+
+impl Candidate {
+    /// `The Fall (2006)`.
+    pub fn name(&self) -> String {
+        match self.year {
+            Some(year) => format!("{} ({year})", self.title),
+            None => self.title.clone(),
+        }
+    }
+
+    /// `2006 · 1:57 · TMDB 14784`.
+    pub fn about(&self) -> String {
+        let year = self.year.map(|year| year.to_string());
+        let parts = [year, self.minutes.map(length)];
+        let number = format!("TMDB {}", self.tmdb);
+        let parts = parts.into_iter().flatten().chain([number]);
+        parts.collect::<Vec<_>>().join(" \u{b7} ")
+    }
+
+    /// `2019, short film`.
+    pub fn when(&self) -> String {
+        let year = self.year.map(|year| year.to_string());
+        let note = self.note.as_deref().map(|note| match &year {
+            // It goes on after a comma.
+            Some(_) => note.to_lowercase(),
+            None => note.to_owned(),
+        });
+        let parts = [year, note].into_iter().flatten();
+        parts.collect::<Vec<_>>().join(", ")
+    }
+
+    fn fits(&self, evidence: Evidence) -> Fits {
+        let mut all = self.fits.iter();
+        all.find(|one| one.evidence == evidence)
+            .map_or(Fits::Unknown, |one| one.fits)
+    }
+}
+
+/// `1:57`, for hours and minutes.
+fn length(minutes: u32) -> String {
+    format!("{}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// A line in which the file and the titles are compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// What is compared.
+    pub name: &'static str,
+    /// What the file says, and whether it says anything.
+    pub file: (String, bool),
+    /// What each title says, and how well that fits.
+    pub titles: Vec<(String, Fits)>,
+}
+
+impl Case {
+    /// Everything that can be compared, line by line, with some titles.
+    pub fn lines<'a>(
+        &self,
+        titles: impl Iterator<Item = &'a Candidate> + Clone,
+    ) -> Vec<Line> {
+        let line = |name,
+                    evidence,
+                    said: Option<String>,
+                    none: &str,
+                    says: fn(&Candidate, Fits) -> String| {
+            let known = said.is_some();
+            let titles = titles.clone().map(|one| {
+                let fits = one.fits(evidence);
+                (says(one, fits), fits)
+            });
+            Line {
+                name,
+                file: (said.unwrap_or_else(|| none.to_owned()), known),
+                titles: titles.collect(),
+            }
+        };
+        let list = |all: &[String]| (!all.is_empty()).then(|| all.join(", "));
+        let file = &self.file;
+        vec![
+            line(
+                "Title",
+                Evidence::Title,
+                file.title.clone(),
+                "Not in the name",
+                |one, fits| match fits {
+                    Fits::Same => "Same".into(),
+                    Fits::Unknown => "Cannot compare".into(),
+                    Fits::Close | Fits::Different => one.title.clone(),
+                },
+            ),
+            line(
+                "Year",
+                Evidence::Year,
+                file.year.map(|year| year.to_string()),
+                "Not in the name",
+                |one, fits| match (one.year, fits) {
+                    (None, _) => "Not known".into(),
+                    (_, Fits::Unknown) => "Cannot compare".into(),
+                    (Some(year), _) => year.to_string(),
+                },
+            ),
+            line(
+                "Length",
+                Evidence::Length,
+                file.minutes.map(length),
+                "Not known",
+                |one, _| one.minutes.map_or("Not known".into(), length),
+            ),
+            line(
+                "Spoken",
+                Evidence::Spoken,
+                list(&file.spoken),
+                "Not known",
+                |one, _| match one.spoken.as_slice() {
+                    [] => "None listed".into(),
+                    some => some.join(", "),
+                },
+            ),
+            line(
+                "Notes",
+                Evidence::Notes,
+                list(&file.notes),
+                "None found",
+                |_, fits| match fits {
+                    Fits::Same | Fits::Close => "Name this title".into(),
+                    Fits::Different => "Name another title".into(),
+                    Fits::Unknown => "Would settle it".into(),
+                },
+            ),
+        ]
+    }
+}
+
+impl Effect {
+    /// What changes, in a few sentences.
+    pub fn say(&self) -> String {
+        let one = self.files == 1;
+        let files = many(self.files, "file", "files");
+        let first = match (&self.replaces, &self.joins) {
+            (_, Some(other)) => {
+                let join = if one { "joins" } else { "join" };
+                format!("{files} {join} {other}, which is in the library.")
+            }
+            (Some(old), None) => {
+                let (is, get) = if one {
+                    ("is", "It gets")
+                } else {
+                    ("are", "They get")
+                };
+                format!(
+                    "{files} {is} no longer {old}. {get} the right title, \
+                     artwork and details."
+                )
+            }
+            (None, None) => {
+                let (get, own) = if one {
+                    ("gets", "its")
+                } else {
+                    ("get", "their")
+                };
+                format!("{files} {get} {own} title, artwork and details.")
+            }
+        };
+        let history = match self.people {
+            0 => "Nobody has watched it yet, so no history moves.".into(),
+            1 => "What one person watched moves along.".into(),
+            some => format!("What {} people watched moves along.", count(some)),
+        };
+        format!("{first} {history}")
+    }
+
+    /// How to name the folder: a sentence, and the name to copy.
+    pub fn advice(&self) -> Option<(String, &str)> {
+        let folder = self.folder.as_deref()?;
+        let words = match &self.program {
+            Some(program) => format!("Name the folder like this in {program}:"),
+            None => "Name the folder like this:".into(),
+        };
+        Some((words, folder))
+    }
+}
+
+impl Verdict {
+    /// What else can be done about one is said beside its details, since it
+    /// does not end anything.
+    pub fn is_aside(&self) -> bool {
+        matches!(self, Self::LookAgain)
+    }
+
+    /// The word on its button.
+    pub fn word(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Choose { .. } | Self::Unknown => return None,
+            Self::ChooseBest => "Use the best fits",
+            Self::Confirm => "It is right",
+            Self::Ignore => "Ignore",
+            Self::Undo => "Take back",
+            Self::LookAgain => "Look again",
+        })
+    }
+
+    /// What to say once it is done, for one or several.
+    fn said(&self, name: &str, more: usize) -> String {
+        let all = match more {
+            0 => name.to_owned(),
+            1 => format!("{name} and one more"),
+            more => format!("{name} and {more} more"),
+        };
+        match self {
+            Self::Choose { .. } | Self::ChooseBest => {
+                format!("{all}: corrected")
+            }
+            Self::Confirm => format!("{all}: confirmed"),
+            Self::Ignore => format!("{all}: ignored"),
+            Self::Undo => format!("{all}: taken back"),
+            Self::LookAgain | Self::Unknown => format!("{all}: looking again"),
+        }
+    }
+}
+
+/// The page as somebody looks at it.
+#[derive(Debug, Default)]
+pub struct ReviewDesk {
+    group: Group,
+    /// Whether somebody chose the group.
+    is_chosen: bool,
+    library: Option<Uuid>,
+    known: Option<Review>,
+    /// Those that are picked. One is looked at, several are decided about
+    /// together.
+    picked: Vec<String>,
+    case: Option<Case>,
+    chosen: Option<u64>,
+    effect: Option<(u64, Effect)>,
+    find: String,
+    found: Option<Vec<Candidate>>,
+    waits: Waits,
+    trouble: Option<String>,
+    /// Tell late answers from those that still matter: about the list, and
+    /// about the one that is picked.
+    lists: u64,
+    cases: u64,
+}
+
+/// What is on its way.
+#[derive(Debug, Default)]
+struct Waits {
+    list: bool,
+    case: bool,
+    /// The words that titles are searched for with.
+    search: Option<String>,
+    decision: Option<Decision>,
+}
+
+/// What a question of this page is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum About {
+    /// The list, or more of it.
+    List {
+        /// Whether it goes on where the known part ends.
+        more: bool,
+    },
+    /// Everything about one of them.
+    Case,
+    /// Titles that fit these words.
+    Search(String),
+    /// What choosing a title would change.
+    Effect(u64),
+    /// A decision that is being carried out.
+    Decision,
+}
+
+impl ReviewDesk {
+    /// What there is to look at, once the server has said it.
+    pub fn known(&self) -> Option<&Review> {
+        self.known.as_ref()
+    }
+
+    /// The group that is open.
+    pub fn group(&self) -> Group {
+        self.group
+    }
+
+    /// The library that is looked at, unless it is all of them.
+    pub fn library(&self) -> Option<Uuid> {
+        self.library
+    }
+
+    /// Whether one of the list is picked.
+    pub fn is_picked(&self, id: &str) -> bool {
+        self.picked.iter().any(|one| one == id)
+    }
+
+    /// All that are picked, in the order of the list.
+    pub fn picked(&self) -> impl Iterator<Item = &Item> {
+        let items = self.known.iter().flat_map(|known| &known.items);
+        items.filter(|item| self.is_picked(&item.id))
+    }
+
+    /// Everything about the one that is picked.
+    pub fn case(&self) -> Option<&Case> {
+        let [only] = self.picked.as_slice() else {
+            return None;
+        };
+        self.case.as_ref().filter(|case| case.item.id == *only)
+    }
+
+    /// What can be done about everything that is picked, besides choosing a
+    /// title for one.
+    pub fn can(&self) -> Vec<Verdict> {
+        if let Some(case) = self.case() {
+            return case.can.clone();
+        }
+        if self.picked.len() < 2 {
+            return Vec::new();
+        }
+        match self.group {
+            Group::Unmatched | Group::Doubtful => {
+                let best = self.picked().all(|item| item.best.is_some());
+                let right = self.group == Group::Doubtful;
+                [
+                    Some(Verdict::LookAgain),
+                    Some(Verdict::Ignore),
+                    right.then_some(Verdict::Confirm),
+                    best.then_some(Verdict::ChooseBest),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+            Group::Decided => vec![Verdict::Undo],
+            Group::Unreadable | Group::Details | Group::Unknown => {
+                vec![Verdict::Ignore, Verdict::LookAgain]
+            }
+        }
+    }
+
+    /// What the first button does: it takes the chosen title, or says that
+    /// the one it has is right. For several, it is what helps the most.
+    pub fn lead(&self) -> Option<(String, Verdict)> {
+        let mut can = self.can();
+        let Some(case) = self.case() else {
+            // To ignore them is a way out, and not where this leads.
+            let leads = |one: &Verdict| {
+                let best = [Verdict::ChooseBest, Verdict::Confirm];
+                best.contains(one) || *one == Verdict::Undo
+            };
+            let most = can.pop().filter(leads)?;
+            return Some((most.word()?.to_owned(), most));
+        };
+        let title = self.chosen()?;
+        if case.now != Some(title.tmdb) {
+            let tmdb = title.tmdb;
+            let words = format!("Use {}", title.name());
+            return Some((words, Verdict::Choose { tmdb }));
+        }
+        let right = can.into_iter().find(|one| *one == Verdict::Confirm)?;
+        Some((right.word()?.to_owned(), right))
+    }
+
+    /// What the buttons before it do, with the word on each.
+    pub fn others(&self) -> Vec<(&'static str, Verdict)> {
+        let lead = self.lead().map(|(_, lead)| lead);
+        let can = self.can().into_iter();
+        // About a title that was not chosen, nobody can say that it is right.
+        let can = can.filter(|one| Some(one) != lead.as_ref());
+        let one = self.case().is_some();
+        let can = can.filter(|can| {
+            !(one && (can.is_aside() || *can == Verdict::Confirm))
+        });
+        can.filter_map(|can| Some((can.word()?, can))).collect()
+    }
+
+    /// As many titles as there is room for side by side, with the chosen one
+    /// among them, and then all others.
+    pub fn beside(&self, room: usize) -> (Vec<&Candidate>, Vec<&Candidate>) {
+        let all = self.titles();
+        let room = room.clamp(1, all.len().max(1));
+        let chosen = all.iter().position(|one| Some(one.tmdb) == self.chosen);
+        let last = chosen.filter(|at| *at >= room).unwrap_or(room - 1);
+        let (beside, others): (Vec<_>, Vec<_>) = all
+            .iter()
+            .enumerate()
+            .partition(|(at, _)| *at < room - 1 || *at == last);
+        let beside = beside.into_iter().map(|(_, title)| title);
+        let others = others.into_iter().map(|(_, title)| title);
+        (beside.collect(), others.collect())
+    }
+
+    /// Where the artwork is that the page shows.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &String> {
+        let items = self.known.iter().flat_map(|known| &known.items);
+        let titles = self.titles().iter();
+        let titles = titles.flat_map(|one| [&one.poster, &one.backdrop]);
+        items.map(|item| &item.poster).chain(titles).flatten()
+    }
+
+    /// The titles to compare: what somebody searched for, or else what the
+    /// server found.
+    pub fn titles(&self) -> &[Candidate] {
+        match (&self.found, self.case()) {
+            (Some(found), Some(_)) => found,
+            (None, Some(case)) => &case.candidates,
+            (_, None) => &[],
+        }
+    }
+
+    /// Whether the titles are those that somebody searched for.
+    pub fn is_searched(&self) -> bool {
+        self.found.is_some()
+    }
+
+    /// The title that is chosen.
+    pub fn chosen(&self) -> Option<&Candidate> {
+        let mut titles = self.titles().iter();
+        titles.find(|title| Some(title.tmdb) == self.chosen)
+    }
+
+    /// What the chosen title would change, once that is known.
+    pub fn effect(&self) -> Option<&Effect> {
+        let (of, effect) = self.effect.as_ref()?;
+        (Some(*of) == self.chosen).then_some(effect)
+    }
+
+    /// What is typed into the search for another title.
+    pub fn find(&self) -> &str {
+        &self.find
+    }
+
+    /// Whether the list is on its way.
+    pub fn is_waiting(&self) -> bool {
+        self.waits.list
+    }
+
+    /// Whether titles are being searched for.
+    pub fn is_searching(&self) -> bool {
+        self.waits.search.is_some()
+    }
+
+    /// Whether a decision is being carried out.
+    pub fn is_deciding(&self) -> bool {
+        self.waits.decision.is_some()
+    }
+
+    /// Why the last question has no answer.
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// Opens a group.
+    pub fn open(&mut self, group: Group) -> Vec<Request> {
+        self.is_chosen = true;
+        self.look_for(group, self.library)
+    }
+
+    /// Shows one library alone, or all of them. The group is the first one
+    /// with something in it, until somebody chooses another.
+    pub fn open_library(&mut self, library: Option<Uuid>) -> Vec<Request> {
+        self.is_chosen &= self.library == library;
+        self.look_for(self.group, library)
+    }
+
+    fn look_for(
+        &mut self,
+        group: Group,
+        library: Option<Uuid>,
+    ) -> Vec<Request> {
+        (self.group, self.library) = (group, library);
+        self.pick_nothing();
+        if let Some(known) = &mut self.known {
+            known.items.clear();
+            known.next = None;
+        }
+        vec![self.list(None)]
+    }
+
+    /// Goes further back in the list.
+    pub fn go_back(&mut self) -> Vec<Request> {
+        let next = self.known.as_ref().and_then(|known| known.next.clone());
+        match next {
+            Some(next) if !self.waits.list => vec![self.list(Some(next))],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Looks at one of them alone.
+    pub fn pick(&mut self, id: String) -> Vec<Request> {
+        if self.picked == [id.as_str()] {
+            return Vec::new();
+        }
+        self.pick_nothing();
+        self.picked.push(id);
+        self.look()
+    }
+
+    /// Adds one to those that are decided about together, or takes it out.
+    pub fn also(&mut self, id: String) -> Vec<Request> {
+        let mut picked = std::mem::take(&mut self.picked);
+        match picked.iter().position(|one| *one == id) {
+            Some(at) => drop(picked.remove(at)),
+            None => picked.push(id),
+        }
+        self.pick_nothing();
+        self.picked = picked;
+        self.look()
+    }
+
+    fn pick_nothing(&mut self) {
+        self.picked.clear();
+        self.case = None;
+        self.chosen = None;
+        self.effect = None;
+        self.find.clear();
+        self.found = None;
+        self.waits.case = false;
+        self.waits.search = None;
+        self.cases += 1;
+    }
+
+    fn look(&mut self) -> Vec<Request> {
+        let [only] = self.picked.as_slice() else {
+            return Vec::new();
+        };
+        let path = CASE.replace("{id}", &crate::escape(only));
+        self.waits.case = true;
+        vec![self.get(About::Case, path)]
+    }
+
+    /// Chooses a title to see what that would change.
+    pub fn choose(&mut self, tmdb: u64) -> Vec<Request> {
+        if self.chosen == Some(tmdb) {
+            return Vec::new();
+        }
+        self.chosen = Some(tmdb);
+        self.ask_effect()
+    }
+
+    fn ask_effect(&mut self) -> Vec<Request> {
+        let (Some(tmdb), [only]) = (self.chosen, self.picked.as_slice()) else {
+            return Vec::new();
+        };
+        let path = EFFECT.replace("{id}", &crate::escape(only));
+        let path = format!("{path}?tmdb={tmdb}");
+        vec![self.get(About::Effect(tmdb), path)]
+    }
+
+    /// Something was typed into the search for another title. Without words,
+    /// the titles are again those that the server found.
+    pub fn type_find(&mut self, text: String) -> Vec<Request> {
+        self.find = text;
+        if !self.find.trim().is_empty() {
+            return Vec::new();
+        }
+        self.waits.search = None;
+        if self.found.take().is_none() {
+            return Vec::new();
+        }
+        self.choose_first();
+        self.ask_effect()
+    }
+
+    /// Searches for it.
+    pub fn search(&mut self) -> Vec<Request> {
+        let words = self.find.trim().to_owned();
+        let [only] = self.picked.as_slice() else {
+            return Vec::new();
+        };
+        if words.is_empty() || self.waits.search.as_ref() == Some(&words) {
+            return Vec::new();
+        }
+        let path = SEARCH.replace("{id}", &crate::escape(only));
+        let path = format!("{path}?for={}", crate::escape(&words));
+        self.waits.search = Some(words.clone());
+        vec![self.get(About::Search(words), path)]
+    }
+
+    /// Decides about everything that is picked.
+    pub fn decide(&mut self, verdict: Verdict) -> Vec<Request> {
+        if self.picked.is_empty() || self.is_deciding() {
+            return Vec::new();
+        }
+        let decision = Decision {
+            ids: self.picked.clone(),
+            verdict,
+        };
+        let body = serde_json::to_string(&decision).ok();
+        self.waits.decision = Some(decision);
+        self.trouble = None;
+        let request = self.get(About::Decision, DECIDE.to_owned());
+        vec![Request {
+            method: Method::Post,
+            body,
+            ..request
+        }]
+    }
+
+    fn list(&mut self, after: Option<String>) -> Request {
+        self.lists += 1;
+        self.waits.list = true;
+        self.trouble = None;
+        let more = after.is_some();
+        let library = self.library.map(|id| id.to_string());
+        let parts = [("library", library), ("after", after)];
+        let mut path = format!("{REVIEW}?group={}", self.group.name());
+        for (name, value) in parts {
+            if let Some(value) = value {
+                path += &format!("&{name}={}", crate::escape(&value));
+            }
+        }
+        self.get(About::List { more }, path)
+    }
+
+    fn get(&self, about: About, path: String) -> Request {
+        let number = self.number(&about);
+        let ask = Ask::Review(number, about);
+        Request {
+            ask,
+            method: Method::Get,
+            path,
+            body: None,
+        }
+    }
+
+    fn number(&self, about: &About) -> u64 {
+        match about {
+            About::List { .. } => self.lists,
+            About::Case | About::Search(_) | About::Effect(_) => self.cases,
+            About::Decision => 0,
+        }
+    }
+
+    /// Whether an answer still belongs to what somebody looks at.
+    fn counts(&self, number: u64, about: &About) -> bool {
+        let searched = match about {
+            About::Search(words) => self.waits.search.as_ref() == Some(words),
+            _ => true,
+        };
+        searched && number == self.number(about)
+    }
+
+    fn choose_first(&mut self) {
+        let now = self.case().and_then(|case| case.now);
+        let first = self.titles().first().map(|title| title.tmdb);
+        let known = self.titles().iter().any(|one| Some(one.tmdb) == now);
+        self.chosen = if known { now } else { first };
+    }
+}
+
+/// An answer to a question of this page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// The list.
+    List(Review),
+    /// Everything about one.
+    Case(Box<Case>),
+    /// Titles.
+    Titles(Vec<Candidate>),
+    /// What a title would change.
+    Effect(Effect),
+    /// How a decision ended.
+    Decided(Decided),
+}
+
+/// Something to tell about a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// What happened.
+    pub text: String,
+    /// Whether it went wrong.
+    pub wrong: bool,
+}
+
+impl ReviewDesk {
+    /// Takes an answer. Returns what to ask because of it, and what to tell.
+    pub fn hear(
+        &mut self,
+        number: u64,
+        about: About,
+        answer: Result<Heard, Trouble>,
+    ) -> (Vec<Request>, Option<Told>) {
+        if !self.counts(number, &about) {
+            return (Vec::new(), None);
+        }
+        let heard = match answer {
+            Ok(heard) => heard,
+            Err(trouble) => return self.failed(&about, trouble),
+        };
+        let mut requests = Vec::new();
+        match heard {
+            Heard::List(review) => {
+                self.waits.list = false;
+                let more = about == About::List { more: true };
+                self.known = Some(match self.known.take() {
+                    Some(mut known) if more => {
+                        known.items.extend(review.items);
+                        known.next = review.next;
+                        known
+                    }
+                    Some(known) => begins_anew(known, review),
+                    None => review,
+                });
+                if let Some(other) = self.better_group() {
+                    return (self.look_for(other, self.library), None);
+                }
+                // The first one is open at once, and so is the next one after
+                // a decision.
+                if self.picked.is_empty() {
+                    let known = self.known.iter();
+                    let first = known.flat_map(|known| &known.items).next();
+                    if let Some(first) = first.map(|item| item.id.clone()) {
+                        requests = self.pick(first);
+                    }
+                }
+            }
+            Heard::Case(case) => {
+                self.waits.case = false;
+                self.case = Some(*case);
+                self.choose_first();
+                requests = self.ask_effect();
+            }
+            Heard::Titles(titles) => {
+                self.waits.search = None;
+                self.found = Some(titles);
+                self.choose_first();
+                requests = self.ask_effect();
+            }
+            Heard::Effect(effect) => match about {
+                About::Effect(of) if Some(of) == self.chosen => {
+                    self.effect = Some((of, effect));
+                }
+                _ => {}
+            },
+            Heard::Decided(decided) => return self.decided(decided),
+        }
+        (requests, None)
+    }
+
+    /// Another group, if nothing is in the one that nobody chose.
+    fn better_group(&self) -> Option<Group> {
+        let known = self.known.as_ref()?;
+        if self.is_chosen || !known.items.is_empty() {
+            return None;
+        }
+        let count = |group| {
+            let mut groups = known.groups.iter();
+            let found = groups.find(|one| one.group == group);
+            found.map_or(0, |one| one.count)
+        };
+        let mut open = Group::ALL.into_iter().filter(|one| {
+            *one != Group::Decided && *one != self.group && count(*one) > 0
+        });
+        // An answer that contradicts itself must not lead in circles.
+        open.next().filter(|_| count(self.group) == 0)
+    }
+
+    fn failed(
+        &mut self,
+        about: &About,
+        trouble: Trouble,
+    ) -> (Vec<Request>, Option<Told>) {
+        let mut told = None;
+        match about {
+            About::List { .. } => self.waits.list = false,
+            About::Case => self.waits.case = false,
+            About::Search(_) => self.waits.search = None,
+            About::Decision => self.waits.decision = None,
+            // The choice can still be made.
+            About::Effect(_) => return (Vec::new(), None),
+        }
+        if matches!(about, About::Decision | About::Search(_)) {
+            let text = format!("{}.", trouble.message);
+            told = Some(Told { text, wrong: true });
+        } else {
+            self.trouble = Some(trouble.message);
+        }
+        (Vec::new(), told)
+    }
+
+    fn decided(&mut self, decided: Decided) -> (Vec<Request>, Option<Told>) {
+        let Some(decision) = self.waits.decision.take() else {
+            return (Vec::new(), None);
+        };
+        let items = self.known.iter().flat_map(|known| &known.items);
+        let open = self.case.iter().map(|case| &case.item);
+        let name = |id: &String| {
+            let mut all = items.clone().chain(open.clone());
+            let found = all.find(|item| item.id == *id);
+            found.map(|item| item.name.clone())
+        };
+        let told = match (decided.refused.first(), decided.done.first()) {
+            (Some(refused), _) => {
+                let name = name(&refused.id).unwrap_or_default();
+                let more = match decided.refused.len() - 1 {
+                    0 => String::new(),
+                    more => format!(" The same goes for {more} more."),
+                };
+                let text = format!("{name}: {}.{more}", refused.why);
+                Told { text, wrong: true }
+            }
+            (None, first) => {
+                let name = first.and_then(name).unwrap_or_default();
+                let more = decided.done.len().saturating_sub(1);
+                Told {
+                    text: decision.verdict.said(&name, more),
+                    wrong: false,
+                }
+            }
+        };
+        let is_done = |id: &String| decided.done.contains(id);
+        let at = items.clone().position(|item| is_done(&item.id));
+        for known in &mut self.known {
+            known.items.retain(|item| !is_done(&item.id));
+        }
+        let left = self.known.as_ref().map(|known| known.items.as_slice());
+        let left = left.unwrap_or_default();
+        // The next one takes the place of what is done.
+        let next = at.and_then(|at| left.get(at).or(left.last()));
+        let next = next.map(|item| item.id.clone());
+        let mut requests = Vec::new();
+        let goes_on = self.picked.iter().all(|id| decision.ids.contains(id));
+        if !goes_on {
+            // Somebody looks at something else by now.
+            if self.picked.iter().any(is_done) {
+                let mut picked = std::mem::take(&mut self.picked);
+                picked.retain(|id| !is_done(id));
+                self.pick_nothing();
+                self.picked = picked;
+                requests = self.look();
+            }
+        } else if let Some(next) = next {
+            self.pick_nothing();
+            requests = self.pick(next);
+        } else if !decided.done.is_empty() {
+            self.pick_nothing();
+        }
+        // The counts have changed, and more may have come.
+        requests.push(self.list(None));
+        (requests, Some(told))
+    }
+}
+
+/// The beginning of the list has come again. What somebody loaded beyond it
+/// stays.
+fn begins_anew(known: Review, mut news: Review) -> Review {
+    // Without more to come, this is all there is.
+    if news.next.is_none() {
+        return news;
+    }
+    let mut items = known.items;
+    let is_there = |item: &Item| news.items.iter().any(|one| one.id == item.id);
+    let Some(last) = items.iter().rposition(is_there) else {
+        return news;
+    };
+    let older = items.split_off(last + 1);
+    if !older.is_empty() {
+        news.items.extend(older);
+        news.next = known.next;
+    }
+    news
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, name: &str) -> Item {
+        Item {
+            id: id.into(),
+            group: Group::Unmatched,
+            name: name.into(),
+            why: "Two films have this title".into(),
+            library: Uuid::nil(),
+            poster: None,
+            best: None,
+        }
+    }
+
+    fn title(tmdb: u64, year: i32, minutes: u32, fits: Fits) -> Candidate {
+        Candidate {
+            tmdb,
+            title: "The Fall".into(),
+            year: Some(year),
+            note: (minutes < 40).then(|| "Short film".into()),
+            by: None,
+            minutes: Some(minutes),
+            spoken: Vec::new(),
+            poster: None,
+            backdrop: None,
+            fits: vec![
+                Compared {
+                    evidence: Evidence::Title,
+                    fits: Fits::Same,
+                },
+                Compared {
+                    evidence: Evidence::Length,
+                    fits,
+                },
+            ],
+        }
+    }
+
+    fn case(id: &str) -> Case {
+        Case {
+            item: item(id, "The Fall"),
+            hint: None,
+            story: "Both films fit equally well.".into(),
+            file: File {
+                title: Some("The Fall".into()),
+                minutes: Some(117),
+                spoken: vec!["English".into()],
+                ..File::default()
+            },
+            candidates: vec![
+                title(14_784, 2006, 117, Fits::Same),
+                title(9, 2019, 7, Fits::Different),
+            ],
+            now: None,
+            can: vec![Verdict::Ignore],
+        }
+    }
+
+    fn review(items: Vec<Item>) -> Review {
+        let counted = |(group, count)| Counted { group, count };
+        let groups = [(Group::Unmatched, 6), (Group::Decided, 40)];
+        Review {
+            groups: groups.map(counted).into(),
+            libraries: 1,
+            items,
+            next: None,
+        }
+    }
+
+    fn number(request: &Request) -> (u64, About) {
+        match &request.ask {
+            Ask::Review(number, about) => (*number, about.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Hands an answer to the question it belongs to.
+    fn answer(
+        desk: &mut ReviewDesk,
+        request: &Request,
+        heard: Heard,
+    ) -> (Vec<Request>, Option<Told>) {
+        let (number, about) = number(request);
+        desk.hear(number, about, Ok(heard))
+    }
+
+    #[test]
+    fn a_file_and_its_titles_are_compared_line_by_line() {
+        let case = case("a");
+        let lines = case.lines(case.candidates.iter());
+        let told: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let titles =
+                    line.titles.iter().map(|(words, _)| words.as_str());
+                (line.name, line.file.0.as_str(), titles.collect::<Vec<_>>())
+            })
+            .collect();
+        let expected = [
+            ("Title", "The Fall", vec!["Same", "Same"]),
+            ("Year", "Not in the name", vec!["Cannot compare"; 2]),
+            ("Length", "1:57", vec!["1:57", "0:07"]),
+            ("Spoken", "English", vec!["None listed"; 2]),
+            ("Notes", "None found", vec!["Would settle it"; 2]),
+        ];
+        assert_eq!(told, expected);
+        assert_eq!(lines[2].titles[1].1, Fits::Different);
+        assert_eq!(
+            case.candidates[0].about(),
+            "2006 \u{b7} 1:57 \u{b7} TMDB 14784"
+        );
+        assert_eq!(case.candidates[1].when(), "2019, short film");
+        assert_eq!(review(vec![]).summary(), "6 files in 1 library");
+    }
+
+    #[test]
+    fn a_choice_says_what_it_changes() {
+        let mut effect = Effect {
+            files: 1,
+            ..Effect::default()
+        };
+        let first = "1 file gets its title, artwork and details. Nobody has \
+                     watched it yet, so no history moves.";
+        assert_eq!(effect.say(), first);
+        effect.joins = Some("The Fall (2006)".into());
+        (effect.files, effect.people) = (3, 2);
+        let joins = "3 files join The Fall (2006), which is in the library. \
+                     What 2 people watched moves along.";
+        assert_eq!(effect.say(), joins);
+    }
+
+    #[test]
+    fn the_next_file_is_open_as_soon_as_one_is_decided() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        assert!(list.path.ends_with("?group=unmatched"));
+        let all = vec![item("a", "The Fall"), item("b", "Extras")];
+        let (asked, _) = answer(&mut desk, &list, Heard::List(review(all)));
+        assert!(asked[0].path.ends_with("/review/a"), "the first is open");
+        let (asked, _) =
+            answer(&mut desk, &asked[0], Heard::Case(Box::new(case("a"))));
+        assert!(asked[0].path.ends_with("/a/effect?tmdb=14784"));
+        assert_eq!(desk.chosen().unwrap().tmdb, 14_784, "the best one");
+        assert_eq!(desk.lead().unwrap().0, "Use The Fall (2006)");
+        assert_eq!(desk.others(), [("Ignore", Verdict::Ignore)]);
+        assert_eq!(desk.choose(14_784), [], "it is chosen already");
+        desk.choose(9);
+        let late = Effect {
+            files: 1,
+            ..Effect::default()
+        };
+        answer(&mut desk, &asked[0], Heard::Effect(late));
+        assert_eq!(desk.effect(), None, "that is what the other one changes");
+
+        let sent = desk.decide(Verdict::Choose { tmdb: 9 }).remove(0);
+        let body = sent.body.as_deref().unwrap();
+        let expected = r#"{"ids":["a"],"verdict":{"do":"choose","tmdb":9}}"#;
+        assert_eq!(body, expected);
+        assert_eq!(desk.decide(Verdict::Ignore), [], "one after the other");
+        let done = Decided {
+            done: vec!["a".into()],
+            refused: vec![],
+        };
+        let (asked, told) = answer(&mut desk, &sent, Heard::Decided(done));
+        assert_eq!(told.unwrap().text, "The Fall: corrected");
+        assert!(desk.is_picked("b"));
+        assert!(asked[0].path.ends_with("/review/b"));
+        // Both answers count, whichever comes first.
+        let left = review(vec![item("b", "Extras")]);
+        let (none, _) = answer(&mut desk, &asked[1], Heard::List(left));
+        assert_eq!(none, []);
+        let open = Heard::Case(Box::new(case("b")));
+        answer(&mut desk, &asked[0], open);
+        assert!(desk.case().is_some());
+    }
+
+    #[test]
+    fn a_decision_that_ends_leaves_what_somebody_opened_meanwhile() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let all = ["a", "b", "c"].map(|id| item(id, id)).to_vec();
+        answer(&mut desk, &list, Heard::List(review(all)));
+        let done = || {
+            Heard::Decided(Decided {
+                done: vec!["a".into()],
+                refused: vec![],
+            })
+        };
+        let sent = desk.decide(Verdict::Ignore).remove(0);
+        let asked = desk.pick("c".into()).remove(0);
+        answer(&mut desk, &asked, Heard::Case(Box::new(case("c"))));
+        desk.type_find("Extras".into());
+        let (asked, told) = answer(&mut desk, &sent, done());
+        assert_eq!(told.unwrap().text, "a: ignored");
+        assert_eq!(asked.len(), 1, "only the list has changed");
+        assert!(desk.case().is_some_and(|case| case.item.id == "c"));
+        assert_eq!(desk.find(), "Extras");
+
+        // One that is done does not stay with those that were added to it.
+        desk.pick("b".into());
+        let sent = desk.decide(Verdict::Ignore).remove(0);
+        desk.also("c".into());
+        let ended = Decided {
+            done: vec!["b".into()],
+            refused: vec![],
+        };
+        let (asked, _) = answer(&mut desk, &sent, Heard::Decided(ended));
+        assert!(asked[0].path.ends_with("/review/c"));
+        assert!(!desk.is_picked("b"));
+
+        // What was refused stays open.
+        let sent = desk.decide(Verdict::Ignore).remove(0);
+        let refused = Refused {
+            id: "c".into(),
+            why: "TMDB does not answer".into(),
+        };
+        let ended = Decided {
+            done: vec![],
+            refused: vec![refused],
+        };
+        let (asked, _) = answer(&mut desk, &sent, Heard::Decided(ended));
+        assert_eq!(asked.len(), 1);
+        assert!(desk.is_picked("c"));
+    }
+
+    #[test]
+    fn a_decision_far_down_does_not_shorten_the_list() {
+        let page = |from: usize, next: Option<&str>| {
+            let ids = (from..from + 3).map(|at| at.to_string());
+            let mut page = review(ids.map(|id| item(&id, &id)).collect());
+            page.next = next.map(String::from);
+            page
+        };
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        answer(&mut desk, &list, Heard::List(page(1, Some("3"))));
+        let more = desk.go_back().remove(0);
+        answer(&mut desk, &more, Heard::List(page(4, Some("6"))));
+        for (done, next) in [("5", "6"), ("6", "4")] {
+            desk.pick(done.into());
+            let sent = desk.decide(Verdict::Ignore).remove(0);
+            let ended = Decided {
+                done: vec![done.into()],
+                refused: vec![],
+            };
+            let (asked, told) = answer(&mut desk, &sent, Heard::Decided(ended));
+            assert_eq!(told.unwrap().text, format!("{done}: ignored"));
+            assert!(desk.is_picked(next));
+            // One has come in the meantime.
+            let mut news = page(0, Some("2"));
+            news.items[0].id = "new".into();
+            let list = asked.last().unwrap();
+            answer(&mut desk, list, Heard::List(news));
+            assert!(desk.is_picked(next));
+        }
+        let known = desk.known().unwrap();
+        let ids = |known: &Review| {
+            let ids = known.items.iter().map(|item| item.id.clone());
+            ids.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(ids(known), "new 1 2 3 4");
+        assert_eq!(known.next.as_deref(), Some("6"));
+        // A list that ends is all there is.
+        let list = desk.list(None);
+        answer(&mut desk, &list, Heard::List(page(1, None)));
+        assert_eq!(ids(desk.known().unwrap()), "1 2 3");
+    }
+
+    #[test]
+    fn several_are_decided_together_and_a_refusal_says_why() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Doubtful).remove(0);
+        let all = ["a", "b", "c"].map(|id| item(id, id)).to_vec();
+        answer(&mut desk, &list, Heard::List(review(all)));
+        assert_eq!(desk.also("c".into()), [], "nothing to compare");
+        assert_eq!(desk.picked().count(), 2);
+        assert!(desk.case().is_none());
+        let can = desk.can();
+        assert!(can.contains(&Verdict::Confirm));
+        assert!(
+            !can.contains(&Verdict::ChooseBest),
+            "nothing fits them well"
+        );
+        assert_eq!(desk.lead().unwrap().1, Verdict::Confirm);
+        let sent = desk.decide(Verdict::Confirm).remove(0);
+        let refused = Refused {
+            id: "c".into(),
+            why: "It is gone".into(),
+        };
+        let ended = Decided {
+            done: vec!["a".into()],
+            refused: vec![refused],
+        };
+        let (_, told) = answer(&mut desk, &sent, Heard::Decided(ended));
+        let expected = Told {
+            text: "c: It is gone.".into(),
+            wrong: true,
+        };
+        assert_eq!(told, Some(expected));
+        let left = desk
+            .known()
+            .unwrap()
+            .items
+            .iter()
+            .map(|one| one.id.as_str());
+        assert_eq!(left.collect::<Vec<_>>(), ["b", "c"]);
+    }
+
+    #[test]
+    fn the_page_opens_where_something_waits() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open_library(None).remove(0);
+        let mut found = review(vec![]);
+        found.groups = vec![
+            Counted {
+                group: Group::Unmatched,
+                count: 0,
+            },
+            Counted {
+                group: Group::Details,
+                count: 3,
+            },
+            Counted {
+                group: Group::Decided,
+                count: 9,
+            },
+        ];
+        let nothing = Heard::List(found.clone());
+        let (asked, _) = answer(&mut desk, &list, nothing.clone());
+        assert!(asked[0].path.ends_with("?group=details"));
+        assert_eq!(answer(&mut desk, &asked[0], nothing.clone()).0, []);
+        // Whoever opens an empty group wants to see that it is empty.
+        let list = desk.open(Group::Unmatched).remove(0);
+        assert_eq!(answer(&mut desk, &list, nothing).0, []);
+        assert_eq!(desk.group(), Group::Unmatched);
+    }
+
+    #[test]
+    fn the_chosen_title_is_always_among_those_side_by_side() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let all = review(vec![item("a", "The Fall")]);
+        let (asked, _) = answer(&mut desk, &list, Heard::List(all));
+        let mut many = case("a");
+        let titles = 1..=5_u64;
+        many.candidates =
+            titles.map(|at| title(at, 2000, 100, Fits::Same)).collect();
+        answer(&mut desk, &asked[0], Heard::Case(Box::new(many)));
+        let numbers = |(beside, others): (Vec<&Candidate>, Vec<&Candidate>)| {
+            let numbers = |some: Vec<&Candidate>| {
+                some.iter().map(|one| one.tmdb).collect::<Vec<_>>()
+            };
+            (numbers(beside), numbers(others))
+        };
+        assert_eq!(numbers(desk.beside(2)), (vec![1, 2], vec![3, 4, 5]));
+        desk.choose(4);
+        assert_eq!(numbers(desk.beside(2)), (vec![1, 4], vec![2, 3, 5]));
+        assert_eq!(numbers(desk.beside(0)), (vec![4], vec![1, 2, 3, 5]));
+        assert_eq!(numbers(desk.beside(9)), (vec![1, 2, 3, 4, 5], vec![]));
+    }
+
+    #[test]
+    fn a_search_replaces_the_titles_until_it_is_cleared() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let all = review(vec![item("a", "The Fall")]);
+        let (asked, _) = answer(&mut desk, &list, Heard::List(all));
+        answer(&mut desk, &asked[0], Heard::Case(Box::new(case("a"))));
+        assert_eq!(desk.type_find("fall & rise".into()), []);
+        let sent = desk.search().remove(0);
+        assert!(sent.path.ends_with("/a/search?for=fall%20%26%20rise"));
+        let other = vec![title(77, 2001, 90, Fits::Close)];
+        answer(&mut desk, &sent, Heard::Titles(other));
+        assert_eq!(desk.chosen().unwrap().tmdb, 77);
+        let asked = desk.type_find(String::new()).remove(0);
+        assert!(asked.path.ends_with("/a/effect?tmdb=14784"));
+        assert_eq!(desk.titles().len(), 2);
+        assert_eq!(desk.chosen().unwrap().tmdb, 14_784);
+    }
+}

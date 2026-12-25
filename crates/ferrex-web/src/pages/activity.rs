@@ -6,7 +6,7 @@ use crate::{
     bench::Bench,
     charts::{days, ranked, week},
     controls::{
-        Field, Picture, action, choice, empty, entry, facts, footer, loading,
+        Field, action, choice, empty, entry, facts, footer, loading, picture,
         segments, statement,
     },
     seam::{Seam, details as details_seam},
@@ -59,7 +59,7 @@ fn now(bench: Bench) -> Parts {
 fn stream(bench: Bench, one: &Watching) -> Element {
     let ink = if one.converted { "live" } else { "dim" };
     let row = entry(one.title.as_str())
-        .picture(one.backdrop)
+        .picture(one.backdrop.map(activity::picture))
         .detail(format!("{} · {}", activity::who(one), one.plays), ink)
         .aside(
             activity::rate(one).unwrap_or_default(),
@@ -89,7 +89,7 @@ fn explained(bench: Bench, one: &Watching) -> Element {
     rsx! {
         div { class: "scroll",
             div { class: "still",
-                Picture { id: one.backdrop }
+                {picture(one.backdrop.map(activity::picture).as_deref())}
                 h2 { "{one.title}" }
                 p { "{activity::who(one)}" }
             }

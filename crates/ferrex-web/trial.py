@@ -116,6 +116,9 @@ class Handler(BaseHTTPRequestHandler):
                     if one["key"] in wanted:
                         one.update(value=wanted[one["key"]], set=wanted[one["key"]], origin="set")
             return self.answer(200, json.dumps(answer).encode())
+        if path == "/api/v1/admin/review/decide":
+            done = {"status": "success", "data": {"done": body["ids"], "refused": []}}
+            return self.answer(200, json.dumps(done).encode())
         self.answer(200, b'{"status":"success","data":null}')
 
     do_POST = do_PUT = do_DELETE = change
@@ -196,7 +199,26 @@ def visit(browser, server, pictures, engine):
     assert (method, path) == ("POST", "/api/v1/admin/libraries"), path
     assert (body["name"], body["folders"]) == ("Films", ["/mnt/media"]), body
 
+    # A file is compared with the titles it could be, alone or with others.
+    open_page("Review")
+    expect(page.get_by_text("The length points to 2006")).to_be_visible()
+    expect(details.get_by_text("Name the folder like this in Film finder:")).to_be_visible()
+    page.wait_for_timeout(400)
+    keep("review")
+    page.get_by_role("checkbox", name="Also holiday_export_final").click()
+    expect(page.get_by_role("heading", name="2 files")).to_be_visible()
+    keep("review-together")
+    page.get_by_role("button", name="The Fall Two films").click()
+    page.get_by_role("button", name="Jonathan Glazer").click()
+    page.get_by_role("button", name="Use The Fall (2019)").click()
+    expect(page.get_by_text("The Fall: corrected")).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert (method, path) == ("POST", "/api/v1/admin/review/decide"), path
+    verdict = {"do": "choose", "tmdb": 652004}
+    assert body == {"ids": ["the-fall"], "verdict": verdict}, body
+
     # A change waits until it is applied.
+    open_page("Libraries")
     page.get_by_role("tab", name="Folders and scanning").click()
     field = page.get_by_label("Time between checks", exact=True)
     field.fill("5")
@@ -211,7 +233,7 @@ def visit(browser, server, pictures, engine):
 
     # The way back works as everywhere else, and the search finds settings.
     page.go_back()
-    expect(page.get_by_role("heading", name="All settings")).to_be_visible()
+    expect(page.get_by_role("heading", name="Review", exact=True)).to_be_visible()
     page.keyboard.press("Control+k")
     page.keyboard.type("time")
     expect(page.get_by_role("heading", name="Found")).to_be_visible()
@@ -245,7 +267,7 @@ def visit(browser, server, pictures, engine):
 
     for name, width, height in [("tablet", 900, 700), ("phone", 390, 844)]:
         page.set_viewport_size({"width": width, "height": height})
-        for place in ["overview", "activity", "libraries", "backups", "log"]:
+        for place in ["overview", "activity", "libraries", "review", "backups", "log"]:
             page.goto(f"{server.url}#{place}")
             page.wait_for_timeout(400)
             keep(f"{name}-{place}")

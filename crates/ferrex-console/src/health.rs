@@ -71,6 +71,10 @@ pub enum Remedy {
     OpenPlayback,
     /// Show what the server does in the background, and what failed.
     OpenJobs,
+    /// Show files whose match is missing or doubtful.
+    OpenReview,
+    /// Show other programs, and where messages go.
+    OpenConnections,
     /// Look again, once someone did something about it.
     LookAgain,
     /// Something a newer server knows.
@@ -128,6 +132,8 @@ impl Remedy {
             Self::OpenSetting { .. } => "Open setting",
             Self::OpenLibrary { id } if id.is_empty() => "Add a library",
             Self::OpenLibrary { .. } => "Open library",
+            Self::OpenReview => "Look at them",
+            Self::OpenConnections => "Open connections",
             Self::OpenPlayback => "Open playback",
             Self::OpenJobs => "Open jobs",
             Self::LookAgain => "Check again",

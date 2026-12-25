@@ -34,7 +34,7 @@ fn bench<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Message> {
             list,
             inspector,
         },
-    ) = pages::view(desk, kit);
+    ) = pages::view(desk, kit, room);
     let notices = desk.console.notices().iter().map(|one| notice(kit, one));
     let head = Column::new()
         .push(top(desk, kit, room))

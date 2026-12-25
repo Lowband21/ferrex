@@ -3,8 +3,7 @@
 
 use crate::{bench::Bench, signs};
 use dioxus::prelude::*;
-use ferrex_console::{Facts, Mood, activity, desk::Message};
-use uuid::Uuid;
+use ferrex_console::{Facts, Mood, desk::Message};
 
 /// The colour of words about something that is so.
 pub fn ink(mood: Mood) -> &'static str {
@@ -194,7 +193,7 @@ pub fn statement(
 pub struct Entry {
     name: String,
     sign: Option<&'static str>,
-    picture: Option<Option<Uuid>>,
+    picture: Option<Option<String>>,
     detail: Option<(String, &'static str)>,
     aside: Option<(String, String)>,
     selected: bool,
@@ -223,10 +222,10 @@ impl Entry {
         }
     }
 
-    /// Artwork in front of it, or an empty place for it.
-    pub fn picture(self, picture: Option<Uuid>) -> Self {
+    /// Artwork in front of it, by its address, or an empty place for it.
+    pub fn picture(self, address: Option<String>) -> Self {
         Self {
-            picture: Some(picture),
+            picture: Some(address),
             ..self
         }
     }
@@ -269,8 +268,8 @@ impl Entry {
     pub fn view(self, bench: Bench) -> Element {
         let content = rsx! {
             if let Some(name) = self.sign { {sign(name)} }
-            if let Some(id) = self.picture {
-                span { class: "thumb", Picture { id } }
+            if let Some(address) = &self.picture {
+                span { class: "thumb", {picture(address.as_deref())} }
             }
             span { class: "words",
                 b { "{self.name}" }
@@ -308,18 +307,30 @@ pub fn progress(done: f32) -> Element {
     rsx! { span { class: "progress", i { width: "{done:.1}%" } } }
 }
 
-/// Artwork of the server. It may still have to fetch it itself, so a picture
-/// that is missing is asked for a few more times.
+/// Artwork by its address below the server's. Another address is another
+/// picture, which starts over.
+pub fn picture(address: Option<&str>) -> Element {
+    let picture = address.map(|address| {
+        let address = address.to_owned();
+        rsx! { Picture { key: "{address}", address: address.clone() } }
+    });
+    rsx! { {picture.into_iter()} }
+}
+
+/// The server may still have to fetch a picture itself, so one that is
+/// missing is asked for a few more times.
 #[component]
-pub fn Picture(id: Option<Uuid>) -> Element {
+fn Picture(address: String) -> Element {
     let mut tries = use_signal(|| 0_u32);
     let mut shown = use_signal(|| false);
-    let Some(id) = id else { return rsx! {} };
     let again = tries();
-    let source = format!("{}&again={again}", activity::picture(id));
+    let source = match again {
+        0 => address,
+        _ if address.contains('?') => format!("{address}&again={again}"),
+        _ => format!("{address}?again={again}"),
+    };
     rsx! {
         img {
-            key: "{id}",
             class: "picture",
             class: if shown() { "shown" },
             src: "{source}",
