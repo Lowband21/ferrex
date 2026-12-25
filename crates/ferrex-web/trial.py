@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import traceback
+from base64 import b64encode
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +17,10 @@ from playwright.sync_api import expect, sync_playwright
 
 # A page has this long, in milliseconds, on a machine that does other things as well.
 PATIENCE = 20_000
+USUAL = {"width": 1440, "height": 900}
+# The same window at 150% text size.
+LARGE_TEXT = {"width": 960, "height": 600}
+PHONE = {"width": 390, "height": 844}
 # As in crates/ferrex-server/src/infra/web.rs. A test there compares them.
 POLICY = (
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
@@ -80,6 +85,88 @@ FIRST = """() => {
         one.focus();
         if (document.activeElement === one) return;
     }
+}"""
+# The part of a control that somebody sees, if any, as its place and size.
+SEEN = """one => {
+    let { left, top, right, bottom } = one.getBoundingClientRect();
+    const cut = area => {
+        [left, top] = [Math.max(left, area.left), Math.max(top, area.top)];
+        [right, bottom] = [Math.min(right, area.right), Math.min(bottom, area.bottom)];
+    };
+    cut({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    for (let around = one.parentElement; around; around = around.parentElement) {
+        if (getComputedStyle(around).overflow !== "visible") cut(around.getBoundingClientRect());
+    }
+    const [width, height] = [right - left, bottom - top];
+    if (width <= 0 || height <= 0) return null;
+    // Something else may lie over it, or over a part of it.
+    const step = Math.min(8, width / 2);
+    for (let x = left + step / 2; x < right; x += step) {
+        for (const y of [0.2, 0.5, 0.8]) {
+            const upper = document.elementFromPoint(x, top + y * height);
+            if (one.contains(upper)) return [left, top, width, height];
+        }
+    }
+    return null;
+}"""
+# What Tab has to lead to, in this order, by its names. That is not what the details cover. The
+# page keeps the list, what has the keyboard, and how far everything is scrolled.
+STOPS = """() => {
+    const all = [...document.querySelectorAll("body *")];
+    const is_there = one => one.checkVisibility({ visibilityProperty: true }) && !one.closest("[inert]");
+    const details = document.querySelector(".work > .details");
+    const lie_over = details && is_there(details) && getComputedStyle(details).position === "absolute";
+    const left = one => one.getBoundingClientRect().left;
+    const covered = one => one.closest(".work") && !details.contains(one) && left(one) >= left(details);
+    const takes = "a[href], button, input, select, textarea, [tabindex]";
+    const stops = all.filter(one => one.matches(takes) && one.tabIndex >= 0 && !one.disabled
+        && is_there(one) && !(lie_over && covered(one)));
+    const words = one => one.getAttribute("aria-label") || one.innerText || one.id || one.className;
+    const name = one => String(words(one) || one.tagName).split("\\n")[0].slice(0, 60);
+    const scrolled = all.filter(one => one.scrollTop || one.scrollLeft);
+    const places = new Map(scrolled.map(one => [one, [one.scrollTop, one.scrollLeft]]));
+    window.trial = { stops, name, places, holder: document.activeElement };
+    return stops.map(name);
+}"""
+# Which of them has the keyboard, by its number, with its name, its kind and what can be seen
+# of it. Some browsers also stop at a part that scrolls, which is -1. Nothing else is right.
+HERE = f"""() => {{
+    const one = document.activeElement;
+    const {{ stops, name }} = window.trial;
+    const scrolls = one.scrollHeight > one.clientHeight || one.scrollWidth > one.clientWidth;
+    const is_part = scrolls && one !== document.body && !one.hasAttribute("tabindex");
+    const at = stops.includes(one) ? stops.indexOf(one) : is_part ? -1 : -2;
+    const kind = [one.tagName, one.className, one.parentElement.className].join(" in ");
+    return [at, name(one), kind, ({SEEN})(one)];
+}}"""
+# Everything as it was before.
+BACK = """() => {
+    const { holder, places } = window.trial;
+    if (holder && holder !== document.body) holder.focus({ preventScroll: true });
+    else document.activeElement.blur();
+    for (const one of document.querySelectorAll("body *")) {
+        const [top, left] = places.get(one) ?? [0, 0];
+        if (one.scrollTop !== top) one.scrollTop = top;
+        if (one.scrollLeft !== left) one.scrollLeft = left;
+    }
+}"""
+# How many points of two pictures are clearly not the same.
+DIFFERENCE = """async pictures => {
+    const [one, other] = await Promise.all(pictures.map(async data => {
+        const picture = new Image();
+        picture.src = "data:image/png;base64," + data;
+        await picture.decode();
+        const canvas = new OffscreenCanvas(picture.width, picture.height);
+        const brush = canvas.getContext("2d");
+        brush.drawImage(picture, 0, 0);
+        return brush.getImageData(0, 0, picture.width, picture.height).data;
+    }));
+    let count = 0;
+    for (let at = 0; at < one.length; at += 4) {
+        const by = part => Math.abs(one[at + part] - other[at + part]);
+        if (by(0) + by(1) + by(2) > 60) count += 1;
+    }
+    return count;
 }"""
 # WebKit gets a style of the test's own with every picture, and refuses it. The others
 # would complain in the same way about a style of the console's.
@@ -353,6 +440,95 @@ def visitor(browser, server, picture, **device):
     assert not faults + server.missing, faults + server.missing
 
 
+class Album:
+    """Takes pictures of a page, and looks each time whether everything is in its place and in
+    reach. With large text it goes through all of it with the keyboard as well."""
+
+    # The kinds of controls that were seen to change once they have the keyboard.
+    rings = set()
+
+    def __init__(self, page, pictures, engine):
+        self.page, self.pictures, self.engine = page, pictures, engine
+        # The names of the pictures where something is wrong.
+        self.wrong = []
+
+    def keep(self, name):
+        page = self.page
+        # Buttons change their colour within a tenth of a second.
+        page.wait_for_timeout(150)
+        page.screenshot(path=self.pictures / f"{self.engine}-{name}.png")
+        wrong = [f"the keyboard does not get to {one}" for one in page.evaluate(OUT_OF_REACH)]
+        wrong += page.evaluate(TOO_WIDE) + page.evaluate(UNEVEN)
+        if name.startswith("wide"):
+            wrong += page.evaluate(CUT)
+        if page.viewport_size == LARGE_TEXT:
+            wrong += self.walk()
+        if wrong:
+            print(f"--- wrong in {self.engine}-{name}", *wrong, sep="\n", flush=True)
+            self.wrong.append(name)
+
+    def keep_all(self, name):
+        """Also with large text and on a phone, where some of it lies over the rest."""
+        self.keep(name)
+        for size, area in [("large-text", LARGE_TEXT), ("phone", PHONE)]:
+            self.page.set_viewport_size(area)
+            self.keep(f"{name}-{size}")
+        self.page.set_viewport_size(USUAL)
+
+    def walk(self):
+        """Goes from the first control to the last one with Tab, and back. Tells where the
+        keyboard does not come once, or where nobody would see it."""
+        page, wrong = self.page, []
+        names = page.evaluate(STOPS)
+        there = list(range(len(names)))
+        for key, way in [("Tab", there), ("Shift+Tab", there[::-1])]:
+            if not way:
+                break
+            page.evaluate("first => trial.stops[first].focus()", way[0])
+            passed = []
+            for presses in range(2 * len(names) + 20):
+                at, name, kind, seen = page.evaluate(HERE)
+                passed.append(at)
+                if at == -2 or not seen:
+                    wrong.append(f"{key} leads to {name}, which {'is no stop' if seen else 'nobody sees'}")
+                # A browser may only show it to somebody who came there with a key.
+                elif at >= 0 and presses and self.engine == "chromium" and kind not in self.rings:
+                    self.rings.add(kind)
+                    if self.ring(seen) < 40:
+                        wrong.append(f"nobody sees that {name} has the keyboard ({kind})")
+                if at == way[-1]:
+                    break
+                page.keyboard.press(key)
+            passed = [at for at in passed if at >= 0]
+            if passed != way:
+                lost = [names[at] for at in way if at not in passed]
+                twice = [names[at] for at in way if passed.count(at) > 1]
+                wrong.append(f"{key} does not lead through all: without {lost}, and twice to {twice}")
+        page.evaluate(BACK)
+        return wrong
+
+    def ring(self, seen):
+        """How much of the picture changes when a control loses the keyboard."""
+        left, top, width, height = seen
+        left, top = max(left - 6, 0), max(top - 6, 0)
+        area = self.page.viewport_size
+        clip = {
+            "x": left,
+            "y": top,
+            "width": min(width + 12, area["width"] - left),
+            "height": min(height + 12, area["height"] - top),
+        }
+        with_it = self.page.screenshot(clip=clip, animations="disabled")
+        self.page.evaluate("() => (trial.held = document.activeElement).blur()")
+        without = self.page.screenshot(clip=clip, animations="disabled")
+        self.page.evaluate("() => trial.held.focus()")
+        pictures = [b64encode(one).decode() for one in (with_it, without)]
+        return self.page.evaluate(DIFFERENCE, pictures)
+
+    def close(self):
+        assert not self.wrong, self.wrong
+
+
 def reach(page, name, field=False):
     """Goes there with the keyboard alone. What explains a setting has the name of its field."""
     before = None
@@ -384,6 +560,7 @@ def write(page, name, text):
 def first_day(page, server, pictures, engine):
     """From a server that nobody has used to its first library, without the pointer."""
     server.start(new=True)
+    album = Album(page, pictures, engine)
     page.goto(server.url)
     expect(page.get_by_role("heading", name="This server is new")).to_be_visible()
     expect(page.get_by_label("Setup code")).to_be_focused()
@@ -392,11 +569,11 @@ def first_day(page, server, pictures, engine):
     write(page, "Password", "right")
     page.keyboard.press("Enter")
     expect(page.get_by_text("That is not the setup code.")).to_be_visible()
-    page.screenshot(path=pictures / f"{engine}-first-account.png")
+    album.keep("first-account")
     write(page, "Setup code", CODE)
     page.keyboard.press("Enter")
     expect(page.get_by_text("Two steps to the first film")).to_be_visible()
-    page.screenshot(path=pictures / f"{engine}-first-steps.png")
+    album.keep("first-steps")
     account = next(body for _, path, body in reversed(server.changes) if path == "/api/v1/setup/admin")
     expected = {"username": "anna", "display_name": "Anna", "password": "right"}
     assert account == expected | {"setup_token": CODE, "claim_token": "claimed"}, account
@@ -418,27 +595,20 @@ def first_day(page, server, pictures, engine):
     expect(page.get_by_text("Films is there and is being scanned")).to_be_visible()
     choose(page, "Overview")
     expect(page.get_by_text("Watching now")).to_be_visible()
+    album.close()
 
 
-def connect(page, server, keep):
+def connect(page, server, album):
     """A program, a place for messages and a key, as somebody adds them."""
     details = page.get_by_label("Details")
 
     def press(name):
         details.get_by_role("button", name=name, exact=True).click()
 
-    def keep_all(name):
-        """Also where the details lie over the list, and where they take its place."""
-        keep(name)
-        for size, across, down in [("tablet", 900, 700), ("phone", 390, 844)]:
-            page.set_viewport_size({"width": across, "height": down})
-            keep(f"{size}-{name}")
-        page.set_viewport_size({"width": 1440, "height": 900})
-
-    keep("connections")
+    album.keep("connections")
     page.get_by_role("button", name="Series finder").click()
     expect(details.get_by_text("Nobody knows what /lessons is called here")).to_be_visible()
-    keep_all("connections-program")
+    album.keep_all("connections-program")
 
     # A program is looked at before it can be connected, and nobody needs the pointer for it.
     choose(page, "Connect one")
@@ -447,7 +617,7 @@ def connect(page, server, keep):
     expect(details.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
     page.keyboard.press("Enter")
     expect(details.get_by_text("Film finder 3.14.2 answers")).to_be_visible()
-    keep_all("connections-found")
+    album.keep_all("connections-found")
     write(page, "What /movies-4k is called here", "/mnt/media/uhd")
     expect(details.get_by_text("In no library.")).to_be_visible()
     choose(page, "Connect")
@@ -469,7 +639,7 @@ def connect(page, server, keep):
     place = details.get_by_label("It finds Ferrex at")
     expect(place).to_have_attribute("placeholder", "http://192.168.1.5:3000")
     expect(details.get_by_text("You see the address once")).to_be_visible()
-    keep_all("connections-name")
+    album.keep_all("connections-name")
     write(page, "Name", "TV recorder")
     page.keyboard.press("Enter")
     expect(details.get_by_text("Nobody can see it again")).to_be_visible()
@@ -477,7 +647,7 @@ def connect(page, server, keep):
     # Once alone, and once in the line for a script.
     secret = page.get_by_text("apikey=")
     expect(secret).to_have_count(2)
-    keep_all("connections-address")
+    album.keep_all("connections-address")
     method, path, body = server.changes[-1]
     assert (method, path) == ("POST", f"{CONNECTIONS}/programs"), path
     assert (body["name"], body["address"], body["key"]) == ("TV recorder", "", None), body
@@ -487,10 +657,10 @@ def connect(page, server, keep):
     # Its details say what to do until it tells something, and then what that was.
     expect(page.get_by_text("Waits for its first message")).to_be_visible()
     expect(details.get_by_text("None yet. Have it send a test.")).to_be_visible()
-    keep_all("connections-waits")
+    album.keep_all("connections-waits")
     server.quiet.clear()
     expect(details.get_by_text("Stalker (1979)")).to_be_visible()
-    keep_all("connections-by-hand")
+    album.keep_all("connections-by-hand")
 
     # Whoever lost the address gets another one.
     choose(page, "New address")
@@ -505,7 +675,7 @@ def connect(page, server, keep):
 
     # A test says what is missing, and then whether it went well.
     page.get_by_role("tab", name="Messages").click()
-    keep("connections-messages")
+    album.keep("connections-messages")
     page.get_by_role("button", name="Add a place").click()
     details.get_by_role("radio", name="Discord").click()
     expect(details.get_by_label("Password or token")).to_have_count(0)
@@ -515,7 +685,7 @@ def connect(page, server, keep):
     details.get_by_label("Address of the webhook").fill(webhook)
     press("Send a test")
     expect(details.get_by_text("See whether it arrives")).to_be_visible()
-    keep_all("connections-place")
+    album.keep_all("connections-place")
     method, path, body = server.changes[-1]
     assert (method, path) == ("POST", f"{CONNECTIONS}/notify/try"), path
     assert (body["target"]["by"], body["target"]["address"]) == ("discord", webhook), body
@@ -530,7 +700,7 @@ def connect(page, server, keep):
     expect(details.get_by_text("Nobody can see it again")).to_be_visible()
     key = "ferrex_q7m2xk5vtd4hn3wza6bcpf2jre5ysg7u"
     expect(details.get_by_text(key)).to_be_visible()
-    keep_all("connections-key")
+    album.keep_all("connections-key")
 
     # At home most people come over plain HTTP, where a page has no clipboard. It copies all
     # the same, and the keyboard stays on the button.
@@ -551,20 +721,8 @@ def connect(page, server, keep):
 def visit(page, server, pictures, engine):
     server.start()
     page.clock.install(time=NOW / 1000)
-
-    misplaced = {}
-
-    def keep(name):
-        # Buttons change their colour within a tenth of a second.
-        page.wait_for_timeout(150)
-        page.screenshot(path=pictures / f"{engine}-{name}.png")
-        lost = page.evaluate(OUT_OF_REACH)
-        assert not lost, f"{name}: the keyboard does not get to {lost}"
-        wrong = page.evaluate(TOO_WIDE) + page.evaluate(UNEVEN)
-        if name.startswith("wide"):
-            wrong += page.evaluate(CUT)
-        if wrong:
-            misplaced[name] = wrong
+    album = Album(page, pictures, engine)
+    keep, keep_all = album.keep, album.keep_all
 
     def open_page(name):
         page.get_by_label("Pages").get_by_role("button", name=name).click()
@@ -578,11 +736,11 @@ def visit(page, server, pictures, engine):
     # A tile leads to its details, and nothing is stopped without a yes.
     page.get_by_role("button", name="Spirited Away").click()
     expect(page.get_by_text("Why it is not the original")).to_be_visible()
-    keep("activity")
+    keep_all("activity")
     choose(page, "Stop")
     dialog = page.get_by_role("alertdialog")
     expect(dialog.get_by_role("button", name="Stop")).to_be_focused()
-    keep("question")
+    keep_all("question")
     before = len(server.changes)
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
@@ -622,7 +780,7 @@ def visit(page, server, pictures, engine):
     expect(page.locator(".table")).to_be_focused()
 
     open_page("Connections")
-    connect(page, server, keep)
+    connect(page, server, album)
 
     for name in ["Jobs", "Playback", "Metadata", "Network", "Backups", "People", "All settings"]:
         open_page(name)
@@ -634,14 +792,14 @@ def visit(page, server, pictures, engine):
     page.get_by_role("button", name="Films", exact=True).click()
     details = page.get_by_label("Details")
     expect(details.get_by_text("Last scans")).to_be_visible()
-    keep("libraries")
+    keep_all("libraries")
     details.get_by_role("button", name="Stop").click()
     page.wait_for_timeout(200)
     method, path, body = server.changes[-1]
     assert (method, body) == ("POST", {"do": "stop"}) and path.endswith("/scan"), path
     choose(page, "Add a library")
     choose(page, "Concerts")
-    keep("library-new")
+    keep_all("library-new")
     choose(page, "Take this folder")
     choose(page, "Save")
     expect(page.get_by_text("Films is there and is being scanned")).to_be_visible()
@@ -662,10 +820,10 @@ def visit(page, server, pictures, engine):
     expect(page.get_by_text("The length points to 2006")).to_be_visible()
     expect(details.get_by_text("Name the folder like this in Film finder:")).to_be_visible()
     page.wait_for_timeout(400)
-    keep("review")
+    keep_all("review")
     page.get_by_role("checkbox", name="Also holiday_export_final").click()
     expect(page.get_by_role("heading", name="2 files")).to_be_visible()
-    keep("review-together")
+    keep_all("review-together")
     page.get_by_role("button", name="The Fall Two films").click()
     page.get_by_role("button", name="Jonathan Glazer").click()
     page.get_by_role("button", name="Use The Fall (2019)").click()
@@ -682,12 +840,12 @@ def visit(page, server, pictures, engine):
     expect(details.get_by_text("Run jobs")).to_have_count(0)
     details.get_by_role("button", name="All rights").click()
     expect(details.get_by_text("Run jobs")).to_be_visible()
-    keep("people-rights")
+    keep_all("people-rights")
     details.get_by_role("button", name="Change", exact=True).click()
     scans = details.get_by_role("group", name="Scan libraries")
     scans.get_by_role("radio", name="Allow", exact=True).click()
     scans.get_by_role("textbox").fill("Helps with the scans")
-    keep("people-change")
+    keep_all("people-change")
     details.get_by_role("button", name="Save").click()
     expect(page.get_by_text("Clara is saved")).to_be_visible()
     method, path, body = server.changes[-1]
@@ -702,7 +860,7 @@ def visit(page, server, pictures, engine):
     field.fill("5")
     expect(page.get_by_text("1 change not applied yet")).to_be_visible()
     expect(page.get_by_text("Keep it in your flake")).to_be_visible()
-    keep("change")
+    keep_all("change")
     page.get_by_role("button", name="Apply").click()
     expect(page.get_by_text("Applied", exact=True)).to_be_visible()
     method, path, body = server.changes[-1]
@@ -715,7 +873,7 @@ def visit(page, server, pictures, engine):
     page.keyboard.press("Control+k")
     page.keyboard.type("time")
     expect(page.get_by_role("heading", name="Found")).to_be_visible()
-    keep("search")
+    keep_all("search")
     page.get_by_label("Find a setting, person, title or log line").fill("")
 
     # Only what can be seen of the log is there.
@@ -729,7 +887,7 @@ def visit(page, server, pictures, engine):
     page.locator(".table").evaluate("table => table.scrollTop = 0")
     page.get_by_text("3 titles have new artwork").first.click()
     expect(page.get_by_text("The whole line")).to_be_visible()
-    keep("log")
+    keep_all("log")
 
     # Details that are pushed shut close, and the next ones are as wide as those were.
     def width(pane):
@@ -773,10 +931,9 @@ def visit(page, server, pictures, engine):
         button.click()
         places.append(page.evaluate("location.hash.slice(1)"))
     assert len(set(places)) == len(places) > 10, places
-    # The second is a window of 1440 to 900 at 150% text size.
-    sizes = [("wide", 3440, 1440), ("large-text", 960, 600), ("phone", 390, 844)]
-    for name, across, down in sizes:
-        page.set_viewport_size({"width": across, "height": down})
+    sizes = [("wide", {"width": 3440, "height": 1440}), ("large-text", LARGE_TEXT), ("phone", PHONE)]
+    for name, area in sizes:
+        page.set_viewport_size(area)
         for place in places:
             page.goto(f"{server.url}#{place}")
             page.wait_for_timeout(400)
@@ -792,11 +949,11 @@ def visit(page, server, pictures, engine):
                 keep(f"{name}-{place}-{tab.inner_text().strip().lower().replace(' ', '-')}")
 
     # Whoever is signed out signs in again and is back.
-    page.set_viewport_size({"width": 1440, "height": 900})
+    page.set_viewport_size(USUAL)
     server.signed_in = False
     page.reload()
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
-    keep("sign-in")
+    keep_all("sign-in")
     page.get_by_label("Name").fill("anna")
     page.get_by_label("Password").fill("wrong")
     page.get_by_role("button", name="Sign in").click()
@@ -821,7 +978,131 @@ def visit(page, server, pictures, engine):
             page.wait_for_timeout(300)
             keep(f"{who}-{page.evaluate('location.hash.slice(1)')}")
         expect(page.get_by_text("Your account may not see this")).to_have_count(0)
-    assert not misplaced, misplaced
+    album.close()
+
+
+def beside(page, server, pictures, engine):
+    """What lies beside a page, or over it in a narrow window, and is not opened above."""
+    server.start()
+    page.clock.install(time=NOW / 1000)
+    album = Album(page, pictures, engine)
+    details = page.get_by_label("Details")
+
+    def open_page(name):
+        page.get_by_label("Pages").get_by_role("button", name=name).click()
+
+    page.goto(server.url)
+    for name, sign in [
+        ("Jobs", details.get_by_role("button", name="Try again")),
+        ("Playback", details.get_by_role("heading", name="Why files are not played")),
+        ("Backups", details.get_by_role("button", name="Restore")),
+    ]:
+        open_page(name)
+        page.locator("main button.entry").first.click()
+        expect(sign).to_be_visible()
+        album.keep_all(f"{name.lower()}-chosen")
+    open_page("People")
+    page.get_by_role("tab", name="Changes").click()
+    page.get_by_text("Changed the library Films").click()
+    expect(details.get_by_text("/mnt/archive/films").first).to_be_visible()
+    album.keep_all("changes-chosen")
+    page.locator(".foot button").click()
+    expect(page.locator(".strip .row").nth(3)).to_be_visible()
+    album.keep_all("log-below")
+    album.close()
+
+
+def by_keyboard(page, server, pictures, engine):
+    """With large text the details lie over the work. Nobody loses the keyboard there, or sight
+    of it."""
+    server.start()
+    album = Album(page, pictures, engine)
+    details, held = page.get_by_label("Details"), page.locator(":focus")
+
+    # An explanation that comes by itself does not cover the setting it is about.
+    page.goto(f"{server.url}#libraries")
+    expect(page.get_by_role("tab", name="Folders and scanning")).to_be_visible()
+    choose(page, "Folders and scanning")
+    write(page, "Time between checks", "soon")
+    expect(page.locator(".problem")).to_be_visible()
+    album.keep("wrong-value")
+    # Without the unit that stood beside the field, the time has to name it.
+    write(page, "Time between checks", "5m")
+    lead = page.get_by_role("button", name="Apply", exact=True)
+    expect(lead).to_be_enabled()
+    expect(details).to_be_hidden()
+    assert held.evaluate(SEEN) and lead.evaluate(SEEN), "something lies over them"
+
+    # One that somebody wants to see does. Escape closes it, and so does its button.
+    choose(page, "Time between checks")
+    expect(details.get_by_text("Keep it in your flake")).to_be_visible()
+    album.keep("explained")
+    page.keyboard.press("Escape")
+    expect(details).to_have_count(0)
+    expect(held).to_contain_text("Time between checks")
+    page.keyboard.press("Enter")
+    expect(details).to_be_visible()
+    choose(page, "Close")
+    expect(details).to_have_count(0)
+    expect(page.locator("main :focus")).to_have_count(1)
+    assert held.evaluate(SEEN), "nobody sees where the keyboard is"
+    # So does the bar for changes, once they are applied.
+    choose(page, "Apply")
+    expect(page.get_by_text("Applied", exact=True)).to_be_visible()
+    expect(page.locator("main :focus")).to_have_count(1)
+
+    # A button that works keeps the keyboard, and does not do the same twice.
+    page.goto(f"{server.url}#jobs")
+    run = page.get_by_role("button", name="Run now")
+    expect(run).to_be_visible()
+    path = "/api/v1/admin/jobs/regular/backup/run"
+    late = server.hold(path)
+    choose(page, "Run now")
+    assert late.asked.wait(PATIENCE / 1000), "nobody asks for it"
+    expect(run).to_be_disabled()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    expect(run).to_be_focused()
+    late.arrives.set()
+    expect(run).to_be_enabled()
+    expect(run).to_be_focused()
+    assert [asked for _, asked, _ in server.changes].count(path) == 1, server.changes
+
+    # All rows of a table are one stop, and the keys lead from one to the next.
+    page.goto(f"{server.url}#log")
+    expect(page.locator("main .leads").nth(3)).to_be_visible()
+    table, chosen = page.locator("main .table"), page.locator("main .row.selected")
+    row = page.locator("main .leads:focus")
+    page.evaluate(FIRST)
+    for _ in range(60):
+        if row.count():
+            break
+        page.keyboard.press("Tab")
+    expect(row).to_have_attribute("aria-rowindex", "1")
+    last = table.get_attribute("aria-rowcount")
+    for key, wanted in [("ArrowDown", "2"), ("End", last), ("Home", "1"), ("ArrowDown", "2")]:
+        page.keyboard.press(key)
+        expect(chosen).to_have_attribute("aria-rowindex", wanted)
+        expect(chosen).to_be_focused()
+        assert chosen.evaluate(SEEN), f"{key} leads out of sight"
+    expect(details.get_by_text("The whole line")).to_be_visible()
+    page.keyboard.press("PageDown")
+    expect(chosen).not_to_have_attribute("aria-rowindex", "2")
+    expect(chosen).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(row).to_have_count(0)
+    page.keyboard.press("Shift+Tab")
+    expect(chosen).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(details).to_have_count(0)
+    # The pointer may scroll that row away. The keys go on from it all the same.
+    before = int(row.get_attribute("aria-rowindex"))
+    table.evaluate("table => table.scrollTop = table.scrollHeight")
+    expect(table).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(chosen).to_have_attribute("aria-rowindex", str(before + 1))
+    expect(chosen).to_be_focused()
+    album.close()
 
 
 def bad_moments(page, server, pictures, engine):
@@ -974,8 +1255,9 @@ def main(console, samples, pictures, artwork=None):
     server = Server(console, samples, artwork)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     small = {"viewport": {"width": 1280, "height": 800}}
-    large = {"viewport": {"width": 1440, "height": 900}, "timezone_id": "Europe/Berlin"}
-    parts = [(first_day, small), (visit, large)]
+    usual = {"viewport": USUAL, "timezone_id": "Europe/Berlin"}
+    large_text = {"viewport": LARGE_TEXT}
+    parts = [(first_day, large_text), (visit, usual), (beside, usual), (by_keyboard, large_text)]
     parts += [(part, small) for part in (bad_moments, other_form, no_cookies, late_answers)]
     failed = []
     with sync_playwright() as playwright:
@@ -991,6 +1273,8 @@ def main(console, samples, pictures, artwork=None):
                         traceback.print_exc()
                         failed.append(name)
     server.shutdown()
+    seen = f"for {len(Album.rings)} kinds of controls, and in Chromium only"
+    print(f"Whether one shows that it has the keyboard was looked at {seen}.")
     assert not failed, failed
 
 
