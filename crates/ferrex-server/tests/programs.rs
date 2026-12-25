@@ -20,7 +20,7 @@ use ferrex_core::{
         library::{LibraryLikeMut, LibraryType},
     },
 };
-use ferrex_server::infra::connections::programs::watch::look_after;
+use ferrex_server::infra::connections::programs::watch::{look_after, watch};
 use finder::{Finder, KEY, field};
 use scanned::{Scanned, film};
 use serde::de::DeserializeOwned;
@@ -38,6 +38,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     task::JoinHandle,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod common;
@@ -115,10 +116,14 @@ impl Console {
         data(answer.json())
     }
 
-    async fn disconnect(&self, id: &str) -> Parted {
+    async fn remove(&self, id: &str) -> TestResponse {
         let path = connections::PROGRAM.replace("{id}", id);
         let request = self.server.delete(&path);
-        let answer = request.add_header("authorization", &self.bearer).await;
+        request.add_header("authorization", &self.bearer).await
+    }
+
+    async fn disconnect(&self, id: &str) -> Parted {
+        let answer = self.remove(id).await;
         answer.assert_status_ok();
         data(answer.json())
     }
@@ -730,6 +735,36 @@ async fn a_connection_mends_itself_and_ends_on_both_sides(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_cannot_be_saved_changes_nothing_in_the_program(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let finder = Finder::films(&[], json!([])).await;
+    let id = console.connect(&finder).await;
+    let hooks = finder.hooks();
+    // Somebody writes in the file and is not done yet.
+    let path = console.state.connections().path();
+    let text = fs::read_to_string(&path)?;
+    fs::write(&path, format!("{text}\n[programs.\n"))?;
+    let (place, _task) = console.detour().await;
+    for (what, other) in [("name", "Films"), ("reach", &*place)] {
+        let mut wanted = json!({"address": finder.address, "key": KEY});
+        wanted[what] = other.into();
+        let answer = console.save(&id, &wanted).await;
+        answer.assert_status(StatusCode::CONFLICT);
+        assert_eq!(finder.hooks(), hooks, "another {what}");
+    }
+    let answer = console.remove(&id).await;
+    answer.assert_status(StatusCode::CONFLICT);
+    assert_eq!(finder.hooks(), hooks);
+
+    fs::write(&path, text)?;
+    assert_eq!(console.disconnect(&id).await.left, None);
+    assert!(finder.hooks().is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_library_can_come_after_the_program_that_fills_it(
     pool: PgPool,
 ) -> Result<()> {
@@ -871,6 +906,37 @@ async fn an_old_webhook_is_replaced_and_a_good_one_stays(
     console.edit(|text| text.replace(&place, &format!("{place}/")));
     look_after(&console.state, &id, true).await;
     assert_eq!(finder.hooks(), hooks, "that is the same place");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn somebody_can_remove_a_program_while_the_server_is_off(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let (_folder, disk) = disk();
+    let films = disk.join("films");
+    put(&films.join("Heat (1995)/Heat.mkv"));
+    console
+        .library("Films", LibraryType::Movies, &films)
+        .await?;
+    let finder = Finder::films(&["/movies"], json!([heat()])).await;
+    let id = console.connect(&finder).await;
+    look_after(&console.state, &id, true).await;
+    let is_known = async || {
+        let hint = hinted(&pool, &films.join("Heat (1995)")).await;
+        hint.unwrap().is_some()
+    };
+    assert!(is_known().await);
+
+    fs::write(console.state.connections().path(), "")?;
+    let console = console.restart(&pool).await?;
+    assert_eq!(console.programs().await, []);
+    tokio::spawn(watch(console.state.clone(), CancellationToken::new()));
+    // It looks as soon as somebody connects another one.
+    let another = Finder::series(&[], json!([])).await;
+    console.connect(&another).await;
+    soon(async || !is_known().await && finder.hooks().is_empty()).await;
     Ok(())
 }
 

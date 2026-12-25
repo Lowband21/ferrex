@@ -28,7 +28,22 @@ impl Console {
     pub async fn open(pool: &PgPool) -> Result<Self> {
         let hooks = &NoopStartupHooks;
         let app = common::build_test_app_with_hooks(pool.clone(), hooks);
-        let (_, state, folder) = app.await?.into_parts();
+        Self::start(pool, app.await?).await
+    }
+
+    /// The same server after a restart.
+    #[allow(unused)]
+    pub async fn restart(self, pool: &PgPool) -> Result<Self> {
+        let Self {
+            _folder: folder, ..
+        } = self;
+        let hooks = &NoopStartupHooks;
+        let app = common::build_test_app_again(pool.clone(), hooks, folder);
+        Self::start(pool, app.await?).await
+    }
+
+    async fn start(pool: &PgPool, app: common::TestApp) -> Result<Self> {
+        let (_, state, folder) = app.into_parts();
         // It takes orders for scans, but nobody works on them.
         state
             .scan_control()

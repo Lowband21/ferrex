@@ -91,6 +91,7 @@ pub async fn build_test_app_with_hooks<H: StartupHooks>(
         None,
         false,
         None,
+        None,
         #[cfg(feature = "demo")]
         None,
     )
@@ -112,6 +113,7 @@ pub async fn build_test_app_with_hooks_and_intelligence_provider<
         None,
         false,
         Some((config, provider)),
+        None,
         #[cfg(feature = "demo")]
         None,
     )
@@ -132,6 +134,7 @@ pub async fn build_test_demo_app_with_hooks<H: StartupHooks>(
         None,
         false,
         None,
+        None,
         Some((demo_options, demo_plan_provider)),
     )
     .await
@@ -147,6 +150,7 @@ pub async fn build_test_app_with_transport_security<H: StartupHooks>(
         hooks,
         None,
         true,
+        None,
         None,
         #[cfg(feature = "demo")]
         None,
@@ -166,6 +170,27 @@ pub async fn build_test_app_with_media_root<H: StartupHooks>(
         Some(root),
         false,
         None,
+        None,
+        #[cfg(feature = "demo")]
+        None,
+    )
+    .await
+}
+
+/// The same server after a restart, with the folder that it had.
+#[allow(unused)]
+pub async fn build_test_app_again<H: StartupHooks>(
+    pool: PgPool,
+    hooks: &H,
+    folder: TempDir,
+) -> Result<TestApp> {
+    build_test_app_internal(
+        pool,
+        hooks,
+        None,
+        false,
+        None,
+        Some(folder),
         #[cfg(feature = "demo")]
         None,
     )
@@ -181,6 +206,7 @@ async fn build_test_app_internal<H: StartupHooks>(
         IntelligenceRunManagerConfig,
         Arc<dyn IntelligenceModelProvider>,
     )>,
+    folder: Option<TempDir>,
     #[cfg(feature = "demo")] demo: Option<(
         DemoSeedOptions,
         Arc<dyn DemoPlanProvider>,
@@ -193,8 +219,11 @@ async fn build_test_app_internal<H: StartupHooks>(
         std::env::remove_var("FERREX_SETUP_TOKEN");
     }
 
-    let tempdir =
-        tempfile::tempdir().context("failed to create temporary directory")?;
+    let tempdir = match folder {
+        Some(folder) => folder,
+        None => tempfile::tempdir()
+            .context("failed to create temporary directory")?,
+    };
     let cache_root = tempdir.path().join("cache");
     let transcode_cache_dir = cache_root.join("transcode");
     let thumbnail_cache_dir = cache_root.join("thumbnails");

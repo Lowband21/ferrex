@@ -29,7 +29,8 @@ const START: Duration = Duration::from_secs(20);
 /// Looks after them until the server stops.
 pub async fn watch(state: AppState, stop: CancellationToken) {
     let all = state.connections().clone();
-    let mut known: Entries<Program> = all.now().programs.clone();
+    // Somebody can have edited the file while the server was off.
+    let mut known: Entries<Program> = all.0.before.programs.clone();
     let mut pause = START;
     loop {
         tokio::select! {
@@ -43,14 +44,19 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         let gone = known
             .iter()
             .filter(|(id, _)| !now.programs.contains_key(*id));
+        let mut left = Entries::new();
         for (id, program) in gone {
-            forget(&state, id).await;
+            if !forget(&state, id).await {
+                // The next look does it.
+                left.insert(id.clone(), program.clone());
+            }
             if let Err(why) = part(id, program).await {
                 let (name, why) = (&program.name, why.why);
                 info!(name, "it may still have a webhook to here: {why}");
             }
         }
         known.clone_from(&now.programs);
+        known.extend(left);
         for id in now.programs.keys() {
             look_after(&state, id, true).await;
         }
@@ -239,6 +245,9 @@ async fn enter(
     api: &Api,
 ) -> Result<Webhook, Failure> {
     let all = state.connections();
+    let passing = |error: ChangeError| Failure::passing(error.to_string());
+    // Nobody lets it in with a key that cannot be saved.
+    all.can_change().map_err(passing)?;
     let known = [Some(program.reach.clone()), None];
     let places = places(state, Some(api), known).await;
     let registered = register(all, api, id, &places).await;
@@ -261,7 +270,7 @@ async fn enter(
         Ok(())
     });
     drop(expected);
-    saved.map_err(|error| Failure::passing(error.to_string()))?;
+    saved.map_err(passing)?;
     info!(name = program.name, "it tells this server what it does");
     Ok(webhook)
 }

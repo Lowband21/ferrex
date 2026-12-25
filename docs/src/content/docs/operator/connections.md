@@ -170,7 +170,7 @@ Ferrex trusts the usual certificate authorities and those that its machine knows
 
 ## The file
 
-Keys, places for messages and connected programs lie in `connections.toml` in the [server's own folder](/operator/server-folder/), not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds, and records what is different. Remove a table to revoke the key, end the messages or disconnect the program that it is about. If the server is off at that moment or cannot reach the program, the program keeps the webhook until you delete it in its settings.
+Keys, places for messages and connected programs lie in `connections.toml` in the [server's own folder](/operator/server-folder/), not in the database, so they still work after the database was lost. Only the server's own user can read the file, because it also has passwords in it. You can edit it: Ferrex notices within seconds, and records what is different. Remove a table to revoke the key, end the messages or disconnect the program that it is about. If the server is off at that moment, it does that when it starts. A program that it cannot reach then keeps the webhook until you delete it in its settings.
 
 ```toml
 [keys.homepage-k3f9]

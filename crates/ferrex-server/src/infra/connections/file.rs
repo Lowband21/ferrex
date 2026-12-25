@@ -10,7 +10,10 @@ use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer},
 };
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 use toml_edit::{
     Document, DocumentMut, Item, Table, TableLike, TomlError, Value, de, ser,
 };
@@ -97,8 +100,13 @@ pub(super) fn read(
         }
     })?;
     let root = document.as_table();
+    // What stands below a group with a typo in its name was not removed.
+    let mut stray = BTreeSet::new();
     for (group, item) in root.iter() {
         if !GROUPS.contains(&group) {
+            let entries = item.as_table_like().into_iter();
+            let entries = entries.flat_map(|table| table.iter());
+            stray.extend(entries.map(|(id, _)| id));
             let span = item.span().or_else(|| root.key(group)?.span());
             let known = GROUPS.join("`, `");
             let why = format!("`{group}` is not known here, only `{known}`");
@@ -106,9 +114,9 @@ pub(super) fn read(
         }
     }
     let contents = Contents {
-        keys: reader.group(root, &before.keys),
-        targets: reader.group(root, &before.targets),
-        programs: reader.group(root, &before.programs),
+        keys: reader.group(root, &before.keys, &stray),
+        targets: reader.group(root, &before.targets, &stray),
+        programs: reader.group(root, &before.programs, &stray),
     };
     Ok((contents, reader.problems))
 }
@@ -124,16 +132,19 @@ impl Reader<'_> {
         &mut self,
         root: &Table,
         before: &Entries<T>,
+        stray: &BTreeSet<&str>,
     ) -> Entries<T> {
+        let kept = before.iter().filter(|(id, _)| stray.contains(id.as_str()));
+        let mut entries: Entries<T> =
+            kept.map(|(id, one)| (id.clone(), one.clone())).collect();
         let Some(item) = root.get(T::GROUP) else {
-            return Entries::new();
+            return entries;
         };
         let Some(group) = item.as_table_like() else {
             let why = format!("`{}` has to be a group of tables", T::GROUP);
             self.tell(item.span(), why);
             return before.clone();
         };
-        let mut entries = Entries::new();
         for (id, item) in group.iter() {
             match entry::<T>(item) {
                 Ok(entry) => {
@@ -232,16 +243,34 @@ pub(super) fn rewrite(
                 message,
             }
         })?;
-    let root = document.as_table_mut();
-    write(root, &from.keys, &to.keys, by_itself);
-    write(root, &from.targets, &to.targets, by_itself);
-    write(root, &from.programs, &to.programs, by_itself);
+    write_all(document.as_table_mut(), from, to, by_itself);
     let text = document.to_string();
     Ok(if blank && !text.trim().is_empty() {
         format!("{HEADER}\n{}", text.trim_start())
     } else {
         text
     })
+}
+
+/// Everything that is in use, as the server writes it down for itself.
+pub(super) fn in_use(all: &Contents) -> String {
+    let mut document = DocumentMut::new();
+    write_all(document.as_table_mut(), &Contents::default(), all, false);
+    format!(
+        "# The server keeps this for itself. Edit connections.toml.\n\
+         {document}"
+    )
+}
+
+fn write_all(
+    root: &mut Table,
+    from: &Contents,
+    to: &Contents,
+    by_itself: bool,
+) {
+    write(root, &from.keys, &to.keys, by_itself);
+    write(root, &from.targets, &to.targets, by_itself);
+    write(root, &from.programs, &to.programs, by_itself);
 }
 
 fn write<T: Entry>(
@@ -374,6 +403,7 @@ mod tests {
         assert!(text.starts_with("# The programs that work with"), "{text}");
         assert!(text.contains("\n[keys.homepage-k3f9]\nname = \"Homepage\"\n"));
         assert_eq!(read_fine(&text), some);
+        assert_eq!(read_fine(&in_use(&some)), some);
         let empty = rewrite(&text, NAME, &some, &nothing, false).unwrap();
         assert!(!empty.contains("[keys"), "{empty}");
         assert_eq!(read_fine(&empty), nothing);
@@ -401,6 +431,28 @@ mod tests {
 
         let broken = read("[keys.a\n", NAME, &before).unwrap_err();
         assert!(broken.place.ends_with("line 1"), "{broken:?}");
+    }
+
+    #[test]
+    fn a_typo_in_the_name_of_a_group_removes_nothing() {
+        let before =
+            contents(&[("a", key("A", May::Look)), ("b", key("B", May::Look))]);
+        let nothing = Contents::default();
+        let text = rewrite("", NAME, &nothing, &before, false).unwrap();
+        for typos in [1, 2] {
+            let text = text.replacen("[keys.", "[key.", typos);
+            let (after, problems) = read(&text, NAME, &before).unwrap();
+            assert_eq!(after, before, "{text}");
+            let [problem] = &problems[..] else {
+                panic!("{problems:?}")
+            };
+            let why = "`key` is not known here";
+            assert!(problem.message.starts_with(why), "{problem:?}");
+        }
+        let (_, b) = text.split_once("[keys.b]").unwrap();
+        let without = format!("[keys.b]{b}\n[radar.c]\n");
+        let (after, _) = read(&without, NAME, &before).unwrap();
+        assert!(!after.keys.contains_key("a"), "somebody removed it");
     }
 
     #[test]

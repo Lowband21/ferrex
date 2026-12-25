@@ -970,6 +970,8 @@ pub async fn connect(
         program.hash.clone_from(&before.hash);
         None
     } else {
+        // Nobody lets the program in with a key that cannot be saved.
+        all.can_change()?;
         let places = match entered(wanted) {
             Some(entered) => vec![entered],
             None => {
@@ -993,8 +995,10 @@ pub async fn connect(
     let has_new_key = expected.is_some();
     drop(expected);
     if let Err(why) = saved {
-        // Nobody would let it in with that key.
-        let _ = look.api.stop_telling(&id).await;
+        if has_new_key {
+            // Nobody would let it in with that key.
+            let _ = look.api.stop_telling(&id).await;
+        }
         return Err(why);
     }
     all.stands(&id, |standing| {
@@ -1374,8 +1378,8 @@ pub async fn disconnect(
     let all = state.connections();
     let _turn = all.0.programs.turn.lock().await;
     let program = known(all, Some(id))?.ok_or(ChangeError::Gone)?;
-    let left = part(id, &program).await.err();
     all.change(|all| all.programs.remove(id).ok_or(ChangeError::Gone))?;
+    let left = part(id, &program).await.err();
     forget(state, id).await;
     let name = &program.name;
     let left = match left {
@@ -1394,12 +1398,15 @@ pub async fn disconnect(
     Ok((program, left))
 }
 
-async fn forget(state: &AppState, id: &str) {
+/// Forgets what a program said. Tells whether the database has done so.
+async fn forget(state: &AppState, id: &str) -> bool {
     state.connections().forget_program(id);
     let hints = MatchHints::new(state.postgres().pool().clone(), id);
-    if let Err(error) = hints.forget().await {
+    let forgotten = hints.forget().await;
+    if let Err(error) = &forgotten {
         warn!(%error, "cannot forget what a program said about its titles");
     }
+    forgotten.is_ok()
 }
 
 /// Takes in what a program tells, in the address and in the body of its
