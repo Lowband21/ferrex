@@ -25,7 +25,7 @@ use crate::{
     domains::ui::{
         messages::UiMessage,
         playback_ui::PlaybackMessage,
-        shell_ui::UiShellMessage,
+        shell_ui::{UiShellMessage, tenfoot::leaving},
         views::detail::page::{self, DetailSite, Gate},
     },
     state::State,
@@ -579,7 +579,7 @@ pub fn update_tenfoot_detail(
                 _ => none(),
             }
         }
-        M::Back => send(DomainMessage::Ui(UiShellMessage::NavigateBack.into())),
+        M::Back => send(DomainMessage::Ui(leaving(state).into())),
         M::Connections(_) | M::PressOption { .. } | M::CloseOptions => none(),
         M::LayoutReady { focus, witness } => reveal(state, focus, witness),
         M::Revealed {

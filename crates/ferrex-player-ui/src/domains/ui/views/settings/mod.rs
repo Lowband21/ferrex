@@ -1,33 +1,19 @@
 //! The settings: their sections on the left, and the open one beside them.
 //!
-//! What belongs to the person or to this app consists of the kit's rows. The
-//! pages for whoever looks after the server stay as they were until the
-//! console has all of them.
+//! They belong to the person or to this app. What belongs to the server is in
+//! its console.
 
 mod sections;
-mod server_playback;
-mod workspace;
 
 use crate::{
     domains::{
         auth::permissions::StatePermissionExt,
         console,
-        library::media_root_browser,
         settings::{
             SettingsSection,
-            scan_intents::controls::{self as scan_controls, Message as Scan},
-            workspace::{Message, broad_admin, location, track_viewport},
+            workspace::{Message, scroll_id},
         },
-        ui::{
-            catalog,
-            messages::UiMessage,
-            settings_ui::SettingsUiMessage,
-            views::admin::{
-                scan_confirmation, view_library_management,
-                view_media_root_browser,
-            },
-            widgets::modal_scope::optional_modal_scope,
-        },
+        ui::{catalog, messages::UiMessage, settings_ui::SettingsUiMessage},
     },
     state::State,
 };
@@ -38,7 +24,6 @@ use ferrex_player_kit::{
 };
 use iced::{
     Element,
-    keyboard::{Key, key::Named},
     widget::{Column, column},
 };
 
@@ -47,10 +32,6 @@ const DETAILS: Seam = inspector_seam("settings.details");
 /// The kit in the text size and the accent of the person who is signed in.
 fn kit(state: &State) -> Kit {
     Kit::new(state.domains.ui.state.size_provider.scale(1.0))
-}
-
-fn heading() -> iced::Font {
-    Kit::font(iced::font::Weight::Semibold)
 }
 
 /// Draws the settings.
@@ -79,13 +60,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         SettingsSection::Demo => sections::demo(state, kit),
         #[cfg(not(feature = "demo"))]
         SettingsSection::Demo => iced::widget::Space::new().into(),
-        // It scrolls by itself.
-        SettingsSection::Libraries => {
-            panel(view_library_management(state)).into()
-        }
-        SettingsSection::Users | SettingsSection::Server => {
-            scrolls(state, kit, workspace::view(state))
-        }
     };
     let error = state.domains.settings.preferences.error.as_deref();
     let error = error.map(|error| {
@@ -112,55 +86,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         None => bench,
     };
 
-    let question = workspace::confirmation(state, kit)
+    let question = sections::question(state, kit)
         .or_else(|| sections::leaving_story(state, kit))
         .or_else(|| catalog::new_library(state, kit));
-    let bench = over(bench, question);
-    // What the old page for libraries asks still has a scope of its own.
-    let preview = scan_controls::preview(state)
-        .map(|(target, preview)| (target.clone(), preview));
-    let browsing = open == SettingsSection::Libraries
-        && state.domains.library.state.library_form_data.is_some()
-        && state.domains.library.state.media_root_browser.visible;
-    let modal = scan_confirmation(state)
-        .or_else(|| browsing.then(|| view_media_root_browser(state)));
-    optional_modal_scope(
-        bench,
-        modal,
-        move |key, modifiers, repeat, composing| {
-            let Key::Named(key) = key else { return None };
-            if repeat
-                || composing
-                || modifiers.control()
-                || modifiers.alt()
-                || modifiers.logo()
-            {
-                return None;
-            }
-            if let Some((target, preview)) = &preview {
-                let message = match key {
-                    Named::Escape => {
-                        Scan::CancelPrepareScan(target.clone(), *preview)
-                    }
-                    Named::Tab => Scan::TraversePreview(
-                        target.clone(),
-                        *preview,
-                        modifiers.shift(),
-                    ),
-                    _ => return None,
-                };
-                let message = Message::Scan(message);
-                return Some(SettingsUiMessage::Workspace(message).into());
-            }
-            (browsing && *key == Named::Escape).then(|| {
-                let close = media_root_browser::Message::Close;
-                SettingsUiMessage::LibraryMediaRoot(close).into()
-            })
-        },
-    )
+    over(bench, question)
 }
 
-/// The sections, of which the last ones are for whoever looks after the
+/// The sections, and the way to the console for whoever looks after the
 /// server.
 fn menu<'a>(
     state: &State,
@@ -169,13 +101,9 @@ fn menu<'a>(
 ) -> Rail<'a, UiMessage> {
     let rights = state.permission_checker();
     let may = |section: &SettingsSection| match section {
-        SettingsSection::Libraries => {
-            rights.can_manage_libraries() || rights.can_scan_libraries()
-        }
-        SettingsSection::Users => rights.can_manage_users(),
-        SettingsSection::Server => broad_admin(state),
         SettingsSection::PersonalVideos => catalog::has_page(state),
-        SettingsSection::Demo => cfg!(feature = "demo") && broad_admin(state),
+        // The server lets nobody else change it.
+        SettingsSection::Demo => cfg!(feature = "demo") && rights.is_admin(),
         _ => true,
     };
     let entry = |section: SettingsSection| {
@@ -189,18 +117,13 @@ fn menu<'a>(
         let sections = sections.iter().copied().filter(may);
         menu = menu.group(name, sections.map(entry));
     }
-    let console = console::may_open(state).then(|| {
-        let open = SettingsUiMessage::OpenConsole.into();
-        self::section(Icon::SquareActivity, "Server console", open)
-            .id("settings-console")
-    });
-    let pages = SettingsSection::SERVER.into_iter().filter(may);
-    let pages = pages.map(entry);
-    let server: Vec<_> = console.into_iter().chain(pages).collect();
-    if server.is_empty() {
+    if !console::may_open(state) {
         return menu;
     }
-    menu.group("Server", server)
+    let console = SettingsUiMessage::OpenConsole(None).into();
+    let console = section(Icon::SquareActivity, "Server console", console)
+        .id("settings-console");
+    menu.group("Server", [console])
 }
 
 fn sign(section: SettingsSection) -> Icon {
@@ -215,18 +138,15 @@ fn sign(section: SettingsSection) -> Icon {
         SettingsSection::Display => Icon::LayoutGrid,
         SettingsSection::Performance => Icon::Gauge,
         SettingsSection::Demo => Icon::Sparkles,
-        SettingsSection::Libraries => Icon::Library,
-        SettingsSection::Users => Icon::Users,
-        SettingsSection::Server => Icon::Server,
     }
 }
 
-/// A page that is found again where it was left.
+/// A page that scrolls. It has a name of its own, so that it begins at its top
+/// and not where another one was left.
 pub(crate) fn scrolls<'a>(
     state: &State,
     kit: &Kit,
     content: impl Into<Element<'a, UiMessage>>,
 ) -> Element<'a, UiMessage> {
-    let page = scroll(kit, content);
-    panel(track_viewport(state, location(state), page)).into()
+    panel(scroll(kit, content).id(scroll_id(state))).into()
 }

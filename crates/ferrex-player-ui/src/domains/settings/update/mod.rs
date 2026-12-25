@@ -3,11 +3,6 @@
 //! `ferrex-player-settings` owns the UI-agnostic reducers. This module maps the
 //! reducer effects to desktop tasks, cross-domain events, and runtime UI caches.
 
-pub mod device_management;
-pub mod preferences;
-pub mod profile;
-pub mod security;
-
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::{
@@ -51,9 +46,7 @@ pub fn update_settings(
             SettingsUpdateTarget {
                 current_section: &mut settings.current_section,
                 security: &mut settings.security,
-                profile: &mut settings.profile,
                 preferences: &mut settings.preferences,
-                device_management: &mut settings.device_management_state,
                 playback: &mut settings.playback,
                 display: &mut settings.display,
                 theme: &mut settings.theme,
@@ -75,7 +68,7 @@ pub fn update_settings(
     result
 }
 
-pub(crate) fn apply_settings_update(
+fn apply_settings_update(
     state: &mut State,
     update: SettingsUpdate,
 ) -> DomainUpdateResult {
@@ -85,18 +78,7 @@ pub(crate) fn apply_settings_update(
     for effect in update.effects {
         match effect {
             SettingsEffect::CheckUserHasPin => {
-                tasks.push(security::check_user_has_pin_task(state));
-            }
-            SettingsEffect::LoadDevices => {
-                tasks.push(device_management::load_devices_task(state));
-            }
-            SettingsEffect::RevokeDevice {
-                device_id,
-                original,
-            } => {
-                tasks.push(device_management::revoke_device_task(
-                    state, device_id, original,
-                ));
+                tasks.push(check_user_has_pin_task(state));
             }
             SettingsEffect::ToggleAutoLogin { enabled } => {
                 tasks.push(toggle_auto_login_task(state, enabled));
@@ -112,14 +94,6 @@ pub(crate) fn apply_settings_update(
             }
             SettingsEffect::RefreshGridLayout => refresh_grid_layout(state),
             SettingsEffect::ApplyAccentColor(color) => set_accent(color),
-            SettingsEffect::SubmitProfileChanges => {
-                tasks.push(Task::done(DomainMessage::Settings(
-                    SettingsMessage::ProfileChangeResult(Err(
-                        "Profile updates are not available from this client yet"
-                            .to_string(),
-                    )),
-                )));
-            }
         }
     }
 
@@ -130,6 +104,28 @@ pub(crate) fn apply_settings_update(
     };
 
     DomainUpdateResult::with_events(task, events)
+}
+
+fn check_user_has_pin_task(state: &State) -> Task<DomainMessage> {
+    let auth_service = state.domains.auth.state.auth_service.clone();
+    Task::perform(
+        async move {
+            let maybe_user =
+                auth_service.get_current_user().await.ok().flatten();
+            if let Some(user) = maybe_user {
+                auth_service
+                    .check_device_auth(user.id)
+                    .await
+                    .map(|status| status.has_pin)
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        },
+        |has_pin| {
+            DomainMessage::Settings(SettingsMessage::UserHasPinResult(has_pin))
+        },
+    )
 }
 
 fn toggle_auto_login_task(state: &State, enabled: bool) -> Task<DomainMessage> {
@@ -283,7 +279,7 @@ fn refresh_carousel_instances(state: &mut State) {
     crate::domains::ui::home_rows::runtime::initialize(state);
 }
 
-pub(crate) fn sync_auto_login_auth_state(
+fn sync_auto_login_auth_state(
     state: &mut State,
     result: &Result<bool, String>,
 ) {

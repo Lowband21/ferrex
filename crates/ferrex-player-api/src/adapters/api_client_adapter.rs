@@ -12,33 +12,26 @@ use crate::{
 use ferrex_client_core::feature::FeatureRequest;
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 
-use ferrex_core::api::types::admin::{
-    ResetDatabaseRequest, ResetDatabaseResult,
-};
 use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
 use ferrex_core::api::types::connections::{
     ConnectionRequest, ConnectionResponse, InterestUpdate,
 };
 use ferrex_core::player_prelude::{
-    ActiveScansResponse, AuthToken, AuthenticatedDevice, CreateLibraryRequest,
-    FilterIndicesRequest, ImageManifestRequest, ImageManifestResponse,
-    IndicesResponse, LatestProgressResponse, Library, LibraryId,
-    LibraryMediaResponse, Media, MediaID, MediaQuery, MediaRootBrowseResponse,
-    MediaWithStatus, MovieBatchFetchRequest, MovieBatchId,
-    MovieBatchSyncRequest, MovieBatchSyncResponse, NextEpisode,
-    ResetLibraryRequest, ResetLibraryResult, ScanCommandAcceptedResponse,
-    ScanCommandRequest, ScanConfig, ScanMetrics, SeasonWatchStatus,
+    ActiveScansResponse, AuthToken, FilterIndicesRequest, ImageManifestRequest,
+    ImageManifestResponse, IndicesResponse, Library, LibraryId,
+    LibraryMediaResponse, Media, MediaID, MediaQuery, MediaWithStatus,
+    MovieBatchFetchRequest, MovieBatchId, MovieBatchSyncRequest,
+    MovieBatchSyncResponse, NextEpisode, SeasonWatchStatus,
     SeriesBundleFetchRequest, SeriesBundleSyncRequest,
     SeriesBundleSyncResponse, SeriesID, SeriesWatchStatus, SortBy, SortOrder,
-    StartScanRequest, UpdateLibraryRequest, UpdateProgressRequest, User,
-    UserPermissions, UserWatchState,
+    UpdateProgressRequest, User, UserPermissions, UserWatchState,
 };
 use ferrex_core::player_prelude::{MediaIDLike, hash_filter_spec};
 use ferrex_core::{
     api::routes::{
         utils::{replace_param, replace_params},
-        v1::{self, admin::MEDIA_ROOT_BROWSER},
+        v1,
     },
     player_prelude::StartClaimResponse,
 };
@@ -1181,22 +1174,6 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 
-    async fn list_user_devices(
-        &self,
-    ) -> RepositoryResult<Vec<AuthenticatedDevice>> {
-        self.client
-            .list_user_devices()
-            .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
-    }
-
-    async fn revoke_device(&self, device_id: Uuid) -> RepositoryResult<()> {
-        self.client
-            .revoke_device(device_id)
-            .await
-            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
-    }
-
     async fn refine_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest,
@@ -1843,138 +1820,6 @@ impl ApiService for ApiClientAdapter {
         self.client.measure(url, headers, most, within).await.ok()
     }
 
-    async fn create_library(
-        &self,
-        request: CreateLibraryRequest,
-    ) -> RepositoryResult<LibraryId> {
-        self.client
-            .post(v1::libraries::COLLECTION, &request)
-            .await
-            .map_err(|e| RepositoryError::CreateFailed(e.to_string()))
-    }
-
-    async fn update_library(
-        &self,
-        id: LibraryId,
-        request: UpdateLibraryRequest,
-    ) -> RepositoryResult<()> {
-        let path = replace_param(
-            v1::libraries::ITEM,
-            "{id}",
-            id.as_uuid().to_string(),
-        );
-        let _: String = self
-            .client
-            .put(&path, &request)
-            .await
-            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn delete_library(&self, id: LibraryId) -> RepositoryResult<()> {
-        let path = replace_param(
-            v1::libraries::ITEM,
-            "{id}",
-            id.as_uuid().to_string(),
-        );
-        let _: String = self
-            .client
-            .delete(&path)
-            .await
-            .map_err(|e| RepositoryError::DeleteFailed(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn reset_library(
-        &self,
-        id: LibraryId,
-        request: ResetLibraryRequest,
-    ) -> RepositoryResult<ResetLibraryResult> {
-        let path = replace_param(
-            v1::libraries::RESET,
-            "{id}",
-            id.as_uuid().to_string(),
-        );
-        self.client
-            .post(&path, &request)
-            .await
-            .map_err(|e| RepositoryError::DeleteFailed(e.to_string()))
-    }
-
-    async fn reset_database(
-        &self,
-        request: ResetDatabaseRequest,
-    ) -> RepositoryResult<ResetDatabaseResult> {
-        self.client
-            .post(v1::admin::dev::RESET_DATABASE, &request)
-            .await
-            .map_err(|e| RepositoryError::DeleteFailed(e.to_string()))
-    }
-
-    async fn start_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: StartScanRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let path = replace_param(
-            v1::libraries::scans::START,
-            "{id}",
-            library_id.to_string(),
-        );
-        self.client
-            .post(&path, &request)
-            .await
-            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
-    }
-
-    async fn pause_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let path = replace_param(
-            v1::libraries::scans::PAUSE,
-            "{id}",
-            library_id.to_string(),
-        );
-        self.client
-            .post(&path, &request)
-            .await
-            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
-    }
-
-    async fn resume_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let path = replace_param(
-            v1::libraries::scans::RESUME,
-            "{id}",
-            library_id.to_string(),
-        );
-        self.client
-            .post(&path, &request)
-            .await
-            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
-    }
-
-    async fn cancel_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let path = replace_param(
-            v1::libraries::scans::CANCEL,
-            "{id}",
-            library_id.to_string(),
-        );
-        self.client
-            .post(&path, &request)
-            .await
-            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
-    }
-
     async fn fetch_active_scans(
         &self,
     ) -> RepositoryResult<ActiveScansResponse> {
@@ -1983,51 +1828,6 @@ impl ApiService for ApiClientAdapter {
             .await
             // Monitoring access is narrower than ordinary library access.
             .map_err(map_query_with_status)
-    }
-
-    async fn fetch_latest_scan_progress(
-        &self,
-        scan_id: uuid::Uuid,
-    ) -> RepositoryResult<LatestProgressResponse> {
-        let path = format!("{}?scan_id={}", v1::scan::PROGRESS, scan_id);
-        self.client
-            .get(&path)
-            .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
-    }
-
-    async fn fetch_scan_metrics(&self) -> RepositoryResult<ScanMetrics> {
-        self.client
-            .get(v1::scan::METRICS)
-            .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
-    }
-
-    async fn fetch_scan_config(&self) -> RepositoryResult<ScanConfig> {
-        let wrapped: ScanConfig = self
-            .client
-            .get(v1::scan::CONFIG)
-            .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
-        Ok(wrapped)
-    }
-
-    async fn browse_media_root(
-        &self,
-        path: Option<&str>,
-    ) -> RepositoryResult<MediaRootBrowseResponse> {
-        let mut url = MEDIA_ROOT_BROWSER.to_string();
-        if let Some(rel) = path
-            && !rel.is_empty()
-        {
-            url.push_str("?path=");
-            url.push_str(&urlencoding::encode(rel));
-        }
-
-        self.client
-            .get(&url)
-            .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 
     #[cfg(feature = "demo")]

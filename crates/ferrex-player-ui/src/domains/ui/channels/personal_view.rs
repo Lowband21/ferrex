@@ -57,27 +57,17 @@ impl<'a> Context<'a> {
     pub fn new(root: &'a State) -> Self {
         let tokens =
             SurfaceTokens::from_sizes(&root.domains.ui.state.size_provider);
-        // Television keeps tones of its own.
-        let (panel, raised, line) = if root.interface_mode.is_tenfoot() {
-            (
-                Color::from_rgb8(20, 35, 42),
-                Color::from_rgb8(34, 52, 59),
-                Color::from_rgb8(57, 79, 86),
-            )
-        } else {
-            (tone::PANEL, tone::SELECTED, tone::SEAM_STRONG)
-        };
         Self {
             root,
             bounds: root.domains.ui.state.window_size,
             palette: Palette {
                 background: tokens.background(tone::CANVAS),
-                panel: tokens.surface(panel),
-                raised: tokens.surface_hover(raised),
+                panel: tokens.surface(tone::PANEL),
+                raised: tokens.surface_hover(tone::SELECTED),
                 ink: tokens.primary(word::TEXT),
                 muted: tokens.secondary(word::SOFT),
                 accent: theme::design_accent(),
-                line: tokens.border(line),
+                line: tokens.border(tone::SEAM_STRONG),
             },
         }
     }
@@ -176,16 +166,11 @@ impl<'a> Context<'a> {
         } else {
             size
         };
-        let label = text(value)
+        text(value)
             .size(self.root.domains.ui.state.size_provider.scale_font(size))
-            .color(self.palette.ink);
-        if self.root.interface_mode.is_tenfoot() {
-            label.font(Font::DEFAULT)
-        } else {
-            label
-                .font(Font::with_name("Inter"))
-                .shaping(text::Shaping::Advanced)
-        }
+            .color(self.palette.ink)
+            .font(Font::with_name("Inter"))
+            .shaping(text::Shaping::Advanced)
     }
     pub fn muted<'text>(
         self,
@@ -201,80 +186,41 @@ impl<'a> Context<'a> {
         enabled: bool,
         primary: bool,
     ) -> Element<'text, Message> {
-        let p = self.palette;
-        let event = message.clone();
-        let action_id = super::action_id(&event);
-        if !self.root.interface_mode.is_tenfoot() {
-            use crate::domains::ui::views::components::primitives::{
-                ControlRole, text_action,
-            };
-            return text_action(
-                &self.root.domains.ui.state.size_provider,
-                title,
-                action_id,
-                enabled.then_some(message),
-                if primary {
-                    ControlRole::Primary
-                } else {
-                    ControlRole::Secondary
-                },
-            );
-        }
-        let label = self.label(title, 15.0);
-        let label = if !enabled {
-            label.color(Color { a: 0.45, ..p.muted })
-        } else if primary {
-            label.color(Color::BLACK)
-        } else {
-            label
+        use crate::domains::ui::views::components::primitives::{
+            ControlRole, ControlState, ControlStyle, text_action,
         };
+        let sizes = &self.root.domains.ui.state.size_provider;
+        let role = if primary {
+            ControlRole::Primary
+        } else {
+            ControlRole::Secondary
+        };
+        let action_id = super::action_id(&message);
+        let event = message.clone();
+        let message = enabled.then_some(message);
+        if !self.root.interface_mode.is_tenfoot() {
+            return text_action(sizes, title, action_id, message, role);
+        }
+        // The control gives its word the color.
+        let label = self
+            .label(title, 15.0)
+            .font(role.font())
+            .color_maybe(None::<Color>);
         let control = button(label)
             .padding([self.scale(9.0), self.scale(13.0)])
-            .on_press_maybe(enabled.then_some(message))
-            .style(move |_: &Theme, status| {
-                let disabled = status == button::Status::Disabled;
-                button::Style {
-                    background: Some(
-                        if disabled {
-                            p.panel
-                        } else if primary {
-                            p.accent
-                        } else if status == button::Status::Hovered {
-                            p.raised
-                        } else {
-                            p.panel
-                        }
-                        .into(),
-                    ),
-                    text_color: if disabled {
-                        Color { a: 0.45, ..p.muted }
-                    } else if primary {
-                        Color::BLACK
-                    } else {
-                        p.ink
-                    },
-                    border: Border {
-                        color: if disabled {
-                            p.line
-                        } else if primary {
-                            p.accent
-                        } else {
-                            p.line
-                        },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            });
-        if enabled && primary && self.tv_editor() {
-            // The usual ring has the color of this fill.
+            .on_press_maybe(message)
+            .style(
+                ControlStyle::couch(sizes)
+                    .button(role, ControlState::default()),
+            );
+        if enabled && primary {
+            // The accent does not stand out from copper.
             couch_action_with_ring(
                 control,
                 event,
                 self.scale(1.0),
                 action_id,
-                p.background,
+                self.palette.background,
             )
         } else if enabled {
             keyboard_action_with_id(control, event, self.scale(1.0), action_id)

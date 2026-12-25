@@ -45,36 +45,21 @@ use iced::{
 
 pub fn content(state: &State) -> Element<'_, UiMessage> {
     let Some(snapshot) = runtime::layout::snapshot(state) else {
-        let Some(error) =
-            state.domains.ui.state.home_rows.layout.error.as_deref()
-        else {
+        if state.domains.ui.state.home_rows.layout.error.is_none() {
             return crate::domains::ui::views::placeholders::library(state);
-        };
-        if !state.interface_mode.is_tenfoot() {
-            let kit = &state.domains.ui.state.size_provider.kit();
-            let again = LibraryUiMessage::HomeRows(Message::RetryLayout);
-            return failed(
-                kit,
-                "Home did not load",
-                "Check the connection to the server and try again.",
-            )
-            .action(
-                action(kit, "Try again")
-                    .id("home-retry")
-                    .on_press(again.into()),
-            )
-            .into();
         }
-        return container(
-            column![
-                text(error),
-                button("Retry").on_press(
-                    LibraryUiMessage::HomeRows(Message::RetryLayout).into()
-                )
-            ]
-            .spacing(12),
+        let kit = &state.domains.ui.state.size_provider.kit();
+        let again = LibraryUiMessage::HomeRows(Message::RetryLayout);
+        return failed(
+            kit,
+            "Home did not load",
+            "Check the connection to the server and try again.",
         )
-        .padding(20)
+        .action(
+            action(kit, "Try again")
+                .id("home-retry")
+                .on_press(again.into()),
+        )
         .into();
     };
     let sizes = &state.domains.ui.state.size_provider;

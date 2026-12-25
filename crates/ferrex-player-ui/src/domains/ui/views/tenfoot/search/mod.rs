@@ -11,6 +11,7 @@ use crate::{
         ui::{
             search_sessions::{self, Focus, Message as Session, Route},
             shell_ui::search_keyboard,
+            theme,
             types::ViewState,
             views::tenfoot::discovery,
             windows::focus::SEARCH_WINDOW_INPUT_ID,
@@ -134,14 +135,10 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 search_sessions::editor_submit(state)
                     .map(DomainMessage::Search),
             )
-            .style(move |theme, status| {
-                let mut style = text_input::default(theme, status);
-                style.background = surfaces.surface(controls::PANEL).into();
-                style.value = surfaces.primary(controls::WHITE);
-                style.placeholder = surfaces.secondary(controls::MUTED);
-                style.selection = crate::domains::ui::theme::design_accent();
-                style
-            });
+            .style(theme::resolved_input_style(
+                surfaces,
+                theme::TextInput::style(),
+            ));
         let query = crate::common::editable_input::editable(
             query,
             &search.query,

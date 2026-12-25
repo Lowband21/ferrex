@@ -231,20 +231,14 @@ pub fn base_state(config: &AppConfig) -> State {
 // real auth/API services when a preset explicitly requests service isolation.
 fn apply_test_stubs(state: &mut State) {
     use crate::domains::search::SearchDomain;
-    use crate::infra::preset_stubs::{
-        StubAuthService, TestApiService, TestSettingsService,
-    };
+    use crate::infra::preset_stubs::{StubAuthService, TestApiService};
     use crate::infra::services::auth::AuthService;
-    use crate::infra::services::settings::SettingsService;
 
     let api_stub: Arc<TestApiService> =
         Arc::new(TestApiService::new(state.server_url.clone()));
     let auth_stub: Arc<StubAuthService> = Arc::new(StubAuthService::new());
-    let settings_stub: Arc<TestSettingsService> =
-        Arc::new(TestSettingsService::with_default_device());
 
     let auth_service: Arc<dyn AuthService> = auth_stub.clone();
-    let settings_service: Arc<dyn SettingsService> = settings_stub.clone();
 
     state.api_service = api_stub.clone();
     // Interactive fixture settings must never clear or persist a real user's
@@ -257,28 +251,6 @@ fn apply_test_stubs(state: &mut State) {
 
     state.domains.settings.auth_service = auth_service;
     state.domains.settings.api_service = api_stub.clone();
-    state.domains.settings.settings_service = settings_service;
-
-    let stub_devices = settings_stub.devices();
-    state.domains.settings.device_management_state.devices = stub_devices
-        .iter()
-        .map(|device| {
-            crate::domains::settings::sections::devices::state::UserDevice {
-                device_id: device.id.to_string(),
-                device_name: device.name.clone(),
-                device_type: format!("{:?}", device.platform),
-                last_active: device.last_activity,
-                is_current_device: false,
-                location: device
-                    .metadata
-                    .get("location")
-                    .and_then(|value| value.as_str())
-                    .map(|s| s.to_string()),
-            }
-        })
-        .collect();
-
-    api_stub.set_devices(stub_devices);
 
     state.domains.library.state.api_service = Some(api_stub.clone());
     state.domains.media.state.api_service = Some(api_stub.clone());

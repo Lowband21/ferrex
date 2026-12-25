@@ -9,8 +9,7 @@ pub mod update_handlers;
 pub use ferrex_player_library::DemoControlsState;
 pub use ferrex_player_library::{
     LibrariesLoadState, LibraryDomain, LibraryDomainState,
-    LibraryExternalEvent, media_root_browser, repo_snapshot, repository,
-    server, types,
+    LibraryExternalEvent, repo_snapshot, repository, types,
 };
 
 impl LibraryExternalEvent for crate::common::messages::CrossDomainEvent {

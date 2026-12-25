@@ -5,10 +5,9 @@ use crate::infra::cache::PlayerDiskImageCacheLimits;
 use crate::{
     common::{
         ViewState, input_focus,
-        messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
+        messages::{DomainMessage, DomainUpdateResult},
     },
     domains::{
-        library::messages::LibraryMessage,
         settings::{
             SettingsSection,
             messages::SettingsMessage,
@@ -16,7 +15,6 @@ use crate::{
             workspace::{self, Route},
         },
         ui::{
-            LibraryMaintenanceAction,
             feedback_ui::{FeedbackMessage, ToastNotification},
             settings_ui::SettingsUiMessage,
         },
@@ -69,56 +67,9 @@ pub fn update_settings_ui(
             open_section(state, section)
         }
 
-        SettingsUiMessage::OpenConsole => {
-            let open = crate::domains::console::Message::Open(None);
+        SettingsUiMessage::OpenConsole(page) => {
+            let open = crate::domains::console::Message::Open(page);
             DomainUpdateResult::task(Task::done(DomainMessage::Console(open)))
-        }
-        SettingsUiMessage::ShowAdminDashboard => {
-            let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
-            if crate::domains::settings::workspace::allowed(state,"users:create") || crate::domains::settings::workspace::allowed(state,"users:update") || crate::domains::settings::workspace::allowed(state,"users:manage_roles") || crate::domains::settings::workspace::allowed(state,"users:delete") {
-                select_section(state, crate::domains::settings::SettingsSection::Users);
-                let mut entered = crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users);
-                entered.task = Task::batch([opened, entered.task]);
-                entered
-            } else {
-                select_section(state, crate::domains::settings::SettingsSection::Libraries);
-                let scroll = crate::domains::settings::workspace::begin_root_section(state);
-                DomainUpdateResult::task(Task::batch([opened, Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll]))
-            }
-        }
-        SettingsUiMessage::HideAdminDashboard => {
-            DomainUpdateResult::task(crate::domains::ui::shell_ui::navigation::back(
-                state,
-                ferrex_presentation::navigation::BackSource::Explicit,
-            ))
-        }
-
-        SettingsUiMessage::ShowLibraryManagement => {
-            let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
-            state.domains.library.state.library_form_success = None;
-            select_section(state, crate::domains::settings::SettingsSection::Libraries);
-            state.domains.library.state.show_library_management = true;
-            let scroll = crate::domains::settings::workspace::begin_root_section(state);
-
-            let fetch_scans_task = Task::done(DomainMessage::Library(
-                LibraryMessage::FetchActiveScans,
-            ));
-
-            let combined_task =
-                Task::batch([opened, fetch_scans_task, scroll]);
-
-            // Request library refresh if needed
-            if !state.domains.ui.state.repo_accessor.is_initialized() {
-                DomainUpdateResult::with_events(
-                    combined_task,
-                    vec![CrossDomainEvent::RequestLibraryRefresh],
-                )
-            } else {
-                DomainUpdateResult::task(combined_task)
-            }
-        }
-        SettingsUiMessage::HideLibraryManagement => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack.into())))
         }
         SettingsUiMessage::ShowSettings => {
             let opened =
@@ -130,28 +81,6 @@ pub fn update_settings_ui(
             entered.task = Task::batch([opened, entered.task]);
             entered
         }
-        SettingsUiMessage::ShowUserManagement => {
-            state.domains.ui.state.view = ViewState::UserSettings;
-            select_section(state, crate::domains::settings::SettingsSection::Users);
-            crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
-        }
-        SettingsUiMessage::HideUserManagement => {
-            let left = crate::domains::ui::shell_ui::navigation::back(
-                state,
-                ferrex_presentation::navigation::BackSource::Explicit,
-            );
-            state.domains.library.state.show_library_management = false;
-            state.domains.library.state.library_form_data = None; // Clear form when leaving management view
-            state.domains.library.state.library_form_success = None;
-            DomainUpdateResult::task(left)
-        }
-         SettingsUiMessage::UserAdminDelete(user_id) => {
-                // Proxy to user_management domain delete confirm action
-                let task = Task::done(DomainMessage::UserManagement(
-                    crate::domains::user_management::messages::UserManagementMessage::DeleteUserConfirm(user_id),
-                ));
-                DomainUpdateResult::task(task)
-            }
         #[cfg(feature = "demo")]
             SettingsUiMessage::DemoMoviesTargetChanged(value) => {
 
@@ -167,68 +96,12 @@ pub fn update_settings_ui(
             SettingsUiMessage::DemoDiscardSizing => demo_controls::handle_discard_sizing(state),
         #[cfg(feature = "demo")]
             SettingsUiMessage::DemoRefreshStatus => demo_controls::handle_refresh_status(state),
-        SettingsUiMessage::ShowLibraryMaintenanceConfirm(action) => {
-            if state
-                .domains
-                .ui
-                .state
-                .library_maintenance_in_flight
-                .is_none()
-            {
-                state.domains.ui.state.library_maintenance_confirmation =
-                    Some(action);
-                state.domains.library.state.library_form_errors.clear();
-                state.domains.library.state.library_form_success = None;
-                state.domains.ui.state.error_message = None;
-            }
-            DomainUpdateResult::task(Task::none())
-        }
-        SettingsUiMessage::HideLibraryMaintenanceConfirm => {
-            state.domains.ui.state.library_maintenance_confirmation = None;
-            DomainUpdateResult::task(Task::none())
-        }
-        SettingsUiMessage::ClearDatabase => {
-            if state
-                .domains
-                .ui
-                .state
-                .library_maintenance_in_flight
-                .is_some()
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            state.domains.ui.state.library_maintenance_confirmation = None;
-            state.domains.ui.state.library_maintenance_in_flight =
-                Some(LibraryMaintenanceAction::ClearAllData);
-            let task = crate::common::clear_database::handle_clear_database(state);
-            DomainUpdateResult::task(task)
-        }
-        SettingsUiMessage::DatabaseCleared(result) => {
-                let task = crate::common::clear_database::handle_database_cleared(state, result);
-                DomainUpdateResult::task(task)
-            }
         SettingsUiMessage::ShowChangePassword => {
                 state.domains.settings.workspace.error = None;
                 crate::domains::settings::update::update_settings(state, SettingsMessage::ShowChangePassword)
             }
-        SettingsUiMessage::UpdatePasswordCurrent(value) => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordCurrent(value))
-            }
-        SettingsUiMessage::UpdatePasswordNew(value) => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordNew(value))
-            }
-        SettingsUiMessage::UpdatePasswordConfirm(value) => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordConfirm(value))
-            }
         SettingsUiMessage::TogglePasswordVisibility => {
                 crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::TogglePasswordVisibility)
-            }
-        SettingsUiMessage::SubmitPasswordChange => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::SubmitPasswordChange)
-            }
-        SettingsUiMessage::PasswordChangeResult(_result) => {
-                // UI handles displaying the result
-                DomainUpdateResult::task(Task::none())
             }
         SettingsUiMessage::CancelPasswordChange => {
                 state.domains.settings.workspace.clear_secrets();
@@ -254,9 +127,6 @@ pub fn update_settings_ui(
         SettingsUiMessage::SubmitPinRemoval => DomainUpdateResult::task(Task::done(
                 DomainMessage::Settings(crate::domains::settings::messages::SettingsMessage::SubmitPinRemoval),
             )),
-        SettingsUiMessage::PinChangeResult(_result) => {
-                DomainUpdateResult::task(Task::none())
-            }
         SettingsUiMessage::CancelPinChange => DomainUpdateResult::task(Task::done(
                 DomainMessage::Settings(SettingsMessage::CancelPinChange),
             )),
@@ -310,24 +180,6 @@ pub fn update_settings_ui(
             settings.fine_tuning = !settings.fine_tuning;
             DomainUpdateResult::task(Task::none())
         }
-        SettingsUiMessage::LoadDevices => {
-                crate::domains::settings::update::update_settings(state, SettingsMessage::LoadDevices)
-            }
-        SettingsUiMessage::DevicesLoaded(_result) => {
-                // This message should now come from settings domain, but kept for compatibility
-                log::warn!("DevicesLoaded should now come from settings domain via cross-domain event");
-                DomainUpdateResult::task(Task::none())
-            }
-        SettingsUiMessage::RefreshDevices => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::RefreshDevices)
-            }
-        SettingsUiMessage::RevokeDevice(device_id) => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::RevokeDevice(device_id))
-            }
-        SettingsUiMessage::DeviceRevoked(_result) => {
-                log::warn!("DeviceRevoked should now come from settings domain via cross-domain event");
-                DomainUpdateResult::task(Task::none())
-            }
         SettingsUiMessage::Logout => {
                 use crate::domains::auth::messages as auth;
                 DomainUpdateResult::task(Task::done(DomainMessage::Auth(
@@ -340,124 +192,6 @@ pub fn update_settings_ui(
                     auth::AuthMessage::ResetLocalAuthState,
                 )))
             }
-
-        // Library management proxies (admin UI)
-        SettingsUiMessage::ShowLibraryForm(library) => DomainUpdateResult::task(
-            Task::done(DomainMessage::Library(LibraryMessage::ShowLibraryForm(
-                library,
-            ))),
-        ),
-        SettingsUiMessage::HideLibraryForm => DomainUpdateResult::task(
-            Task::done(DomainMessage::Library(LibraryMessage::HideLibraryForm)),
-        ),
-        SettingsUiMessage::ScanLibrary(library_id) => DomainUpdateResult::task(
-            Task::done(DomainMessage::Library(LibraryMessage::ScanLibrary(
-                library_id,
-            ))),
-        ),
-        SettingsUiMessage::DeleteLibrary(library_id) => {
-            if state
-                .domains
-                .ui
-                .state
-                .library_maintenance_in_flight
-                .is_some()
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            state.domains.ui.state.library_maintenance_confirmation = None;
-            state.domains.ui.state.library_maintenance_in_flight =
-                Some(LibraryMaintenanceAction::Delete(library_id));
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::DeleteLibrary(library_id),
-            )))
-        }
-        SettingsUiMessage::UpdateLibraryFormName(name) => {
-            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormName(name))
-        }
-        SettingsUiMessage::UpdateLibraryFormType(library_type) => {
-            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormType(library_type))
-        }
-        SettingsUiMessage::UpdateLibraryFormPaths(paths) => {
-            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormPaths(paths))
-        }
-        SettingsUiMessage::UpdateLibraryFormScanInterval(interval) => {
-            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormScanInterval(interval))
-        }
-        SettingsUiMessage::ToggleLibraryFormEnabled => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::ToggleLibraryFormEnabled,
-            )))
-        }
-        SettingsUiMessage::ToggleLibraryFormAutoScan => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::ToggleLibraryFormAutoScan,
-            )))
-        }
-        SettingsUiMessage::ToggleLibraryFormWatchForChanges => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::ToggleLibraryFormWatchForChanges,
-            )))
-        }
-        SettingsUiMessage::ToggleLibraryFormStartScan => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::ToggleLibraryFormStartScan,
-            )))
-        }
-        SettingsUiMessage::SubmitLibraryForm => DomainUpdateResult::task(
-            Task::done(DomainMessage::Library(LibraryMessage::SubmitLibraryForm)),
-        ),
-        SettingsUiMessage::LibraryMediaRoot(message) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::MediaRootBrowser(message),
-            )))
-        }
-        SettingsUiMessage::PauseLibraryScan(library_id, scan_id) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::PauseScan {
-                    library_id,
-                    scan_id,
-                },
-            )))
-        }
-        SettingsUiMessage::ResumeLibraryScan(library_id, scan_id) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::ResumeScan {
-                    library_id,
-                    scan_id,
-                },
-            )))
-        }
-        SettingsUiMessage::CancelLibraryScan(library_id, scan_id) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::CancelScan {
-                    library_id,
-                    scan_id,
-                },
-            )))
-        }
-        SettingsUiMessage::FetchScanMetrics => DomainUpdateResult::task(
-            Task::done(DomainMessage::Library(
-                LibraryMessage::FetchScanMetrics,
-            )),
-        ),
-        SettingsUiMessage::ResetLibrary(library_id) => {
-            if state
-                .domains
-                .ui
-                .state
-                .library_maintenance_in_flight
-                .is_some()
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            state.domains.ui.state.library_maintenance_confirmation = None;
-            state.domains.ui.state.library_maintenance_in_flight =
-                Some(LibraryMaintenanceAction::Reset(library_id));
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::ResetLibrary(library_id),
-            )))
-        }
 
         SettingsUiMessage::Tune(tuning, amount) => {
             tuning.set(&mut state.runtime_config, Some(amount));
@@ -512,18 +246,13 @@ fn open_section(
     let route = match section {
         SettingsSection::Profile => Some(Route::Profile),
         SettingsSection::Devices => Some(Route::Devices),
-        SettingsSection::Users => Some(Route::Users),
-        SettingsSection::Server => Some(Route::Playback),
         _ => None,
     };
     if let Some(route) = route {
-        return workspace::enter(state, route);
+        return workspace::update(state, workspace::Message::Open(route));
     }
-    let scroll = workspace::begin_root_section(state);
+    let left = workspace::leave(state);
     let read = match section {
-        SettingsSection::Libraries => {
-            Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans))
-        }
         SettingsSection::Security => read_auto_login(state),
         SettingsSection::Playback => Task::batch([
             subtitles::update(state, subtitles::Message::Look).task,
@@ -537,7 +266,7 @@ fn open_section(
     };
     let entered = SettingsMessage::NavigateToSection(section);
     let entered = Task::done(DomainMessage::Settings(entered));
-    DomainUpdateResult::task(Task::batch([entered, read, scroll]))
+    DomainUpdateResult::task(Task::batch([entered, read, left]))
 }
 
 /// Switches the section. Those of an account never reach the settings reducer,

@@ -14,6 +14,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
+use ferrex_player_kit::tone;
 use iced::{
     Border, Color, Element, Length,
     widget::{button, column, container, text},
@@ -134,7 +135,7 @@ pub fn frame<'a>(
             border: Border {
                 color: if focused { PRIMARY } else { Color::TRANSPARENT },
                 width: 3.0 * scale,
-                radius: (7.0 * scale).into(),
+                ..Default::default()
             },
             ..Default::default()
         })
@@ -159,7 +160,7 @@ pub fn artwork_action_overlay<'a>(
             border: Border {
                 color: if focused { PRIMARY } else { Color::TRANSPARENT },
                 width: 3.0 * scale,
-                radius: (7.0 * scale).into(),
+                ..Default::default()
             },
             ..Default::default()
         });
@@ -204,7 +205,7 @@ pub(super) fn action_slot<'a>(
                     if selected || hovered {
                         Color::from_rgb8(20, 35, 42)
                     } else {
-                        Color::TRANSPARENT
+                        tone::PANEL
                     }
                     .into(),
                 ),
@@ -214,10 +215,10 @@ pub(super) fn action_slot<'a>(
                     } else if selected {
                         EDGE
                     } else {
-                        Color::TRANSPARENT
+                        tone::SEAM_STRONG
                     },
                     width: if focused { 3.0 * scale } else { scale },
-                    radius: (4.0 * scale).into(),
+                    ..Default::default()
                 },
                 ..Default::default()
             }
@@ -347,7 +348,6 @@ fn poster_presentation<'a>(
             state.domains.settings.display.library_poster_quality,
         ))
         .display_size(card.width, card.height)
-        .radius(4.0 * state.domains.ui.state.size_provider.scale)
         .priority(Priority::Visible)
         .placeholder(if matches!(card.media, MediaID::Series(_)) {
             lucide_icons::Icon::Tv

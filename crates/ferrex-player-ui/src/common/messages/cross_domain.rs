@@ -60,19 +60,6 @@ pub fn handle_event(
 
             // Convert auth command result to appropriate settings message
             match command {
-                auth::messages::AuthCommand::ChangePassword { .. } => {
-                    let settings_result = match result {
-                        auth::messages::AuthCommandResult::Success => Ok(()),
-                        auth::messages::AuthCommandResult::Error(msg) => {
-                            Err(msg.clone())
-                        }
-                    };
-                    Task::done(DomainMessage::Settings(
-                        crate::domains::settings::messages::SettingsMessage::PasswordChangeResult(
-                            settings_result,
-                        ),
-                    ))
-                }
                 auth::messages::AuthCommand::SetUserPin { .. }
                 | auth::messages::AuthCommand::ChangeUserPin { .. } => {
                     let settings_result = match result {
@@ -113,13 +100,6 @@ pub fn handle_event(
 
         // Database cleared - need to refresh data
         CrossDomainEvent::DatabaseCleared => handle_database_cleared(state),
-
-        // Library refresh requested
-        CrossDomainEvent::RequestLibraryRefresh => {
-            // Also notify UI to refresh ViewModels
-            // [MediaStoreNotifier] RefreshViewModels no longer needed here
-            handle_library_refresh_request(state)
-        }
 
         // User authenticated - store in state
         CrossDomainEvent::UserAuthenticated(user, permissions) => {
@@ -529,40 +509,6 @@ fn handle_database_cleared(_state: &State) -> Task<DomainMessage> {
     Task::done(DomainMessage::Library(
         library::messages::LibraryMessage::LoadLibraries,
     ))
-}
-
-/// Handle library refresh request
-fn handle_library_refresh_request(state: &State) -> Task<DomainMessage> {
-    log::info!("[CrossDomain] Library refresh requested");
-
-    let mut tasks = vec![];
-
-    if !state.domains.library.state.repo_accessor.is_initialized() {
-        use crate::domains::library::LibrariesLoadState;
-        match state.domains.library.state.load_state {
-            LibrariesLoadState::NotStarted
-            | LibrariesLoadState::Failed { .. } => {
-                // Reload libraries
-                tasks.push(Task::done(DomainMessage::Library(
-                    library::messages::LibraryMessage::LoadLibraries,
-                )));
-            }
-            LibrariesLoadState::InProgress
-            | LibrariesLoadState::Succeeded { .. } => {}
-        }
-    }
-
-    // If we have a current library, refresh its content
-    if let Some(_library_id) = state.domains.ui.state.scope.lib_id() {
-        tasks.push(Task::done(DomainMessage::Library(
-            library::messages::LibraryMessage::RefreshLibrary,
-        )));
-    }
-
-    // UI domain will be notified separately via its own event handler
-    // We can't call handle_event here because state is immutable
-
-    Task::batch(tasks)
 }
 
 /// Helper to emit cross-domain events from domain handlers

@@ -5,25 +5,17 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ferrex_client_core::feature::FeatureRequest;
-use ferrex_core::api::types::admin::{
-    ResetDatabaseRequest, ResetDatabaseResult,
-};
 use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
-use ferrex_core::domain::users::auth::device::AuthDeviceStatus;
 use ferrex_core::player_prelude::{
-    ActiveScansResponse, AuthToken, AuthenticatedDevice, ConfirmClaimResponse,
-    CreateLibraryRequest, FilterIndicesRequest, ImageManifestRequest,
-    ImageManifestResponse, LatestProgressResponse, Library, LibraryId,
-    LibraryType, Media, MediaQuery, MediaRootBrowseResponse, MediaWithStatus,
-    MovieBatchFetchRequest, MovieBatchId, MovieBatchSyncRequest,
-    MovieBatchSyncResponse, Platform, ResetLibraryRequest, ResetLibraryResult,
-    Role, ScanCommandAcceptedResponse, ScanCommandRequest, ScanConfig,
-    ScanLifecycleStatus, ScanMetrics, ScanRunMode, ScanStartDisposition,
+    ActiveScansResponse, AuthToken, ConfirmClaimResponse, FilterIndicesRequest,
+    ImageManifestRequest, ImageManifestResponse, Library, LibraryId,
+    LibraryType, Media, MediaQuery, MediaWithStatus, MovieBatchFetchRequest,
+    MovieBatchId, MovieBatchSyncRequest, MovieBatchSyncResponse, Role,
     SeriesBundleFetchRequest, SeriesBundleSyncRequest,
-    SeriesBundleSyncResponse, SeriesID, StartClaimResponse, StartScanRequest,
-    UpdateLibraryRequest, UpdateProgressRequest, User, UserPermissions,
-    UserPreferences, UserWatchState,
+    SeriesBundleSyncResponse, SeriesID, StartClaimResponse,
+    UpdateProgressRequest, User, UserPermissions, UserPreferences,
+    UserWatchState,
 };
 use ferrex_model::image::ImageQuery;
 use ferrex_model::{MediaID, MovieID, MovieReferenceBatchSize};
@@ -85,7 +77,6 @@ struct InnerApiState {
     setup_required: bool,
     setup_token_required: bool,
     auth_token: Option<AuthToken>,
-    devices: Vec<AuthenticatedDevice>,
     last_claim: Option<StartClaimResponse>,
     current_user: Option<User>,
     current_permissions: Option<UserPermissions>,
@@ -94,7 +85,6 @@ struct InnerApiState {
     film_replies: VecDeque<FilmReply>,
     film_looks: VecDeque<Option<FilmReply>>,
     film_speeds: VecDeque<(u64, u64)>,
-    reset_database_requests: Vec<ResetDatabaseRequest>,
     discovery_start: Option<
         ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
     >,
@@ -150,7 +140,6 @@ impl TestApiService {
     pub fn new(base_url: impl Into<String>) -> Self {
         let base_url_string = base_url.into();
         let library = sample_library("Sample Library");
-        let devices = vec![sample_device(Uuid::now_v7())];
         let (collections, collection_order) = sample_collections();
 
         let sample_user = sample_user("demo_admin");
@@ -185,7 +174,6 @@ impl TestApiService {
                 setup_required: true,
                 setup_token_required: false,
                 auth_token: None,
-                devices,
                 last_claim: None,
                 current_user: Some(sample_user),
                 current_permissions: Some(sample_permissions),
@@ -194,7 +182,6 @@ impl TestApiService {
                 film_replies: VecDeque::new(),
                 film_looks: VecDeque::new(),
                 film_speeds: VecDeque::new(),
-                reset_database_requests: Vec::new(),
                 discovery_start: None,
                 discovery_record: None,
                 discovery_requests: Vec::new(),
@@ -500,12 +487,6 @@ impl TestApiService {
         }
     }
 
-    pub fn set_devices(&self, devices: Vec<AuthenticatedDevice>) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.devices = devices;
-        }
-    }
-
     pub fn set_watch_state(&self, watch_state: UserWatchState) {
         if let Ok(mut guard) = self.inner.write() {
             guard.watch_state = watch_state;
@@ -562,14 +543,6 @@ impl TestApiService {
     pub fn carry_film(&self, bytes: u64, ms: u64) {
         let mut inner = self.inner.write().expect("lock poisoned");
         inner.film_speeds.push_back((bytes, ms));
-    }
-
-    /// Return the most recent administrative reset request observed by the stub.
-    pub fn last_reset_database_request(&self) -> Option<ResetDatabaseRequest> {
-        self.inner
-            .read()
-            .ok()
-            .and_then(|guard| guard.reset_database_requests.last().cloned())
     }
 
     /// Seed or replace a collection detail in the in-memory API stub.
@@ -1386,237 +1359,6 @@ impl ApiService for TestApiService {
         ))
     }
 
-    async fn create_library(
-        &self,
-        request: CreateLibraryRequest,
-    ) -> RepositoryResult<LibraryId> {
-        let CreateLibraryRequest {
-            name,
-            library_type,
-            paths,
-            scan_interval_minutes,
-            enabled,
-            auto_scan,
-            watch_for_changes,
-            analyze_on_scan,
-            max_retry_attempts,
-            movie_ref_batch_size,
-            start_scan: _,
-        } = request;
-
-        let mut guard = self.inner.write().expect("lock poisoned");
-        let library = Library {
-            id: LibraryId::new(),
-            name,
-            library_type,
-            paths: paths.into_iter().map(PathBuf::from).collect(),
-            scan_interval_minutes,
-            last_scan: None,
-            enabled,
-            auto_scan,
-            watch_for_changes,
-            analyze_on_scan,
-            max_retry_attempts,
-            movie_ref_batch_size: ferrex_model::MovieReferenceBatchSize::new(
-                movie_ref_batch_size,
-            )
-            .expect("movie_ref_batch_size must be valid"),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            media: None,
-        };
-        let id = library.id;
-        guard.libraries.push(library);
-        Ok(id)
-    }
-
-    async fn update_library(
-        &self,
-        id: LibraryId,
-        request: UpdateLibraryRequest,
-    ) -> RepositoryResult<()> {
-        let mut guard = self.inner.write().expect("lock poisoned");
-        if let Some(library) =
-            guard.libraries.iter_mut().find(|lib| lib.id == id)
-        {
-            if let Some(name) = request.name {
-                library.name = name;
-            }
-            if let Some(paths) = request.paths {
-                library.paths = paths.into_iter().map(PathBuf::from).collect();
-            }
-            if let Some(scan_interval_minutes) = request.scan_interval_minutes {
-                library.scan_interval_minutes = scan_interval_minutes;
-            }
-            if let Some(enabled) = request.enabled {
-                library.enabled = enabled;
-            }
-            if let Some(auto_scan) = request.auto_scan {
-                library.auto_scan = auto_scan;
-            }
-            if let Some(watch_for_changes) = request.watch_for_changes {
-                library.watch_for_changes = watch_for_changes;
-            }
-            if let Some(analyze_on_scan) = request.analyze_on_scan {
-                library.analyze_on_scan = analyze_on_scan;
-            }
-            if let Some(max_retry_attempts) = request.max_retry_attempts {
-                library.max_retry_attempts = max_retry_attempts;
-            }
-            if let Some(size) = request.movie_ref_batch_size {
-                library.movie_ref_batch_size =
-                    ferrex_model::MovieReferenceBatchSize::new(size)
-                        .expect("movie_ref_batch_size must be valid");
-            }
-            library.updated_at = Utc::now();
-            Ok(())
-        } else {
-            Err(RepositoryError::NotFound {
-                entity_type: "Library".into(),
-                id: id.to_string(),
-            })
-        }
-    }
-
-    async fn delete_library(&self, id: LibraryId) -> RepositoryResult<()> {
-        let mut guard = self.inner.write().expect("lock poisoned");
-        guard.libraries.retain(|library| library.id != id);
-        Ok(())
-    }
-
-    async fn reset_library(
-        &self,
-        id: LibraryId,
-        request: ResetLibraryRequest,
-    ) -> RepositoryResult<ResetLibraryResult> {
-        let mut guard = self.inner.write().expect("lock poisoned");
-        let enabled = guard
-            .libraries
-            .iter()
-            .find(|library| library.id == id)
-            .map(|library| library.enabled)
-            .ok_or_else(|| RepositoryError::NotFound {
-                entity_type: "Library".into(),
-                id: id.to_string(),
-            })?;
-        guard.library_media.remove(id.as_uuid());
-
-        let scan = enabled.then(|| {
-            let mode = ScanRunMode::Manual;
-            let run_key = mode.run_key(id);
-            ScanCommandAcceptedResponse {
-                scan_id: request.operation_id,
-                correlation_id: request.operation_id,
-                status: ScanLifecycleStatus::Running,
-                mode,
-                idempotency_key: run_key.clone(),
-                run_key,
-                disposition: ScanStartDisposition::Created,
-            }
-        });
-        Ok(ResetLibraryResult {
-            library_id: id,
-            scan,
-        })
-    }
-
-    async fn reset_database(
-        &self,
-        request: ResetDatabaseRequest,
-    ) -> RepositoryResult<ResetDatabaseResult> {
-        let mut guard = self.inner.write().expect("lock poisoned");
-        let mut result = ResetDatabaseResult::default();
-
-        if request.reset_libraries {
-            result.libraries_deleted = guard.libraries.len();
-            guard.libraries.clear();
-            guard.library_media.clear();
-        }
-        if request.reset_users {
-            result.users_deleted = usize::from(guard.current_user.is_some());
-            result.sessions_deleted = usize::from(guard.auth_token.is_some());
-            result.roles_reset = 3;
-            guard.current_user = None;
-            guard.current_permissions = None;
-            guard.auth_token = None;
-        }
-
-        guard.reset_database_requests.push(request);
-        Ok(result)
-    }
-
-    async fn start_library_scan(
-        &self,
-        _library_id: LibraryId,
-        _request: StartScanRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let mode = ScanRunMode::Manual;
-        let run_key = mode.run_key(_library_id);
-        Ok(ScanCommandAcceptedResponse {
-            scan_id: Uuid::now_v7(),
-            correlation_id: Uuid::now_v7(),
-            status: ScanLifecycleStatus::Running,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Created,
-        })
-    }
-
-    async fn pause_library_scan(
-        &self,
-        _library_id: LibraryId,
-        _request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let mode = ScanRunMode::Manual;
-        let run_key = mode.run_key(_library_id);
-        Ok(ScanCommandAcceptedResponse {
-            scan_id: Uuid::now_v7(),
-            correlation_id: Uuid::now_v7(),
-            status: ScanLifecycleStatus::Paused,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Reused,
-        })
-    }
-
-    async fn resume_library_scan(
-        &self,
-        _library_id: LibraryId,
-        _request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let mode = ScanRunMode::Manual;
-        let run_key = mode.run_key(_library_id);
-        Ok(ScanCommandAcceptedResponse {
-            scan_id: Uuid::now_v7(),
-            correlation_id: Uuid::now_v7(),
-            status: ScanLifecycleStatus::Running,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Reused,
-        })
-    }
-
-    async fn cancel_library_scan(
-        &self,
-        _library_id: LibraryId,
-        _request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse> {
-        let mode = ScanRunMode::Manual;
-        let run_key = mode.run_key(_library_id);
-        Ok(ScanCommandAcceptedResponse {
-            scan_id: Uuid::now_v7(),
-            correlation_id: Uuid::now_v7(),
-            status: ScanLifecycleStatus::Canceled,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Reused,
-        })
-    }
-
     async fn fetch_active_scans(
         &self,
     ) -> RepositoryResult<ActiveScansResponse> {
@@ -1626,36 +1368,6 @@ impl ApiService for TestApiService {
             "incremental": false,
         }))
         .map_err(|err| RepositoryError::QueryFailed(err.to_string()))
-    }
-
-    async fn fetch_latest_scan_progress(
-        &self,
-        _scan_id: Uuid,
-    ) -> RepositoryResult<LatestProgressResponse> {
-        Err(RepositoryError::QueryFailed(
-            "Scan progress not available in tests".into(),
-        ))
-    }
-
-    async fn fetch_scan_metrics(&self) -> RepositoryResult<ScanMetrics> {
-        Err(RepositoryError::QueryFailed(
-            "Scan metrics not available in tests".into(),
-        ))
-    }
-
-    async fn fetch_scan_config(&self) -> RepositoryResult<ScanConfig> {
-        Err(RepositoryError::QueryFailed(
-            "Scan config not available in tests".into(),
-        ))
-    }
-
-    async fn browse_media_root(
-        &self,
-        _path: Option<&str>,
-    ) -> RepositoryResult<MediaRootBrowseResponse> {
-        Err(RepositoryError::QueryFailed(
-            "Media root browser not available in test stub".into(),
-        ))
     }
 
     async fn health_check(&self) -> RepositoryResult<bool> {
@@ -1755,19 +1467,6 @@ impl ApiService for TestApiService {
     ) -> RepositoryResult<Option<ferrex_core::player_prelude::NextEpisode>>
     {
         Ok(None)
-    }
-
-    async fn list_user_devices(
-        &self,
-    ) -> RepositoryResult<Vec<AuthenticatedDevice>> {
-        Ok(self.inner.read().expect("lock poisoned").devices.clone())
-    }
-
-    async fn revoke_device(&self, device_id: Uuid) -> RepositoryResult<()> {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.devices.retain(|device| device.id != device_id);
-        }
-        Ok(())
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
@@ -3533,34 +3232,6 @@ fn sample_library(name: &str) -> Library {
     }
 }
 
-fn sample_device(user_id: Uuid) -> AuthenticatedDevice {
-    AuthenticatedDevice {
-        id: Uuid::now_v7(),
-        user_id,
-        fingerprint: "test-device".into(),
-        name: "Ferrex Player".into(),
-        platform: Platform::Linux,
-        app_version: Some("tester".into()),
-        hardware_id: None,
-        status: AuthDeviceStatus::Trusted,
-        pin_configured: false,
-        failed_attempts: 0,
-        locked_until: None,
-        first_authenticated_by: user_id,
-        first_authenticated_at: Utc::now() - Duration::days(1),
-        trusted_until: Some(Utc::now() + Duration::days(30)),
-        last_seen_at: Utc::now(),
-        last_activity: Utc::now(),
-        auto_login_enabled: true,
-        revoked_by: None,
-        revoked_at: None,
-        revoked_reason: None,
-        created_at: Utc::now() - Duration::days(1),
-        updated_at: Utc::now(),
-        metadata: serde_json::json!({"source": "test"}),
-    }
-}
-
 fn sample_user(username: &str) -> User {
     User {
         id: Uuid::now_v7(),
@@ -3679,63 +3350,6 @@ mod tests {
             title_override: Some(title.into()),
             position: Some(position),
         }
-    }
-
-    #[tokio::test]
-    async fn reset_library_preserves_identity_and_returns_deterministic_scan() {
-        let service = TestApiService::default();
-        let original = service
-            .fetch_libraries()
-            .await
-            .expect("list libraries")
-            .into_iter()
-            .next()
-            .expect("sample library");
-        let operation_id = Uuid::now_v7();
-
-        let result = service
-            .reset_library(original.id, ResetLibraryRequest { operation_id })
-            .await
-            .expect("reset library");
-
-        assert_eq!(result.library_id, original.id);
-        assert_eq!(
-            result.scan.as_ref().map(|scan| scan.scan_id),
-            Some(operation_id)
-        );
-        let preserved = service
-            .fetch_libraries()
-            .await
-            .expect("list reset libraries")
-            .into_iter()
-            .next()
-            .expect("preserved library");
-        assert_eq!(preserved.id, original.id);
-        assert_eq!(preserved.analyze_on_scan, original.analyze_on_scan);
-        assert_eq!(preserved.max_retry_attempts, original.max_retry_attempts);
-    }
-
-    #[tokio::test]
-    async fn clear_all_data_reset_records_contract_and_clears_state() {
-        let service = TestApiService::default();
-        let request = ResetDatabaseRequest::clear_all_data();
-
-        let result = service
-            .reset_database(request.clone())
-            .await
-            .expect("clear all data should succeed");
-
-        assert_eq!(service.last_reset_database_request(), Some(request));
-        assert_eq!(result.libraries_deleted, 1);
-        assert_eq!(result.users_deleted, 1);
-        assert!(
-            service
-                .fetch_libraries()
-                .await
-                .expect("list libraries")
-                .is_empty()
-        );
-        assert!(service.fetch_current_user().await.is_err());
     }
 
     #[tokio::test]

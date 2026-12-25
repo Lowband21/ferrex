@@ -45,14 +45,6 @@ impl Layout {
         iced::Size::new(sizes.scale(width), sizes.scale(height))
     }
 
-    /// Only television rounds its corners.
-    fn corner(self, radius: f32) -> f32 {
-        match self {
-            Self::Desktop => 0.0,
-            Self::TenFoot => radius,
-        }
-    }
-
     /// Gives a part of the card its place for the keyboard.
     fn action<'a>(
         self,
@@ -316,8 +308,6 @@ pub fn view_continue<'a>(
     let wide_height = (size.width * 0.41).clamp(130.0 * scale, 220.0 * scale);
     let body_height = (size.height - 48.0 * scale).max(1.0);
     let art_height = wide_height.min((body_height - 98.0 * scale).max(1.0));
-    let [chip, card] =
-        [6.0, 10.0].map(|radius| props.layout.corner(radius) * scale);
     let header = container(
         row![
             icon_text_with_size(
@@ -334,7 +324,7 @@ pub fn view_continue<'a>(
         background: Some(INK.scale_alpha(0.86).into()),
         text_color: Some(PRIMARY),
         border: Border {
-            radius: surfaces.control_radius(chip).into(),
+            radius: surfaces.control_radius(0.0).into(),
             ..Default::default()
         },
         ..Default::default()
@@ -360,7 +350,7 @@ pub fn view_continue<'a>(
                     border: Border {
                         color: surfaces.focus(FOCUS),
                         width: if focused { 3.0 * scale } else { 0.0 },
-                        radius: surfaces.card_radius(card).into(),
+                        radius: surfaces.card_radius(0.0).into(),
                     },
                     ..Default::default()
                 }),
@@ -386,7 +376,7 @@ pub fn view_continue<'a>(
             surfaces
         ),
         Space::new().height(Length::Fill),
-        progress(props.content.progress, props.layout, scale),
+        progress(props.content.progress, scale),
     ])
     .height((body_height - art_height).max(1.0))
     .width(size.width)
@@ -402,20 +392,14 @@ pub fn view_continue<'a>(
     frame(props, body.into(), size, true, sizes, surfaces)
 }
 
-fn progress<'a>(
-    fraction: Option<f32>,
-    layout: Layout,
-    scale: f32,
-) -> Element<'a, UiMessage> {
+fn progress<'a>(fraction: Option<f32>, scale: f32) -> Element<'a, UiMessage> {
     let Some(fraction) = fraction else {
         return Space::new().height(4.0 * scale).into();
     };
-    let bar =
-        progress_bar(0.0..=1.0, fraction.clamp(0.0, 1.0)).girth(4.0 * scale);
-    match layout {
-        Layout::Desktop => bar.style(theme::Progress::style()).into(),
-        Layout::TenFoot => bar.into(),
-    }
+    progress_bar(0.0..=1.0, fraction.clamp(0.0, 1.0))
+        .girth(4.0 * scale)
+        .style(theme::Progress::style())
+        .into()
 }
 
 fn caption_line<'a>(
@@ -559,7 +543,7 @@ pub fn view<'a>(
             ]
             .spacing(14.0 * s),
             Space::new().height(Length::Fill),
-            progress(props.content.progress, props.layout, s),
+            progress(props.content.progress, s),
         ]
         .padding(Padding::ZERO.top(10.0 * s).left(14.0 * s).right(14.0 * s))
         .height(body_height)
@@ -568,7 +552,7 @@ pub fn view<'a>(
             container(portrait(90.0 * s, 135.0 * s)).center_x(Length::Fill),
             caption(&props.content, props.layout, 108.0 * s, sizes, surfaces),
             Space::new().height(Length::Fill),
-            progress(props.content.progress, props.layout, s),
+            progress(props.content.progress, s),
         ]
         .spacing(6.0 * s)
         .padding(Padding::ZERO.top(8.0 * s).left(10.0 * s).right(10.0 * s))
@@ -622,7 +606,6 @@ fn frame<'a>(
     } else {
         "Play"
     };
-    let corner = props.layout.corner(10.0) * s;
     let controls = playback(
         props.playback,
         props.ids.playback,
@@ -651,7 +634,7 @@ fn frame<'a>(
                 } else {
                     s
                 },
-                radius: surfaces.card_radius(corner).into(),
+                radius: surfaces.card_radius(0.0).into(),
             },
             ..Default::default()
         })
@@ -731,7 +714,7 @@ fn playback<'a>(
                     surfaces.border(EDGE)
                 },
                 width: scale,
-                radius: surfaces.control_radius(7.0 * scale).into(),
+                radius: surfaces.control_radius(0.0).into(),
             },
             ..Default::default()
         }

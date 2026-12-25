@@ -128,13 +128,6 @@ pub trait AuthService: Send + Sync {
         user_id: Uuid,
     ) -> RepositoryResult<DeviceAuthStatus>;
 
-    /// Change the current user's account password.
-    async fn change_password(
-        &self,
-        current_password: String,
-        new_password: String,
-    ) -> RepositoryResult<()>;
-
     /// Set PIN for current device
     async fn set_device_pin(&self, pin: String) -> RepositoryResult<()>;
 

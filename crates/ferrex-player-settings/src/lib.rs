@@ -22,7 +22,7 @@ pub mod update;
 use std::sync::Arc;
 
 use ferrex_core::player_prelude::UserPermissions;
-use ferrex_player_api::services::{api::ApiService, settings::SettingsService};
+use ferrex_player_api::services::api::ApiService;
 use ferrex_player_auth::AuthService;
 
 /// Color configuration types used by settings and theme UI.
@@ -34,7 +34,6 @@ pub use scale::ScalePreset;
 /// Unified settings section enum.
 pub use state::SettingsSection;
 
-use sections::devices::state::DeviceManagementState;
 use sections::display::DisplayState;
 use sections::playback::PlaybackState;
 use sections::theme::ThemeState;
@@ -45,12 +44,8 @@ pub struct SettingsDomainState {
     pub current_section: state::SettingsSection,
     /// Security settings form and credential state.
     pub security: state::SecurityState,
-    /// Profile settings form state.
-    pub profile: state::ProfileState,
     /// General user preference settings state.
     pub preferences: state::PreferencesState,
-    /// Device-management settings state.
-    pub device_management_state: DeviceManagementState,
 
     /// Playback settings section state.
     pub playback: PlaybackState,
@@ -65,8 +60,6 @@ pub struct SettingsDomainState {
     pub auth_service: Arc<dyn AuthService>,
     /// API service reference retained for settings integrations.
     pub api_service: Arc<dyn ApiService>,
-    /// Settings API service used for device management.
-    pub settings_service: Arc<dyn SettingsService>,
 }
 
 impl SettingsDomainState {
@@ -74,21 +67,17 @@ impl SettingsDomainState {
     pub fn new(
         auth_service: Arc<dyn AuthService>,
         api_service: Arc<dyn ApiService>,
-        settings_service: Arc<dyn SettingsService>,
     ) -> Self {
         Self {
             current_section: state::SettingsSection::default(),
             security: state::SecurityState::default(),
-            profile: state::ProfileState::default(),
             preferences: state::PreferencesState::default(),
-            device_management_state: DeviceManagementState::default(),
             playback: PlaybackState::default(),
             display: DisplayState::default(),
             theme: ThemeState::default(),
             user_permissions: None,
             auth_service,
             api_service,
-            settings_service,
         }
     }
 }
@@ -98,16 +87,13 @@ impl std::fmt::Debug for SettingsDomainState {
         f.debug_struct("SettingsDomainState")
             .field("current_section", &self.current_section)
             .field("security", &"<omitted>")
-            .field("profile", &self.profile)
             .field("preferences", &self.preferences)
-            .field("device_management_state", &"<omitted>")
             .field("playback", &self.playback)
             .field("display", &self.display)
             .field("theme", &self.theme)
             .field("user_permissions", &self.user_permissions)
             .field("auth_service", &"AuthService(..)")
             .field("api_service", &"ApiService(..)")
-            .field("settings_service", &"SettingsService(..)")
             .finish()
     }
 }

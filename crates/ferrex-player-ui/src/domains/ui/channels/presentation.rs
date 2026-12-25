@@ -34,20 +34,8 @@ struct Palette {
 }
 impl Palette {
     fn new(state: &State) -> Self {
-        let sizes = &state.domains.ui.state.size_provider;
-        let t = SurfaceTokens::from_sizes(sizes);
-        if state.interface_mode.is_tenfoot() {
-            return Self {
-                background: t.background(Color::from_rgb8(10, 17, 23)),
-                rail: t.surface(Color::from_rgb8(20, 35, 42)),
-                surface: t.surface(Color::from_rgb8(34, 52, 59)),
-                line: t.border(Color::from_rgb8(65, 88, 99)),
-                text: t.primary(Color::from_rgb8(243, 246, 246)),
-                muted: t.secondary(Color::from_rgb8(184, 201, 206)),
-                accent: theme::design_accent(),
-                radius: t.control_radius(sizes.scale(10.0)),
-            };
-        }
+        let t =
+            SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
         Self {
             background: t.background(tone::CANVAS),
             rail: t.surface(tone::PANEL),
@@ -73,79 +61,37 @@ fn label<'a>(
     value: impl iced::widget::text::IntoFragment<'a>,
     size: f32,
 ) -> iced::widget::Text<'a> {
-    let label =
-        text(value).size(state.domains.ui.state.size_provider.scale_font(size));
-    if state.interface_mode.is_tenfoot() {
-        label.font(Font::DEFAULT)
-    } else {
-        label
-            .font(Font::with_name("Inter"))
-            .shaping(text::Shaping::Advanced)
-    }
+    text(value)
+        .size(state.domains.ui.state.size_provider.scale_font(size))
+        .font(Font::with_name("Inter"))
+        .shaping(text::Shaping::Advanced)
 }
 
 fn action<'a>(
     state: &State,
-    p: Palette,
     title: &'static str,
     message: ChannelsMessage,
     enabled: bool,
     primary: bool,
 ) -> iced::widget::Button<'a, UiMessage> {
+    use crate::domains::ui::views::components::primitives::{
+        ControlRole, ControlState, ControlStyle,
+    };
     let sizes = &state.domains.ui.state.size_provider;
-    if !state.interface_mode.is_tenfoot() {
-        use crate::domains::ui::views::components::primitives::{
-            ControlRole, ControlState, ControlStyle,
-        };
-        let role = if primary {
-            ControlRole::Primary
-        } else {
-            ControlRole::Secondary
-        };
-        return button(label(state, title, 14.).font(role.font()))
-            .padding([sizes.scale(7.), sizes.scale(11.)])
-            .on_press_maybe(enabled.then(|| message.into()))
-            .style(
-                ControlStyle::desktop(sizes)
-                    .button(role, ControlState::default()),
-            );
-    }
-    button(label(state, title, 14.0))
-        .padding([7, 11])
+    let role = if primary {
+        ControlRole::Primary
+    } else {
+        ControlRole::Secondary
+    };
+    let controls = if state.interface_mode.is_tenfoot() {
+        ControlStyle::couch(sizes)
+    } else {
+        ControlStyle::desktop(sizes)
+    };
+    button(label(state, title, 14.).font(role.font()))
+        .padding([sizes.scale(7.), sizes.scale(11.)])
         .on_press_maybe(enabled.then(|| message.into()))
-        .style(move |_: &Theme, status| {
-            let disabled = status == button::Status::Disabled;
-            let mut fill = if primary { p.accent } else { p.surface };
-            if status == button::Status::Hovered
-                || status == button::Status::Pressed
-            {
-                fill = Color {
-                    r: (fill.r + 0.06).min(1.0),
-                    g: (fill.g + 0.06).min(1.0),
-                    b: (fill.b + 0.06).min(1.0),
-                    ..fill
-                };
-            }
-            if disabled {
-                fill = p.rail;
-            }
-            button::Style {
-                background: Some(fill.into()),
-                text_color: if disabled {
-                    Color { a: 0.42, ..p.muted }
-                } else if primary {
-                    Color::BLACK
-                } else {
-                    p.text
-                },
-                border: Border {
-                    color: if disabled { p.rail } else { p.line },
-                    width: 1.0,
-                    radius: p.radius.into(),
-                },
-                ..Default::default()
-            }
-        })
+        .style(controls.button(role, ControlState::default()))
 }
 
 fn status(
@@ -534,13 +480,11 @@ pub(super) fn update_review_menu(
 
 fn finite_control<'a>(
     state: &'a State,
-    p: Palette,
     control: &FiniteControl,
 ) -> Element<'a, UiMessage> {
     let message: UiMessage = control.message.clone().into();
     let button = action(
         state,
-        p,
         control.title,
         control.message.clone(),
         control.enabled,
@@ -838,7 +782,6 @@ fn surface<'a>(
     } else if let Some(library) = library {
         navigation = navigation.push(action(
             state,
-            p,
             "Build a lineup",
             ChannelsMessage::New(library.id),
             navigate,
@@ -964,7 +907,6 @@ fn surface<'a>(
                 .width(Length::Fill),
                 action(
                     state,
-                    p,
                     attempt.retry_label(),
                     ChannelsMessage::RetryRetainedSave(attempt.id),
                     editable,
@@ -998,7 +940,6 @@ fn surface<'a>(
             row![
                 action(
                     state,
-                    p,
                     "Retry",
                     ChannelsMessage::RetryCommand,
                     true,
@@ -1006,7 +947,6 @@ fn surface<'a>(
                 ),
                 action(
                     state,
-                    p,
                     "Reload channels",
                     ChannelsMessage::Recover,
                     true,
@@ -1172,7 +1112,7 @@ fn surface<'a>(
                 heading
             };
             let mut bar = row![
-                finite_control(state, p, &controls[0]),
+                finite_control(state, &controls[0]),
                 label(state, concise, 16.0).width(Length::Fill),
             ]
             .spacing(sizes.scale(8.0))
@@ -1184,7 +1124,7 @@ fn surface<'a>(
         } else {
             let controls =
                 controls.iter().fold(row![].spacing(8), |row, control| {
-                    row.push(finite_control(state, p, control))
+                    row.push(finite_control(state, control))
                 });
             let mut full = copy.push(controls.wrap());
             if editing {
@@ -1266,7 +1206,7 @@ fn surface<'a>(
             if let Some(primary) =
                 controls.iter().find(|control| control.primary)
             {
-                bar = bar.push(finite_control(state, p, primary));
+                bar = bar.push(finite_control(state, primary));
             }
             bar.push(label(state, clock, 16.0).width(Length::Fill))
                 .push(finite_actions_menu(state))
@@ -1276,7 +1216,7 @@ fn surface<'a>(
             let controls = controls
                 .iter()
                 .fold(row![].spacing(sizes.scale(8.0)), |row, control| {
-                    row.push(finite_control(state, p, control))
+                    row.push(finite_control(state, control))
                 });
             column![label(state, clock, 16.0), controls.wrap()]
                 .spacing(sizes.scale(6.0))

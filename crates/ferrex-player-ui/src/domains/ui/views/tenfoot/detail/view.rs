@@ -67,9 +67,9 @@ fn font(weight: Weight) -> Font {
 /// The size, in units, and font of a control's name in the row.
 fn bar_font(place: BarPlace) -> (f32, Font) {
     if place == BarPlace::Primary {
-        (13.0, font(Weight::Medium))
+        (13.0, font(Weight::Semibold))
     } else {
-        (12.0, font(Weight::Normal))
+        (12.0, font(Weight::Medium))
     }
 }
 
@@ -237,11 +237,11 @@ impl Draw<'_> {
     }
 
     /// The focus ring every ten-foot page draws.
-    fn ring(&self, focused: bool, radius: f32) -> Border {
+    fn ring(&self, focused: bool) -> Border {
         Border {
             color: if focused { PRIMARY } else { Color::TRANSPARENT },
             width: if focused { self.m.px(1.5) } else { 0.0 },
-            radius: radius.into(),
+            ..Default::default()
         }
     }
 }
@@ -435,7 +435,6 @@ fn art<'a>(
     let art = image
         .display_size(width, height)
         .reduce_motion(settings.reduce_poster_motion)
-        .radius(draw.m.px(4.0))
         .priority(Priority::Visible)
         .context_menu(false)
         .hover_scale_enabled(false)
@@ -520,7 +519,7 @@ fn bar<'a>(
             );
         }
         let fill = if play { word::LEAD } else { CONTROL };
-        let ring = draw.ring(draw.focused(focus), m.px(4.0));
+        let ring = draw.ring(draw.focused(focus));
         controls = controls.push(
             container(
                 button(layers)
@@ -629,7 +628,7 @@ fn notice_row<'a>(
     .spacing(m.px(12.0))
     .align_y(Alignment::Center);
     if let Some((focus, retry)) = focus.zip(notice.retry.as_ref()) {
-        let ring = draw.ring(draw.focused(focus), m.px(4.0));
+        let ring = draw.ring(draw.focused(focus));
         content = content.push(
             container(
                 button(
@@ -651,7 +650,7 @@ fn notice_row<'a>(
     container(content)
         .width(Length::Fill)
         .padding([m.px(8.0), m.px(12.0)])
-        .style(panel(m.px(4.0)))
+        .style(panel)
         .into()
 }
 
@@ -694,7 +693,7 @@ fn season_tabs<'a>(
                 .color(MUTED),
             );
         }
-        let ring = draw.ring(draw.focused(focus), m.px(4.0));
+        let ring = draw.ring(draw.focused(focus));
         let tab = container(name)
             .center_y(m.px(34.0))
             .padding([0.0, m.px(12.0)]);
@@ -820,7 +819,7 @@ fn picture<'a>(
     focused: bool,
     size: (f32, f32),
 ) -> Element<'a, UiMessage> {
-    let mut border = draw.ring(focused, draw.m.px(4.0));
+    let mut border = draw.ring(focused);
     if selected && !focused {
         border.color = SIGNAL.scale_alpha(0.55);
         border.width = draw.m.px(1.0);
@@ -850,7 +849,6 @@ fn episode<'a>(
         .skip_request(card.still.is_none())
         .request_size(ImageSize::thumbnail())
         .display_size(size.0, size.1)
-        .radius(m.px(4.0))
         .priority(if focused {
             Priority::Visible
         } else {
@@ -869,14 +867,7 @@ fn episode<'a>(
                     icon_text_with_size(Icon::Check, m.px(11.0)).color(SIGNAL),
                 )
                 .center(m.px(18.0))
-                .style(move |_| container::Style {
-                    background: Some(INK.scale_alpha(0.8).into()),
-                    border: Border {
-                        radius: 100.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                .style(|_| container::background(INK.scale_alpha(0.8))),
             )
             .width(size.0)
             .align_right(size.0)
@@ -926,7 +917,6 @@ fn person<'a>(
         .skip_request(card.image.is_none())
         .request_size(ImageSize::profile())
         .display_size(size.0, size.1)
-        .radius(m.px(4.0))
         .priority(if focused {
             Priority::Visible
         } else {
@@ -986,7 +976,7 @@ fn about<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
     let body = container(content)
         .width(Length::Fill)
         .padding(m.px(16.0))
-        .style(panel(m.px(4.0)));
+        .style(panel);
     let width = m.width.to_bits();
     let media = page.media;
     let body = measure::observe_height(
@@ -1073,7 +1063,7 @@ fn options_panel<'a>(
         if let Some(reason) = &control.reason {
             copy = copy.push(label(reason.clone(), m.px(10.0)).color(MUTED));
         }
-        let ring = draw.ring(options.index == index, m.px(4.0));
+        let ring = draw.ring(options.index == index);
         let drawn = draw.drawn;
         list = list.push(
             container(
@@ -1101,7 +1091,7 @@ fn options_panel<'a>(
         );
     }
     if !options.season {
-        let ring = draw.ring(options.index == connection_index, m.px(4.));
+        let ring = draw.ring(options.index == connection_index);
         let caller = draw.state.domains.ui.state.navigation.caller();
         list = list.push(
             container(
@@ -1132,7 +1122,6 @@ fn options_panel<'a>(
     if let Some(detail) = detail {
         top = top.push(label(detail, m.px(10.0)).color(MUTED));
     }
-    let radius = m.px(4.0);
     let list = scrollable(column![top, list].spacing(m.px(10.0)))
         .id(options_id())
         .direction(scrollable::Direction::Vertical(
@@ -1142,12 +1131,12 @@ fn options_panel<'a>(
         .width(m.px(300.0).min(m.width))
         .max_height(m.height * 0.86)
         .padding(m.px(16.0))
-        .style(move |_| container::Style {
+        .style(|_| container::Style {
             background: Some(PANEL.into()),
             border: Border {
                 color: components::EDGE,
                 width: 1.0,
-                radius: radius.into(),
+                ..Default::default()
             },
             ..Default::default()
         });
@@ -1162,15 +1151,8 @@ fn options_panel<'a>(
     )
 }
 
-fn panel(radius: f32) -> impl Fn(&iced::Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(PANEL.scale_alpha(0.75).into()),
-        border: Border {
-            radius: radius.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
+fn panel(_: &iced::Theme) -> container::Style {
+    container::background(PANEL.scale_alpha(0.75))
 }
 
 fn lighter(color: Color) -> Color {

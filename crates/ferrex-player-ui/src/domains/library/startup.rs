@@ -74,6 +74,8 @@ pub enum Message {
     Authenticated,
     AccessChanged,
     Ensure,
+    /// The libraries are others than when they were read.
+    Reload,
     LibrariesLoaded {
         request: Uuid,
         authority: ContentTaskAuthority,
@@ -316,6 +318,13 @@ pub(crate) fn update(
             if matches!(controller(state).phase, Phase::Failed(_)) {
                 controller_mut(state).phase = Phase::VerifyingAccess;
             }
+        }
+        Message::Reload => {
+            // Answers that are on their way are out of date as well. With
+            // these two nothing waits for them any more.
+            let owner = controller_mut(state);
+            owner.phase = Phase::VerifyingAccess;
+            owner.rich = Rich::NotRequested;
         }
         Message::LibrariesLoaded {
             request,

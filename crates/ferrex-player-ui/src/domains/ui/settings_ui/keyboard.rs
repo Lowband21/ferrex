@@ -5,7 +5,7 @@ use crate::{
         messages::{DomainMessage, DomainUpdateResult},
     },
     domains::{
-        settings::{SettingsSection, sections::theme::background},
+        settings::sections::theme::background,
         ui::{
             settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
             types::ViewState, windows::WindowKind,
@@ -83,28 +83,12 @@ pub(crate) fn update(
     }
     // Recheck children in case a modal opened after the keyboard event was queued.
     if state.domains.settings.workspace.confirm.is_some()
-        || (state.domains.settings.current_section
-            == SettingsSection::Libraries
-            && state.domains.library.state.library_form_data.is_some()
-            && state.domains.library.state.media_root_browser.visible)
         || state.domains.ui.state.collection_save.visible
         || crate::domains::ui::collections::authoring::browse_save_visible(
             state,
         )
     {
         return DomainUpdateResult::task(Task::none());
-    }
-    // This legacy overlay has no keyboard scope; use its existing Cancel action.
-    if state
-        .domains
-        .ui
-        .state
-        .library_maintenance_confirmation
-        .is_some()
-    {
-        return DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-            SettingsUiMessage::HideLibraryMaintenanceConfirm.into(),
-        )));
     }
     if state.domains.ui.state.artwork.editor.is_none()
         && background::on_appearance(state)

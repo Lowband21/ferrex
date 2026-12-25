@@ -13,8 +13,10 @@ use crate::domains::ui::{
     widgets::keyboard_action::keyboard_action_with_id,
 };
 use ferrex_player_api::channels::ChannelPresetV1;
+use ferrex_player_kit::Kit;
 use iced::{
-    Alignment, Element, Font, Length, Theme,
+    Alignment, Element, Length, Theme,
+    font::Weight,
     widget::{
         button, column, container, progress_bar, row, scrollable, text_input,
     },
@@ -126,18 +128,11 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
     let text_scale = if remote { 1.5 } else { 1. };
     let density = if remote { 1.4 } else { 1. };
     let compact = c.bounds.width < c.scale(if remote { 720. } else { 540. });
-    let typeface = if remote {
-        Font::DEFAULT
-    } else {
-        Font::with_name("Inter")
-    };
     let mut labels = column![
         c.label(details(channel, info), 13. * text_scale)
             .color(if current { p.accent } else { p.muted }),
-        c.label(&channel.title, 20. * text_scale).font(Font {
-            weight: iced::font::Weight::Semibold,
-            ..typeface
-        })
+        c.label(&channel.title, 20. * text_scale)
+            .font(Kit::font(Weight::Semibold))
     ]
     .spacing(c.scale(4. * density))
     .width(Length::Fill);
@@ -468,10 +463,7 @@ pub(super) fn view<'a>(
             !guide.creating,
         ));
     }
-    let title = c.label("Channels", 28.).font(Font {
-        weight: iced::font::Weight::Semibold,
-        ..Font::with_name("Inter")
-    });
+    let title = c.label("Channels", 28.).font(Kit::font(Weight::Semibold));
     let mut content = column![].width(Length::Fill).spacing(c.scale(15.));
     if c.bounds.width < c.scale(500.) {
         content = content.push(title).push(header.wrap());

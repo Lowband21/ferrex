@@ -35,10 +35,6 @@ pub enum RepositoryError {
     #[error("Update failed: {0}")]
     UpdateFailed(String),
 
-    /// A delete operation failed.
-    #[error("Delete failed: {0}")]
-    DeleteFailed(String),
-
     /// A create/insert operation failed.
     #[error("Create failed: {0}")]
     CreateFailed(String),

@@ -809,7 +809,7 @@ mod tests {
         let auth_before = format!("{:?}", state.domains.auth.state.auth_flow);
         let library_before = format!("{:?}", state.domains.library.state);
         for message in [DomainMessage::Auth(AuthMessage::LogoutComplete),
-            DomainMessage::Library(crate::domains::library::messages::LibraryMessage::UpdateLibraryFormName("stale-catalog".into()))] {
+            DomainMessage::Library(crate::domains::library::messages::LibraryMessage::LibrariesLoaded(Err("stale-catalog".into())))] {
             let stale = DomainMessage::EndpointScoped { epoch, message: Box::new(message) };
             assert_eq!(crate::update::update(&mut state, stale).units(), 0);
         }
@@ -951,9 +951,9 @@ mod tests {
             assert_eq!(testing::requested(&state), Some("read"));
             // The old State's outputs, endpoint- or content-scoped, are dropped.
             let stale = |name: &str| {
-                DomainMessage::Library(LibraryMessage::UpdateLibraryFormName(
+                DomainMessage::Library(LibraryMessage::LibrariesLoaded(Err(
                     name.into(),
-                ))
+                )))
             };
             let content = |message| DomainMessage::ContentScoped {
                 authority: authority.clone(),

@@ -13,21 +13,16 @@ use ferrex_core::api::types::connections::{
 };
 use ferrex_core::{
     api::types::{
-        admin::{ResetDatabaseRequest, ResetDatabaseResult},
         collections::*,
         setup::{ConfirmClaimResponse, StartClaimResponse},
     },
     player_prelude::{
-        ActiveScansResponse, AuthToken, AuthenticatedDevice,
-        CreateLibraryRequest, FilterIndicesRequest, ImageManifestRequest,
-        ImageManifestResponse, LatestProgressResponse, Library, LibraryId,
-        Media, MediaQuery, MediaRootBrowseResponse, MediaWithStatus,
-        MovieBatchFetchRequest, MovieBatchId, MovieBatchSyncRequest,
-        MovieBatchSyncResponse, NextEpisode, ResetLibraryRequest,
-        ResetLibraryResult, ScanCommandAcceptedResponse, ScanCommandRequest,
-        ScanConfig, ScanMetrics, SeasonWatchStatus, SeriesBundleFetchRequest,
-        SeriesBundleSyncRequest, SeriesBundleSyncResponse, SeriesID,
-        SeriesWatchStatus, StartScanRequest, UpdateLibraryRequest,
+        ActiveScansResponse, AuthToken, FilterIndicesRequest,
+        ImageManifestRequest, ImageManifestResponse, Library, LibraryId, Media,
+        MediaQuery, MediaWithStatus, MovieBatchFetchRequest, MovieBatchId,
+        MovieBatchSyncRequest, MovieBatchSyncResponse, NextEpisode,
+        SeasonWatchStatus, SeriesBundleFetchRequest, SeriesBundleSyncRequest,
+        SeriesBundleSyncResponse, SeriesID, SeriesWatchStatus,
         UpdateProgressRequest, User, UserPermissions, UserWatchState,
     },
 };
@@ -521,82 +516,9 @@ pub trait ApiService: Send + Sync + Debug {
         request: SeriesBundleFetchRequest,
     ) -> RepositoryResult<AlignedVec>;
 
-    // === Library management ===
-    /// Create a library on the server
-    async fn create_library(
-        &self,
-        request: CreateLibraryRequest,
-    ) -> RepositoryResult<LibraryId>;
-    /// Update a library on the server
-    async fn update_library(
-        &self,
-        id: LibraryId,
-        request: UpdateLibraryRequest,
-    ) -> RepositoryResult<()>;
-    /// Delete a library on the server
-    async fn delete_library(&self, id: LibraryId) -> RepositoryResult<()>;
-    /// Atomically clear a library while preserving its configuration and ID.
-    async fn reset_library(
-        &self,
-        id: LibraryId,
-        request: ResetLibraryRequest,
-    ) -> RepositoryResult<ResetLibraryResult>;
-
-    /// Perform an authenticated administrative database reset.
-    async fn reset_database(
-        &self,
-        request: ResetDatabaseRequest,
-    ) -> RepositoryResult<ResetDatabaseResult>;
-
-    /// Start a library scan
-    async fn start_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: StartScanRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse>;
-
-    /// Pause an active library scan
-    async fn pause_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse>;
-
-    /// Resume a paused library scan
-    async fn resume_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse>;
-
-    /// Cancel an active library scan
-    async fn cancel_library_scan(
-        &self,
-        library_id: LibraryId,
-        request: ScanCommandRequest,
-    ) -> RepositoryResult<ScanCommandAcceptedResponse>;
-
     /// Fetch all active scans across libraries
     async fn fetch_active_scans(&self)
     -> RepositoryResult<ActiveScansResponse>;
-
-    /// Fetch the latest progress frame for a scan
-    async fn fetch_latest_scan_progress(
-        &self,
-        scan_id: uuid::Uuid,
-    ) -> RepositoryResult<LatestProgressResponse>;
-
-    /// Fetch scanner metrics (queue depths, active scan counts)
-    async fn fetch_scan_metrics(&self) -> RepositoryResult<ScanMetrics>;
-
-    /// Fetch orchestrator configuration currently in effect
-    async fn fetch_scan_config(&self) -> RepositoryResult<ScanConfig>;
-
-    /// Browse the server's media root (relative paths) to help admins pick folders.
-    async fn browse_media_root(
-        &self,
-        path: Option<&str>,
-    ) -> RepositoryResult<MediaRootBrowseResponse>;
 
     /// Check server health
     async fn health_check(&self) -> RepositoryResult<bool>;
@@ -655,14 +577,6 @@ pub trait ApiService: Send + Sync + Debug {
         &self,
         tmdb_series_id: u64,
     ) -> RepositoryResult<Option<NextEpisode>>;
-
-    /// List authenticated devices for current user
-    async fn list_user_devices(
-        &self,
-    ) -> RepositoryResult<Vec<AuthenticatedDevice>>;
-
-    /// Revoke a device
-    async fn revoke_device(&self, device_id: Uuid) -> RepositoryResult<()>;
 
     /// Explicit semantic discovery. Ordinary search never calls this method.
     async fn refine_discovery(

@@ -275,12 +275,6 @@ fn home_scene(
             || !state.interface_mode.is_tenfoot())
         && !crate::domains::ui::views::tenfoot::access::server_editing(state)
         && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
-        && state
-            .domains
-            .ui
-            .state
-            .library_maintenance_confirmation
-            .is_none()
         && state.windows.player_overlay_state()
             == PlayerOverlayWindowState::Closed)
         .then_some((state.windows.get(WindowKind::Main), state.interface_mode))

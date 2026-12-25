@@ -50,9 +50,9 @@ async fn test_auth_command_routing() {
     let initial_state = state.domains.auth.state.is_authenticated;
 
     // Create an auth command (no user_id, works with current authenticated user)
-    let command = AuthCommand::ChangePassword {
-        old_password: "old".into(),
-        new_password: "new".into(),
+    let command = AuthCommand::ChangeUserPin {
+        current_pin: "2580".into(),
+        new_pin: "3690".into(),
     };
 
     // Process the event through handle_event
@@ -78,10 +78,10 @@ async fn test_auth_command_completion_routing() {
 
     let mut state = State::default();
 
-    // Test password change completion - verify state isn't corrupted
-    let password_command = AuthCommand::ChangePassword {
-        old_password: "old".into(),
-        new_password: "new".into(),
+    // Test PIN change completion - verify state isn't corrupted
+    let change_command = AuthCommand::ChangeUserPin {
+        current_pin: "2580".into(),
+        new_pin: "3690".into(),
     };
 
     let success_result = AuthCommandResult::Success;
@@ -91,10 +91,7 @@ async fn test_auth_command_completion_routing() {
     // Process completion event
     let _ = ferrex_player::common::messages::cross_domain::handle_event(
         &mut state,
-        CrossDomainEvent::AuthCommandCompleted(
-            password_command,
-            success_result,
-        ),
+        CrossDomainEvent::AuthCommandCompleted(change_command, success_result),
     );
 
     // Verify state wasn't corrupted by the handler

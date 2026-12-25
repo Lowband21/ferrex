@@ -540,13 +540,7 @@ pub fn compose<'a>(
             comparison,
             state.design_preview.as_ref().unwrap().generation,
             !state.domains.ui.state.collection_save.visible
-                && !state.domains.search.state.presentation.is_open()
-                && state
-                    .domains
-                    .ui
-                    .state
-                    .library_maintenance_confirmation
-                    .is_none(),
+                && !state.domains.search.state.presentation.is_open(),
         );
     }
     let mut bar = row![].spacing(12).align_y(iced::Alignment::Center);

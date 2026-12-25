@@ -1,9 +1,8 @@
 //! Login-scoped administration transport. Writes are dispatched exactly once.
 use crate::{ApiClient, api_client::NativeLineage, history::Delivery};
 use reqwest::Method;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct AdminSession {
@@ -25,22 +24,6 @@ impl std::fmt::Display for AdminError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
-}
-#[derive(Debug, Clone, Deserialize)]
-pub struct ManagedUser {
-    pub id: Uuid,
-    pub username: String,
-    pub display_name: String,
-    pub email: Option<String>,
-    pub avatar_url: Option<String>,
-    pub is_active: bool,
-    pub roles: Vec<String>,
-    pub session_count: usize,
-}
-#[derive(Deserialize)]
-struct UserPage {
-    users: Vec<ManagedUser>,
-    total: usize,
 }
 impl ApiClient {
     pub fn admin_session(&self) -> Result<AdminSession, AdminError> {
@@ -167,17 +150,6 @@ impl AdminSession {
             value
         };
         serde_json::from_value(payload).map_err(|_| error("Server returned an unexpected response. Refresh to check the saved state.", mutation))
-    }
-    pub async fn users(&self) -> Result<Vec<ManagedUser>, AdminError> {
-        let mut users = Vec::new();
-        loop {
-            let page: UserPage = self.request(Method::GET, &format!("/api/v1/users?include_inactive=true&limit=1000&offset={}", users.len()), None).await?;
-            let count = page.users.len();
-            users.extend(page.users);
-            if users.len() >= page.total || count == 0 {
-                return Ok(users);
-            }
-        }
     }
 }
 

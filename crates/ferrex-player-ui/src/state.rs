@@ -44,10 +44,7 @@ use crate::{
 };
 use ferrex_player_api::{
     ApiClient, ApiClientAdapter,
-    services::{
-        api::ApiService, settings::SettingsApiAdapter,
-        user_management::UserAdminApiAdapter,
-    },
+    services::{api::ApiService, user_management::UserAdminApiAdapter},
 };
 
 use ferrex_core::player_prelude::{
@@ -385,8 +382,6 @@ impl State {
             selected_decade: None,
             selected_resolution: UiResolution::Any,
             selected_watch_status: UiWatchStatus::Any,
-            library_maintenance_confirmation: None,
-            library_maintenance_in_flight: None,
             navigation: Default::default(),
             detail_pages: Default::default(),
             play_intent: Default::default(),
@@ -410,16 +405,8 @@ impl State {
             cache_overlay_sample: None,
         };
 
-        // Create settings service adapter
-        let api_arc = Arc::new(api_client.clone());
-        let settings_adapter = SettingsApiAdapter::new(api_arc);
-        let settings_service = Arc::new(settings_adapter);
-
-        let settings_state = SettingsDomainState::new(
-            auth_service.clone(),
-            api_service.clone(),
-            settings_service,
-        );
+        let settings_state =
+            SettingsDomainState::new(auth_service.clone(), api_service.clone());
 
         let mut user_mgmt_state = UserManagementDomainState {
             api_service: Some(api_service.clone()),

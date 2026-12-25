@@ -4,7 +4,7 @@ mod appearance;
 mod connection;
 #[cfg(feature = "demo")]
 mod demo;
-pub(super) mod devices;
+mod devices;
 mod performance;
 mod playback;
 mod posters;
@@ -15,7 +15,7 @@ pub(super) use appearance::appearance;
 pub(super) use connection::connection;
 #[cfg(feature = "demo")]
 pub(super) use demo::demo;
-pub(super) use devices::{details, devices};
+pub(super) use devices::{details, devices, question};
 pub(super) use performance::performance;
 pub(super) use playback::{leaving_story, playback};
 pub(super) use posters::posters;

@@ -1,14 +1,12 @@
 pub(crate) mod keyboard;
 pub mod update;
 
+use ferrex_console::page::Page;
 use ferrex_core::player_prelude::UserScale;
-use ferrex_model::{Library, LibraryId};
 use ferrex_player_auth::messages::ServerRecoveryMessage;
 pub use update::update_settings_ui;
 
 use crate::domains::{
-    library::media_root_browser,
-    settings::sections::devices::state::UserDevice,
     settings::{
         sections::{
             display::messages::DisplayMessage, playback::PlaybackMessage,
@@ -17,11 +15,9 @@ use crate::domains::{
         state::SettingsSection,
         tuning::Tuning,
     },
-    ui::{LibraryMaintenanceAction, messages::UiMessage},
+    ui::messages::UiMessage,
 };
 use crate::infra::design_tokens::ScalePreset;
-
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub enum SettingsUiMessage {
@@ -36,18 +32,8 @@ pub enum SettingsUiMessage {
     /// Something about the way to another server.
     Connection(ServerRecoveryMessage),
 
-    // Admin views
-    /// Opens the server console.
-    OpenConsole,
-    ShowAdminDashboard,
-    HideAdminDashboard,
-    ShowLibraryManagement,
-    HideLibraryManagement,
-    ShowUserManagement,
-    HideUserManagement,
-
-    // Proxies to user management domain
-    UserAdminDelete(Uuid),
+    /// Opens the server console, perhaps at a page.
+    OpenConsole(Option<Page>),
     #[cfg(feature = "demo")]
     DemoMoviesTargetChanged(String),
     #[cfg(feature = "demo")]
@@ -60,12 +46,6 @@ pub enum SettingsUiMessage {
     #[cfg(feature = "demo")]
     DemoRefreshStatus,
 
-    // Database maintenance UI
-    ShowLibraryMaintenanceConfirm(LibraryMaintenanceAction),
-    HideLibraryMaintenanceConfirm,
-    ClearDatabase,
-    DatabaseCleared(Result<(), String>),
-
     // User settings navigation
     ShowSettings,
     Logout,
@@ -73,12 +53,7 @@ pub enum SettingsUiMessage {
 
     // Security settings
     ShowChangePassword,
-    UpdatePasswordCurrent(String),
-    UpdatePasswordNew(String),
-    UpdatePasswordConfirm(String),
     TogglePasswordVisibility,
-    SubmitPasswordChange,
-    PasswordChangeResult(Result<(), String>),
     CancelPasswordChange,
 
     ShowSetPin,
@@ -88,19 +63,11 @@ pub enum SettingsUiMessage {
     UpdatePinConfirm(String),
     SubmitPinChange,
     SubmitPinRemoval,
-    PinChangeResult(Result<(), String>),
     CancelPinChange,
 
     // Admin PIN unlock (UI proxy to Auth domain)
     EnableAdminPinUnlock,
     DisableAdminPinUnlock,
-
-    // Device management - now proxies to cross-domain events
-    LoadDevices,
-    DevicesLoaded(Result<Vec<UserDevice>, String>),
-    RevokeDevice(String),                  // device_id
-    DeviceRevoked(Result<String, String>), // device_id or error
-    RefreshDevices,
 
     // User preferences
     Story(crate::domains::settings::story::Message),
@@ -134,48 +101,11 @@ pub enum SettingsUiMessage {
     /// Copies the accent as other programs write it.
     CopyAccent,
     Background(crate::domains::settings::sections::theme::background::Message),
-
-    // Library management proxies
-    ShowLibraryForm(Option<Library>), // Proxy for Library::ShowLibraryForm
-    HideLibraryForm,                  // Proxy for Library::HideLibraryForm
-    ScanLibrary(LibraryId),           // Proxy for Library::ScanLibrary_
-    DeleteLibrary(LibraryId),         // Proxy for Library::DeleteLibrary
-    UpdateLibraryFormName(String), // Proxy for Library::UpdateLibraryFormName
-    UpdateLibraryFormType(String), // Proxy for Library::UpdateLibraryFormType
-    UpdateLibraryFormPaths(String), // Proxy for Library::UpdateLibraryFormPaths
-    UpdateLibraryFormScanInterval(String), // Proxy for Library::UpdateLibraryFormScanInterval
-    ToggleLibraryFormEnabled, // Proxy for Library::ToggleLibraryFormEnabled
-    ToggleLibraryFormAutoScan, // Proxy for Library::ToggleLibraryFormAutoScan
-    ToggleLibraryFormWatchForChanges, // Proxy for Library::ToggleLibraryFormWatchForChanges
-    ToggleLibraryFormStartScan, // Proxy for Library::ToggleLibraryFormStartScan
-    SubmitLibraryForm,          // Proxy for Library::SubmitLibraryForm
-    LibraryMediaRoot(media_root_browser::Message), // Proxy collection for media root browser actions
-    PauseLibraryScan(LibraryId, Uuid), // Proxy for Library::PauseScan
-    ResumeLibraryScan(LibraryId, Uuid), // Proxy for Library::ResumeScan
-    CancelLibraryScan(LibraryId, Uuid), // Proxy for Library::CancelScan
-    // Scanner metrics + admin actions
-    FetchScanMetrics, // Proxy for Library::FetchScanMetrics
-    ResetLibrary(LibraryId), // Proxy for Library::ResetLibrary
 }
 
 impl From<SettingsUiMessage> for UiMessage {
     fn from(msg: SettingsUiMessage) -> Self {
         UiMessage::Settings(msg)
-    }
-}
-
-impl LibraryMaintenanceAction {
-    /// Message dispatched only after the destructive confirmation is accepted.
-    pub fn confirmation_message(self) -> SettingsUiMessage {
-        match self {
-            Self::Delete(library_id) => {
-                SettingsUiMessage::DeleteLibrary(library_id)
-            }
-            Self::Reset(library_id) => {
-                SettingsUiMessage::ResetLibrary(library_id)
-            }
-            Self::ClearAllData => SettingsUiMessage::ClearDatabase,
-        }
     }
 }
 
@@ -188,17 +118,8 @@ impl SettingsUiMessage {
             Self::Onwards(_) => "UI::SettingsOnwards",
             Self::Pane(_) => "UI::SettingsPane",
             Self::Connection(_) => "UI::SettingsConnection",
+            Self::OpenConsole(_) => "UI::OpenConsole",
 
-            // Admin views
-            Self::OpenConsole => "UI::OpenConsole",
-            Self::ShowAdminDashboard => "UI::ShowAdminDashboard",
-            Self::HideAdminDashboard => "UI::HideAdminDashboard",
-            Self::ShowLibraryManagement => "UI::ShowLibraryManagement",
-            Self::HideLibraryManagement => "UI::HideLibraryManagement",
-            Self::ShowUserManagement => "UI::ShowUserManagement",
-            Self::HideUserManagement => "UI::HideUserManagement",
-
-            Self::UserAdminDelete(_) => "UI::UserAdminDelete",
             #[cfg(feature = "demo")]
             Self::DemoMoviesTargetChanged(_) => "UI::DemoMoviesTargetChanged",
             #[cfg(feature = "demo")]
@@ -210,16 +131,6 @@ impl SettingsUiMessage {
             #[cfg(feature = "demo")]
             Self::DemoRefreshStatus => "UI::DemoRefreshStatus",
 
-            // Database maintenance UI
-            Self::ShowLibraryMaintenanceConfirm(_) => {
-                "UI::ShowLibraryMaintenanceConfirm"
-            }
-            Self::HideLibraryMaintenanceConfirm => {
-                "UI::HideLibraryMaintenanceConfirm"
-            }
-            Self::ClearDatabase => "UI::ClearDatabase",
-            Self::DatabaseCleared(_) => "UI::DatabaseCleared",
-
             // User settings navigation
             Self::ShowSettings => "UI::ShowSettings",
             Self::Logout => "UI::Logout",
@@ -227,12 +138,7 @@ impl SettingsUiMessage {
 
             // Security settings
             Self::ShowChangePassword => "UI::ShowChangePassword",
-            Self::UpdatePasswordCurrent(_) => "UI::UpdatePasswordCurrent",
-            Self::UpdatePasswordNew(_) => "UI::UpdatePasswordNew",
-            Self::UpdatePasswordConfirm(_) => "UI::UpdatePasswordConfirm",
             Self::TogglePasswordVisibility => "UI::TogglePasswordVisibility",
-            Self::SubmitPasswordChange => "UI::SubmitPasswordChange",
-            Self::PasswordChangeResult(_) => "UI::PasswordChangeResult",
             Self::CancelPasswordChange => "UI::CancelPasswordChange",
 
             Self::ShowSetPin => "UI::ShowSetPin",
@@ -242,19 +148,11 @@ impl SettingsUiMessage {
             Self::UpdatePinConfirm(_) => "UI::UpdatePinConfirm",
             Self::SubmitPinChange => "UI::SubmitPinChange",
             Self::SubmitPinRemoval => "UI::SubmitPinRemoval",
-            Self::PinChangeResult(_) => "UI::PinChangeResult",
             Self::CancelPinChange => "UI::CancelPinChange",
 
             // Admin PIN unlock
             Self::EnableAdminPinUnlock => "UI::EnableAdminPinUnlock",
             Self::DisableAdminPinUnlock => "UI::DisableAdminPinUnlock",
-
-            // Device management
-            Self::LoadDevices => "UI::LoadDevices",
-            Self::DevicesLoaded(_) => "UI::DevicesLoaded",
-            Self::RevokeDevice(_) => "UI::RevokeDevice",
-            Self::DeviceRevoked(_) => "UI::DeviceRevoked",
-            Self::RefreshDevices => "UI::RefreshDevices",
 
             // User preferences
             Self::Story(_) => "UI::StorySettings",
@@ -280,33 +178,6 @@ impl SettingsUiMessage {
             Self::Theme(msg) => msg.name(),
             Self::CopyAccent => "UI::CopyAccent",
             Self::Background(_) => "UI::Background",
-
-            // Library management proxies
-            Self::ShowLibraryForm(_) => "UI::ShowLibraryForm",
-            Self::HideLibraryForm => "UI::HideLibraryForm",
-            Self::ScanLibrary(_) => "UI::ScanLibrary_",
-            Self::DeleteLibrary(_) => "UI::DeleteLibrary",
-            Self::UpdateLibraryFormName(_) => "UI::UpdateLibraryFormName",
-            Self::UpdateLibraryFormType(_) => "UI::UpdateLibraryFormType",
-            Self::UpdateLibraryFormPaths(_) => "UI::UpdateLibraryFormPaths",
-            Self::UpdateLibraryFormScanInterval(_) => {
-                "UI::UpdateLibraryFormScanInterval"
-            }
-            Self::ToggleLibraryFormEnabled => "UI::ToggleLibraryFormEnabled",
-            Self::ToggleLibraryFormAutoScan => "UI::ToggleLibraryFormAutoScan",
-            Self::ToggleLibraryFormWatchForChanges => {
-                "UI::ToggleLibraryFormWatchForChanges"
-            }
-            Self::ToggleLibraryFormStartScan => {
-                "UI::ToggleLibraryFormStartScan"
-            }
-            Self::SubmitLibraryForm => "UI::SubmitLibraryForm",
-            Self::LibraryMediaRoot(_) => "UI::LibraryMediaRoot",
-            Self::PauseLibraryScan(_, _) => "UI::PauseLibraryScan",
-            Self::ResumeLibraryScan(_, _) => "UI::ResumeLibraryScan",
-            Self::CancelLibraryScan(_, _) => "UI::CancelLibraryScan",
-            Self::FetchScanMetrics => "UI::FetchScanMetrics",
-            Self::ResetLibrary(_) => "UI::ResetLibrary",
         }
     }
 }
@@ -333,29 +204,8 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::Connection(_) => {
                 write!(f, "UI::SettingsConnection")
             }
-            SettingsUiMessage::OpenConsole => {
-                write!(f, "UI::OpenConsole")
-            }
-            SettingsUiMessage::ShowAdminDashboard => {
-                write!(f, "UI::ShowAdminDashboard")
-            }
-            SettingsUiMessage::HideAdminDashboard => {
-                write!(f, "UI::HideAdminDashboard")
-            }
-            SettingsUiMessage::ShowLibraryManagement => {
-                write!(f, "UI::ShowLibraryManagement")
-            }
-            SettingsUiMessage::HideLibraryManagement => {
-                write!(f, "UI::HideLibraryManagement")
-            }
-            SettingsUiMessage::ShowUserManagement => {
-                write!(f, "UI::ShowUserManagement")
-            }
-            SettingsUiMessage::HideUserManagement => {
-                write!(f, "UI::HideUserManagement")
-            }
-            SettingsUiMessage::UserAdminDelete(uuid) => {
-                write!(f, "UI::UserAdminDelete({})", uuid)
+            SettingsUiMessage::OpenConsole(page) => {
+                write!(f, "UI::OpenConsole({page:?})")
             }
             #[cfg(feature = "demo")]
             SettingsUiMessage::DemoMoviesTargetChanged(value) => {
@@ -377,16 +227,6 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::DemoRefreshStatus => {
                 write!(f, "UI::DemoRefreshStatus")
             }
-            SettingsUiMessage::ShowLibraryMaintenanceConfirm(action) => {
-                write!(f, "UI::ShowLibraryMaintenanceConfirm({action:?})")
-            }
-            SettingsUiMessage::HideLibraryMaintenanceConfirm => {
-                write!(f, "UI::HideLibraryMaintenanceConfirm")
-            }
-            SettingsUiMessage::ClearDatabase => write!(f, "UI::ClearDatabase"),
-            SettingsUiMessage::DatabaseCleared(_) => {
-                write!(f, "UI::DatabaseCleared")
-            }
             SettingsUiMessage::ShowSettings => {
                 write!(f, "UI::ShowSettings")
             }
@@ -397,23 +237,8 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::ShowChangePassword => {
                 write!(f, "UI::ShowChangePassword")
             }
-            SettingsUiMessage::UpdatePasswordCurrent(_) => {
-                write!(f, "UI::UpdatePasswordCurrent")
-            }
-            SettingsUiMessage::UpdatePasswordNew(_) => {
-                write!(f, "UI::UpdatePasswordNew")
-            }
-            SettingsUiMessage::UpdatePasswordConfirm(_) => {
-                write!(f, "UI::UpdatePasswordConfirm")
-            }
             SettingsUiMessage::TogglePasswordVisibility => {
                 write!(f, "UI::TogglePasswordVisibility")
-            }
-            SettingsUiMessage::SubmitPasswordChange => {
-                write!(f, "UI::SubmitPasswordChange")
-            }
-            SettingsUiMessage::PasswordChangeResult(_) => {
-                write!(f, "UI::PasswordChangeResult")
             }
             SettingsUiMessage::CancelPasswordChange => {
                 write!(f, "UI::CancelPasswordChange")
@@ -433,9 +258,6 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::SubmitPinRemoval => {
                 write!(f, "UI::SubmitPinRemoval")
             }
-            SettingsUiMessage::PinChangeResult(_) => {
-                write!(f, "UI::PinChangeResult")
-            }
             SettingsUiMessage::CancelPinChange => {
                 write!(f, "UI::CancelPinChange")
             }
@@ -444,27 +266,6 @@ impl std::fmt::Debug for SettingsUiMessage {
             }
             SettingsUiMessage::DisableAdminPinUnlock => {
                 write!(f, "UI::DisableAdminPinUnlock")
-            }
-            SettingsUiMessage::LoadDevices => write!(f, "UI::LoadDevices"),
-            SettingsUiMessage::DevicesLoaded(result) => match result {
-                Ok(devices) => write!(
-                    f,
-                    "UI::DevicesLoaded(Ok: {} devices)",
-                    devices.len()
-                ),
-                Err(e) => write!(f, "UI::DevicesLoaded(Err: {})", e),
-            },
-            SettingsUiMessage::RevokeDevice(device_id) => {
-                write!(f, "UI::RevokeDevice({})", device_id)
-            }
-            SettingsUiMessage::DeviceRevoked(result) => match result {
-                Ok(device_id) => {
-                    write!(f, "UI::DeviceRevoked(Ok: {})", device_id)
-                }
-                Err(e) => write!(f, "UI::DeviceRevoked(Err: {})", e),
-            },
-            SettingsUiMessage::RefreshDevices => {
-                write!(f, "UI::RefreshDevices")
             }
 
             SettingsUiMessage::Story(_) => f.write_str("UI::StorySettings"),
@@ -476,69 +277,6 @@ impl std::fmt::Debug for SettingsUiMessage {
             }
             SettingsUiMessage::AutoLoginToggled(_) => {
                 write!(f, "UI::AutoLoginToggled")
-            }
-
-            SettingsUiMessage::UpdateLibraryFormType(_) => {
-                write!(f, "UI::UpdateLibraryFormType()")
-            }
-            SettingsUiMessage::UpdateLibraryFormPaths(_) => {
-                write!(f, "UI::UpdateLibraryFormPaths()")
-            }
-            SettingsUiMessage::UpdateLibraryFormScanInterval(_) => {
-                write!(f, "UI::UpdateLibraryFormScanInterval()")
-            }
-            SettingsUiMessage::ToggleLibraryFormEnabled => {
-                write!(f, "UI::ToggleLibraryFormEnabled")
-            }
-            SettingsUiMessage::ToggleLibraryFormAutoScan => {
-                write!(f, "UI::ToggleLibraryFormAutoScan")
-            }
-            SettingsUiMessage::ToggleLibraryFormWatchForChanges => {
-                write!(f, "UI::ToggleLibraryFormWatchForChanges")
-            }
-            SettingsUiMessage::ToggleLibraryFormStartScan => {
-                write!(f, "UI::ToggleLibraryFormStartScan")
-            }
-            SettingsUiMessage::SubmitLibraryForm => {
-                write!(f, "UI::SubmitLibraryForm")
-            }
-            SettingsUiMessage::LibraryMediaRoot(message) => {
-                write!(f, "UI::LibraryMediaRoot({:?})", message)
-            }
-            SettingsUiMessage::FetchScanMetrics => {
-                write!(f, "UI::FetchScanMetrics")
-            }
-            SettingsUiMessage::ResetLibrary(id) => {
-                write!(f, "UI::ResetLibrary({})", id)
-            }
-            SettingsUiMessage::ShowLibraryForm(lib) => {
-                if let Some(l) = lib {
-                    write!(f, "UI::ShowLibraryForm(Some: {})", l.name)
-                } else {
-                    write!(f, "UI::ShowLibraryForm(None)")
-                }
-            }
-            SettingsUiMessage::UpdateLibraryFormName(name) => {
-                write!(f, "UI::UpdateLibraryFormName({})", name)
-            }
-            SettingsUiMessage::HideLibraryForm => {
-                write!(f, "UI::HideLibraryForm")
-            }
-
-            SettingsUiMessage::ScanLibrary(id) => {
-                write!(f, "UI::ScanLibrary_({})", id)
-            }
-            SettingsUiMessage::DeleteLibrary(id) => {
-                write!(f, "UI::DeleteLibrary({})", id)
-            }
-            SettingsUiMessage::PauseLibraryScan(library_id, scan_id) => {
-                write!(f, "UI::PauseLibraryScan({}, {})", library_id, scan_id)
-            }
-            SettingsUiMessage::ResumeLibraryScan(library_id, scan_id) => {
-                write!(f, "UI::ResumeLibraryScan({}, {})", library_id, scan_id)
-            }
-            SettingsUiMessage::CancelLibraryScan(library_id, scan_id) => {
-                write!(f, "UI::CancelLibraryScan({}, {})", library_id, scan_id)
             }
             SettingsUiMessage::SetUserScale(size) => {
                 write!(f, "UI::SetUserScale({:?})", size)

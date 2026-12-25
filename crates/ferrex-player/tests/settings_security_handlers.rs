@@ -6,30 +6,6 @@ use ferrex_player::domains::settings::update;
 use ferrex_player::state::State;
 
 #[tokio::test]
-async fn password_change_emits_auth_command() {
-    let mut state = State::default();
-    state.domains.settings.security.password_current =
-        SecureCredential::from("OldPass123");
-    state.domains.settings.security.password_new =
-        SecureCredential::from("NewPass123");
-    state.domains.settings.security.password_confirm =
-        SecureCredential::from("NewPass123");
-
-    let result = update::update_settings(
-        &mut state,
-        SettingsMessage::SubmitPasswordChange,
-    );
-
-    assert!(state.domains.settings.security.password_loading);
-    assert!(result.events.iter().any(|event| matches!(
-        event,
-        CrossDomainEvent::AuthCommandRequested(
-            AuthCommand::ChangePassword { .. }
-        )
-    )));
-}
-
-#[tokio::test]
 async fn pin_set_and_change_emit_distinct_auth_commands() {
     let mut state = State::default();
     state.domains.settings.security.has_pin = false;

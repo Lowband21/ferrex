@@ -1398,7 +1398,6 @@ fn settings_state(config: &AppConfig, section: SettingsSection) -> State {
                 .map(|id| json!({"device_id": id}))
                 .into(),
             current_device_session_id: Some(desktop),
-            ..Default::default()
         }
     } else {
         Loaded {

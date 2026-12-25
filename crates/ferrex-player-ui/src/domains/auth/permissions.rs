@@ -34,55 +34,9 @@ impl<'a> PermissionChecker<'a> {
             .unwrap_or(false)
     }
 
-    /// Check if the user can manage libraries
-    pub fn can_manage_libraries(&self) -> bool {
-        self.has_permission(permissions::LIBRARIES_CREATE)
-            || self.has_permission(permissions::LIBRARIES_UPDATE)
-            || self.has_permission(permissions::LIBRARIES_DELETE)
-    }
-
-    /// Check if the user can view library settings
-    pub fn can_view_library_settings(&self) -> bool {
-        self.has_permission(permissions::LIBRARIES_READ)
-            || self.can_manage_libraries()
-    }
-
     /// Check if the user can scan libraries
     pub fn can_scan_libraries(&self) -> bool {
         self.has_permission(permissions::LIBRARIES_SCAN)
-    }
-
-    /// Check if the user can manage users
-    pub fn can_manage_users(&self) -> bool {
-        self.has_permission(permissions::USERS_CREATE)
-            || self.has_permission(permissions::USERS_UPDATE)
-            || self.has_permission(permissions::USERS_DELETE)
-            || self.has_permission(permissions::USERS_MANAGE_ROLES)
-    }
-
-    /// Check if the user can view user list
-    pub fn can_view_users(&self) -> bool {
-        self.has_permission(permissions::USERS_READ) || self.can_manage_users()
-    }
-
-    /// Check if the user can access server settings
-    pub fn can_access_server_settings(&self) -> bool {
-        self.has_permission(permissions::SERVER_READ_SETTINGS)
-            || self.has_permission(permissions::SERVER_UPDATE_SETTINGS)
-    }
-
-    /// Check if the user can reset the database (dev tools)
-    pub fn can_reset_database(&self) -> bool {
-        self.has_permission("server:reset_database") || self.is_admin()
-    }
-
-    /// Check if the user can view admin dashboard
-    pub fn can_view_admin_dashboard(&self) -> bool {
-        self.can_manage_libraries()
-            || self.can_scan_libraries()
-            || self.can_manage_users()
-            || self.can_access_server_settings()
-            || self.is_admin()
     }
 
     /// Check if the user can stream media
@@ -135,14 +89,13 @@ mod tests {
         let checker = PermissionChecker::new(None);
         assert!(!checker.has_permission("any:permission"));
         assert!(!checker.is_admin());
-        assert!(!checker.can_manage_libraries());
+        assert!(!checker.can_scan_libraries());
     }
 
     #[test]
     fn test_permission_checker_with_permissions() {
         let mut permissions_map = HashMap::new();
-        permissions_map.insert(permissions::LIBRARIES_CREATE.to_string(), true);
-        permissions_map.insert(permissions::USERS_READ.to_string(), true);
+        permissions_map.insert(permissions::LIBRARIES_SCAN.to_string(), true);
 
         let user_permissions = UserPermissions {
             user_id: Uuid::now_v7(),
@@ -152,9 +105,9 @@ mod tests {
         };
 
         let checker = PermissionChecker::new(Some(&user_permissions));
-        assert!(checker.has_permission(permissions::LIBRARIES_CREATE));
-        assert!(checker.can_manage_libraries());
-        assert!(checker.can_view_users());
-        assert!(!checker.can_manage_users());
+        assert!(checker.has_permission(permissions::LIBRARIES_SCAN));
+        assert!(checker.can_scan_libraries());
+        assert!(!checker.has_permission(permissions::LIBRARIES_CREATE));
+        assert!(!checker.is_admin());
     }
 }

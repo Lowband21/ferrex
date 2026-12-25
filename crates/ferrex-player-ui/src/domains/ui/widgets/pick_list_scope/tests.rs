@@ -36,22 +36,13 @@ struct Frame {
     size: Size,
 }
 fn view(state: &State) -> iced::Element<'_, DomainMessage> {
-    let page = iced::widget::column![
+    iced::widget::column![
         crate::domains::ui::views::header::view_header(state)
             .map(DomainMessage::Ui),
         settings::view(state).map(DomainMessage::Ui),
     ]
     .height(iced::Length::Fill)
-    .into();
-    if let Some(modal) =
-        crate::domains::ui::views::admin::view_library_maintenance_confirmation(
-            state,
-        )
-    {
-        iced::widget::stack![page, modal.map(DomainMessage::Ui)].into()
-    } else {
-        page
-    }
+    .into()
 }
 #[derive(Default)]
 struct Scrolls(Vec<(Option<Id>, Vector)>);
@@ -272,7 +263,6 @@ impl Frame {
                     &message,
                     UiMessage::Settings(
                         SettingsUiMessage::Escape(_)
-                            | SettingsUiMessage::HideLibraryMaintenanceConfirm
                             | SettingsUiMessage::Workspace(
                                 crate::domains::settings::workspace::Message::Cancel
                             )
@@ -424,24 +414,16 @@ async fn native_settings_dropdown_escape_in_large_and_small_windows() {
 #[tokio::test(flavor = "current_thread")]
 async fn native_settings_dropdown_escape_confirmation_keeps_draft_before_page_back()
  {
-    use crate::domains::settings::workspace::{Action, Draft, Route};
+    use crate::domains::settings::workspace::Action;
     let mut frame =
         Frame::new(SettingsSection::Display, Size::new(1440.0, 900.0), 1.0)
             .await;
-    let mut draft = Draft::default();
-    draft
-        .fields
-        .insert("display_name".into(), "Keep this edit".into());
-    frame
-        .state
-        .domains
-        .settings
-        .workspace
-        .drafts
-        .insert(Route::Profile, draft);
+    let typed = Some("Keep this edit".to_owned());
+    frame.state.domains.settings.workspace.name = typed.clone();
     let (event, status) = frame.escape(false);
     let queued = frame.route_escape(event, status, frame.window()).unwrap();
-    frame.state.domains.settings.workspace.confirm = Some(Action::Save);
+    let ends = Action::RevokeSession(uuid::Uuid::new_v4());
+    frame.state.domains.settings.workspace.confirm = Some(ends);
     assert_eq!(frame.dispatch(vec![queued]).await, 0);
     assert!(
         frame.state.domains.settings.workspace.confirm.is_some(),
@@ -451,11 +433,7 @@ async fn native_settings_dropdown_escape_confirmation_keeps_draft_before_page_ba
 
     assert_eq!(frame.routed_escape(false).await, (Status::Captured, 0));
     assert!(frame.state.domains.settings.workspace.confirm.is_none());
-    assert_eq!(
-        frame.state.domains.settings.workspace.drafts[&Route::Profile]
-            .text("display_name"),
-        "Keep this edit"
-    );
+    assert_eq!(frame.state.domains.settings.workspace.name, typed);
     assert!(matches!(
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
@@ -471,51 +449,7 @@ async fn native_settings_dropdown_escape_confirmation_keeps_draft_before_page_ba
         frame.state.domains.ui.state.view,
         ViewState::Library
     ));
-    assert_eq!(
-        frame.state.domains.settings.workspace.drafts[&Route::Profile]
-            .text("display_name"),
-        "Keep this edit"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn native_settings_dropdown_escape_maintenance_cancels_before_page_back()
-{
-    let mut frame =
-        Frame::new(SettingsSection::Display, Size::new(1440.0, 900.0), 1.0)
-            .await;
-    frame
-        .state
-        .domains
-        .ui
-        .state
-        .library_maintenance_confirmation =
-        Some(crate::domains::ui::LibraryMaintenanceAction::ClearAllData);
-    assert_eq!(frame.routed_escape(false).await.1, 0);
-    assert!(
-        frame
-            .state
-            .domains
-            .ui
-            .state
-            .library_maintenance_confirmation
-            .is_none()
-    );
-    assert!(matches!(
-        frame.state.domains.ui.state.view,
-        ViewState::UserSettings
-    ));
-    assert_eq!(
-        (frame.state.domains.ui.state.navigation.depth() as usize - 1),
-        1
-    );
-    assert_eq!(frame.routed_escape(true).await.1, 0);
-    frame.release_escape();
-    assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
-    assert!(matches!(
-        frame.state.domains.ui.state.view,
-        ViewState::Library
-    ));
+    assert_eq!(frame.state.domains.settings.workspace.name, typed);
 }
 
 #[tokio::test(flavor = "current_thread")]

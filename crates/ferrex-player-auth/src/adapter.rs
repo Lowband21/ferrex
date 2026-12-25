@@ -222,22 +222,6 @@ impl AuthService for AuthManagerAdapter {
         })
     }
 
-    async fn change_password(
-        &self,
-        current_password: String,
-        new_password: String,
-    ) -> RepositoryResult<()> {
-        self.manager
-            .change_password(current_password, new_password)
-            .await
-            .map_err(|e| {
-                RepositoryError::QueryFailed(format!(
-                    "Change password failed: {}",
-                    e
-                ))
-            })
-    }
-
     async fn set_device_pin(&self, pin: String) -> RepositoryResult<()> {
         self.manager.set_device_pin(pin).await.map_err(|e| {
             RepositoryError::QueryFailed(format!(

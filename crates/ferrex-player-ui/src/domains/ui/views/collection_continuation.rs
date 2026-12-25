@@ -654,13 +654,7 @@ fn exploration<'a>(
         surface,
         state.design_preview.as_ref().unwrap().generation,
         !state.domains.ui.state.collection_save.visible
-            && !state.domains.search.state.presentation.is_open()
-            && state
-                .domains
-                .ui
-                .state
-                .library_maintenance_confirmation
-                .is_none(),
+            && !state.domains.search.state.presentation.is_open(),
         [
             message(s, Action::Traverse(true)),
             message(s, Action::Traverse(false)),

@@ -314,11 +314,7 @@ fn surface_of(state: &State, view: &ViewState) -> Surface {
             }
         }
         ViewState::Search(_) => Surface::Search,
-        ViewState::UserSettings
-        | ViewState::Console
-        | ViewState::LibraryManagement
-        | ViewState::AdminDashboard
-        | ViewState::AdminUsers => Surface::Settings,
+        ViewState::UserSettings | ViewState::Console => Surface::Settings,
         ViewState::Library
         | ViewState::Channels
         | ViewState::Player

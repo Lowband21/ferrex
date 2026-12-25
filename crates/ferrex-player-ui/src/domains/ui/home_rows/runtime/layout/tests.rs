@@ -436,6 +436,45 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
     );
 }
 
+/// The small poster of a wide card hangs down beside the title. A title of one
+/// line with nothing below it still keeps the progress clear of the poster.
+#[tokio::test]
+async fn the_progress_below_a_short_title_stays_clear_of_the_poster() {
+    let state = fixture().await;
+    let snapshot = snapshot(&state).unwrap();
+    let row = &snapshot.wire().rows[0];
+    let key = snapshot.occurrences(row).next().unwrap().0;
+    let authority = authority(&state, &key).unwrap();
+    let film = MediaID::Movie(MovieID(Uuid::from_u128(7)));
+    let item = DiscoveryItem::new(film, "Arrival");
+    let geometry = SurfaceGeometry {
+        columns: 1,
+        row_height: 540.0,
+        card_width: 600.0,
+        card_height: 520.0,
+        gap: 20.0,
+    };
+    let progress = iced::widget::container(iced::widget::Space::new())
+        .width(iced::Length::Fill)
+        .height(4.0)
+        .id("progress");
+    let card = library_surface::view::wide_discovery_card(
+        &state,
+        &authority,
+        "short",
+        &item,
+        geometry,
+        None,
+        progress.into(),
+    );
+    let mut stage = crate::testing::stage::Stage::new(600.0, 520.0);
+    let progress = stage
+        .find(card, iced::widget::Id::new("progress"))
+        .expect("the progress is drawn");
+    // The artwork is 220 high, and 84 of the poster's 114 hang below it.
+    assert!(progress.y >= 304.0, "{progress:?}");
+}
+
 pub(crate) fn reference_route(
     expected: MediaID,
     media: ferrex_core::player_prelude::Media,

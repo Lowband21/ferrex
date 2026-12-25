@@ -4,13 +4,10 @@ use crate::common::messages::DomainMessage;
 use crate::domains::ui::interaction_ui::InteractionMessage;
 use crate::domains::ui::theme;
 use crate::domains::ui::types::ViewState;
-use crate::domains::ui::views::admin::{
-    view_admin_dashboard, view_admin_users,
-    view_library_maintenance_confirmation, view_library_management,
-};
 use crate::domains::ui::views::auth::view_auth;
 use crate::domains::ui::views::collection_save::view_collection_save;
 use crate::domains::ui::views::collections::view_collection_detail;
+use crate::domains::ui::views::components::primitives::couch_button;
 #[cfg(test)]
 use crate::domains::ui::views::detail::DetailTheaterPlateRect;
 use crate::domains::ui::views::detail::{
@@ -45,7 +42,7 @@ use ferrex_core::player_prelude::{
 };
 use ferrex_player_kit::{Icon, action, bar, loading, tone};
 use iced::widget::{
-    Column, Space, Stack, button, column, container, row, scrollable, text,
+    Column, Space, Stack, column, container, row, scrollable, text,
 };
 use iced::{Element, Font, Length, Theme};
 use std::collections::hash_map::DefaultHasher;
@@ -228,7 +225,6 @@ fn view_content(
                     | crate::domains::ui::views::tenfoot::Route::Channels
                     | crate::domains::ui::views::tenfoot::Route::Search
                     | crate::domains::ui::views::tenfoot::Route::Settings
-                    | crate::domains::ui::views::tenfoot::Route::Management(_)
             )
         })
     {
@@ -245,9 +241,7 @@ fn view_content(
             }
             Route::Search => tenfoot::search::view(state),
             Route::Channels => tenfoot::channels::view(state),
-            Route::Settings | Route::Management(_) => {
-                tenfoot::settings::view(state)
-            }
+            Route::Settings => tenfoot::settings::view(state),
             _ => unreachable!(),
         }
     } else {
@@ -255,15 +249,6 @@ fn view_content(
             ViewState::Library => view_library(state).map(DomainMessage::from),
             ViewState::Search(_) => {
                 crate::domains::ui::search_sessions::view::view(state)
-            }
-            ViewState::LibraryManagement => {
-                view_library_management(state).map(DomainMessage::from)
-            }
-            ViewState::AdminDashboard => {
-                view_admin_dashboard(state).map(DomainMessage::from)
-            }
-            ViewState::AdminUsers => {
-                view_admin_users(state).map(DomainMessage::from)
             }
             ViewState::Player => {
                 view_player(state, None).map(DomainMessage::Player)
@@ -361,9 +346,18 @@ fn view_content(
             .as_deref()
             .filter(|notice| !notice.trim().is_empty())
         {
-            column![container(column![text(notice).size(state.domains.ui.state.size_provider.scale_font(24.0)),
-                button("Dismiss").on_press(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
-                    crate::domains::ui::shell_ui::tenfoot::Message::DismissNotice).into()))].spacing(12)).padding(24), content].into()
+            use crate::domains::ui::shell_ui::{UiShellMessage, tenfoot};
+            let sizes = &state.domains.ui.state.size_provider;
+            let dismiss =
+                UiShellMessage::TenFoot(tenfoot::Message::DismissNotice);
+            let dismiss = Some(DomainMessage::Ui(dismiss.into()));
+            let notice = column![
+                text(notice).size(sizes.scale_font(24.0)),
+                couch_button(sizes, "Dismiss", dismiss, false),
+            ];
+            let notice = notice.spacing(sizes.scale(12.0));
+            column![container(notice).padding(sizes.scale(24.0)), content]
+                .into()
         } else {
             content
         }
@@ -620,8 +614,8 @@ fn view_content(
         with_search_overlay
     };
 
-    let with_maintenance_confirmation =
-        if let Some(overlay) = view_library_maintenance_confirmation(state) {
+    let with_collection_save =
+        if let Some(overlay) = view_collection_save(state) {
             Stack::new()
                 .push(with_search_overlay)
                 .push(overlay.map(DomainMessage::from))
@@ -630,18 +624,6 @@ fn view_content(
                 .into()
         } else {
             with_search_overlay
-        };
-
-    let with_collection_save =
-        if let Some(overlay) = view_collection_save(state) {
-            Stack::new()
-                .push(with_maintenance_confirmation)
-                .push(overlay.map(DomainMessage::from))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            with_maintenance_confirmation
         };
 
     let with_collection_save = compose_browse_save(state, with_collection_save);

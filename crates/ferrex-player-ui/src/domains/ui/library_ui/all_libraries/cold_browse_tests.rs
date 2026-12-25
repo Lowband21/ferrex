@@ -1371,6 +1371,30 @@ async fn verification_between_bootstrap_callbacks_does_not_strand_posters() {
     );
 }
 
+/// Another name does not change what an account may see, so only whoever
+/// changed it can say that the list is out of date.
+#[tokio::test]
+async fn libraries_that_were_changed_are_read_again() {
+    use crate::domains::library::{messages::LibraryMessage, startup};
+    let (mut state, server, _) = fixture().await;
+    for (start, reads) in [
+        (DomainMessage::Library(LibraryMessage::LoadLibraries), 1),
+        (DomainMessage::LibraryStartup(startup::Message::Reload), 2),
+    ] {
+        let list =
+            startup_reply(crate::update::update(&mut state, start)).await;
+        let metadata =
+            startup_reply(crate::update::update(&mut state, list)).await;
+        drop(crate::update::update(&mut state, metadata));
+        assert!(startup::error(&state).is_none());
+        assert!(state.domains.library.state.repo_accessor.is_initialized());
+        let calls = server.calls.lock().unwrap();
+        let lists =
+            calls.iter().filter(|(path, _)| path == "/api/v1/libraries");
+        assert_eq!(lists.count(), reads);
+    }
+}
+
 async fn startup_reply(task: Task<DomainMessage>) -> DomainMessage {
     startup_outputs(task)
         .await
@@ -1498,10 +1522,7 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
 #[tokio::test]
 async fn startup_explicit_refresh_retries_failed_list_and_metadata_without_automatic_retry()
  {
-    use crate::{
-        common::messages::CrossDomainEvent,
-        domains::library::messages::LibraryMessage,
-    };
+    use crate::domains::library::messages::LibraryMessage;
     for list_failure in [true, false] {
         let (mut state, server, _) = fixture().await;
         if list_failure {
@@ -1539,20 +1560,7 @@ async fn startup_explicit_refresh_retries_failed_list_and_metadata_without_autom
             message,
             DomainMessage::LibraryStartup(_)
         )));
-        // Exercise the existing RequestLibraryRefresh → LoadLibraries route.
-        let refresh = startup_outputs(crate::update::update(
-            &mut state,
-            DomainMessage::Event(CrossDomainEvent::RequestLibraryRefresh),
-        ))
-        .await
-        .into_iter()
-        .find(|message| {
-            matches!(
-                message,
-                DomainMessage::Library(LibraryMessage::LoadLibraries)
-            )
-        })
-        .expect("ordinary explicit refresh command");
+        let refresh = DomainMessage::Library(LibraryMessage::LoadLibraries);
         let list =
             startup_reply(crate::update::update(&mut state, refresh)).await;
         let metadata =

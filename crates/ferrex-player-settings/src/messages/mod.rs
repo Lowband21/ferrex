@@ -1,7 +1,7 @@
 //! Settings domain messages.
 //!
-//! Messages describe navigation, profile/security/preferences updates, and
-//! section-specific actions without depending on app-shell state.
+//! Messages describe navigation, changes of the password form, the PIN and the
+//! preferences, and what sections do, without depending on app-shell state.
 
 use ferrex_core::player_prelude::UserScale;
 
@@ -27,12 +27,7 @@ pub enum SettingsMessage {
 
     // Security - Password
     ShowChangePassword,
-    UpdatePasswordCurrent(String),
-    UpdatePasswordNew(String),
-    UpdatePasswordConfirm(String),
     TogglePasswordVisibility,
-    SubmitPasswordChange,
-    PasswordChangeResult(Result<(), String>),
     CancelPasswordChange,
 
     // Security - PIN
@@ -52,21 +47,6 @@ pub enum SettingsMessage {
     // Preferences - Auto-login
     ToggleAutoLogin(bool),
     AutoLoginToggled(Result<bool, String>),
-
-    // Profile
-    UpdateDisplayName(String),
-    UpdateEmail(String),
-    SubmitProfileChanges,
-    ProfileChangeResult(Result<(), String>),
-
-    // Device Management
-    LoadDevices,
-    DevicesLoaded(
-        Result<Vec<crate::sections::devices::state::UserDevice>, String>,
-    ),
-    RefreshDevices,
-    RevokeDevice(String),                  // device_id
-    DeviceRevoked(Result<String, String>), // device_id or error
 }
 
 impl SettingsMessage {
@@ -82,14 +62,9 @@ impl SettingsMessage {
 
             // Security - Password
             Self::ShowChangePassword => "Settings::ShowChangePassword",
-            Self::UpdatePasswordCurrent(_) => "Settings::UpdatePasswordCurrent",
-            Self::UpdatePasswordNew(_) => "Settings::UpdatePasswordNew",
-            Self::UpdatePasswordConfirm(_) => "Settings::UpdatePasswordConfirm",
             Self::TogglePasswordVisibility => {
                 "Settings::TogglePasswordVisibility"
             }
-            Self::SubmitPasswordChange => "Settings::SubmitPasswordChange",
-            Self::PasswordChangeResult(_) => "Settings::PasswordChangeResult",
             Self::CancelPasswordChange => "Settings::CancelPasswordChange",
 
             // Security - PIN
@@ -111,19 +86,6 @@ impl SettingsMessage {
             Self::AutoLoginToggled(_) => "Settings::AutoLoginToggled",
             Self::SetUserScale(_) => "Settings::SetUserScale",
             Self::SetScalePreset(_) => "Settings::SetScalePreset",
-
-            // Profile
-            Self::UpdateDisplayName(_) => "Settings::UpdateDisplayName",
-            Self::UpdateEmail(_) => "Settings::UpdateEmail",
-            Self::SubmitProfileChanges => "Settings::SubmitProfileChanges",
-            Self::ProfileChangeResult(_) => "Settings::ProfileChangeResult",
-
-            // Device Management
-            Self::LoadDevices => "Settings::LoadDevices",
-            Self::DevicesLoaded(_) => "Settings::DevicesLoaded",
-            Self::RefreshDevices => "Settings::RefreshDevices",
-            Self::RevokeDevice(_) => "Settings::RevokeDevice",
-            Self::DeviceRevoked(_) => "Settings::DeviceRevoked",
         }
     }
 }

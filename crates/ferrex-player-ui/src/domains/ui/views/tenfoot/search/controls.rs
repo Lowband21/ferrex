@@ -61,7 +61,9 @@ pub(super) fn action_with_width<'a>(
     let control = button(
         text(title)
             .font(Font::with_name("Inter"))
-            .size(sizes.scale_font(24.0)),
+            .size(sizes.scale_font(24.0))
+            .width(width)
+            .center(),
     )
     .width(width)
     .padding([sizes.scale(12.0), sizes.scale(18.0)])
@@ -88,7 +90,7 @@ pub(super) fn action_with_width<'a>(
                 surfaces.border(Color::from_rgb8(57, 79, 86))
             },
             width: if selected { 2.0 } else { 1.0 },
-            radius: surfaces.control_radius(6.0).into(),
+            radius: surfaces.control_radius(0.0).into(),
         },
         ..Default::default()
     });

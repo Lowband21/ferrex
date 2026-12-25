@@ -18,7 +18,7 @@ use crate::{
         library_ui::LibraryUiMessage,
         menu::{MenuButton, PosterMenuMessage},
         messages::UiMessage,
-        shell_ui::{Scope, UiShellMessage},
+        shell_ui::{Scope, UiShellMessage, tenfoot::leaving},
         tabs::{TabId, TabState},
         types::ViewState,
         views::library_surface::{self, SurfaceGeometry},
@@ -2140,9 +2140,7 @@ pub fn update_tenfoot_home(
             {
                 close_menu(state, key, None)
             } else {
-                Task::done(DomainMessage::Ui(
-                    UiShellMessage::NavigateBack.into(),
-                ))
+                Task::done(DomainMessage::Ui(leaving(state).into()))
             }
         }
         TenFootHomeMessage::Scrolled(viewport) => {
@@ -2325,6 +2323,7 @@ fn view_layout_card<'a>(
         if let Some(progress) = progress {
             reading = reading.push(
                 iced::widget::progress_bar(0.0..=1.0, progress)
+                    .style(crate::domains::ui::theme::Progress::style())
                     .girth(4.0 * layout.scale),
             );
         }
@@ -2408,7 +2407,7 @@ fn view_layout_card<'a>(
                         iced::Color::TRANSPARENT
                     },
                     width: 3.0 * layout.scale,
-                    radius: (7.0 * layout.scale).into(),
+                    ..Default::default()
                 },
                 ..Default::default()
             });
@@ -2673,7 +2672,7 @@ fn row_icon<'a>(
                 iced::Color::TRANSPARENT
             },
             width: 3.0 * scale,
-            radius: (4.0 * scale).into(),
+            ..Default::default()
         },
         ..Default::default()
     });

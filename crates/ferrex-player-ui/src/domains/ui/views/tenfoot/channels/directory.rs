@@ -454,7 +454,7 @@ fn channel_card<'a>(
             border: Border {
                 color: c.palette.line,
                 width: 1.,
-                radius: 12.0.into(),
+                ..Default::default()
             },
             ..c.palette.panel(if active {
                 c.palette.raised

@@ -7,9 +7,7 @@
 
 pub mod messages;
 pub mod persistence;
-pub mod scan_intents;
 pub mod sections;
-pub mod server_playback;
 pub mod state;
 pub mod story;
 pub mod subtitles;
@@ -21,21 +19,15 @@ pub use ferrex_player_settings::{
     AccentColorConfig, HsluvColor, ScalePreset, SettingsDomainState,
     SettingsMessage, SettingsSection,
 };
-pub use sections::{
-    DevicesSection, DisplaySection, PlaybackSection, ProfileSection,
-    SecuritySection, ThemeSection,
-};
 
 use std::sync::Arc;
 
 use crate::common::messages::{CrossDomainEvent, DomainMessage};
 use crate::infra::services::api::ApiService;
 use crate::infra::services::auth::AuthService;
-use crate::infra::services::settings::SettingsService;
 use ferrex_core::player_prelude::UserPermissions;
 use iced::Task;
 
-use sections::devices::state::DeviceManagementState;
 use sections::display::DisplayState;
 use sections::playback::PlaybackState;
 use sections::theme::ThemeState;
@@ -50,11 +42,9 @@ pub struct SettingsDomain {
     pub fine_tuning: bool,
     pub workspace: workspace::Workspace,
     pub security: state::SecurityState,
-    pub profile: state::ProfileState,
     pub preferences: state::PreferencesState,
     pub subtitles: subtitles::StateData,
     pub story: story::StateData,
-    pub device_management_state: DeviceManagementState,
 
     /// Playback settings section state.
     pub playback: PlaybackState,
@@ -69,8 +59,6 @@ pub struct SettingsDomain {
     pub auth_service: Arc<dyn AuthService>,
     /// API service reference retained for settings integrations.
     pub api_service: Arc<dyn ApiService>,
-    /// Settings API service used for device management.
-    pub settings_service: Arc<dyn SettingsService>,
 }
 
 impl SettingsDomain {
@@ -81,18 +69,15 @@ impl SettingsDomain {
             fine_tuning: false,
             workspace: Default::default(),
             security: state.security,
-            profile: state.profile,
             preferences: state.preferences,
             subtitles: Default::default(),
             story: Default::default(),
-            device_management_state: state.device_management_state,
             playback: state.playback,
             display: state.display,
             theme: state.theme,
             user_permissions: state.user_permissions,
             auth_service: state.auth_service,
             api_service: state.api_service,
-            settings_service: state.settings_service,
         }
     }
 
@@ -128,16 +113,13 @@ impl std::fmt::Debug for SettingsDomain {
         f.debug_struct("SettingsDomain")
             .field("current_section", &self.current_section)
             .field("security", &"<omitted>")
-            .field("profile", &self.profile)
             .field("preferences", &self.preferences)
-            .field("device_management_state", &"<omitted>")
             .field("playback", &self.playback)
             .field("display", &self.display)
             .field("theme", &self.theme)
             .field("user_permissions", &self.user_permissions)
             .field("auth_service", &"AuthService(..)")
             .field("api_service", &"ApiClientAdapter(..)")
-            .field("settings_service", &"SettingsService(..)")
             .finish()
     }
 }

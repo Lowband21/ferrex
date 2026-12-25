@@ -78,14 +78,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use uuid::Uuid;
 
-/// Destructive library-dashboard action awaiting confirmation or completion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LibraryMaintenanceAction {
-    Delete(LibraryId),
-    Reset(LibraryId),
-    ClearAllData,
-}
-
 /// UI domain state
 #[derive(Debug)]
 pub struct UIDomainState {
@@ -154,10 +146,6 @@ pub struct UIDomainState {
     pub selected_decade: Option<UiDecade>,
     pub selected_resolution: UiResolution,
     pub selected_watch_status: UiWatchStatus,
-
-    // Dialog/destructive-operation states
-    pub library_maintenance_confirmation: Option<LibraryMaintenanceAction>,
-    pub library_maintenance_in_flight: Option<LibraryMaintenanceAction>,
 
     /// The shared navigation controller and the frames' visual cache (D17).
     pub navigation: shell_ui::navigation::NavigationHost,
@@ -264,12 +252,6 @@ impl UIDomain {
                 // Update filters - this already triggers refresh, no need to call RefreshViewModels
                 Task::done(DomainMessage::Ui(
                     ViewModelMessage::UpdateViewModelFilters.into(),
-                ))
-            }
-            CrossDomainEvent::RequestLibraryRefresh => {
-                // This is for actual data refresh, not just filter changes
-                Task::done(DomainMessage::Ui(
-                    ViewModelMessage::RefreshViewModels.into(),
                 ))
             }
             CrossDomainEvent::SeriesChildrenChanged(series_id) => {

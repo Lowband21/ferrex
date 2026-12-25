@@ -369,8 +369,6 @@ pub enum CrossDomainEvent {
     MediaListChanged,
     LibrarySelected(LibraryId),
     LibrarySelectHome, // Select all libraries (show all content)
-    RequestLibraryRefresh, // Request to refresh library list
-    // NOTE: Library management events moved to direct messages in Task 2.5
 
     // Media events
     MediaStartedPlaying(MediaFile),

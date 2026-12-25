@@ -13,9 +13,9 @@ use ferrex_core::{
         },
     },
     player_prelude::{
-        ApiResponse, AuthToken, AuthenticatedDevice, ConfirmClaimRequest,
-        ConfirmClaimResponse, MediaQuery, MediaWithStatus, StartClaimRequest,
-        StartClaimResponse, UpdateProgressRequest, UserWatchState,
+        ApiResponse, AuthToken, ConfirmClaimRequest, ConfirmClaimResponse,
+        MediaQuery, MediaWithStatus, StartClaimRequest, StartClaimResponse,
+        UpdateProgressRequest, UserWatchState,
     },
 };
 
@@ -2353,11 +2353,6 @@ impl ApiClient {
             .map(|token| format!("Bearer {}", token.access_token))
     }
 
-    /// List user devices
-    pub async fn list_user_devices(&self) -> Result<Vec<AuthenticatedDevice>> {
-        self.get(v1::auth::device::LIST).await
-    }
-
     /// Rename display metadata on an account-owned device. Does not change identity.
     pub async fn rename_device(
         &self,
@@ -2373,19 +2368,6 @@ impl ApiClient {
         let request = self.build_request(request).await;
         let response: Renamed = self.execute_request(request).await?;
         Ok(response.device_name)
-    }
-
-    /// Revoke a device
-    pub async fn revoke_device(&self, device_id: uuid::Uuid) -> Result<()> {
-        #[derive(Serialize)]
-        struct RevokeDeviceRequest {
-            device_id: uuid::Uuid,
-        }
-
-        let payload = RevokeDeviceRequest { device_id };
-
-        self.post_no_content(v1::auth::device::REVOKE, &payload)
-            .await
     }
 
     /// The connection lifecycle's `VerifyAccess` (D6): read the snapshot with

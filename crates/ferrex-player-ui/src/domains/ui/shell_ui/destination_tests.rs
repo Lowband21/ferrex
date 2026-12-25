@@ -52,7 +52,7 @@ async fn completion_mode_from_all_keeps_open_children_then_selects_a_permitted_l
             movie_id: MovieID(Uuid::new_v4()),
         },
         ViewState::UserSettings,
-        ViewState::AdminDashboard,
+        ViewState::Console,
         ViewState::Search(crate::domains::ui::search_sessions::Route::Results(
             Uuid::new_v4(),
         )),
@@ -287,31 +287,58 @@ async fn completion_nested_detail_back_restores_each_presentation_and_rejects_ch
 }
 
 #[tokio::test]
-async fn tenfoot_routes_do_not_collapse_settings_and_management_into_home() {
-    use super::tenfoot::EditorTarget;
+async fn tenfoot_routes_do_not_collapse_settings_and_the_console_into_home() {
     use crate::domains::ui::views::tenfoot::{self, Route};
     let mut state = fixture().await;
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     for (view, expected) in [
         (ViewState::UserSettings, Route::Settings),
-        (
-            ViewState::LibraryManagement,
-            Route::Management(EditorTarget::Libraries),
-        ),
-        (
-            ViewState::AdminDashboard,
-            Route::Management(EditorTarget::Administration),
-        ),
-        (
-            ViewState::AdminUsers,
-            Route::Management(EditorTarget::Users),
-        ),
+        (ViewState::Console, Route::Settings),
         (ViewState::Channels, Route::Channels),
     ] {
         state.domains.ui.state.view = view;
         assert_eq!(tenfoot::route(&state), Some(expected));
         assert!(!tenfoot::is_home(&state));
     }
+}
+
+#[tokio::test]
+async fn the_console_opens_from_the_couch_for_whoever_looks_after_the_server() {
+    use super::tenfoot::{EditorTarget, editor_active};
+    use ferrex_core::domain::users::rbac::{UserPermissions, permissions};
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    super::navigation::stack(
+        &mut state,
+        &[ViewState::Library, ViewState::UserSettings],
+    );
+    let open = || UiShellMessage::OpenDesktopEditor(EditorTarget::Console);
+    drop(update_shell_ui(&mut state, open()));
+    assert!(!editor_active(&state));
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+
+    let scan = permissions::LIBRARIES_SCAN.to_owned();
+    state.domains.auth.state.user_permissions = Some(UserPermissions {
+        user_id: Uuid::new_v4(),
+        roles: vec![],
+        permissions: [(scan, true)].into(),
+        permission_details: None,
+    });
+    drop(update_shell_ui(&mut state, open()));
+    assert!(!state.interface_mode.is_tenfoot());
+    assert!(matches!(state.domains.ui.state.view, ViewState::Console));
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::ReturnFromDesktopEditor,
+    ));
+    assert!(state.interface_mode.is_tenfoot());
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
 }
 
 #[tokio::test]
@@ -1567,6 +1594,78 @@ async fn d14_back_at_a_non_home_root_goes_home_and_stays_at_home() {
         assert!(home.events.is_empty());
         assert_eq!(home.task.units(), 0);
     }
+}
+
+/// The arrows of the remote do not reach the notice above a page in couch
+/// mode. Back closes it after what is open on the page and before the page,
+/// and it is not for whoever signs in next.
+#[tokio::test]
+async fn back_closes_the_notice_of_couch_mode_before_it_leaves_the_page() {
+    use super::tenfoot::{self, Message};
+    use crate::common::focus::SpatialAction;
+    use crate::domains::ui::{
+        menu::PosterMenuMessage as Menu, messages::UiMessage as Ui,
+    };
+    use crate::infra::shader_widgets::poster::PosterInstanceKey;
+    use iced_runtime::Action::Output;
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let select = |state: &mut State, destination| {
+        let message = UiShellMessage::SelectDestination(destination);
+        drop(update_shell_ui(state, message));
+    };
+    let shown = |state: &State| {
+        let shell = &state.domains.ui.state.tenfoot_shell;
+        (shell.notice.is_some(), state.domains.ui.state.scope)
+    };
+    let menu = PosterInstanceKey::standalone(Uuid::from_u128(1));
+    select(&mut state, Destination::Home);
+    select(&mut state, Destination::BrowseAll);
+    assert_eq!(shown(&state), (true, Scope::Home));
+    for open in [true, false] {
+        let ui = &mut state.domains.ui.state;
+        ui.poster_menu_open = open.then(|| menu.clone());
+        let back = Message::Input(SpatialAction::Back);
+        let task = tenfoot::update(&mut state, back).task;
+        let mut asked = iced_runtime::task::into_stream(task).unwrap();
+        let mut closes = [false, false];
+        while let Some(action) = asked.next().await {
+            match action {
+                Output(DomainMessage::Ui(Ui::PosterMenu(Menu::Close(_)))) => {
+                    closes[0] = true;
+                }
+                Output(DomainMessage::Ui(Ui::Shell(
+                    UiShellMessage::TenFoot(Message::DismissNotice),
+                ))) => closes[1] = true,
+                _ => {}
+            }
+        }
+        assert_eq!(closes, [open, !open]);
+        assert_eq!(shown(&state), (true, Scope::Home));
+    }
+
+    select(&mut state, Destination::Collections);
+    select(&mut state, Destination::BrowseAll);
+    state.domains.ui.state.poster_menu_open = Some(menu);
+    let pages = [
+        (true, Scope::Collections),
+        (false, Scope::Collections),
+        (false, Scope::Home),
+    ];
+    for left in pages {
+        let back = Message::Input(SpatialAction::Back);
+        drop(tenfoot::update(&mut state, back));
+        assert_eq!(shown(&state), left);
+        assert!(state.domains.ui.state.poster_menu_open.is_none());
+    }
+
+    select(&mut state, Destination::BrowseAll);
+    assert!(shown(&state).0);
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::UserLoggedOut),
+    ));
+    assert!(!shown(&state).0);
 }
 
 /// F2: a corpus change of the same account keeps the navigation frames. The

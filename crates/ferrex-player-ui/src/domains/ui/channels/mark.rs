@@ -165,7 +165,7 @@ impl Starter {
                     border: Border {
                         color: if hovered { ink } else { p.line },
                         width: 1.,
-                        radius: if remote { 10.0 } else { 0.0 }.into(),
+                        ..Default::default()
                     },
                     ..Default::default()
                 }

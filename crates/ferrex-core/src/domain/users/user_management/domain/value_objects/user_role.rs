@@ -40,11 +40,6 @@ impl UserRole {
         )
     }
 
-    /// Check if this role can manage other users
-    pub fn can_manage_users(&self) -> bool {
-        matches!(self, UserRole::Admin | UserRole::Moderator)
-    }
-
     /// Check if this role can access admin features
     pub fn can_access_admin(&self) -> bool {
         matches!(self, UserRole::Admin)
@@ -114,15 +109,12 @@ mod tests {
 
     #[test]
     fn role_capabilities() {
-        assert!(UserRole::Admin.can_manage_users());
         assert!(UserRole::Admin.can_access_admin());
         assert!(UserRole::Admin.can_manage_library());
 
-        assert!(UserRole::Moderator.can_manage_users());
         assert!(!UserRole::Moderator.can_access_admin());
         assert!(UserRole::Moderator.can_manage_library());
 
-        assert!(!UserRole::User.can_manage_users());
         assert!(!UserRole::User.can_access_admin());
         assert!(!UserRole::User.can_manage_library());
     }

@@ -3,26 +3,22 @@
 //! The desktop player maps these effects to runtime tasks and cross-domain
 //! events, while this crate owns the settings state mutations and validation.
 
-pub mod device_management;
 pub mod navigation;
 pub mod preferences;
-pub mod profile;
 pub mod security;
 
 use ferrex_core::player_prelude::UserScale;
 use ferrex_player_auth::{messages::AuthCommand, pin_policy::PinPolicyRules};
 use iced_core::Color;
-use uuid::Uuid;
 
 use crate::{
     ScalePreset, SettingsMessage, SettingsSection,
     sections::{
-        devices::state::DeviceManagementState,
         display::{DisplayMessage, DisplayState},
         playback::{PlaybackMessage, PlaybackState},
         theme::{ThemeMessage, ThemeState},
     },
-    state::{PreferencesState, ProfileState, SecurityState},
+    state::{PreferencesState, SecurityState},
 };
 
 /// Runtime inputs the reducer needs from adjacent domains.
@@ -45,9 +41,7 @@ impl Default for SettingsUpdateContext {
 pub struct SettingsUpdateTarget<'a> {
     pub current_section: &'a mut SettingsSection,
     pub security: &'a mut SecurityState,
-    pub profile: &'a mut ProfileState,
     pub preferences: &'a mut PreferencesState,
-    pub device_management: &'a mut DeviceManagementState,
     pub playback: &'a mut PlaybackState,
     pub display: &'a mut DisplayState,
     pub theme: &'a mut ThemeState,
@@ -58,10 +52,6 @@ pub struct SettingsUpdateTarget<'a> {
 pub enum SettingsEffect {
     /// Ask the auth service whether the active user has a PIN configured.
     CheckUserHasPin,
-    /// Load the active user's trusted devices.
-    LoadDevices,
-    /// Revoke a trusted device through the settings service.
-    RevokeDevice { device_id: Uuid, original: String },
     /// Persist auto-login scope changes through the auth service.
     ToggleAutoLogin { enabled: bool },
     /// Execute an auth-domain command through the shell event bus.
@@ -74,8 +64,6 @@ pub enum SettingsEffect {
     RefreshGridLayout,
     /// Apply a live accent color preview.
     ApplyAccentColor(Color),
-    /// Submit profile changes through an app-provided profile service.
-    SubmitProfileChanges,
 }
 
 /// Reducer result containing side effects for the app shell to run.
@@ -132,23 +120,8 @@ pub fn update_settings(
         SettingsMessage::ShowChangePassword => {
             security::show_change_password(target.security)
         }
-        SettingsMessage::UpdatePasswordCurrent(value) => {
-            security::update_password_current(target.security, value)
-        }
-        SettingsMessage::UpdatePasswordNew(value) => {
-            security::update_password_new(target.security, value)
-        }
-        SettingsMessage::UpdatePasswordConfirm(value) => {
-            security::update_password_confirm(target.security, value)
-        }
         SettingsMessage::TogglePasswordVisibility => {
             security::toggle_password_visibility(target.security)
-        }
-        SettingsMessage::SubmitPasswordChange => {
-            security::submit_password_change(target.security)
-        }
-        SettingsMessage::PasswordChangeResult(result) => {
-            security::password_change_result(target.security, result)
         }
         SettingsMessage::CancelPasswordChange => {
             security::cancel_password_change(target.security)
@@ -198,36 +171,6 @@ pub fn update_settings(
         }
         SettingsMessage::AutoLoginToggled(result) => {
             preferences::auto_login_toggled(target.preferences, result)
-        }
-        SettingsMessage::UpdateDisplayName(name) => {
-            profile::update_display_name(target.profile, name)
-        }
-        SettingsMessage::UpdateEmail(email) => {
-            profile::update_email(target.profile, email)
-        }
-        SettingsMessage::SubmitProfileChanges => {
-            profile::submit_profile_changes(target.profile)
-        }
-        SettingsMessage::ProfileChangeResult(result) => {
-            profile::profile_change_result(target.profile, result)
-        }
-        SettingsMessage::LoadDevices => {
-            device_management::load_devices(target.device_management)
-        }
-        SettingsMessage::DevicesLoaded(result) => {
-            device_management::devices_loaded(target.device_management, result)
-        }
-        SettingsMessage::RefreshDevices => {
-            device_management::refresh_devices(target.device_management)
-        }
-        SettingsMessage::RevokeDevice(device_id) => {
-            device_management::revoke_device(
-                target.device_management,
-                device_id,
-            )
-        }
-        SettingsMessage::DeviceRevoked(result) => {
-            device_management::device_revoked(target.device_management, result)
         }
     }
 }

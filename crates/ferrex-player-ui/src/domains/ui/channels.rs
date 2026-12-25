@@ -2540,16 +2540,18 @@ pub(crate) fn playback_recovery_id() -> iced::widget::Id {
 pub(crate) fn playback_recovery(
     state: &State,
 ) -> Option<Element<'_, UiMessage>> {
+    use super::views::components::primitives::couch_button;
     playback_recovery_available(state).then(|| {
-        let scale = state.domains.ui.state.size_provider.scale;
+        let sizes = &state.domains.ui.state.size_provider;
+        let scale = sizes.scale;
         let retry: UiMessage = ChannelsMessage::PersonalPlayback(
             personal_playback::Message::Retry,
         ).into();
+        let words = "Retry original action";
         row![
             text("The playback action is not confirmed.").size(24.0 * scale),
             crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                button(text("Retry original action").size(24.0 * scale))
-                    .padding(16.0 * scale).on_press(retry.clone()),
+                couch_button(sizes, words, Some(retry.clone()), false),
                 retry, scale, playback_recovery_id(),
             ),
         ]

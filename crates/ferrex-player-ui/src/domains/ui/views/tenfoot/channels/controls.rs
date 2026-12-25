@@ -74,7 +74,7 @@ pub(super) fn retained_domain_action<'a>(
                     p.line
                 },
                 width: if selected { 2.0 } else { 1.0 },
-                radius: 10.0.into(),
+                ..Default::default()
             },
             ..Default::default()
         });

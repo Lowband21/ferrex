@@ -178,12 +178,6 @@ fn sync_account(state: &mut State) -> bool {
 fn modal_open(state: &State) -> bool {
     state.domains.ui.state.collection_save.visible
         || state.domains.search.state.presentation.is_open()
-        || state
-            .domains
-            .ui
-            .state
-            .library_maintenance_confirmation
-            .is_some()
 }
 fn run_ui(state: &mut State, message: UiShellMessage) -> Task<DomainMessage> {
     crate::update::update(state, DomainMessage::Ui(message.into()))
@@ -230,13 +224,7 @@ fn update_scoped(
         return Task::none();
     }
     if matches!(action, Action::UseReference(_))
-        && (state.domains.ui.state.collection_save.visible
-            || state
-                .domains
-                .ui
-                .state
-                .library_maintenance_confirmation
-                .is_some())
+        && state.domains.ui.state.collection_save.visible
     {
         return Task::none();
     }

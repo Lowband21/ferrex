@@ -17,8 +17,6 @@ pub enum FocusArea {
     AuthPinSetup,
     AuthServerRecovery,
     AuthServerEditor,
-    LibraryForm,
-    SettingsWorkspace,
 }
 
 /// Messages emitted by focus infra.
@@ -79,8 +77,6 @@ pub struct FocusManager {
 struct ActiveArea {
     area: FocusArea,
     has_multiple_fields: bool,
-    dynamic_fields: Option<Vec<Id>>,
-    dynamic_scope: Option<String>,
 }
 
 impl FocusManager {
@@ -113,30 +109,9 @@ impl FocusManager {
         self.active = Some(ActiveArea {
             area,
             has_multiple_fields: fields.len() > 1,
-            dynamic_fields: None,
-            dynamic_scope: None,
         });
 
         fields.first().map(|lazy| (**lazy).clone())
-    }
-
-    /// Register fields from the current settings page. Unchanged registration
-    /// preserves focus; a page/modal transition invalidates queued probe results.
-    pub fn register_settings_fields(&mut self, scope: String, fields: Vec<Id>) {
-        if self.active.as_ref().is_some_and(|active| {
-            active.area == FocusArea::SettingsWorkspace
-                && active.dynamic_scope.as_ref() == Some(&scope)
-                && active.dynamic_fields.as_ref() == Some(&fields)
-        }) {
-            return;
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.active = Some(ActiveArea {
-            area: FocusArea::SettingsWorkspace,
-            has_multiple_fields: fields.len() > 1,
-            dynamic_fields: Some(fields),
-            dynamic_scope: Some(scope),
-        });
     }
 
     /// A factory replacement reuses windows but never the preceding input scope.
@@ -169,15 +144,8 @@ impl FocusManager {
     }
 
     pub fn active_field_ids(&self) -> Option<Vec<Id>> {
-        let active = self.active.as_ref()?;
-        Some(active.dynamic_fields.clone().unwrap_or_else(|| {
-            active
-                .area
-                .fields()
-                .iter()
-                .map(|lazy| (**lazy).clone())
-                .collect()
-        }))
+        let fields = self.active.as_ref()?.area.fields();
+        Some(fields.iter().map(|lazy| (**lazy).clone()).collect())
     }
 
     pub fn resolve_traverse(
@@ -251,8 +219,6 @@ impl FocusArea {
             FocusArea::AuthPinSetup => AUTH_PIN_SETUP_FIELDS,
             FocusArea::AuthServerRecovery => AUTH_SERVER_RECOVERY_FIELDS,
             FocusArea::AuthServerEditor => AUTH_SERVER_EDITOR_FIELDS,
-            FocusArea::LibraryForm => LIBRARY_FORM_FIELDS,
-            FocusArea::SettingsWorkspace => &[],
         }
     }
 }
@@ -1270,18 +1236,6 @@ pub mod ids {
         AUTH_PRE_AUTH_PASSWORD,
         "auth.pre.password"
     );
-
-    define_focus_id!(library_form_name, LIBRARY_FORM_NAME, "library.form.name");
-    define_focus_id!(
-        library_form_paths,
-        LIBRARY_FORM_PATHS,
-        "library.form.paths"
-    );
-    define_focus_id!(
-        library_form_scan_interval,
-        LIBRARY_FORM_SCAN_INTERVAL,
-        "library.form.scan_interval"
-    );
 }
 
 use ids::{
@@ -1292,7 +1246,6 @@ use ids::{
     AUTH_PRE_AUTH_PASSWORD, AUTH_PRE_AUTH_USERNAME, AUTH_SERVER_ADDRESS,
     AUTH_SERVER_CANCEL, AUTH_SERVER_CHANGE, AUTH_SERVER_CONNECT,
     AUTH_SERVER_QUIT, AUTH_SERVER_RETRY, AUTH_SERVER_SIGN_OUT,
-    LIBRARY_FORM_NAME, LIBRARY_FORM_PATHS, LIBRARY_FORM_SCAN_INTERVAL,
 };
 
 static AUTH_SERVER_RECOVERY_FIELDS: &[FocusId] = &[
@@ -1333,41 +1286,24 @@ static AUTH_PRE_AUTH_FIELDS: &[FocusId] = &[
     &AUTH_SERVER_CHANGE,
 ];
 
-static LIBRARY_FORM_FIELDS: &[FocusId] = &[
-    &LIBRARY_FORM_NAME,
-    &LIBRARY_FORM_PATHS,
-    &LIBRARY_FORM_SCAN_INTERVAL,
-];
-
 #[cfg(test)]
-mod settings_traversal_tests {
+mod form_traversal_tests {
     use super::*;
     #[test]
-    fn settings_page_and_modal_replace_pending_probes_without_resetting_edits()
-    {
+    fn another_form_replaces_pending_probes_and_the_same_one_keeps_them() {
         let mut focus = FocusManager::default();
-        let fields = vec![Id::new("password"), Id::new("confirm")];
-        focus.register_settings_fields("account-a".into(), fields.clone());
+        let username = ids::auth_pre_auth_username();
+        let first = focus.activate(FocusArea::AuthPreAuthLogin);
+        assert_eq!(first, Some(username.clone()));
         let generation = focus.generation();
-        focus.register_settings_fields("account-a".into(), fields.clone());
+        assert_eq!(focus.activate(FocusArea::AuthPreAuthLogin), None);
         assert!(focus.is_generation(generation));
         assert_eq!(
-            focus.resolve_traverse(false, Some(&fields[0])),
-            Some(fields[1].clone())
+            focus.resolve_traverse(false, Some(&username)),
+            Some(ids::auth_pre_auth_password())
         );
-        focus.register_settings_fields("account-b".into(), fields.clone());
+        focus.activate(FocusArea::AuthPinSetup);
         assert!(!focus.is_generation(generation));
-        let generation = focus.generation();
-        focus.register_settings_fields("account-b:modal".into(), vec![]);
-        assert!(!focus.is_generation(generation));
-        assert_eq!(focus.resolve_traverse(false, Some(&fields[0])), None);
-        focus.activate(FocusArea::AuthPreAuthLogin);
-        assert!(
-            focus
-                .active_field_ids()
-                .unwrap()
-                .contains(&ids::auth_pre_auth_username())
-        );
-        assert!(!focus.active_field_ids().unwrap().contains(&fields[0]));
+        assert!(!focus.active_field_ids().unwrap().contains(&username));
     }
 }

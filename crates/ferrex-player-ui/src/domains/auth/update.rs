@@ -566,20 +566,6 @@ async fn execute_auth_command(
     command: &auth::AuthCommand,
 ) -> auth::AuthCommandResult {
     match command {
-        auth::AuthCommand::ChangePassword {
-            old_password,
-            new_password,
-        } => match auth_service
-            .change_password(
-                old_password.expose_secret().to_string(),
-                new_password.expose_secret().to_string(),
-            )
-            .await
-        {
-            Ok(()) => auth::AuthCommandResult::Success,
-            Err(e) => auth::AuthCommandResult::Error(e.to_string()),
-        },
-
         auth::AuthCommand::SetUserPin { pin } => {
             match auth_service
                 .set_device_pin(pin.expose_secret().to_string())

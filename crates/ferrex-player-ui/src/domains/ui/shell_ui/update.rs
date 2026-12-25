@@ -336,20 +336,6 @@ fn update_shell_ui_inner(
                 }
                 return search_surface::close(state);
             }
-            if !state.interface_mode.is_tenfoot()
-                && matches!(
-                    state.domains.ui.state.view,
-                    ViewState::UserSettings
-                )
-                && state.domains.settings.current_section
-                    == crate::domains::settings::SettingsSection::Libraries
-                && state.domains.library.state.library_form_data.is_some()
-            {
-                return crate::domains::library::update::update_library(
-                    state,
-                    crate::domains::library::messages::LibraryMessage::HideLibraryForm,
-                );
-            }
             // Rust decides where Back lands (D14, S10); the host maps the
             // frame it restores onto its own scroll and focus state.
             let home = state.domains.ui.state.navigation.view().system_back

@@ -2,14 +2,12 @@
 use crate::infra::api_types::DemoStatus;
 use crate::{
     common::{
-        focus::{FocusArea, FocusMessage},
         messages::{DomainMessage, DomainUpdateResult},
         task::into_iced_task,
     },
     domains::{
         library::update_handlers::{
             handle_fetch_movie_reference_batch, handle_fetch_series_bundle,
-            handle_scan_library,
         },
         ui::{
             tabs::{TabId, TabState},
@@ -118,14 +116,6 @@ pub fn update_library(
     message: LibraryMessage,
 ) -> DomainUpdateResult {
     match message {
-        LibraryMessage::RefreshLibrary => {
-            let task =
-                super::update_handlers::refresh_library::handle_refresh_library(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
         LibraryMessage::LoadLibraries => DomainUpdateResult::task(
             super::startup::update(state, super::startup::Message::Ensure),
         ),
@@ -134,7 +124,6 @@ pub fn update_library(
             DomainUpdateResult::task(Task::none())
         }
 
-        // Library management
         message @ LibraryMessage::LibrariesLoaded(_) => {
             let bootstrap_completed =
                 matches!(&message, LibraryMessage::LibrariesLoaded(Ok(_)));
@@ -155,61 +144,6 @@ pub fn update_library(
             DomainUpdateResult::task(Task::batch(tasks))
         }
 
-        LibraryMessage::CreateLibrary {
-            library,
-            start_scan,
-        } => {
-            let task = super::update_handlers::library_management::handle_create_library(
-                state,
-                library,
-                start_scan,
-                state.server_url.clone(),
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::LibraryCreated(result) => {
-            let task =
-                super::update_handlers::library_management::handle_library_created(state, result);
-            DomainUpdateResult::task(Task::batch([
-                task.map(DomainMessage::Library),
-                crate::domains::settings::workspace::finish_library_form(state),
-            ]))
-        }
-
-        LibraryMessage::UpdateLibrary(library) => {
-            let task = super::update_handlers::library_management::handle_update_library(
-                state,
-                library,
-                state.server_url.clone(),
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::LibraryUpdated(result) => {
-            let task =
-                super::update_handlers::library_management::handle_library_updated(state, result);
-            DomainUpdateResult::task(Task::batch([
-                task.map(DomainMessage::Library),
-                crate::domains::settings::workspace::finish_library_form(state),
-            ]))
-        }
-
-        LibraryMessage::DeleteLibrary(library_id) => {
-            let task = super::update_handlers::library_management::handle_delete_library(
-                state,
-                library_id,
-                state.server_url.clone(),
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::LibraryDeleted(result) => {
-            let task =
-                super::update_handlers::library_management::handle_library_deleted(state, result);
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
         LibraryMessage::SelectLibrary(library_id) => {
             // This handler returns DomainUpdateResult directly
             super::update_handlers::select_library::handle_select_library(
@@ -220,11 +154,6 @@ pub fn update_library(
         LibraryMessage::LibrarySelected(_library_id, _result) => {
             // Legacy handler removed - using reference-based API
             DomainUpdateResult::task(Task::none())
-        }
-
-        LibraryMessage::ScanLibrary(library_id) => {
-            let task = handle_scan_library(state, library_id);
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
         }
 
         LibraryMessage::FetchMovieBatch {
@@ -431,36 +360,6 @@ pub fn update_library(
             ))
         }
 
-        LibraryMessage::PauseScan {
-            library_id,
-            scan_id,
-        } => {
-            let task = super::update_handlers::scan_updates::handle_pause_scan(
-                state, library_id, scan_id,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ResumeScan {
-            library_id,
-            scan_id,
-        } => {
-            let task = super::update_handlers::scan_updates::handle_resume_scan(
-                state, library_id, scan_id,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::CancelScan {
-            library_id,
-            scan_id,
-        } => {
-            let task = super::update_handlers::scan_updates::handle_cancel_scan(
-                state, library_id, scan_id,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
         #[cfg(feature = "demo")]
         LibraryMessage::FetchDemoStatus => {
             let task = super::update_handlers::handle_fetch_demo_status(state);
@@ -506,250 +405,6 @@ pub fn update_library(
             }
         }
 
-        LibraryMessage::FetchScanMetrics => {
-            let task =
-                super::update_handlers::scan_updates::handle_fetch_scan_metrics(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ScanMetricsLoaded(result) => {
-            match result {
-                Ok(metrics) => {
-                    state.domains.library.state.scan_metrics = Some(metrics);
-                }
-                Err(err) => {
-                    log::warn!("Failed to fetch scan metrics: {}", err);
-                }
-            }
-            DomainUpdateResult::task(Task::none())
-        }
-
-        LibraryMessage::FetchScanConfig => {
-            let task =
-                super::update_handlers::scan_updates::handle_fetch_scan_config(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ScanConfigLoaded(result) => {
-            match result {
-                Ok(cfg) => {
-                    state.domains.library.state.scan_config = Some(cfg);
-                }
-                Err(err) => {
-                    log::warn!("Failed to fetch scan config: {}", err);
-                }
-            }
-            DomainUpdateResult::task(Task::none())
-        }
-
-        LibraryMessage::ResetLibrary(library_id) => {
-            let task =
-                super::update_handlers::library_management::handle_reset_library(state, library_id);
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ResetLibraryDone(result) => {
-            let reset_library_id =
-                match state.domains.ui.state.library_maintenance_in_flight {
-                    Some(
-                        crate::domains::ui::LibraryMaintenanceAction::Reset(
-                            library_id,
-                        ),
-                    ) => Some(library_id),
-                    _ => None,
-                };
-            state.domains.ui.state.library_maintenance_in_flight = None;
-
-            match result {
-                Ok(reset) => {
-                    debug_assert_eq!(reset_library_id, Some(reset.library_id));
-                    state.domains.library.state.library_form_errors.clear();
-                    state.domains.ui.state.error_message = None;
-                    state.domains.library.state.library_form_success = Some(
-                        if reset.scan.is_some() {
-                            "Library reset successfully; a fresh scan has started"
-                                .to_string()
-                        } else {
-                            "Library reset successfully; enable it to start a fresh scan"
-                                .to_string()
-                        },
-                    );
-                }
-                Err(err) => {
-                    let message = format!("Library reset failed: {}", err);
-                    state.domains.ui.state.error_message =
-                        Some(message.clone());
-                    state.domains.library.state.library_form_success = None;
-                    state.domains.library.state.library_form_errors.clear();
-                    state
-                        .domains
-                        .library
-                        .state
-                        .library_form_errors
-                        .push(message);
-                }
-            }
-
-            // Reconcile library contents and scan state after success or an
-            // error returned after the transactional reset boundary.
-            let fetch = super::update_handlers::library_loaded::fetch_libraries(
-                state.api_service.clone(),
-                state.disk_media_repo_cache.clone(),
-            );
-            DomainUpdateResult::task(Task::batch([
-                Task::perform(fetch, |res| {
-                    LibraryMessage::LibrariesLoaded(
-                        res.map_err(|e| format!("{:#}", e)),
-                    )
-                })
-                .map(DomainMessage::Library),
-                Task::done(DomainMessage::Library(
-                    LibraryMessage::FetchActiveScans,
-                )),
-            ]))
-        }
-
-        // Library form management - using actual handlers
-        LibraryMessage::ShowLibraryForm(library) => {
-            let task = super::update_handlers::library_management::handle_show_library_form(
-                state, library,
-            );
-            let focus_task =
-                if state.domains.library.state.library_form_data.is_some() {
-                    Task::done(DomainMessage::Focus(FocusMessage::Activate(
-                        FocusArea::LibraryForm,
-                    )))
-                } else {
-                    Task::none()
-                };
-
-            DomainUpdateResult::task(Task::batch(vec![
-                task.map(DomainMessage::Library),
-                focus_task,
-                crate::domains::settings::workspace::begin_library_form(state),
-            ]))
-        }
-
-        LibraryMessage::HideLibraryForm => {
-            let task = super::update_handlers::library_management::handle_hide_library_form(state);
-            let clear_task =
-                if state.domains.library.state.library_form_data.is_none() {
-                    Task::done(DomainMessage::Focus(FocusMessage::Clear))
-                } else {
-                    Task::none()
-                };
-            DomainUpdateResult::task(Task::batch(vec![
-                task.map(DomainMessage::Library),
-                clear_task,
-                crate::domains::settings::workspace::finish_library_form(state),
-            ]))
-        }
-
-        LibraryMessage::UpdateLibraryFormName(name) => {
-            let task = super::update_handlers::library_management::handle_update_libarary_form_name(
-                state, name,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::UpdateLibraryFormType(library_type) => {
-            let task = super::update_handlers::library_management::handle_update_library_form_type(
-                state,
-                library_type,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::UpdateLibraryFormPaths(paths) => {
-            let task = super::update_handlers::library_management::handle_update_library_form_paths(
-                state, paths,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::UpdateLibraryFormScanInterval(interval) => {
-            let task = super::update_handlers::library_management::handle_update_library_form_scan_interval(
-                state, interval,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ToggleLibraryFormEnabled => {
-            let task =
-                super::update_handlers::library_management::handle_toggle_library_form_enabled(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ToggleLibraryFormAutoScan => {
-            let task = super::update_handlers::library_management::handle_toggle_library_form_auto_scan(
-                state,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ToggleLibraryFormWatchForChanges => {
-            let task = super::update_handlers::library_management::handle_toggle_library_form_watch_for_changes(
-                state,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ToggleLibraryFormStartScan => {
-            let task =
-                super::update_handlers::library_management::handle_toggle_library_form_start_scan(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::SubmitLibraryForm => {
-            let task =
-                super::update_handlers::library_management::handle_submit_library_form(state);
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::MediaRootBrowser(inner) => {
-            let task = super::update_handlers::media_root_browser::update(
-                state, inner,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        // Scanning - duplicate handler removed
-        // Already handled above
-        LibraryMessage::ScanStarted {
-            library_id,
-            response,
-        } => {
-            log::info!(
-                "Scan start accepted: library={}, scan={}, correlation={}, mode={}, status={}, disposition={:?}",
-                library_id,
-                response.scan_id,
-                response.correlation_id,
-                response.mode.as_str(),
-                response.status.as_str(),
-                response.disposition
-            );
-
-            state
-                .domains
-                .library
-                .state
-                .apply_scan_start_response(library_id, &response);
-
-            let task =
-                super::update_handlers::scan_updates::handle_fetch_active_scans(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
         LibraryMessage::FetchActiveScans => {
             let task =
                 super::update_handlers::scan_updates::handle_fetch_active_scans(
@@ -776,64 +431,9 @@ pub fn update_library(
         }
 
         LibraryMessage::ScanProgressFrame(frame) => {
-            let status = frame.status.clone();
             super::update_handlers::scan_updates::apply_scan_progress_frame(
-                state,
-                frame.clone(),
+                state, frame,
             );
-
-            match status.as_str() {
-                "completed" => {
-                    if !super::update_handlers::scan_updates::progress_frame_has_recovery_affordance(
-                        &frame,
-                    ) {
-                        super::update_handlers::scan_updates::remove_scan(
-                            state,
-                            frame.scan_id,
-                        );
-                    }
-                    let refresh_task =
-                        super::update_handlers::refresh_library::handle_refresh_library(state);
-                    DomainUpdateResult::task(
-                        refresh_task.map(DomainMessage::Library),
-                    )
-                }
-                "failed"
-                | "failed_needs_attention"
-                | "needs_attention"
-                | "skipped" => {
-                    if !super::update_handlers::scan_updates::progress_frame_has_recovery_affordance(
-                        &frame,
-                    ) {
-                        super::update_handlers::scan_updates::remove_scan(
-                            state,
-                            frame.scan_id,
-                        );
-                    }
-                    DomainUpdateResult::task(Task::none())
-                }
-                "canceled" | "cancelled" => {
-                    super::update_handlers::scan_updates::remove_scan(
-                        state,
-                        frame.scan_id,
-                    );
-                    DomainUpdateResult::task(Task::none())
-                }
-                _ => DomainUpdateResult::task(Task::none()),
-            }
-        }
-
-        LibraryMessage::ScanCommandFailed { library_id, error } => {
-            if let Some(id) = library_id {
-                state.domains.library.state.finish_scan_start(
-                    id,
-                    ferrex_core::player_prelude::ScanRunMode::Manual,
-                );
-                log::error!("Scan command failed for {}: {}", id, error);
-            } else {
-                log::error!("Scan command failed: {}", error);
-            }
-            state.domains.ui.state.error_message = Some(error);
             DomainUpdateResult::task(Task::none())
         }
 
@@ -909,29 +509,6 @@ pub fn update_library(
                 DomainUpdateResult::task(Task::none())
             }
         },
-
-        LibraryMessage::RefreshCurrentLibrary => {
-            let task =
-                super::update_handlers::refresh_library::handle_refresh_library(
-                    state,
-                );
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
-        }
-
-        LibraryMessage::ScanCurrentLibrary => {
-            // Scan the currently selected library if one is selected
-            if let Some(library_id) = state.domains.ui.state.scope.lib_id() {
-                log::info!("Scanning library: {}", library_id);
-                let task =
-                    super::update_handlers::scan_updates::handle_scan_library(
-                        state, library_id,
-                    );
-                DomainUpdateResult::task(task.map(DomainMessage::Library))
-            } else {
-                log::warn!("No library currently selected to scan");
-                DomainUpdateResult::task(Task::none())
-            }
-        }
 
         // Media events from server
         LibraryMessage::MediaDiscovered(references) => {
@@ -1263,8 +840,7 @@ mod tests {
     use super::*;
     use ferrex_core::player_prelude::{
         MediaID, MovieBatchId, MovieID, MovieReference,
-        MovieReferenceBatchResponse, ScanCommandAcceptedResponse,
-        ScanLifecycleStatus, ScanRunMode, ScanStartDisposition,
+        MovieReferenceBatchResponse,
     };
     use ferrex_model::{
         EnhancedMovieDetails, MediaFile, details::ExternalIds,
@@ -1623,46 +1199,6 @@ mod tests {
             state.tab_manager.active_tab_id(),
             TabId::Library(libraries[1].id)
         );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn double_click_scan_started_reuses_one_active_scan_entry() {
-        let mut state = State::new("http://localhost:3000".to_string());
-        let library_id = LibraryId(uuid::Uuid::now_v7());
-        let scan_id = uuid::Uuid::now_v7();
-        let correlation_id = uuid::Uuid::now_v7();
-        let response = ScanCommandAcceptedResponse {
-            scan_id,
-            correlation_id,
-            status: ScanLifecycleStatus::Pending,
-            mode: ScanRunMode::Manual,
-            idempotency_key: format!("scan-{scan_id}"),
-            run_key: ScanRunMode::Manual.run_key(library_id),
-            disposition: ScanStartDisposition::Created,
-        };
-
-        for _ in 0..2 {
-            let _ = update_library(
-                &mut state,
-                LibraryMessage::ScanStarted {
-                    library_id,
-                    response: response.clone(),
-                },
-            );
-        }
-
-        assert_eq!(state.domains.library.state.active_scans.len(), 1);
-        let snapshot = state
-            .domains
-            .library
-            .state
-            .active_scans
-            .get(&scan_id)
-            .expect("scan remains tracked once");
-        assert_eq!(snapshot.library_id, library_id);
-        assert_eq!(snapshot.correlation_id, correlation_id);
-        assert_eq!(snapshot.mode, ScanRunMode::Manual);
-        assert_eq!(snapshot.run_key, ScanRunMode::Manual.run_key(library_id));
     }
 
     #[tokio::test(flavor = "current_thread")]

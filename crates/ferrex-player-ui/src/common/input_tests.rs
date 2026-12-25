@@ -5,6 +5,7 @@ use crate::{
     common::messages::DomainMessage,
     domains::{
         search::{SearchPresentation, SearchService},
+        settings::workspace,
         ui::{
             settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
             types::ViewState, windows::WindowKind,
@@ -27,7 +28,6 @@ enum Draft {
     Login,
     Password,
     Pin,
-    LibraryPaths,
 }
 struct Field {
     app: State,
@@ -56,20 +56,8 @@ impl Draft {
                 } => username,
                 _ => panic!("expected password sign-in"),
             },
-            Self::Password => {
-                state.domains.settings.security.password_new.as_str()
-            }
+            Self::Password => &state.domains.settings.workspace.password,
             Self::Pin => state.domains.settings.security.pin_new.as_str(),
-            Self::LibraryPaths => {
-                &state
-                    .domains
-                    .library
-                    .state
-                    .library_form_data
-                    .as_ref()
-                    .unwrap()
-                    .paths
-            }
         }
     }
     fn message(self, value: String) -> DomainMessage {
@@ -82,12 +70,10 @@ impl Draft {
                     value,
                 ),
             ),
-            Self::Password => DomainMessage::Ui(
-                SettingsUiMessage::UpdatePasswordNew(value).into(),
-            ),
-            Self::LibraryPaths => DomainMessage::Ui(
-                SettingsUiMessage::UpdateLibraryFormPaths(value).into(),
-            ),
+            Self::Password => {
+                let typed = workspace::Message::Password(value);
+                DomainMessage::Ui(SettingsUiMessage::Workspace(typed).into())
+            }
             Self::Pin => {
                 DomainMessage::Ui(SettingsUiMessage::UpdatePinNew(value).into())
             }
@@ -180,18 +166,8 @@ impl Field {
             app.is_authenticated = true;
         }
         app.domains.search.state.query = value.into();
-        app.domains.settings.security.password_new = value.into();
+        app.domains.settings.workspace.password = value.into();
         app.domains.settings.security.pin_new = value.into();
-        if matches!(draft, Draft::LibraryPaths) {
-            let _ = crate::domains::library::update_handlers::library_management::handle_show_library_form(&mut app, None);
-            app.domains
-                .library
-                .state
-                .library_form_data
-                .as_mut()
-                .unwrap()
-                .paths = value.into();
-        }
         let window = iced::window::Id::unique();
         app.windows.set(WindowKind::Main, window);
         input_focus::synchronize(&mut app);
@@ -282,9 +258,10 @@ impl Field {
             ) => Some(value.clone()),
             DomainMessage::Ui(
                 crate::domains::ui::messages::UiMessage::Settings(
-                    SettingsUiMessage::UpdatePasswordNew(value)
-                    | SettingsUiMessage::UpdatePinNew(value)
-                    | SettingsUiMessage::UpdateLibraryFormPaths(value),
+                    SettingsUiMessage::Workspace(workspace::Message::Password(
+                        value,
+                    ))
+                    | SettingsUiMessage::UpdatePinNew(value),
                 ),
             ) => Some(value.clone()),
             _ => None,
@@ -347,7 +324,7 @@ fn press(key: keyboard::Key, text: Option<&str>) -> Event {
 
 #[tokio::test]
 async fn retired_session_tab_routes_input_to_password_and_back() {
-    use crate::common::focus::{FocusMessage, ids};
+    use crate::common::focus::{FocusArea, FocusMessage, ids};
     use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
     use ferrex_core::player_prelude::{AuthToken, User};
     use ferrex_player_auth::{
@@ -398,10 +375,8 @@ async fn retired_session_tab_routes_input_to_password_and_back() {
             mode: AuthenticationMode::Online,
         };
     crate::connection::testing::bind(&mut field.app);
-    field.app.focus.register_settings_fields(
-        "profile-before-retirement".into(),
-        vec![Id::from("profile-name"), Id::from("profile-password")],
-    );
+    // Another form was in use before.
+    field.app.focus.activate(FocusArea::AuthPinSetup);
     field.tree = Tree::empty();
     let session = client.admin_session().unwrap();
     let retirement = manager.retire_revoked_session(&session).await.unwrap();
@@ -469,12 +444,7 @@ async fn retired_session_tab_routes_input_to_password_and_back() {
 #[tokio::test]
 async fn editing_survives_root_updates_async_results_and_reactivation() {
     use text_input::cursor::State::Index;
-    for draft in [
-        Draft::Search,
-        Draft::Password,
-        Draft::Pin,
-        Draft::LibraryPaths,
-    ] {
+    for draft in [Draft::Search, Draft::Password, Draft::Pin] {
         let mut field = Field::new(draft, "abcd");
         field.input().move_cursor_to(2);
         field.text("X").await;
@@ -817,7 +787,7 @@ async fn input_single_field_tab_and_reactivation_preserve_selection() {
 
 #[tokio::test]
 async fn collection_detail_tab_traverses_native_targets_in_both_directions() {
-    use crate::common::focus::FocusMessage;
+    use crate::common::focus::{FocusArea, FocusMessage};
 
     fn focused_inputs(tree: &Tree) -> Vec<bool> {
         if tree.tag
@@ -864,7 +834,7 @@ async fn collection_detail_tab_traverses_native_targets_in_both_directions() {
         &mut field.app,
         DomainMessage::Focus(FocusMessage::Traverse { backwards: false }),
     );
-    field.app.domains.ui.state.view = ViewState::AdminDashboard;
+    field.app.domains.ui.state.view = ViewState::Channels;
     input_focus::synchronize(&mut field.app);
     field.drain(task).await;
     assert_eq!(focused_inputs(&field.tree), vec![true, false]);
@@ -901,15 +871,17 @@ async fn collection_detail_tab_traverses_native_targets_in_both_directions() {
     // An explicitly active form group retains Tab authority over the background
     // collection route; reverse traversal cannot escape its only input.
     field.app.domains.search.state.presentation = SearchPresentation::Hidden;
-    field.app.focus.register_settings_fields(
-        "collection-form-boundary".into(),
-        vec![Draft::Search.id()],
-    );
+    field.operate(Box::new(input_focus::ensure(
+        Draft::Search.id(),
+        input_focus::Placement::Preserve,
+    )));
+    assert_eq!(focused_inputs(&field.tree), vec![false, true]);
+    field.app.focus.activate(FocusArea::AuthPasswordEntry);
     for backwards in [false, true] {
         field
             .message(DomainMessage::Focus(FocusMessage::Traverse { backwards }))
             .await;
-        assert_eq!(focused_inputs(&field.tree), vec![false, true]);
+        assert_eq!(focused_inputs(&field.tree), vec![true, false]);
     }
 }
 

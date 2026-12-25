@@ -1,5 +1,0 @@
-//! Compatibility route; the account workspace owns this presentation.
-use crate::{domains::ui::messages::UiMessage, state::State};
-pub fn view_admin_users(state: &State) -> iced::Element<'_, UiMessage> {
-    crate::domains::ui::views::settings::view(state)
-}

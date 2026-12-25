@@ -438,8 +438,8 @@ fn action<'a>(
     } else {
         theme::Button::Disabled
     };
-    let button = button(text(name.to_owned()).size(sizes.font.body))
-        .padding([8. * scale, 14. * scale])
+    let button = button(text(name.to_owned()).size(sizes.scale_font(24.)))
+        .padding([12. * scale, 18. * scale])
         .style(style.style())
         .on_press_maybe(enabled.then(|| event.clone()));
     if enabled {
@@ -680,12 +680,13 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     let sizes = &state.domains.ui.state.size_provider;
     let scale = sizes.scale;
-    let fonts = &sizes.font;
+    let words = sizes.scale_font(22.);
+    let notes = sizes.scale_font(18.);
     let idle = editor.pending.is_none();
     let muted = theme::MediaServerTheme::TEXT_SECONDARY;
     let mut content = column![
         text("Visibility").size(sizes.scale_font(28.)),
-        text(editor.title.as_str()).size(sizes.scale_font(21.)),
+        text(editor.title.as_str()).size(words),
     ]
     .spacing(14. * scale)
     .width(Length::Fill);
@@ -715,13 +716,12 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     "{} · Only the owner can make changes.",
                     label(draft.visibility)
                 ))
-                .size(fonts.body),
+                .size(words),
             );
         }
-        content =
-            content.push(text(audience(draft.visibility)).size(fonts.body));
+        content = content.push(text(audience(draft.visibility)).size(words));
         if draft.settings.is_owner && !draft.settings.can_share_with_users {
-            let notice = text(NOT_ALLOWED).size(fonts.caption).color(muted);
+            let notice = text(NOT_ALLOWED).size(notes).color(muted);
             content = content.push(notice);
         }
         if draft.visibility == Shared
@@ -732,11 +732,11 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                 if users.is_empty() {
                     let notice =
                         "There are no other active accounts on this server.";
-                    content = content.push(text(notice).size(fonts.body));
+                    content = content.push(text(notice).size(words));
                 } else {
                     content = content.push(
                         text(format!("{} selected", draft.selected.len()))
-                            .size(fonts.body),
+                            .size(words),
                     );
                     for (index, person) in users.iter().enumerate() {
                         let name = format!(
@@ -747,7 +747,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                         let checked = draft.selected.contains(&id);
                         let mut choice = checkbox(checked)
                             .label(name)
-                            .text_size(sizes.scale_font(22.))
+                            .text_size(words)
                             .style(theme::Checkbox::style());
                         if idle {
                             choice = choice.on_toggle(move |v| {
@@ -769,15 +769,14 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     }
                 }
             } else {
-                content =
-                    content.push(text("Loading people…").size(fonts.body));
+                content = content.push(text("Loading people…").size(words));
             }
         }
         let help = help(editor.target);
-        content = content.push(text(help).size(fonts.caption).color(muted));
+        content = content.push(text(help).size(notes).color(muted));
         can_save = idle && draft.request().is_some();
     } else if let Some(error) = editor.error {
-        content = content.push(text(error).size(fonts.body)).push(action(
+        content = content.push(text(error).size(words)).push(action(
             state,
             "Reload",
             Message::Reload,
@@ -785,7 +784,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
             theme::Button::Secondary,
         ));
     } else {
-        content = content.push(text("Loading visibility…").size(fonts.body));
+        content = content.push(text("Loading visibility…").size(words));
     }
     let mut controls = row![action(
         state,
@@ -812,7 +811,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
         container(
             column![
                 scrollable(content.padding(8. * scale)).height(Length::Fill),
-                controls.wrap()
+                container(controls.wrap()).padding([0., 8. * scale]),
             ]
             .spacing(18. * scale)
             .max_width(680. * scale),

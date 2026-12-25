@@ -31,7 +31,6 @@ pub enum Route {
     Search,
     Detail,
     Settings,
-    Management(EditorTarget),
     Playback,
 }
 
@@ -73,13 +72,6 @@ pub fn route(state: &State) -> Option<Route> {
         | ViewState::EpisodeDetail { .. } => Route::Detail,
         // The console needs a keyboard and a pointer, so it never opens here.
         ViewState::UserSettings | ViewState::Console => Route::Settings,
-        ViewState::LibraryManagement => {
-            Route::Management(EditorTarget::Libraries)
-        }
-        ViewState::AdminDashboard => {
-            Route::Management(EditorTarget::Administration)
-        }
-        ViewState::AdminUsers => Route::Management(EditorTarget::Users),
         ViewState::Player
         | ViewState::LoadingVideo { .. }
         | ViewState::VideoError { .. } => Route::Playback,

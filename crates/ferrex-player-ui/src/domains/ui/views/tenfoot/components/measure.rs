@@ -306,7 +306,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
                     border: iced::Border {
                         color: super::PRIMARY,
                         width: 3.0 * scale,
-                        radius: (4.0 * scale).into(),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },

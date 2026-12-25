@@ -146,21 +146,6 @@ impl ViewIdentifier for ViewState {
             ViewState::Channels => {
                 ScrollPositionManager::generate_key("channels", None, None)
             }
-            ViewState::LibraryManagement => {
-                ScrollPositionManager::generate_key(
-                    "library_management",
-                    None,
-                    None,
-                )
-            }
-            ViewState::AdminDashboard => ScrollPositionManager::generate_key(
-                "admin_dashboard",
-                None,
-                None,
-            ),
-            ViewState::AdminUsers => {
-                ScrollPositionManager::generate_key("admin_users", None, None)
-            }
             ViewState::UserSettings => {
                 ScrollPositionManager::generate_key("user_settings", None, None)
             }

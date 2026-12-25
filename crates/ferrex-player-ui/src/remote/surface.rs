@@ -229,12 +229,8 @@ pub(super) fn action<'a>(
     sizes: &SizeProvider,
     color: Color,
 ) -> Element<'a, DomainMessage> {
-    let radius = SurfaceTokens::from_sizes(sizes)
-        .control_radius(sizes.scale(7.))
-        / sizes.scale;
     let ring = Ring::Outline(FocusOutline {
         color,
-        radius,
         width: 3.5,
         inset: 1.,
     });

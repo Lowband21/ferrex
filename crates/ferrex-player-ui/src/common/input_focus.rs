@@ -135,7 +135,7 @@ pub fn synchronize(state: &mut State) {
         flow => format!("{:?}", std::mem::discriminant(flow)),
     };
     let signature = format!(
-        "{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}:{}",
+        "{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{}:{}:{}",
         auth,
         view,
         state.domains.search.state.presentation,
@@ -144,13 +144,6 @@ pub fn synchronize(state: &mut State) {
         state.windows.get(WindowKind::Search),
         state.domains.settings.security.showing_password_change,
         state.domains.settings.security.showing_pin_change,
-        state
-            .domains
-            .library
-            .state
-            .library_form_data
-            .as_ref()
-            .map(|form| form.id),
         state.focus.generation(),
     );
     let signature = format!(

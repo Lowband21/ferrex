@@ -91,13 +91,12 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
                 continue;
             };
             let task = match message {
-                DomainMessage::Ui(input @ (UiMessage::Catalog(_) | UiMessage::Shell(_) | UiMessage::Settings(_) | UiMessage::Library(_))) =>
-                    crate::domains::ui::update::update_ui(state,input).task,
-                DomainMessage::Library(input @ (
-                    crate::domains::library::messages::LibraryMessage::ShowLibraryForm(_) |
-                    crate::domains::library::messages::LibraryMessage::HideLibraryForm |
-                    crate::domains::library::messages::LibraryMessage::SubmitLibraryForm
-                )) => crate::domains::library::update::update_library(state,input).task,
+                DomainMessage::Ui(
+                    input @ (UiMessage::Catalog(_)
+                    | UiMessage::Shell(_)
+                    | UiMessage::Settings(_)
+                    | UiMessage::Library(_)),
+                ) => crate::domains::ui::update::update_ui(state, input).task,
                 DomainMessage::Player(input) => {
                     update_player(state, input).task
                 }
@@ -186,9 +185,6 @@ fn press(state: &State, label: &str) -> UiMessage {
     });
     ui.into_messages()
         .find_map(|message| match message {
-            DomainMessage::Ui(UiMessage::Settings(
-                SettingsUiMessage::Workspace(_),
-            )) => None,
             DomainMessage::Ui(UiMessage::Library(
                 LibraryUiMessage::BrowseControls(
                     browse_controls::Message::Measured(_),

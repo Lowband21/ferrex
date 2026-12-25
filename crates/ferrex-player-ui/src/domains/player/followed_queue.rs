@@ -2,7 +2,14 @@
 
 use crate::{
     common::messages::DomainMessage,
-    domains::ui::channels::remote_playback::{self, QueueTarget},
+    domains::ui::{
+        channels::remote_playback::{self, QueueTarget},
+        theme,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle, couch_button,
+        },
+        widgets::keyboard_action::keyboard_action_with_id,
+    },
     state::State,
 };
 use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike, MovieID};
@@ -314,20 +321,41 @@ pub(crate) fn panel(
     page: impl Fn(u32) -> DomainMessage,
     jump: impl Fn(String) -> DomainMessage,
 ) -> Element<'static, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let scale = sizes.scale;
+    let command = |words: &'static str,
+                   message: Option<DomainMessage>,
+                   id: &'static str|
+     -> Element<'static, DomainMessage> {
+        let button = couch_button(sizes, words, message.clone(), false);
+        match message {
+            Some(message) => {
+                keyboard_action_with_id(button, message, scale, id)
+            }
+            None => button.into(),
+        }
+    };
     let channel = queue.facts.source == QueueSource::Channel;
     let page_size = if channel {
         lineup_page_size(state)
     } else {
         256
     };
-    let mut entries = column![].spacing(6);
+    let mut entries = column![].spacing(6.0 * scale);
     if channel && queue.entries.is_empty() {
-        if is_reading(state) {
-            entries = entries.push(text("Checking the lineup…").size(18));
+        let reading = is_reading(state);
+        let words = if reading {
+            "Checking the lineup…"
         } else {
-            entries = entries.push(text("The current lineup is unavailable.").size(18))
-                .push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                    button("Refresh").on_press(refresh.clone()),refresh,1.0,"remote-queue-refresh"));
+            "The current lineup is unavailable."
+        };
+        entries = entries.push(text(words).size(sizes.scale_font(18.0)));
+        if !reading {
+            entries = entries.push(command(
+                "Refresh",
+                Some(refresh),
+                "remote-queue-refresh",
+            ));
         }
     }
     for (index, entry) in queue.entries.iter().enumerate() {
@@ -337,61 +365,68 @@ pub(crate) fn panel(
                     entry,
                     queue.offset + index as u32 + 1,
                     queue.facts.channel_next_turn,
-                    1.0,
+                    scale,
                 ));
             continue;
         }
         let mut content = column![
-            text(entry.item.subtitle.clone()).size(14),
-            text(entry.item.title.clone()).size(20),
-            text(entry.status_label.clone()).size(14)
+            text(entry.item.subtitle.clone()).size(sizes.scale_font(14.0)),
+            text(entry.item.title.clone()).size(sizes.scale_font(20.0)),
+            text(entry.status_label.clone()).size(sizes.scale_font(14.0))
         ]
-        .spacing(4);
+        .spacing(4.0 * scale);
         if entry.is_current
             && let Some(progress) = entry.progress_bp
         {
-            content = content
-                .push(progress_bar(0.0..=10_000.0, progress as f32).girth(3));
+            content = content.push(
+                progress_bar(0.0..=10_000.0, progress as f32)
+                    .style(theme::Progress::style())
+                    .girth(3.0 * scale),
+            );
         }
         let message = (!entry.locked).then(|| jump(entry.item.key.clone()));
+        let look = ControlState {
+            selected: entry.is_current,
+            ..Default::default()
+        };
         let button = button(content)
             .on_press_maybe(message.clone())
             .width(Length::Fill)
-            .padding(12);
-        let element: Element<'static, DomainMessage> = if let Some(message) =
-            message
-        {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button,message,1.0,format!("remote-queue-item:{}",entry.item.key))
-        } else {
-            button.into()
-        };
-        entries = entries.push(element);
+            .padding(12.0 * scale)
+            .style(
+                ControlStyle::couch(sizes).button(ControlRole::Secondary, look),
+            );
+        let id = format!("remote-queue-item:{}", entry.item.key);
+        entries = entries.push(match message {
+            Some(message) => {
+                keyboard_action_with_id(button, message, scale, id)
+            }
+            None => button.into(),
+        });
     }
+    let title = text(queue.facts.title.clone()).size(sizes.scale_font(24.0));
+    let shut = if channel {
+        "Close lineup"
+    } else {
+        "Close queue"
+    };
     let mut content = column![
         row![
-            text(queue.facts.title.clone()).size(24).width(Length::Fill),
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button(if channel { "Close lineup" } else { "Close queue" }).on_press(close.clone()),close,1.0,"remote-queue-close")
+            title.width(Length::Fill),
+            command(shut, Some(close), "remote-queue-close")
         ]
-        .spacing(12),
-        scrollable(entries).height(Length::Fill)
+        .spacing(12.0 * scale),
+        scrollable(entries)
+            .style(theme::Scrollable::style())
+            .height(Length::Fill)
     ]
-    .spacing(16);
+    .spacing(16.0 * scale);
     if queue.offset > 0
         || queue.offset + (queue.entries.len() as u32)
             < queue.facts.total_entries
     {
-        let page_action = |label,
-                           message: Option<DomainMessage>,
-                           id|
-         -> Element<'static, DomainMessage> {
-            let button = button(label).on_press_maybe(message.clone());
-            match message {
-                Some(message)=>crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button,message,1.0,id),
-                None=>button.into(),
-            }
-        };
         content = content.push(row![
-            page_action(
+            command(
                 "Earlier",
                 (queue.offset > 0)
                     .then(|| page(queue.offset.saturating_sub(page_size))),
@@ -404,9 +439,9 @@ pub(crate) fn panel(
                 queue.offset + queue.entries.len() as u32,
                 queue.facts.total_entries
             ))
-            .size(16)),
+            .size(sizes.scale_font(16.0))),
             Space::new().width(Length::Fill),
-            page_action(
+            command(
                 "Later",
                 (queue.offset + (queue.entries.len() as u32)
                     < queue.facts.total_entries)
@@ -416,7 +451,7 @@ pub(crate) fn panel(
         ]);
     }
     container(content)
-        .padding(20)
+        .padding(20.0 * scale)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

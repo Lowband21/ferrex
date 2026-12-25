@@ -13,9 +13,9 @@ use crate::{
 };
 use chrono::{DateTime, Local, Utc};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, bar, cell, empty, entry, facts, field,
-    footer, height, label, paint::Paint, panel, prose, ruled, scroll, space,
-    surface, tabs, tone,
+    Icon, Ink, Kit, Type, action, bar, cell, dialog, dialog::Dialog, empty,
+    entry, facts, field, footer, height, label, paint::Paint, panel, prose,
+    ruled, scroll, space, surface, tabs, tone,
 };
 use iced::{
     Alignment, Element, Length,
@@ -30,21 +30,21 @@ pub(in super::super) fn devices<'a>(
     kit: &Kit,
 ) -> Element<'a, UiMessage> {
     let workspace = &state.domains.settings.workspace;
-    let sessions = workspace.route == Route::Sessions(None);
+    let sessions = workspace.route == Route::Sessions;
     let tab = |name, route: Route| {
         let open = workspace.route == route;
         let tab = cell(kit, name).selected(open);
         if open {
             tab
         } else {
-            tab.on_press(account(Message::Tab(route)))
+            tab.on_press(account(Message::Open(route)))
         }
     };
     let tabs = tabs(
         kit,
         [
             tab("Devices", Route::Devices),
-            tab("Signed in now", Route::Sessions(None)),
+            tab("Signed in now", Route::Sessions),
         ],
     );
     let list = workspace.loaded.data.as_array();
@@ -92,7 +92,7 @@ fn id(one: &Value) -> Option<Uuid> {
 }
 
 /// The name somebody gave it, or what it is.
-pub(in super::super) fn name(device: &Value) -> &str {
+fn name(device: &Value) -> &str {
     let name = device["name"].as_str().map(str::trim);
     name.filter(|name| !name.is_empty()).unwrap_or("Device")
 }
@@ -170,6 +170,13 @@ fn device<'a>(
     }
 }
 
+/// Where a sign-in is in use.
+fn place(session: &Value) -> (&str, &str) {
+    let device = session["device_name"].as_str().unwrap_or("A device");
+    let address = session["ip_address"].as_str();
+    (device, address.unwrap_or("Address not known"))
+}
+
 fn session<'a>(
     kit: &Kit,
     index: usize,
@@ -177,7 +184,7 @@ fn session<'a>(
     may: bool,
 ) -> Option<Element<'a, UiMessage>> {
     let id = id(one)?;
-    let address = one["ip_address"].as_str().unwrap_or("Address not known");
+    let (device, address) = place(one);
     let used = one["last_active"].as_i64();
     let used = used.and_then(|at| {
         // Some servers count in milliseconds.
@@ -189,7 +196,6 @@ fn session<'a>(
         Some(used) => format!("{address}, {used}"),
         None => address.to_owned(),
     };
-    let device = one["device_name"].as_str().unwrap_or("A device");
     let words = Column::new()
         .push(label(kit, device).strong().fill())
         .push(label(kit, detail).size(Type::Small).ink(Ink::Dim).fill());
@@ -310,9 +316,87 @@ pub(in super::super) fn details<'a>(
     Some(surface(Paint::fill(tone::RAISED), all).fill().into())
 }
 
+/// What has to be answered before a device or a sign-in loses its access.
+pub(in super::super) fn question<'a>(
+    state: &State,
+    kit: &Kit,
+) -> Option<Dialog<'a, UiMessage>> {
+    let workspace = &state.domains.settings.workspace;
+    let loaded = &workspace.loaded;
+    let (which, (title, consequence, yes)) = match workspace.confirm? {
+        Do::RevokeSession(id) => {
+            let which = loaded.device(id).map(place);
+            let which = which.map(|(device, at)| format!("{device}, {at}"));
+            let words = "It has to sign in again. All others stay signed in.";
+            (which, ("Sign it out?", words.to_owned(), "Sign out"))
+        }
+        Do::ChangeDevice(id, change) => {
+            let name = loaded.device(id).map_or("Device", name);
+            let which = format!("{name}, {}", number(loaded, id));
+            (Some(which), ending(loaded, id, change))
+        }
+    };
+    let mut dialog = dialog(kit, title, account(Message::Cancel));
+    // Names occur twice in such lists, so it says which one is meant.
+    if let Some(which) = which {
+        dialog = dialog.push(label(kit, which).strong().fill());
+    }
+    let dialog = dialog
+        .say(consequence)
+        .action(
+            action(kit, "Cancel")
+                .id("settings-cancel")
+                .on_press(account(Message::Cancel)),
+        )
+        .action(
+            action(kit, yes)
+                .danger()
+                .id("settings-confirm")
+                .on_press(account(Message::Execute)),
+        )
+        .starts_on("settings-cancel");
+    Some(dialog)
+}
+
+/// The words of the question for a device: its title, what happens, and the
+/// name of the button.
+fn ending(
+    loaded: &Loaded,
+    id: Uuid,
+    change: DeviceChange,
+) -> (&'static str, String, &'static str) {
+    let here = if loaded.device_is_current(id) {
+        " It is the device you use now, so you will be signed out here."
+    } else if loaded.current_device_session_id.is_none() {
+        " If it is the device you use now, you will be signed out here."
+    } else {
+        ""
+    };
+    let (title, consequence, yes) = match change {
+        DeviceChange::Revoke => (
+            "Sign this device out?",
+            "It has to sign in again. It stays on the list and keeps its \
+             name.",
+            "Sign out",
+        ),
+        DeviceChange::ForgetTrust => (
+            "Forget this device?",
+            "It is signed out, and it asks for the password next time.",
+            "Forget",
+        ),
+        DeviceChange::Remove => (
+            "Remove this device?",
+            "It is signed out and leaves the list. Another one can take its \
+             name.",
+            "Remove",
+        ),
+    };
+    (title, format!("{consequence}{here}"), yes)
+}
+
 /// The end of its number, which differs between devices. Numbers start with
 /// the time they were given, so their beginnings are alike.
-pub(in super::super) fn number(loaded: &Loaded, id: Uuid) -> String {
+fn number(loaded: &Loaded, id: Uuid) -> String {
     let whole = id.simple().to_string();
     let end = &whole[20..];
     let all = loaded.data.as_array().into_iter().flatten();
@@ -351,6 +435,30 @@ mod tests {
         loaded.data.as_array_mut().unwrap().push(third);
         assert_eq!(number(&loaded, ids[0]), ids[0].to_string());
         assert_eq!(number(&loaded, ids[2]), ids[2].to_string());
+    }
+
+    #[test]
+    fn ending_access_warns_whoever_would_be_signed_out() {
+        let [current, other] = [Uuid::new_v4(), Uuid::new_v4()];
+        let mut loaded = Loaded {
+            data: json!([{"id": current}, {"id": other}]),
+            ..Default::default()
+        };
+        for change in [
+            DeviceChange::Revoke,
+            DeviceChange::ForgetTrust,
+            DeviceChange::Remove,
+        ] {
+            for (known, asked, warns) in [
+                (Some(current), current, true),
+                (Some(current), other, false),
+                (None, other, true),
+            ] {
+                loaded.current_device_session_id = known;
+                let (_, words, _) = ending(&loaded, asked, change);
+                assert_eq!(words.contains("signed out here"), warns);
+            }
+        }
     }
 
     #[test]

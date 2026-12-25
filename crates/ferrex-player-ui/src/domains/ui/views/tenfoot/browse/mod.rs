@@ -396,6 +396,9 @@ pub fn summary_retry(state: &State) -> Option<UiMessage> {
     })
 }
 
+/// The room beside a line about a failed read, clear of the rail.
+const STATUS_SIDE: f32 = 24.0;
+
 fn statuses(
     state: &State,
     id: LibraryId,
@@ -1155,6 +1158,7 @@ fn content(state: &State) -> Element<'_, UiMessage> {
         if constrained(state) {
             let mut status =
                 column![label(message, 22.0 * scale).width(Length::Fill)]
+                    .padding([0.0, STATUS_SIDE * scale])
                     .spacing(8.0 * scale);
             if let Some(retry) = retry {
                 let key = nav::key("browse-status", kind, "retry");
@@ -1200,11 +1204,15 @@ fn content(state: &State) -> Element<'_, UiMessage> {
                     scale,
                 ))
                 .padding([4.0 * scale, 0.0])
-                .width(240.0 * scale)
+                .align_right(240.0 * scale)
                 .id(input_focus::reveal_id(&key)),
             );
         }
-        body = body.push(container(status).height(56.0 * scale));
+        body = body.push(
+            container(status)
+                .padding([0.0, STATUS_SIDE * scale])
+                .height(56.0 * scale),
+        );
     }
     let content: Element<'_, UiMessage> = match count(state, id) {
         None => container(label(
@@ -1568,7 +1576,8 @@ pub fn scene(state: &State) -> Scene {
             targets.push(Target::new(
                 nav::key("browse-status", kind, "retry"),
                 FocusRect::new(
-                    (content_width(state) - 240.0 * scale).max(0.0),
+                    (content_width(state) - (240.0 + STATUS_SIDE) * scale)
+                        .max(0.0),
                     controls_height(state) + index as f32 * 64.0 * scale,
                     240.0 * scale,
                     56.0 * scale,

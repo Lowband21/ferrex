@@ -13,7 +13,10 @@ use crate::{
         library_ui::{self, LibraryUiMessage},
         menu::{MenuButton, PosterMenuMessage},
         messages::UiMessage,
-        shell_ui::{UiShellMessage, tenfoot::Message},
+        shell_ui::{
+            UiShellMessage,
+            tenfoot::{Message, leaving},
+        },
         views::library_surface::{self, ItemKey, MediaKey, SurfaceId},
     },
     infra::shader_widgets::poster::PosterInstanceKey,
@@ -347,7 +350,7 @@ pub fn input(
                     UiMessage::PosterMenu(PosterMenuMessage::Close(m.poster))
                 })
                 .or(scene.modal_close)
-                .unwrap_or_else(|| UiShellMessage::NavigateBack.into());
+                .unwrap_or_else(|| leaving(state).into());
             if modal {
                 state.domains.ui.state.tenfoot_library.focus.pop_modal();
                 state.domains.ui.state.tenfoot_library.modal_scene = None;

@@ -2,7 +2,7 @@ use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     common::ui_utils::icon_text_with_size,
     domains::{
-        auth::permissions::StatePermissionExt,
+        console,
         ui::{
             messages::UiMessage,
             settings_ui::SettingsUiMessage,
@@ -85,9 +85,6 @@ fn view_header_content(state: &State) -> Element<'_, UiMessage> {
         | SeriesDetail { .. }
         | SeasonDetail { .. }
         | EpisodeDetail { .. }
-        | AdminDashboard
-        | AdminUsers
-        | LibraryManagement
         | UserSettings => {
             let height = actual_height(state);
             row_baseline(
@@ -113,17 +110,7 @@ fn context_header(
 
     let view = &state.domains.ui.state.view;
     let sizes = &state.domains.ui.state.size_provider;
-    let heading = match view {
-        ViewState::AdminDashboard => Some("Admin Dashboard"),
-        ViewState::AdminUsers => Some("User Management"),
-        ViewState::UserSettings => Some("Settings"),
-        ViewState::LibraryManagement => Some("Library Management"),
-        _ => None,
-    };
-    let detail = heading.is_none();
-    let admin = matches!(view, ViewState::AdminDashboard);
-    let management =
-        matches!(view, ViewState::LibraryManagement | ViewState::AdminUsers);
+    let detail = !matches!(view, ViewState::UserSettings);
     let play_on = match *view {
         ViewState::MovieDetail { movie_id } => Some(MediaID::Movie(movie_id)),
         ViewState::EpisodeDetail { episode_id } => {
@@ -139,30 +126,17 @@ fn context_header(
             UiShellMessage::OpenSearchOverlay.into(),
         ));
     }
-    if !management {
+    tools.push((
+        fullscreen_icon(state),
+        "Fullscreen",
+        UiShellMessage::ToggleFullscreen.into(),
+    ));
+    // The settings have an entry of their own for it.
+    if detail && console::may_open(state) {
         tools.push((
-            fullscreen_icon(state),
-            "Fullscreen",
-            UiShellMessage::ToggleFullscreen.into(),
-        ));
-    }
-    if (detail || admin)
-        && state.permission_checker().can_view_admin_dashboard()
-    {
-        tools.push((
-            Icon::Settings,
-            "Library management",
-            SettingsUiMessage::ShowLibraryManagement.into(),
-        ));
-    }
-    if admin
-        && state.permission_checker().can_view_admin_dashboard()
-        && state.permission_checker().can_view_users()
-    {
-        tools.push((
-            Icon::Users,
-            "User management",
-            SettingsUiMessage::ShowUserManagement.into(),
+            Icon::SquareActivity,
+            "Server console",
+            SettingsUiMessage::OpenConsole(None).into(),
         ));
     }
     tools.push((
@@ -175,13 +149,11 @@ fn context_header(
         "Playback devices",
         UiShellMessage::OpenRemoteController.into(),
     ));
-    if !management {
-        tools.push((
-            Icon::User,
-            "Account",
-            SettingsUiMessage::ShowSettings.into(),
-        ));
-    }
+    tools.push((
+        Icon::User,
+        "Account",
+        SettingsUiMessage::ShowSettings.into(),
+    ));
 
     let connections = crate::domains::ui::connections::source(state).is_some();
     let cells = (tools.len()
@@ -195,11 +167,7 @@ fn context_header(
     let play_label = play_on.is_some() && extra >= 220. * scale;
     let play_width = if play_label { 100. * scale } else { cell };
     let back_width = (cell + extra - (play_width - cell)).min(320. * scale);
-    let back: UiMessage = if admin {
-        SettingsUiMessage::HideAdminDashboard.into()
-    } else {
-        UiShellMessage::NavigateBack.into()
-    };
+    let back: UiMessage = UiShellMessage::NavigateBack.into();
     let mut content = row![header_icon(
         Icon::House,
         "Home",
@@ -251,10 +219,10 @@ fn context_header(
         ));
         extra - (play_width - cell)
     };
-    if let Some(label) = heading.filter(|_| remaining > 260. * scale) {
+    if !detail && remaining > 260. * scale {
         content = content.push(
             container(
-                text(label)
+                text("Settings")
                     .size(sizes.font.subtitle)
                     .color(theme::MediaServerTheme::TEXT_PRIMARY),
             )
@@ -409,10 +377,7 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
                 ),
                 HeaderTarget::Account => matches!(
                     super::tenfoot::route(state),
-                    Some(
-                        super::tenfoot::Route::Settings
-                            | super::tenfoot::Route::Management(_)
-                    )
+                    Some(super::tenfoot::Route::Settings)
                 ),
                 _ => false,
             }

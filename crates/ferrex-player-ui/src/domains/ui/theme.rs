@@ -132,7 +132,6 @@ impl MediaServerTheme {
     pub const SUCCESS: Color = word::GOOD;
     pub const WARNING: Color = word::ATTENTION;
     pub const ERROR: Color = word::DANGER;
-    pub const ERROR_COLOR: Color = word::DANGER;
     pub const INFO: Color = Color::from_rgb(0.2, 0.6, 1.0);
 
     // Default colors of the background, by the kind of view.
@@ -328,12 +327,8 @@ fn falling(strength: f32, down: f32, blur_radius: f32) -> Shadow {
 pub enum Container {
     Default,
     Card,
-    ProgressBar,
-    ProgressBarBackground,
     Header,
     HeaderAccent,
-    ErrorBox,
-    SuccessBox,
     /// Floats above a page: a menu or a hint.
     Raised,
     Modal,
@@ -346,23 +341,8 @@ impl Container {
         match self {
             Container::Default => |_| surface(Color::TRANSPARENT, None),
             Container::Card => |_| surface(tone::PANEL, Some(tone::SEAM)),
-            Container::ProgressBar => |_| surface(accent(), None),
-            Container::ProgressBarBackground => |_| surface(tone::WELL, None),
             Container::Header => |_| surface(tone::TRACK, None),
             Container::HeaderAccent => |_| surface(tone::PANEL, None),
-            Container::ErrorBox => |_| container::Style {
-                text_color: Some(word::DANGER),
-                ..surface(
-                    mix(tone::PANEL, word::DANGER, 0.08),
-                    Some(tone::DANGER_SEAM),
-                )
-            },
-            Container::SuccessBox => |_| {
-                surface(
-                    mix(tone::PANEL, word::GOOD, 0.08),
-                    Some(mix(tone::PANEL, word::GOOD, 0.4)),
-                )
-            },
             Container::Raised => |_| container::Style {
                 shadow: falling(0.5, 8.0, 24.0),
                 ..surface(tone::RAISED, Some(tone::SEAM_STRONG))

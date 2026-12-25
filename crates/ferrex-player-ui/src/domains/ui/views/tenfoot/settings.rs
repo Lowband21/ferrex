@@ -10,7 +10,8 @@ use crate::{
         messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
     },
     domains::{
-        auth::{permissions::StatePermissionExt, types::AuthenticationFlow},
+        auth::types::AuthenticationFlow,
+        console,
         player::messages::PlayerMessage,
         settings::{
             messages::SettingsMessage, sections::playback::PlaybackMessage,
@@ -19,9 +20,8 @@ use crate::{
         ui::{
             shell_ui::{
                 UiShellMessage,
-                tenfoot::{EditorTarget, Message},
+                tenfoot::{EditorTarget, Message, leaving},
             },
-            types::ViewState,
             views::components::primitives::{
                 ControlRole, ControlState, ControlStyle,
             },
@@ -78,20 +78,6 @@ fn actions(state: &State) -> Vec<Action> {
             message,
         })
     };
-    if let Some(super::Route::Management(target)) = super::route(state) {
-        if crate::domains::ui::shell_ui::tenfoot::editor_available(
-            state, target,
-        ) {
-            push("manage", "Open in Desktop mode".into(), edit(target));
-        }
-        push(
-            "account",
-            "Account and viewing settings".into(),
-            shell(UiShellMessage::OpenAccount),
-        );
-        push("back", "Back".into(), shell(UiShellMessage::NavigateBack));
-        return actions;
-    }
     let scale = state.domains.settings.preferences.user_scale.scale_factor();
     let playback = &state.domains.settings.playback;
     push(
@@ -222,26 +208,11 @@ fn actions(state: &State) -> Vec<Action> {
         "Account and security in Desktop mode".into(),
         edit(EditorTarget::Settings(SettingsSection::Security)),
     );
-    let permissions = state.permission_checker();
-    if permissions.can_view_library_settings() {
+    if console::may_open(state) {
         push(
-            "libraries",
-            "Manage libraries in Desktop mode".into(),
-            edit(EditorTarget::Libraries),
-        );
-    }
-    if permissions.can_view_users() {
-        push(
-            "users",
-            "Manage users in Desktop mode".into(),
-            edit(EditorTarget::Users),
-        );
-    }
-    if permissions.can_view_admin_dashboard() {
-        push(
-            "administration",
-            "Administration in Desktop mode".into(),
-            edit(EditorTarget::Administration),
+            "console",
+            "Server console in Desktop mode".into(),
+            edit(EditorTarget::Console),
         );
     }
     push(
@@ -317,10 +288,7 @@ pub fn layout_ready(
     witness: LayoutWitness,
 ) -> DomainUpdateResult {
     if !witness.is_current(state)
-        || !matches!(
-            super::route(state),
-            Some(super::Route::Settings | super::Route::Management(_))
-        )
+        || super::route(state) != Some(super::Route::Settings)
         || state.domains.ui.state.tenfoot_shell.header_focus.is_some()
         || state.domains.ui.state.tenfoot_shell.confirm_sign_out
     {
@@ -449,9 +417,9 @@ pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
                 })
                 .unwrap_or_else(|| DomainUpdateResult::task(Task::none()))
         }
-        SpatialAction::Back => DomainUpdateResult::task(Task::done(shell(
-            UiShellMessage::NavigateBack,
-        ))),
+        SpatialAction::Back => {
+            DomainUpdateResult::task(Task::done(shell(leaving(state))))
+        }
         _ => DomainUpdateResult::task(Task::none()),
     }
 }
@@ -466,12 +434,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         .focused()
         .cloned()
         .or_else(|| actions.first().map(key));
-    let title = match state.domains.ui.state.view {
-        ViewState::LibraryManagement => "Libraries",
-        ViewState::AdminDashboard => "Administration",
-        ViewState::AdminUsers => "Users",
-        _ => "Account and viewing settings",
-    };
+    let title = "Account and viewing settings";
     let mut content =
         column![text(title).size(sizes.scale_font(38.0))].spacing(12.0 * scale);
     if let AuthenticationFlow::Authenticated { user, .. } =
@@ -482,22 +445,19 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 .size(sizes.scale_font(22.0)),
         );
     }
-    if matches!(super::route(state), Some(super::Route::Settings)) {
-        if let Some(panel) = story::panel(state) {
-            content =
-                content.push(text(panel.text).size(sizes.scale_font(22.0)));
-        }
-        content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
-        if let Some(status) = state.domains.settings.subtitles.status() {
-            content = content.push(text(status).size(sizes.scale_font(22.0)));
-        }
-        if let Some(error) = &state.domains.settings.subtitles.error {
-            content = content.push(
-                text(error)
-                    .size(sizes.scale_font(22.0))
-                    .color(crate::domains::ui::theme::MediaServerTheme::ERROR),
-            );
-        }
+    if let Some(panel) = story::panel(state) {
+        content = content.push(text(panel.text).size(sizes.scale_font(22.0)));
+    }
+    content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
+    if let Some(status) = state.domains.settings.subtitles.status() {
+        content = content.push(text(status).size(sizes.scale_font(22.0)));
+    }
+    if let Some(error) = &state.domains.settings.subtitles.error {
+        content = content.push(
+            text(error)
+                .size(sizes.scale_font(22.0))
+                .color(crate::domains::ui::theme::MediaServerTheme::ERROR),
+        );
     }
     for action in actions {
         let action_key = key(&action);
@@ -568,6 +528,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domains::ui::types::ViewState;
     use ferrex_player_api::{
         services::api::ApiService, testing::TestApiService,
     };
@@ -723,7 +684,7 @@ mod tests {
                 .entity,
             "sign-out"
         );
-        state.domains.ui.state.view = ViewState::AdminDashboard;
+        state.domains.ui.state.view = ViewState::Console;
         drop(crate::domains::ui::shell_ui::tenfoot::update(
             &mut state, stale,
         ));

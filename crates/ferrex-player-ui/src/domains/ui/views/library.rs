@@ -5,7 +5,6 @@ use crate::{
         interaction_ui::InteractionMessage,
         messages::UiMessage,
         shell_ui::Scope,
-        theme,
         views::{
             collections::view_collections,
             grid::{
@@ -19,7 +18,7 @@ use crate::{
 use ferrex_player_kit::{Icon, action, attention, empty, failed};
 use iced::{
     Element, Length,
-    widget::{Space, button, column, container, row},
+    widget::{Space, column, container, row},
 };
 
 /// A verified empty response differs from a missing index or an account
@@ -59,20 +58,22 @@ fn empty_catalogue(state: &State) -> Element<'static, UiMessage> {
         auth::permissions::StatePermissionExt,
         ui::settings_ui::SettingsUiMessage,
     };
+    use ferrex_console::page::Page;
     use ferrex_core::domain::users::rbac::permissions;
     let kit = &state.domains.ui.state.size_provider.kit();
     if state
         .permission_checker()
         .has_permission(permissions::LIBRARIES_CREATE)
     {
-        let manage = SettingsUiMessage::ShowLibraryManagement.into();
+        let page = Some(Page::Libraries);
+        let open = SettingsUiMessage::OpenConsole(page).into();
         let words = "Tell Ferrex where your films and series are.";
         empty(kit, Icon::Library, "There is no library yet", words)
             .action(
                 action(kit, "Add a library")
                     .lead()
-                    .id("library-management-empty")
-                    .on_press(manage),
+                    .id("first-library")
+                    .on_press(open),
             )
             .into()
     } else {
@@ -123,31 +124,15 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
         // Keep the error dismissible by keyboard while browsing.
         let error_section: Element<UiMessage> =
             if let Some(error) = &state.domains.ui.state.error_message {
-                if state.interface_mode.is_tenfoot() {
-                    container(
-                        row![
-                            text(error).color(theme::MediaServerTheme::ERROR),
-                            Space::new().width(Length::Fill),
-                            button("×")
-                                .on_press(FeedbackMessage::ClearError.into())
-                                .style(theme::Button::Text.style()),
-                        ]
-                        .align_y(iced::Alignment::Center),
+                // Not all of these are failures: "Signed in, but …".
+                let kit = &state.domains.ui.state.size_provider.kit();
+                attention(kit, error.as_str(), "")
+                    .action(
+                        action(kit, "Dismiss")
+                            .id("library-dismiss-error")
+                            .on_press(FeedbackMessage::ClearError.into()),
                     )
-                    .padding(10)
-                    .style(theme::Container::Card.style())
                     .into()
-                } else {
-                    // Not all of these are failures: "Signed in, but …".
-                    let kit = &state.domains.ui.state.size_provider.kit();
-                    attention(kit, error.as_str(), "")
-                        .action(
-                            action(kit, "Dismiss")
-                                .id("library-dismiss-error")
-                                .on_press(FeedbackMessage::ClearError.into()),
-                        )
-                        .into()
-                }
             } else {
                 container(Space::new().height(0)).into()
             };
@@ -427,56 +412,6 @@ pub(crate) fn card_with_priority<'a>(
     )
 }
 
-pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
-    use crate::domains::ui::{
-        shell_ui::{Destination, UiShellMessage},
-        views::components::primitives::{
-            ControlRole, ControlState, ControlStyle,
-        },
-    };
-    let sizes = &state.domains.ui.state.size_provider;
-    let make = |label: String, destination: Destination, selected: bool| {
-        let id = format!("browse-library-{label}");
-        let action =
-            UiMessage::from(UiShellMessage::SelectDestination(destination));
-        let choice = button(text(label).size(sizes.font.body))
-            .padding([sizes.scale(12.0), sizes.scale(16.0)])
-            .on_press(action.clone())
-            .style(ControlStyle::couch(sizes).button(
-                ControlRole::Quiet,
-                ControlState {
-                    selected,
-                    ..Default::default()
-                },
-            ));
-        if super::browse_controls::active(state) {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                choice, action, sizes.scale, id,
-            )
-        } else {
-            choice.into()
-        }
-    };
-    let mut choices = row![].spacing(8);
-    for library in
-        crate::domains::ui::shell_ui::destinations::browse_libraries(state)
-    {
-        choices = choices.push(make(
-            library.name.clone(),
-            Destination::Browse(library.id),
-            state.domains.ui.state.scope == Scope::Library(library.id),
-        ));
-    }
-    iced::widget::scrollable(choices)
-        .id("browse-library-choices")
-        .direction(iced::widget::scrollable::Direction::Horizontal(
-            iced::widget::scrollable::Scrollbar::default()
-                .width(0)
-                .scroller_width(0),
-        ))
-        .into()
-}
-
 fn library_results(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::{library_ui::LibraryUiMessage, tabs::TabState};
     let TabState::Library(tab) = state.tab_manager.active_tab() else {
@@ -496,7 +431,7 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
     let indexed = library_surface::card_summaries::indexed_browse(state);
     if indexed && scoped.is_none() {
         // A previous query's cached UUIDs have no current server stamp.
-        if !state.interface_mode.is_tenfoot() && tab.query.error.is_some() {
+        if tab.query.error.is_some() {
             let kit = &state.domains.ui.state.size_provider.kit();
             let again = LibraryUiMessage::RequestFilteredPositions.into();
             return failed(
@@ -511,34 +446,19 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
             )
             .into();
         }
-        return if let Some(error) = &tab.query.error {
-            container(
-                column![
-                    text(error.as_str()),
-                    button("Retry").on_press(
-                        LibraryUiMessage::RequestFilteredPositions.into()
-                    )
-                ]
-                .spacing(8),
-            )
-            .center(Length::Fill)
-            .into()
-        } else {
-            super::placeholders::library(state)
-        };
+        return super::placeholders::library(state);
     }
     let count = scoped.map_or(tab.cached_index_ids.len(), <[_]>::len);
-    if !state.interface_mode.is_tenfoot() && count == 0 {
-        if let Some(applied) =
+    if count == 0
+        && let Some(applied) =
             crate::domains::ui::library_ui::scoped_indices::applied(
                 state,
                 tab.library_id,
             )
-        {
-            return empty_browse_results(state, &applied.filters);
-        }
+    {
+        return empty_browse_results(state, &applied.filters);
     }
-    let content = if mode == ViewMode::Posters
+    if mode == ViewMode::Posters
         && !indexed
         && !library_surface::catalogue_bootstrap::poster_ready(state)
     {
@@ -626,21 +546,9 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
             )
         })
         .into()
-    };
-    if !state.interface_mode.is_tenfoot() {
-        return content.into();
     }
-    column![
-        browse_selector(state),
-        library_surface::view::mode_control(mode, move |mode| {
-            LibraryUiMessage::SetViewMode(id, mode).into()
-        }),
-        content
-    ]
-    .spacing(8)
-    .height(Length::Fill)
-    .into()
 }
+
 fn empty_browse_results<'a>(
     state: &'a State,
     filters: &ferrex_core::api::types::FilterIndicesRequest,
@@ -704,11 +612,10 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
     {
         return library_surface::catalogue_bootstrap::loading(state);
     }
-    let content = iced::widget::responsive(move |size| {
+    iced::widget::responsive(move |size| {
         use crate::domains::ui::library_ui::all_libraries;
         let Some(applied) = all_libraries::applied(state) else {
-            let all = all_libraries::retained(state);
-            if !state.interface_mode.is_tenfoot() && all.error.is_some() {
+            if all_libraries::retained(state).error.is_some() {
                 let kit = &state.domains.ui.state.size_provider.kit();
                 return failed(
                     kit,
@@ -722,26 +629,9 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                 )
                 .into();
             }
-            return if let Some(error) = &all.error {
-                container(
-                    column![
-                        text(error),
-                        button("Retry").on_press(
-                            LibraryUiMessage::RetryAllLibraries.into()
-                        )
-                    ]
-                    .spacing(12),
-                )
-                .padding(24)
-                .into()
-            } else {
-                super::placeholders::library(state)
-            };
+            return super::placeholders::library(state);
         };
-        if !state.interface_mode.is_tenfoot()
-            && applied.index.movies.is_empty()
-            && applied.index.series.is_empty()
-        {
+        if applied.index.movies.is_empty() && applied.index.series.is_empty() {
             return empty_browse_results(state, &applied.filters);
         }
         let default = SurfaceState::default();
@@ -756,23 +646,20 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             .as_ref()
             .expect("applied index has verified authority");
         let layout = &state.domains.ui.state.scaled_layout;
-        let heading = (!state.interface_mode.is_tenfoot()).then(|| {
-            library_surface::view::SectionHeading {
-                art_inset: if mode == ViewMode::Posters {
-                    ((layout.container_width - layout.poster_width) * 0.5)
-                        .max(0.)
-                } else {
-                    0.
-                },
-                title_size: state.domains.ui.state.size_provider.font.title,
-            }
-        });
+        let heading = library_surface::view::SectionHeading {
+            art_inset: if mode == ViewMode::Posters {
+                ((layout.container_width - layout.poster_width) * 0.5).max(0.)
+            } else {
+                0.
+            },
+            title_size: state.domains.ui.state.size_provider.font.title,
+        };
         let grid = library_surface::view::aligned_sections(
             &[("Movies", groups[0].len()), ("Series", groups[1].len())],
             retained,
             geometry(state, mode, size.width),
             desktop_content_inset(state),
-            heading,
+            Some(heading),
             |group, index, g| {
                 library_surface::catalogue::visible_card(
                     state,
@@ -800,10 +687,13 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             },
             move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
         );
-        if let Some(error) = &all_libraries::retained(state).error {
-            if !state.interface_mode.is_tenfoot() {
-                let kit = &state.domains.ui.state.size_provider.kit();
-                let notice = attention(
+        // The grid keeps its place, and with it how far it is scrolled.
+        let mut notice = column![];
+        if all_libraries::retained(state).error.is_some() {
+            let kit = &state.domains.ui.state.size_provider.kit();
+            let again = LibraryUiMessage::RetryAllLibraries.into();
+            notice = notice.push(
+                attention(
                     kit,
                     "Your libraries were not refreshed",
                     "What you see may be out of date.",
@@ -811,43 +701,12 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                 .action(
                     action(kit, "Try again")
                         .id("browse-retry-refresh")
-                        .on_press(LibraryUiMessage::RetryAllLibraries.into()),
-                );
-                return column![notice, grid].height(Length::Fill).into();
-            }
-            column![
-                row![
-                    text(error),
-                    button("Retry")
-                        .on_press(LibraryUiMessage::RetryAllLibraries.into())
-                ]
-                .spacing(12),
-                grid
-            ]
-            .height(Length::Fill)
-            .into()
-        } else {
-            grid
+                        .on_press(again),
+                ),
+            );
         }
-    });
-    if !state.interface_mode.is_tenfoot() {
-        return content.into();
-    }
-    column![
-        browse_selector(state),
-        row![
-            text("Browse")
-                .size(state.domains.ui.state.size_provider.font.body_lg),
-            Space::new().width(Length::Fill),
-            library_surface::view::mode_control(mode, move |mode| {
-                LibraryUiMessage::SetViewMode(id, mode).into()
-            })
-        ]
-        .align_y(iced::Alignment::Center),
-        content
-    ]
-    .spacing(8)
-    .height(Length::Fill)
+        column![notice, grid].height(Length::Fill).into()
+    })
     .into()
 }
 

@@ -32,11 +32,6 @@ pub enum SettingsSection {
     /// How much a demonstration shows. Only an app that is built for one lists
     /// it.
     Demo,
-
-    // For whoever looks after the server.
-    Libraries,
-    Users,
-    Server,
 }
 
 impl SettingsSection {
@@ -58,9 +53,6 @@ impl SettingsSection {
         ),
     ];
 
-    /// The pages for whoever looks after the server.
-    pub const SERVER: [Self; 3] = [Self::Libraries, Self::Users, Self::Server];
-
     /// The name people see.
     pub fn label(&self) -> &'static str {
         match self {
@@ -74,9 +66,6 @@ impl SettingsSection {
             Self::Display => "Posters and lists",
             Self::Performance => "Performance",
             Self::Demo => "Demo",
-            Self::Libraries => "Libraries",
-            Self::Users => "Users",
-            Self::Server => "Server",
         }
     }
 }
@@ -90,14 +79,10 @@ impl std::fmt::Display for SettingsSection {
 /// Security settings state
 #[derive(Debug, Clone)]
 pub struct SecurityState {
-    // Password change fields
-    pub password_current: SecureCredential,
-    pub password_new: SecureCredential,
-    pub password_confirm: SecureCredential,
-    pub password_error: Option<String>,
-    pub password_loading: bool,
-    pub password_show: bool,
+    /// Whether the form for a new password is open. The app keeps what is
+    /// typed into it with the request that it sends.
     pub showing_password_change: bool,
+    pub password_show: bool,
 
     // PIN change fields
     pub pin_current: SecureCredential,
@@ -110,16 +95,6 @@ pub struct SecurityState {
     // Device has PIN?
     pub has_pin: bool,
     pub checking_pin_status: bool,
-}
-
-/// Profile settings state
-#[derive(Debug, Clone, Default)]
-pub struct ProfileState {
-    pub display_name: String,
-    pub email: String,
-    pub loading: bool,
-    pub error: Option<String>,
-    pub success_message: Option<String>,
 }
 
 /// Preferences state
@@ -146,13 +121,8 @@ impl Default for PreferencesState {
 impl Default for SecurityState {
     fn default() -> Self {
         Self {
-            password_current: SecureCredential::from(""),
-            password_new: SecureCredential::from(""),
-            password_confirm: SecureCredential::from(""),
-            password_error: None,
-            password_loading: false,
-            password_show: false,
             showing_password_change: false,
+            password_show: false,
             pin_current: SecureCredential::from(""),
             pin_new: SecureCredential::from(""),
             pin_confirm: SecureCredential::from(""),
@@ -168,9 +138,6 @@ impl Default for SecurityState {
 impl SecurityState {
     /// Clear all sensitive data
     pub fn clear_sensitive_data(&mut self) {
-        self.password_current = SecureCredential::from("");
-        self.password_new = SecureCredential::from("");
-        self.password_confirm = SecureCredential::from("");
         self.pin_current = SecureCredential::from("");
         self.pin_new = SecureCredential::from("");
         self.pin_confirm = SecureCredential::from("");

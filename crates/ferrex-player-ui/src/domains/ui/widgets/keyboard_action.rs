@@ -1,6 +1,6 @@
 //! Keyboard focus and activation come from the shared kit. The actions on
 //! desktop artwork stay here, because they know this app's messages and menu,
-//! and so does the ring of television, which has a shape of its own.
+//! and so does the ring of television, which has a color of its own.
 use crate::domains::ui::{
     interaction_ui::InteractionMessage, menu::DesktopMenu, messages::UiMessage,
 };
@@ -75,7 +75,6 @@ pub(crate) fn couch_action_with_ring<'a, Message: Clone + 'a + 'static>(
 fn couch_ring(color: Color, inset: f32) -> Ring {
     Ring::Outline(FocusOutline {
         color,
-        radius: 2.0,
         width: 2.0,
         inset,
     })

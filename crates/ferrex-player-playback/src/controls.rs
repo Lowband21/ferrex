@@ -182,9 +182,9 @@ pub fn lineup_entry<'a, Message: 'a>(
             .into(),
         ),
         border: Border {
-            radius: (8. * scale).into(),
             width: if current { 1.5 * scale } else { 0. },
             color: accent,
+            ..Default::default()
         },
         ..Default::default()
     })

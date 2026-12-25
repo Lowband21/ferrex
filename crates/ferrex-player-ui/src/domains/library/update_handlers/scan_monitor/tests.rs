@@ -121,20 +121,10 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
     assert!(iced_runtime::task::into_stream(fetch(&mut state)).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     allow(&mut state);
-    let library_id = ferrex_core::player_prelude::LibraryId(Uuid::new_v4());
-    state.domains.library.state.begin_scan_start(
-        library_id,
-        ferrex_core::player_prelude::ScanRunMode::Manual,
-    );
     let message = response(fetch(&mut state)).await;
     apply(&mut state, message);
     assert!(state.scan_monitor.denied);
     assert!(state.domains.ui.state.error_message.is_none());
-    assert_eq!(
-        state.domains.library.state.pending_scan_starts.len(),
-        1,
-        "per-library command remains pending"
-    );
     assert!(iced_runtime::task::into_stream(fetch(&mut state)).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     ferrex_player_api::testing::stubs::api::edit_receipt(
@@ -166,17 +156,6 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
             .contains("500")
     );
     assert!(state.scan_monitor.last_error.is_some());
-    apply(
-        &mut state,
-        LibraryMessage::ScanCommandFailed {
-            library_id: Some(library_id),
-            error: "explicit command failed".into(),
-        },
-    );
-    assert_eq!(
-        state.domains.ui.state.error_message.as_deref(),
-        Some("explicit command failed")
-    );
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     server.join().unwrap();
 }

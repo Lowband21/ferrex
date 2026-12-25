@@ -526,7 +526,7 @@ fn board_contents<'a>(
                 border: Border {
                     color: c.palette.line,
                     width: 2.0,
-                    radius: 6.0.into(),
+                    ..Default::default()
                 },
                 ..c.palette.panel(c.palette.panel)
             }),

@@ -36,13 +36,11 @@ pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     )
 }
 
-/// The ring around a control that has a shape of its own, as on television.
+/// A ring that a control chooses itself, as on television.
 #[derive(Debug, Clone, Copy)]
 pub struct FocusOutline {
     /// The color of the ring.
     pub color: iced::Color,
-    /// The radius of its corners at 100% scale.
-    pub radius: f32,
     /// The width of its stroke at 100% scale.
     pub width: f32,
     /// How far inside the control it lies, in logical pixels.
@@ -63,7 +61,7 @@ impl FocusOutline {
                 border: iced::Border {
                     color: self.color,
                     width: self.width * scale,
-                    radius: (self.radius * scale).into(),
+                    ..Default::default()
                 },
                 ..Default::default()
             },

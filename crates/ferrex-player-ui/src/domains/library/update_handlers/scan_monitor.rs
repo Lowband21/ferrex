@@ -1,4 +1,4 @@
-//! Grant-scoped background monitoring, separate from user scan commands.
+//! Which scans run on the server, asked under the grant of whoever may know.
 use crate::{common::messages::ContentTaskAuthority, state::State};
 use ferrex_player_foundation::repository::RepositoryError;
 use ferrex_player_library::messages::{LibraryMessage, ScanMonitorOutcome};
@@ -115,8 +115,7 @@ pub fn complete(
             state.scan_monitor.last_error = Some(error);
         }
     }
-    // Only a typed access denial is quiet. Transport/server and explicit scan
-    // command failures retain their existing observable error behavior.
+    // Only a typed access denial is quiet. Whatever else goes wrong is shown.
 }
 
 #[cfg(test)]

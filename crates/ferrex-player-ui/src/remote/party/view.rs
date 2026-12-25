@@ -244,7 +244,7 @@ impl<'s> Style<'s> {
         } else {
             self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
         };
-        let radius = self.colors.card_radius(self.sizes.scale(12.));
+        let radius = self.colors.card_radius(0.0);
         container(content.into())
             .width(width)
             .padding(self.sizes.spacing.md)

@@ -6,7 +6,7 @@ use crate::{
         messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
     },
     domains::{
-        auth::permissions::StatePermissionExt,
+        console,
         settings::state::SettingsSection,
         ui::{
             channels::{self, ChannelsMessage, authoring::personal},
@@ -38,16 +38,20 @@ pub enum EditorTarget {
     Channel(Uuid),
     NewPersonalChannel,
     ChannelPreset(ferrex_player_api::channels::ChannelPresetV1),
-    Lineup { resume: bool },
+    Lineup {
+        resume: bool,
+    },
     ChannelSettings(Uuid),
-    ChannelSource { channel_id: Uuid, source_id: Uuid },
+    ChannelSource {
+        channel_id: Uuid,
+        source_id: Uuid,
+    },
     RetainedChannelDraft,
     RetainedLineupDraft(Uuid),
     FiniteChannel(Uuid),
     Settings(SettingsSection),
-    Libraries,
-    Administration,
-    Users,
+    /// What belongs to the server.
+    Console,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,25 +511,8 @@ pub fn editor_available(state: &State, target: EditorTarget) -> bool {
                     .can_open_lineup_draft(generation)
         }
         EditorTarget::FiniteChannel(id) => finite_available(state, id),
-        EditorTarget::Settings(section) => match section {
-            SettingsSection::Libraries => {
-                state.permission_checker().can_view_library_settings()
-            }
-            SettingsSection::Users => {
-                state.permission_checker().can_view_users()
-            }
-            SettingsSection::Server => {
-                state.permission_checker().can_access_server_settings()
-            }
-            _ => true,
-        },
-        EditorTarget::Libraries => {
-            state.permission_checker().can_view_library_settings()
-        }
-        EditorTarget::Administration => {
-            state.permission_checker().can_view_admin_dashboard()
-        }
-        EditorTarget::Users => state.permission_checker().can_view_users(),
+        EditorTarget::Settings(_) => true,
+        EditorTarget::Console => console::may_open(state),
     }
 }
 
@@ -575,7 +562,7 @@ fn viewport(state: &State) -> Option<(Id, f32)> {
             ui.tenfoot_detail.scrollable_id.clone(),
             ui.tenfoot_detail.scroll_y,
         )),
-        Some(Route::Settings | Route::Management(_)) => Some((
+        Some(Route::Settings) => Some((
             ui.tenfoot_shell.settings.scrollable_id.clone(),
             ui.tenfoot_shell.settings.scroll_y,
         )),
@@ -747,18 +734,10 @@ pub fn enter_editor(
                 SettingsUiMessage::NavigateToSection(section),
             )
         }
-        EditorTarget::Libraries => settings_ui::update_settings_ui(
+        EditorTarget::Console => DomainUpdateResult::task(console::update(
             state,
-            SettingsUiMessage::ShowLibraryManagement,
-        ),
-        EditorTarget::Administration => settings_ui::update_settings_ui(
-            state,
-            SettingsUiMessage::ShowAdminDashboard,
-        ),
-        EditorTarget::Users => settings_ui::update_settings_ui(
-            state,
-            SettingsUiMessage::ShowUserManagement,
-        ),
+            console::Message::Open(None),
+        )),
     };
     result.task = Task::batch([opened, suspend, result.task]);
     result
@@ -952,15 +931,6 @@ impl EditorReturn {
             // A missing summary can be loading, a partial page or a failed
             // read. It cannot establish that this known caller was removed.
             ViewState::CollectionDetail { .. } => true,
-            ViewState::LibraryManagement => {
-                state.permission_checker().can_view_library_settings()
-            }
-            ViewState::AdminDashboard => {
-                state.permission_checker().can_view_admin_dashboard()
-            }
-            ViewState::AdminUsers => {
-                state.permission_checker().can_view_users()
-            }
             _ => true,
         }
     }
@@ -1210,10 +1180,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         } => {
             if witness.is_current(state)
                 && measurement.is_current(state)
-                && matches!(
-                    tenfoot::route(state),
-                    Some(Route::Settings | Route::Management(_))
-                )
+                && tenfoot::route(state) == Some(Route::Settings)
                 && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
                 && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
                 && state
@@ -1574,9 +1541,7 @@ pub fn content_input(
             },
         ),
         Some(Route::Playback) => tenfoot::player_overlay::input(state, action),
-        Some(Route::Settings | Route::Management(_)) => {
-            tenfoot::settings::input(state, action)
-        }
+        Some(Route::Settings) => tenfoot::settings::input(state, action),
         Some(Route::Browse(_)) => tenfoot::browse::input(state, action),
         Some(Route::Collections | Route::Collection(_)) => {
             tenfoot::collections::input(state, action)
@@ -1608,10 +1573,8 @@ pub fn content_input(
                         )),
                     );
                 }
-                return super::update_shell_ui(
-                    state,
-                    UiShellMessage::NavigateBack,
-                );
+                let back = leaving(state);
+                return super::update_shell_ui(state, back);
             }
             channels::update(
                 state,
@@ -1654,13 +1617,23 @@ pub fn content_input(
         }
         _ => match action {
             SpatialAction::Back => {
-                super::update_shell_ui(state, UiShellMessage::NavigateBack)
+                let back = leaving(state);
+                super::update_shell_ui(state, back)
             }
             SpatialAction::Move(SpatialDirection::Left) => {
                 update(state, Message::FocusHeader)
             }
             _ => DomainUpdateResult::task(Task::none()),
         },
+    }
+}
+
+/// What Back does on a page on which nothing is open. No arrow leads to the
+/// notice above the page, so that goes first, and the page after it.
+pub fn leaving(state: &State) -> UiShellMessage {
+    match state.domains.ui.state.tenfoot_shell.notice {
+        Some(_) => UiShellMessage::TenFoot(Message::DismissNotice),
+        None => UiShellMessage::NavigateBack,
     }
 }
 
@@ -1817,6 +1790,7 @@ pub fn synchronize(state: &mut State) {
     if !state.is_authenticated {
         state.domains.ui.state.tenfoot_shell.editor = None;
         state.domains.ui.state.tenfoot_shell.header_focus = None;
+        state.domains.ui.state.tenfoot_shell.notice = None;
         state.domains.ui.state.tenfoot_shell.confirm_sign_out = false;
         if state.interface_mode.is_tenfoot() {
             tenfoot::access::synchronize(state);
@@ -1846,12 +1820,6 @@ pub(crate) fn current_detail_context(state: &State) -> Option<MediaID> {
         || state.domains.ui.state.tenfoot_shell.confirm_sign_out
         || tenfoot::access::server_editing(state)
         || state.domains.ui.state.poster_menu_open.is_some()
-        || state
-            .domains
-            .ui
-            .state
-            .library_maintenance_confirmation
-            .is_some()
         || editor_active(state)
     {
         return None;

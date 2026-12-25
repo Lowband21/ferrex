@@ -4,7 +4,6 @@
 pub mod api;
 pub mod auth;
 pub mod metadata;
-pub mod settings;
 pub mod user_management;
 
 pub use ferrex_player_api::services::{

@@ -150,57 +150,6 @@ fn encode_libraries_seed_snapshot(
     rkyv::to_bytes::<RkyvError>(&seed)
 }
 
-/// Fetch libraries list (metadata only) from the server.
-///
-/// This is intentionally separated from the heavier media cache bootstrap so the UI
-/// can render library-scoped navigation (tabs) as soon as library metadata is known.
-pub async fn fetch_libraries_list(
-    api_service: Arc<dyn ApiService>,
-) -> anyhow::Result<Vec<Library>> {
-    let now = Instant::now();
-    let libraries = api_service.fetch_libraries().await?;
-
-    log::info!(
-        "[Library] Fetched libraries list: libraries={} elapsed={:?}",
-        libraries.len(),
-        now.elapsed()
-    );
-
-    Ok(libraries)
-}
-
-/// Fetch all libraries
-pub async fn fetch_libraries(
-    api_service: Arc<dyn ApiService>,
-    media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
-) -> anyhow::Result<LibrariesBootstrapPayload> {
-    let boundary = ferrex_player_repository::catalogue_load_boundary();
-    let libraries = fetch_libraries_list(api_service.clone()).await?;
-    let mut payload =
-        fetch_libraries_bootstrap(api_service, media_repo_cache, libraries)
-            .await?;
-    payload.catalogue_load_boundary = Some(boundary);
-    Ok(payload)
-}
-
-/// Bootstrap local media cache overlays (movie batches + series bundles) for the provided libraries.
-///
-/// This performs the heavier snapshot/cache sync work and is safe to run after
-/// `fetch_libraries_list` has already updated UI navigation state.
-pub async fn fetch_libraries_bootstrap(
-    api_service: Arc<dyn ApiService>,
-    media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
-    libraries: Vec<Library>,
-) -> anyhow::Result<LibrariesBootstrapPayload> {
-    fetch_libraries_bootstrap_with_policy(
-        api_service,
-        media_repo_cache,
-        libraries,
-        true,
-    )
-    .await
-}
-
 /// Metadata verification may precede an explicit rich consumer without loading overlays.
 pub(crate) async fn fetch_libraries_bootstrap_with_policy(
     api_service: Arc<dyn ApiService>,

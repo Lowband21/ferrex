@@ -30,7 +30,6 @@ struct Frame {
     cached_settings_focus: Option<crate::common::focus::SemanticFocusState>,
     endpoint: Option<String>,
     drop_native_lookup: bool,
-    drop_scan_preflight: bool,
     requested_quit: Option<iced::window::Id>,
     requested_focus: Option<iced::window::Id>,
     captured_channel_actions:
@@ -103,7 +102,6 @@ impl Frame {
             cached_settings_focus: None,
             endpoint: None,
             drop_native_lookup: false,
-            drop_scan_preflight: false,
             requested_quit: None,
             requested_focus: None,
             captured_channel_actions: None,
@@ -228,15 +226,6 @@ impl Frame {
                         captured.push(action.clone());
                         return iced::Task::none();
                     }
-                    let scan_preflight = matches!(&message,
-                        crate::domains::ui::messages::UiMessage::Settings(
-                            crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(
-                                crate::domains::settings::workspace::Message::Scan(
-                                    crate::domains::settings::scan_intents::controls::Message::PrepareScan(_)
-                                )
-                            )
-                        )
-                    );
                     let native_submit = matches!(
                         &message,
                         crate::domains::ui::messages::UiMessage::Shell(
@@ -255,12 +244,7 @@ impl Frame {
                     input_focus::synchronize(&mut self.state);
                     super::super::search_keyboard::synchronize(&mut self.state);
                     tenfoot::synchronize_controller(&mut self.state);
-                    return if self.drop_scan_preflight && scan_preflight {
-                        // The real synchronous owner has created its pending
-                        // read. This native case supplies its explicit fixture
-                        // callback separately and never polls the transport.
-                        iced::Task::none()
-                    } else if self.drop_native_lookup && native_submit {
+                    return if self.drop_native_lookup && native_submit {
                         // Drain the real session wrapper and Submit admission;
                         // only its resulting lookup future is outside this case.
                         iced::Task::none()
@@ -751,93 +735,6 @@ impl Frame {
             self.drain(task).await;
         }
     }
-}
-
-#[tokio::test]
-async fn d6_scan_preview_cancel_preserves_exact_native_library_caller() {
-    use crate::domains::settings::{scan_intents::controls, workspace};
-    use crate::domains::ui::settings_ui::SettingsUiMessage;
-    for size in [Size::new(1440.0, 900.0), Size::new(480.0, 270.0)] {
-        let (state, target) = controls::tests::completed_fixture().await;
-        let retained = state.domains.settings.workspace.scans.entries
-            [&target.library]
-            .intent
-            .clone();
-        let mut frame = Frame::new(Box::new(state)).await;
-        frame.drop_scan_preflight = true;
-        frame.size = size;
-        frame.state.window_size = size;
-        frame.state.domains.ui.state.size_provider =
-            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
-        let opener = controls::opener_id(&target);
-        let measured = frame.measurement();
-        let node = measured.nodes.iter().find(|n| n.id == opener).unwrap();
-        let region = node
-            .regions
-            .iter()
-            .find(|r| r.id == Some(library_page()))
-            .unwrap();
-        let offset =
-            (node.bounds.y - region.content.y - region.bounds.height / 2.0)
-                .max(0.0)
-                .ceil();
-        frame.operate(Box::new(operation::scrollable::scroll_to::<()>(
-            library_page(),
-            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset }
-                .into(),
-        )));
-        frame.assert_native_action_visible(&opener);
-        let before = frame
-            .measurement()
-            .regions
-            .iter()
-            .find(|r| r.id == Some(library_page()))
-            .unwrap()
-            .translation;
-        frame.click_input_control(opener.clone()).await;
-        let (_, preview) = controls::preview(&frame.state).unwrap();
-        frame.assert_native_action_visible(&controls::cancel_id(preview));
-        let callback = controls::tests::completed_preparation(&frame.state);
-        let task = frame.output(DomainMessage::Ui(
-            SettingsUiMessage::Workspace(workspace::Message::Scan(callback))
-                .into(),
-        ));
-        frame.drain(task).await;
-        frame.assert_native_action_visible(&controls::cancel_id(preview));
-        frame.assert_native_action_visible(&Id::from(format!(
-            "scan-preview-confirm:{preview}"
-        )));
-        for event in
-            iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
-        {
-            frame.raw_input(event, mouse::Cursor::Unavailable).await;
-        }
-        assert!(controls::preview(&frame.state).is_none());
-        let after = frame.measurement();
-        let scroll = after
-            .regions
-            .iter()
-            .find(|r| r.id == Some(library_page()))
-            .unwrap();
-        assert_eq!(
-            scroll.translation, before,
-            "Cancel preserves the actual native Libraries scroll offset"
-        );
-        assert!(after.nodes.iter().any(|n| n.id == opener && n.focused));
-        frame.assert_native_action_visible(&opener);
-        assert_eq!(
-            frame.state.domains.settings.workspace.scans.entries
-                [&target.library]
-                .intent,
-            retained,
-            "Prepare/Cancel preserves the exact retained request; no Start is executed"
-        );
-    }
-}
-
-fn library_page() -> Id {
-    use crate::domains::settings::{SettingsSection, workspace::Location};
-    Location::Section(SettingsSection::Libraries).scroll_id()
 }
 
 #[tokio::test]
@@ -4539,75 +4436,6 @@ impl Frame {
             .unwrap();
         }
     }
-}
-
-#[tokio::test]
-#[ignore = "explicit native settings capture; isolated XDG and renderer required"]
-async fn native_discovery_admin_settings_capture() {
-    use crate::domains::settings::{
-        SettingsSection,
-        workspace::{Draft, Route},
-    };
-    use ferrex_core::domain::users::rbac::{Role, UserPermissions};
-    let output = std::path::PathBuf::from(
-        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
-            .expect("isolated capture directory"),
-    );
-    std::fs::create_dir_all(&output).unwrap();
-    {
-        let mut fonts =
-            iced_wgpu::graphics::text::font_system().write().unwrap();
-        fonts.load_font(
-            include_bytes!(
-                "../../../../../../../design/assets/fonts/Inter.ttf"
-            )
-            .as_slice()
-            .into(),
-        );
-        fonts.load_font(lucide_icons::lucide_font_bytes().into());
-    }
-    let state =
-        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
-    let mut frame = Frame::new(Box::new(state)).await;
-    frame.state.interface_mode = crate::state::InterfaceMode::Desktop;
-    frame.state.domains.ui.state.view =
-        crate::domains::ui::types::ViewState::UserSettings;
-    frame.size = Size::new(1440.0, 900.0);
-    frame.state.window_size = frame.size;
-    frame.state.domains.ui.state.size_provider =
-        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
-    frame.state.domains.auth.state.user_permissions = Some(UserPermissions {
-        roles: vec![Role {
-            id: uuid::Uuid::new_v4(),
-            name: "admin".into(),
-            description: None,
-            is_system: true,
-            created_at: 0,
-        }],
-        ..Default::default()
-    });
-    frame.state.domains.settings.current_section = SettingsSection::Server;
-    let w = &mut frame.state.domains.settings.workspace;
-    w.route = Route::Discovery;
-    let current = serde_json::json!({"model":"inception/mercury-3", "provider":"inception"});
-    w.loaded.data = serde_json::json!({"version":1, "revision":4, "enabled":true, "override":current,
-        "effective":{"planning":current,"selection":current,"research":current},"updated_at":null});
-    w.drafts.insert(
-        Route::Discovery,
-        Draft {
-            revision: 4,
-            fields: std::collections::BTreeMap::from([
-                ("use_defaults".into(), "false".into()),
-                ("model".into(), "inception/mercury-3".into()),
-                ("provider".into(), "inception".into()),
-            ]),
-            ..Default::default()
-        },
-    );
-    frame.capture_native_root(&output.join("desktop-discovery-settings.png"));
-    frame.state.domains.settings.workspace.conflict = true;
-    frame.state.domains.settings.workspace.notice = Some("Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving.".into());
-    frame.capture_native_root(&output.join("desktop-discovery-conflict.png"));
 }
 
 #[tokio::test]

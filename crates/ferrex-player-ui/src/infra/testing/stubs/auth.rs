@@ -297,14 +297,6 @@ impl AuthService for StubAuthService {
         })
     }
 
-    async fn change_password(
-        &self,
-        _current_password: String,
-        _new_password: String,
-    ) -> RepositoryResult<()> {
-        Ok(())
-    }
-
     async fn set_device_pin(&self, pin: String) -> RepositoryResult<()> {
         let has_pin = !pin.trim().is_empty();
         if let Ok(mut guard) = self.inner.write() {

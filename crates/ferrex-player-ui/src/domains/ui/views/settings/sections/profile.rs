@@ -3,7 +3,7 @@
 use super::{account, awaited, below_what_was_said};
 use crate::{
     domains::{
-        settings::workspace::{Message, Route, field_id},
+        settings::workspace::{Message, field_id},
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage},
     },
     state::State,
@@ -26,14 +26,13 @@ pub(in super::super) fn profile<'a>(
         return below_what_was_said(kit, workspace, page);
     };
     let saved = known["display_name"].as_str().unwrap_or_default();
-    let draft = workspace.drafts.get(&Route::Profile);
-    let draft = draft.map_or(saved, |draft| draft.text("display_name"));
+    let draft = workspace.name.as_deref().unwrap_or(saved);
     let differs = draft.trim() != saved;
 
     let name = field::text(kit, draft)
         .placeholder("A name that others know")
         .id(field_id("display_name"))
-        .on_input(|name| account(Message::Edit("display_name".into(), name)))
+        .on_input(|name| account(Message::Name(name)))
         .on_submit(account(Message::SaveName))
         .problem(draft.trim().is_empty().then_some("Enter a name."));
     let name = setting(kit, "Name", name)

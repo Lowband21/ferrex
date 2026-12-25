@@ -12,9 +12,6 @@ pub enum ViewState {
     Library,
     Channels,
     Search(super::search_sessions::Route),
-    LibraryManagement, // New view for library management
-    AdminDashboard,    // New comprehensive admin dashboard
-    AdminUsers,        // Admin user management page
     Player,
     LoadingVideo {
         url: String,
@@ -59,9 +56,6 @@ impl ViewState {
             ViewState::Library
                 | ViewState::Channels
                 | ViewState::Search(_)
-                | ViewState::LibraryManagement
-                | ViewState::AdminDashboard
-                | ViewState::AdminUsers
                 | ViewState::UserSettings
                 | ViewState::MovieDetail { .. }
                 | ViewState::SeriesDetail { .. }
@@ -88,30 +82,6 @@ impl ViewState {
         self.has_header()
             .then_some(super::views::header::ROW_HEIGHT)
     }
-
-    /// Returns layout regions for background shader effects
-    /// (For future use with shadows and visual divisions)
-    pub fn layout_regions(&self) -> LayoutRegions {
-        LayoutRegions {
-            header_height: self.header_height(),
-            has_sidebar: matches!(self, ViewState::AdminDashboard),
-            content_padding: match self {
-                ViewState::Library => 0.0, // No padding, grid goes edge to edge
-                ViewState::Player => 0.0,
-                ViewState::CollectionDetail { .. } => 32.0,
-                _ => 20.0, // Standard content padding
-            },
-        }
-    }
-}
-
-/// Layout information for background shader effects
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-pub struct LayoutRegions {
-    pub header_height: Option<f32>,
-    pub has_sidebar: bool,
-    pub content_padding: f32,
 }
 
 /// Backdrop aspect ratio mode

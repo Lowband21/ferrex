@@ -13,36 +13,6 @@ use super::{SettingsEffect, SettingsUpdate};
 pub fn show_change_password(security: &mut SecurityState) -> SettingsUpdate {
     security.showing_password_change = true;
     security.password_show = false;
-    clear_password_fields(security);
-    security.password_error = None;
-    security.password_loading = false;
-    SettingsUpdate::none()
-}
-
-pub fn update_password_current(
-    security: &mut SecurityState,
-    value: String,
-) -> SettingsUpdate {
-    security.password_current = SecureCredential::from(value);
-    security.password_error = None;
-    SettingsUpdate::none()
-}
-
-pub fn update_password_new(
-    security: &mut SecurityState,
-    value: String,
-) -> SettingsUpdate {
-    security.password_new = SecureCredential::from(value);
-    security.password_error = None;
-    SettingsUpdate::none()
-}
-
-pub fn update_password_confirm(
-    security: &mut SecurityState,
-    value: String,
-) -> SettingsUpdate {
-    security.password_confirm = SecureCredential::from(value);
-    security.password_error = None;
     SettingsUpdate::none()
 }
 
@@ -53,56 +23,9 @@ pub fn toggle_password_visibility(
     SettingsUpdate::none()
 }
 
-pub fn submit_password_change(security: &mut SecurityState) -> SettingsUpdate {
-    let password_current = security.password_current.clone();
-    let password_new = security.password_new.clone();
-    let password_confirm = security.password_confirm.clone();
-
-    if let Err(message) = validate_password_change(
-        &password_current,
-        &password_new,
-        &password_confirm,
-    ) {
-        security.password_error = Some(message);
-        security.password_loading = false;
-        return SettingsUpdate::none();
-    }
-
-    security.password_loading = true;
-    security.password_error = None;
-    SettingsUpdate::effect(SettingsEffect::AuthCommandRequested(
-        AuthCommand::ChangePassword {
-            old_password: password_current,
-            new_password: password_new,
-        },
-    ))
-}
-
-pub fn password_change_result(
-    security: &mut SecurityState,
-    result: Result<(), String>,
-) -> SettingsUpdate {
-    match result {
-        Ok(()) => {
-            clear_password_fields(security);
-            security.password_error = None;
-            security.password_loading = false;
-            security.showing_password_change = false;
-        }
-        Err(error) => {
-            security.password_error = Some(error);
-            security.password_loading = false;
-        }
-    }
-    SettingsUpdate::none()
-}
-
 pub fn cancel_password_change(security: &mut SecurityState) -> SettingsUpdate {
-    clear_password_fields(security);
-    security.password_show = false;
-    security.password_error = None;
-    security.password_loading = false;
     security.showing_password_change = false;
+    security.password_show = false;
     SettingsUpdate::none()
 }
 
@@ -281,41 +204,6 @@ pub fn cancel_pin_change(security: &mut SecurityState) -> SettingsUpdate {
     SettingsUpdate::none()
 }
 
-fn validate_password_change(
-    current: &SecureCredential,
-    new: &SecureCredential,
-    confirm: &SecureCredential,
-) -> Result<(), String> {
-    if current.is_empty() {
-        return Err("Current password is required".to_string());
-    }
-    if new.is_empty() {
-        return Err("New password is required".to_string());
-    }
-    if new.len() < 8 {
-        return Err("Password must be at least 8 characters".to_string());
-    }
-    if new != confirm {
-        return Err("Passwords do not match".to_string());
-    }
-    if current.as_str() == new.as_str() {
-        return Err(
-            "New password must be different from current password".to_string()
-        );
-    }
-
-    let has_upper = new.as_str().chars().any(char::is_uppercase);
-    let has_lower = new.as_str().chars().any(char::is_lowercase);
-    let has_digit = new.as_str().chars().any(|c| c.is_ascii_digit());
-
-    if !has_upper || !has_lower || !has_digit {
-        return Err("Password must contain uppercase, lowercase, and numbers"
-            .to_string());
-    }
-
-    Ok(())
-}
-
 fn validate_pin_change(
     is_new_pin: bool,
     current: &SecureCredential,
@@ -340,12 +228,6 @@ fn validate_pin_change(
     Ok(())
 }
 
-fn clear_password_fields(security: &mut SecurityState) {
-    security.password_current = SecureCredential::from("");
-    security.password_new = SecureCredential::from("");
-    security.password_confirm = SecureCredential::from("");
-}
-
 fn clear_pin_fields(security: &mut SecurityState) {
     security.pin_current = SecureCredential::from("");
     security.pin_new = SecureCredential::from("");
@@ -355,24 +237,6 @@ fn clear_pin_fields(security: &mut SecurityState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn password_change_requests_auth_command_for_valid_inputs() {
-        let mut security = SecurityState::default();
-        security.password_current = SecureCredential::from("OldPass123");
-        security.password_new = SecureCredential::from("NewPass123");
-        security.password_confirm = SecureCredential::from("NewPass123");
-
-        let update = submit_password_change(&mut security);
-
-        assert!(security.password_loading);
-        assert!(matches!(
-            update.effects.as_slice(),
-            [SettingsEffect::AuthCommandRequested(
-                AuthCommand::ChangePassword { .. }
-            )]
-        ));
-    }
 
     #[test]
     fn a_new_form_for_the_password_starts_hidden() {

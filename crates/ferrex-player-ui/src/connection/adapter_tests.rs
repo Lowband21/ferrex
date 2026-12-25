@@ -10,7 +10,11 @@ use crate::domains::{
     auth::{messages::AuthMessage, types::AuthenticationFlow},
     ui::{collection_save::CollectionSaveMessage, messages::UiMessage},
 };
-use ferrex_core::{api::routes::v1, player_prelude::AuthToken};
+use ferrex_console::libraries::{Kind, LIBRARIES, Libraries, Library};
+use ferrex_core::{
+    api::routes::v1,
+    player_prelude::{AuthToken, LibraryId, Role},
+};
 use ferrex_player_api::{
     ApiClient,
     adapters::ApiClientAdapter,
@@ -68,6 +72,27 @@ fn token(access: &str) -> AuthToken {
     }
 }
 
+fn library(id: LibraryId) -> Library {
+    Library {
+        id: id.0,
+        name: "Films".into(),
+        kind: Kind::Films,
+        on: true,
+        watches: true,
+        regular: true,
+        every_minutes: 60,
+        folders: Vec::new(),
+        titles: 0,
+        episodes: 0,
+        bytes: 0,
+        problems: 0,
+        doubtful: 0,
+        scan: None,
+        ended: Vec::new(),
+        people: Vec::new(),
+    }
+}
+
 /// What the loopback server answers and the faults it injects; tests change
 /// it as they go.
 #[derive(Default)]
@@ -88,6 +113,15 @@ struct Script {
         Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
     /// The next refresh answer's body is held until the test releases it.
     hold_refresh:
+        Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
+    /// The libraries, all of which the account sees.
+    libraries: Vec<LibraryId>,
+    /// The next list of them for the console is held until the test releases
+    /// it.
+    hold_libraries:
+        Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
+    /// The answer to the next order about a scan is held in the same way.
+    hold_scan:
         Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
     /// Verifications are refused with this status.
     refuse_access: Option<u16>,
@@ -157,6 +191,22 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
             reply
         }
         v1::roles::MY_PERMISSIONS => Reply::data(permissions()),
+        LIBRARIES if request.method == "POST" => {
+            script.libraries.push(LibraryId(uuid::Uuid::new_v4()));
+            Reply::data(())
+        }
+        LIBRARIES => {
+            let all = script.libraries.iter().copied().map(library).collect();
+            let disks = Vec::new();
+            let mut reply = Reply::data(Libraries { all, disks });
+            reply.body_gate = script.hold_libraries.take();
+            reply
+        }
+        order if order.starts_with(LIBRARIES) => {
+            let mut reply = Reply::data(());
+            reply.body_gate = script.hold_scan.take();
+            reply
+        }
         CONTENT_ACCESS_PATH => {
             if let Some(status) = script.refuse_access {
                 return Reply::error(status, "refused");
@@ -167,8 +217,8 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
                 account_id: user().id,
                 server_id: SERVER_ID,
                 policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: Vec::new(),
+                corpus_revision: 1 + script.libraries.len() as i64,
+                permitted_library_ids: script.libraries.clone(),
                 verified_at: now,
                 expires_at: now + chrono::Duration::hours(1),
             };
@@ -192,9 +242,10 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
 
 /// The desktop host on the loopback server: a State whose API service and
 /// auth manager share one client, with a session stored for the server. It
-/// runs every task the host returns, routes the connection messages they
-/// yield back through the update (fenced as the root fences them), feeds
-/// the API client's signals and samples the clocks as the ticker does.
+/// runs every task the host returns, routes the messages they yield for the
+/// connection and the console back through the update (fenced as the root
+/// fences them), feeds the API client's signals and samples the clocks as the
+/// ticker does.
 struct Host {
     state: Box<State>,
     api: ApiClient,
@@ -206,7 +257,8 @@ struct Host {
         >,
     >,
     signals: tokio::sync::broadcast::Receiver<ConnectionSignal>,
-    /// Outputs that are not the connection's (the native consequences).
+    /// Outputs that are neither the connection's nor the console's (the
+    /// native consequences).
     others: Vec<DomainMessage>,
     _storage: tempfile::TempDir,
     _http: Http,
@@ -315,10 +367,14 @@ impl Host {
 
     fn output(&mut self, message: DomainMessage) {
         let epoch = self.state.connection.epoch();
-        match crate::endpoint::admit(message, epoch) {
-            Some(message @ DomainMessage::Connection(_)) => self.send(message),
-            Some(message) => self.others.push(message),
-            None => {}
+        let Some(message) = crate::endpoint::admit(message, epoch) else {
+            return;
+        };
+        match message {
+            DomainMessage::Connection(_) | DomainMessage::Console(_) => {
+                self.send(message)
+            }
+            _ => self.others.push(message),
         }
     }
 
@@ -1029,6 +1085,66 @@ async fn a_setup_that_waits_hears_of_an_account_that_was_made_elsewhere() {
     })
     .await;
     assert_eq!(asks(&host), 0, "there is something to sign in to");
+}
+
+/// Whoever adds a library sees one more, so the session gets a new epoch
+/// while the console waits for answers. They are right all the same: the new
+/// list is there at once, and no button stays busy.
+#[tokio::test]
+async fn the_console_hears_every_answer_when_a_library_is_added() {
+    use crate::domains::console::Message as Console;
+    use ferrex_console::{
+        desk::Message as Desk,
+        libraries::{Edit, Order},
+        page::Page,
+    };
+    let desk = |message| {
+        let message = ferrex_player_console::Message::Desk(message);
+        DomainMessage::Console(Console::Window(message))
+    };
+    let films = LibraryId(uuid::Uuid::from_u128(1));
+    // How many libraries it lists, and whether the order is still under way.
+    let shown = move |state: &State| {
+        let window = state.domains.console.window.as_ref().unwrap();
+        let listed = window.console.libraries.as_ref();
+        let listed = listed.map_or(0, |known| known.all.len());
+        (listed, window.console.is_busy(&format!("scan {}", films.0)))
+    };
+    let mut host = Host::ready(|script| script.libraries = vec![films]).await;
+    let administrator = Role {
+        id: uuid::Uuid::from_u128(2),
+        name: "admin".into(),
+        description: None,
+        is_system: true,
+        created_at: 0,
+    };
+    host.state.domains.auth.state.user_permissions = Some(UserPermissions {
+        roles: vec![administrator],
+        ..permissions()
+    });
+    let open = Console::Open(Some(Page::Libraries));
+    host.send(DomainMessage::Console(open));
+    host.until("the list", |state| shown(state) == (1, false))
+        .await;
+
+    let (list, held_list) = std::sync::mpsc::channel();
+    let (scan, held_scan) = std::sync::mpsc::channel();
+    host.script().hold_libraries = Some((Default::default(), held_list));
+    host.script().hold_scan = Some((Default::default(), held_scan));
+    let epoch = host.state.connection.epoch();
+    host.send(desk(Desk::Scan(films.0, Order::Start)));
+    host.send(desk(Desk::WriteLibrary(None)));
+    host.send(desk(Desk::EditLibrary(Edit::Take("/srv/more".into()))));
+    host.send(desk(Desk::SaveLibrary));
+    host.until("the new access", |state| {
+        state.connection.epoch() > epoch && ready(state)
+    })
+    .await;
+    assert_eq!(shown(&host.state), (1, true));
+    list.send(()).unwrap();
+    scan.send(()).unwrap();
+    host.until("both answers", |state| shown(state) == (2, false))
+        .await;
 }
 
 /// C8: the network returns during the backoff (the network monitor

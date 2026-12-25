@@ -288,65 +288,6 @@ pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
     .into()
 }
 
-pub fn mode_control<'a, Message: Clone + 'a + 'static>(
-    mode: ViewMode,
-    on_change: impl Fn(ViewMode) -> Message,
-) -> Element<'a, Message> {
-    mode_control_inner(mode, on_change, None)
-}
-pub fn mode_control_named<'a, Message: Clone + 'a + 'static>(
-    mode: ViewMode,
-    on_change: impl Fn(ViewMode) -> Message,
-    scale: f32,
-) -> Element<'a, Message> {
-    mode_control_inner(mode, on_change, Some(scale))
-}
-fn mode_control_inner<'a, Message: Clone + 'a + 'static>(
-    mode: ViewMode,
-    on_change: impl Fn(ViewMode) -> Message,
-    named: Option<f32>,
-) -> Element<'a, Message> {
-    let accent = crate::infra::theme::accent::accent();
-    row([(ViewMode::Wide, "Wide"), (ViewMode::Posters, "Posters")]
-        .into_iter()
-        .map(|(value, label)| {
-            let action = on_change(value);
-            let control = button(
-                column![
-                    text(label),
-                    container(Space::new().height(2))
-                        .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(
-                                if mode == value {
-                                    accent
-                                } else {
-                                    iced::Color::TRANSPARENT
-                                }
-                                .into()
-                            ),
-                            ..Default::default()
-                        })
-                ]
-                .width(Length::Shrink),
-            )
-            .width(Length::Shrink)
-            .on_press(action.clone())
-            .style(theme::Button::Text.style())
-            .padding([8, 12]);
-            if let Some(scale) = named {
-                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                    control, action, scale, format!("browse-mode-{label}"),
-                )
-            } else {
-                control.into()
-            }
-        }))
-    .spacing(4)
-    .width(Length::Shrink)
-    .into()
-}
-
 /// Owners supply authorized data and action widgets; this primitive only renders.
 pub fn wide_card<'a>(
     state: &'a State,
@@ -543,6 +484,10 @@ fn wide_card_content<'a>(
     };
     let poster_width = 76.0 * scale;
     let poster_height = 114.0 * scale;
+    // The poster begins above the lower edge of the artwork and hangs down
+    // beside the title.
+    let above = 30.0 * scale;
+    let inner = 16.0 * scale;
     // Reserve the same artwork area while pending or missing. Give the
     // small fallback poster a visible silhouette on an empty backdrop.
     let desktop = !state.interface_mode.is_tenfoot();
@@ -607,7 +552,9 @@ fn wide_card_content<'a>(
                 .into()
             },
         );
-    let heading = container(
+    let heading = container(row![
+        // What follows a short title stays clear of the poster.
+        Space::new().height(poster_height - above - inner),
         column![
             card_text(
                 card.title.clone(),
@@ -625,7 +572,7 @@ fn wide_card_content<'a>(
             )
         ]
         .spacing(6.0 * scale),
-    )
+    ])
     .padding(iced::Padding::ZERO.left(poster_width + 14.0 * scale))
     .height(if card.natural_height {
         Length::Shrink
@@ -652,7 +599,7 @@ fn wide_card_content<'a>(
     let content = column![
         Space::new().height(art_height),
         container(reading)
-            .padding(16.0 * scale)
+            .padding(inner)
             .width(Length::Fill)
             .height(if card.natural_height {
                 Length::Shrink
@@ -676,7 +623,6 @@ fn wide_card_content<'a>(
                 state, poster_iid, scale,
             )))
             .display_size(poster_width, poster_height)
-            .radius(if desktop { 0.0 } else { 4.0 })
             .placeholder(lucide_icons::Icon::Film)
             .theme_color(plane)
             .priority(priority)
@@ -714,17 +660,14 @@ fn wide_card_content<'a>(
         })
         .into()
     };
-    let stack = Stack::new()
-        .push(content)
-        .push_under(artwork)
-        .push(
-            container(poster).padding(
-                iced::Padding::ZERO
-                    .top(art_height - 30.0 * scale)
-                    .left(16.0 * scale),
-            ),
-        )
-        .clip(true);
+    let stack =
+        Stack::new()
+            .push(content)
+            .push_under(artwork)
+            .push(container(poster).padding(
+                iced::Padding::ZERO.top(art_height - above).left(inner),
+            ))
+            .clip(true);
     container(stack)
         .width(geometry.card_width)
         .height(if card.natural_height {
@@ -736,12 +679,7 @@ fn wide_card_content<'a>(
             let mut style = theme::Container::Card.style()(theme);
             style.text_color = Some(primary);
             style.background = Some(plane.into());
-            if desktop {
-                style.border.color = tone::SEAM_STRONG;
-            } else {
-                style.border.color = iced::Color::from_rgb8(56, 80, 90);
-                style.border.radius = 8.0.into();
-            }
+            style.border.color = tone::SEAM_STRONG;
             style
         })
         .into()

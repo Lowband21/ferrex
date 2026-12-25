@@ -1,7 +1,7 @@
 //! How native Iced buttons show their role, a choice and the keyboard.
 //!
-//! The desktop takes its square looks from the theme of the app. Television
-//! has looks of its own, made to be read from the couch.
+//! The desktop takes its looks from the theme of the app. Television has looks
+//! of its own, made to be read from the couch. Both are square.
 use crate::{
     domains::ui::theme::{self, Button},
     infra::{
@@ -9,7 +9,7 @@ use crate::{
         theme::{DEFAULT_ACCENT, accent, accent::focus_on_slate},
     },
 };
-use ferrex_player_kit::{Kit, color::mix, word};
+use ferrex_player_kit::{Kit, color::mix, tone, word};
 use iced::{Border, Color, Font, Theme, font::Weight, widget::button};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -148,7 +148,7 @@ impl ControlStyle {
                 border: Border {
                     color: if focused { focus } else { Color::TRANSPARENT },
                     width: if focused { 2.0 * self.scale } else { 0.0 },
-                    radius: surfaces.control_radius(2.0 * self.scale).into(),
+                    radius: surfaces.control_radius(0.0).into(),
                 },
                 ..Default::default()
             };
@@ -157,9 +157,9 @@ impl ControlStyle {
         let lead = matches!(role, ControlRole::Primary);
         let selected = state.selected && !lead;
         let plane = surfaces.surface(if selected {
-            mix(PLANE, focus, 0.22)
+            tone::SELECTED
         } else {
-            PLANE
+            tone::RAISED
         });
         let fill = match status {
             button::Status::Disabled if lead => mix(plane, word::LEAD, 0.2),
@@ -179,7 +179,7 @@ impl ControlStyle {
         let (line, width) = if focused {
             (if lead { word::ON_LEAD } else { focus }, 3.0)
         } else if disabled || (!lead && !hot && !selected) {
-            (surfaces.border(LINE), 1.0)
+            (surfaces.border(tone::SEAM_STRONG), 1.0)
         } else {
             (if lead { fill } else { focus }, 1.0)
         };
@@ -195,21 +195,16 @@ impl ControlStyle {
             border: Border {
                 color: line,
                 width: width * self.scale,
-                radius: surfaces.control_radius(6.0 * self.scale).into(),
+                radius: surfaces.control_radius(0.0).into(),
             },
             ..Default::default()
         }
     }
 }
 
-/// A plain action on television, and the line around it.
-const PLANE: Color = Color::from_rgb8(38, 40, 51);
-const LINE: Color = Color::from_rgb8(56, 80, 90);
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrex_player_kit::tone;
     use iced::Background;
 
     /// Every look of a control, with the tone of what it lies on.

@@ -57,20 +57,6 @@ impl UserAggregate {
         }
     }
 
-    /// Update the user's display name
-    pub fn update_display_name(
-        &mut self,
-        display_name: DisplayName,
-    ) -> Result<(), UserAggregateError> {
-        if !self.is_active {
-            return Err(UserAggregateError::UserInactive);
-        }
-
-        self.display_name = display_name;
-        self.updated_at = Utc::now();
-        Ok(())
-    }
-
     /// Update the user's role
     pub fn update_role(
         &mut self,
@@ -81,27 +67,6 @@ impl UserAggregate {
         }
 
         self.role = role;
-        self.updated_at = Utc::now();
-        Ok(())
-    }
-
-    /// Update the user's email
-    pub fn update_email(
-        &mut self,
-        email: Option<String>,
-    ) -> Result<(), UserAggregateError> {
-        if !self.is_active {
-            return Err(UserAggregateError::UserInactive);
-        }
-
-        // Basic email validation if provided
-        if let Some(ref email_str) = email
-            && (!email_str.contains('@') || email_str.len() > 254)
-        {
-            return Err(UserAggregateError::InvalidEmail);
-        }
-
-        self.email = email;
         self.updated_at = Utc::now();
         Ok(())
     }
@@ -174,9 +139,6 @@ pub enum UserAggregateError {
 
     #[error("User is already active")]
     UserAlreadyActive,
-
-    #[error("Invalid email address")]
-    InvalidEmail,
 
     #[error("Operation not permitted")]
     OperationNotPermitted,

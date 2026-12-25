@@ -4,12 +4,6 @@ use crate::security::secure_credential::SecureCredential;
 /// This pattern breaks the circular dependency between Auth and Settings domains
 #[derive(Clone, Debug)]
 pub enum AuthCommand {
-    /// Change user password
-    ChangePassword {
-        old_password: SecureCredential,
-        new_password: SecureCredential,
-    },
-
     /// Set a new PIN for the current user
     SetUserPin { pin: SecureCredential },
 
@@ -30,16 +24,18 @@ impl AuthCommand {
     /// Returns a sanitized display string that hides sensitive credential data
     pub fn sanitized_display(&self) -> String {
         match self {
-            Self::ChangePassword { .. } => {
-                "AuthCommand::ChangePassword { old_password: ***, new_password: *** }".to_string()
+            Self::SetUserPin { .. } => {
+                "AuthCommand::SetUserPin { pin: *** }".to_string()
             }
-            Self::SetUserPin { .. } => "AuthCommand::SetUserPin { pin: *** }".to_string(),
             Self::RemoveUserPin { .. } => {
                 "AuthCommand::RemoveUserPin { current_pin: *** }".to_string()
             }
-            Self::EnableAdminPinUnlock => "AuthCommand::EnableAdminPinUnlock".to_string(),
+            Self::EnableAdminPinUnlock => {
+                "AuthCommand::EnableAdminPinUnlock".to_string()
+            }
             Self::ChangeUserPin { .. } => {
-                "AuthCommand::ChangeUserPin { current_pin: ***, new_pin: *** }".to_string()
+                "AuthCommand::ChangeUserPin { current_pin: ***, new_pin: *** }"
+                    .to_string()
             }
         }
     }
@@ -47,7 +43,6 @@ impl AuthCommand {
     /// Get command name for logging and debugging
     pub fn name(&self) -> &'static str {
         match self {
-            Self::ChangePassword { .. } => "AuthCommand::ChangePassword",
             Self::SetUserPin { .. } => "AuthCommand::SetUserPin",
             Self::RemoveUserPin { .. } => "AuthCommand::RemoveUserPin",
             Self::EnableAdminPinUnlock => "AuthCommand::EnableAdminPinUnlock",

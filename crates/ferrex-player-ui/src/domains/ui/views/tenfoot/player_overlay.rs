@@ -915,7 +915,15 @@ impl TenFootPlayerInputSnapshot {
 /// current player projection. Window/repeat admission remains with the shell.
 pub fn input(state: &State, action: SpatialAction) -> DomainUpdateResult {
     let snapshot = TenFootPlayerInputSnapshot::from_state(state);
-    let message = snapshot.handle_action(action);
+    let mut message = snapshot.handle_action(action);
+    // Back closes the notice above the player before it leaves the player.
+    let notice = &state.domains.ui.state.tenfoot_shell.notice;
+    if action == SpatialAction::Back
+        && notice.is_some()
+        && matches!(message, DomainMessage::Player(PlayerMessage::NavigateBack))
+    {
+        message = DomainMessage::Ui(ShellInput::DismissNotice.into());
+    }
     // Refresh the existing controls owner when a track menu action closes it.
     // A user can dwell in the modal past the ordinary HUD idle timeout; the
     // restored opener must still be visible. This adds no playback command.
@@ -1299,24 +1307,12 @@ fn overlay(
                 scale,
             )
         },
-        command_control(
+        command_button(
             OUTPUTS_ID,
-            container(
-                row![
-                    text(Icon::Cast.unicode())
-                        .font(lucide_font())
-                        .size(17. * scale),
-                    text("Devices").size(16. * scale),
-                ]
-                .align_y(iced::Alignment::Center)
-                .spacing(6. * scale)
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into(),
-            Some(PlayerMessage::OpenOutputPicker),
+            "Devices",
+            PlayerMessage::OpenOutputPicker,
             &focused_id,
-            scale
+            scale,
         ),
         command_button(
             FULLSCREEN_ID,
@@ -1632,7 +1628,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
                         Color::TRANSPARENT
                     },
                     width: if focused { 3.0 * scale } else { 0.0 },
-                    radius: (4.0 * scale).into(),
+                    ..Default::default()
                 },
                 ..Default::default()
             }),
@@ -2247,7 +2243,7 @@ fn notification_style(_theme: &Theme) -> container::Style {
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
             width: 1.0,
-            radius: 16.0.into(),
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -2256,10 +2252,6 @@ fn notification_style(_theme: &Theme) -> container::Style {
 fn progress_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(MediaServerTheme::ACCENT)),
-        border: Border {
-            radius: 2.0.into(),
-            ..Default::default()
-        },
         ..Default::default()
     }
 }
@@ -2269,10 +2261,6 @@ fn progress_track_style(_theme: &Theme) -> container::Style {
         background: Some(Background::Color(Color::from_rgba(
             1.0, 1.0, 1.0, 0.20,
         ))),
-        border: Border {
-            radius: 2.0.into(),
-            ..Default::default()
-        },
         ..Default::default()
     }
 }
@@ -2317,7 +2305,7 @@ fn overlay_button_style(
                 Color::TRANSPARENT
             },
             width: if focused || prominent { 1.5 } else { 0.0 },
-            radius: if prominent { 35.0 } else { 8.0 }.into(),
+            ..Default::default()
         },
         shadow: if focused {
             Shadow {

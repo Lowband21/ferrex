@@ -1473,53 +1473,6 @@ impl AuthManager {
         Ok(())
     }
 
-    /// Change the current user's password.
-    pub async fn change_password(
-        &self,
-        current_password: String,
-        new_password: String,
-    ) -> AuthResult<()> {
-        #[derive(serde::Serialize)]
-        struct ChangePasswordRequest {
-            current_password: String,
-            new_password: String,
-        }
-
-        let url = self.api_client.build_url(v1::users::CHANGE_PASSWORD);
-        let request = self.api_client.http_client().put(&url).json(
-            &ChangePasswordRequest {
-                current_password,
-                new_password,
-            },
-        );
-        let request = self.api_client.build_request(request).await;
-        let response = request.send().await.map_err(|e| {
-            AuthError::Network(NetworkError::RequestFailed(
-                e.without_url().to_string(),
-            ))
-        })?;
-
-        match response.status() {
-            status if status.is_success() => Ok(()),
-            StatusCode::UNAUTHORIZED => {
-                Err(AuthError::Network(NetworkError::InvalidCredentials))
-            }
-            StatusCode::TOO_MANY_REQUESTS => {
-                Err(AuthError::Network(NetworkError::RateLimited))
-            }
-            status => {
-                let body = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "<unavailable>".to_string());
-                Err(AuthError::Network(NetworkError::Status {
-                    status: status.as_u16(),
-                    detail: body,
-                }))
-            }
-        }
-    }
-
     /// Set PIN for current remembered device session.
     pub async fn set_device_pin(&self, pin: String) -> AuthResult<()> {
         let user = self

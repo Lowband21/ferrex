@@ -3,6 +3,7 @@ use super::{
     messages::UiMessage,
     shell_ui::{Scope, UiShellMessage},
     tabs::TabState,
+    views::components::primitives::couch_button,
 };
 use crate::{
     common::messages::{
@@ -23,7 +24,7 @@ use ferrex_presentation::{
 };
 use iced::{
     Alignment, Element, Length, Task, keyboard,
-    widget::{Row, button, column, container, row, text},
+    widget::{Row, column, container, row, text},
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -1045,19 +1046,7 @@ fn focused_message(b: &BulkWatchState) -> Option<Message> {
         _ => return None,
     })
 }
-fn modal_button<'a>(
-    b: &BulkWatchState,
-    label: impl Into<String>,
-    message: Message,
-    index: usize,
-) -> Element<'a, UiMessage> {
-    let button = button(text(label.into())).on_press(message.into());
-    if b.focus == index {
-        button.style(iced::widget::button::primary).into()
-    } else {
-        button.style(iced::widget::button::secondary).into()
-    }
-}
+
 pub fn spatial_input(
     state: &mut State,
     action: crate::common::focus::SpatialAction,
@@ -1083,25 +1072,20 @@ pub fn spatial_input(
         },
     ))
 }
+
 /// The same question on the television.
 fn couch_question(state: &State) -> Option<Element<'_, UiMessage>> {
     let b = &state.domains.ui.state.bulk_watch;
     if matches!(b.phase, Phase::Idle) {
         return None;
     }
+    let sizes = &state.domains.ui.state.size_provider;
     if b.hidden {
-        let sizes = &state.domains.ui.state.size_provider;
         let focused = state.domains.ui.state.tenfoot_shell.header_focus
             == Some(super::shell_ui::tenfoot::HeaderTarget::WatchRecovery);
-        let mut retry = button(
-            text("Watch update unconfirmed · Retry same action")
-                .size(sizes.scale_font(24.0)),
-        )
-        .padding(sizes.scale(16.0))
-        .on_press(Message::Retry.into());
-        if focused {
-            retry = retry.style(iced::widget::button::primary);
-        }
+        let words = "Watch update unconfirmed · Retry same action";
+        let again = UiMessage::from(Message::Retry);
+        let retry = couch_button(sizes, words, Some(again), focused);
         let mut footer = column![retry].spacing(sizes.scale(8.0));
         if focused {
             footer = footer.push(
@@ -1111,25 +1095,21 @@ fn couch_question(state: &State) -> Option<Element<'_, UiMessage>> {
         }
         return Some(container(footer).padding(sizes.scale(12.0)).into());
     }
-    let mut body = column![].spacing(16);
+    let title = |words: String| text(words).size(sizes.scale_font(30.0));
+    let say = |words: String| text(words).size(sizes.scale_font(22.0));
+    let answer = |words: String, message: Message, index: usize| {
+        let message = UiMessage::from(message);
+        couch_button(sizes, words, Some(message), b.focus == index)
+    };
+    let mut body = column![].spacing(sizes.scale(20.0));
     match &b.phase {
         Phase::Choosing(s) => {
-            body = body.push(text("Watch state")).push(
-                row![
-                    modal_button(
-                        b,
-                        watch_actions::action_label(kind(s), true),
-                        Message::Open(s.clone(), true),
-                        0
-                    ),
-                    modal_button(
-                        b,
-                        watch_actions::action_label(kind(s), false),
-                        Message::Open(s.clone(), false),
-                        1
-                    )
-                ]
-                .spacing(8),
+            let mark = |watched, index| {
+                let words = watch_actions::action_label(kind(s), watched);
+                answer(words, Message::Open(s.clone(), watched), index)
+            };
+            body = body.push(title("Watch state".into())).push(
+                row![mark(true, 0), mark(false, 1)].spacing(sizes.scale(12.0)),
             );
         }
         Phase::Confirm => {
@@ -1140,32 +1120,36 @@ fn couch_question(state: &State) -> Option<Element<'_, UiMessage>> {
                 r.resolved,
                 r.changed,
             );
-            body = body
-                .push(text(c.title).size(24))
-                .push(text(c.message))
-                .push(modal_button(b, c.confirm_label, Message::Confirm, 0));
+            body = body.push(title(c.title)).push(say(c.message)).push(answer(
+                c.confirm_label,
+                Message::Confirm,
+                0,
+            ));
         }
-        Phase::Sending => body = body.push(text("Updating watch state…")),
-        Phase::Resolving => body = body.push(text("Checking available items…")),
+        Phase::Sending => body = body.push(say("Updating watch state…".into())),
+        Phase::Resolving => {
+            body = body.push(say("Checking available items…".into()));
+        }
         Phase::Unknown | Phase::Retryable => {
-            body = body
-                .push(text(
-                    b.error.as_deref().unwrap_or("Watch update unconfirmed"),
-                ))
-                .push(modal_button(b, "Retry same action", Message::Retry, 0))
+            let why = b.error.as_deref().unwrap_or("Watch update unconfirmed");
+            body = body.push(say(why.into())).push(answer(
+                "Retry same action".into(),
+                Message::Retry,
+                0,
+            ));
         }
         Phase::Result => {
             let r = b.response.as_ref()?;
-            body = body.push(text(watch_actions::result_copy(
+            body = body.push(say(watch_actions::result_copy(
                 b.request.as_ref()?.watched,
                 r.changed,
                 r.unchanged,
             )));
         }
         Phase::Error => {
-            body = body.push(text(
-                b.error.as_deref().unwrap_or("Could not update watch state"),
-            ))
+            let why =
+                b.error.as_deref().unwrap_or("Could not update watch state");
+            body = body.push(say(why.into()));
         }
         _ => {}
     }
@@ -1175,23 +1159,19 @@ fn couch_question(state: &State) -> Option<Element<'_, UiMessage>> {
             Phase::Confirm | Phase::Retryable | Phase::Unknown => 1,
             _ => 0,
         };
-        body = body.push(modal_button(
-            b,
-            if matches!(b.phase, Phase::Confirm) {
-                "Cancel"
-            } else {
-                "Close"
-            },
-            Message::Close,
-            index,
-        ));
+        let words = if matches!(b.phase, Phase::Confirm) {
+            "Cancel"
+        } else {
+            "Close"
+        };
+        body = body.push(answer(words.into(), Message::Close, index));
     }
     Some(
         iced::widget::opaque(
             container(
                 container(body)
-                    .padding(24)
-                    .max_width(560)
+                    .padding(sizes.scale(32.0))
+                    .max_width(sizes.scale(760.0))
                     .style(super::theme::Container::Modal.style()),
             )
             .center_x(Length::Fill)

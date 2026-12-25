@@ -173,7 +173,7 @@ impl<'s> Layout<'s> {
         } else {
             self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
         };
-        let radius = self.colors.card_radius(self.sizes.scale(12.));
+        let radius = self.colors.card_radius(0.0);
         container(content.into())
             .width(Length::Fill)
             .padding(if self.tight { self.gap } else { self.gap * 1.5 })
@@ -281,23 +281,15 @@ fn device_badge<'a>(ui: &Layout<'_>, device: &Device, ink: Ink) -> View<'a> {
         return container(sign).width(kit.px(30.0)).into();
     }
     let tint = ui.color(ink);
-    let disk = surface::tint(
+    let ground = surface::tint(
         ui.colors.surface(Palette::BACKGROUND_DARK),
         tint,
         if tint == ui.focus { 0.25 } else { 0.13 },
     );
-    let radius = ui.sizes.scale(100.);
     container(icon(glyph, ui.body * 1.42).color(tint))
         .center_x(ui.body * 2.65)
         .center_y(ui.body * 2.65)
-        .style(move |_| container::Style {
-            background: Some(disk.into()),
-            border: Border {
-                radius: radius.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        .style(move |_| container::background(ground))
         .into()
 }
 
@@ -406,6 +398,7 @@ fn playback<'a>(
         let far: View<'a> = match &ui.kit {
             Some(kit) => meter(kit, share),
             None => widget::progress_bar(0.0..=1.0, share)
+                .style(theme::Progress::style())
                 .girth(ui.sizes.scale(4.))
                 .into(),
         };

@@ -5,8 +5,9 @@
 //! epoch, the session fence: [`fence`] stamps a task's outputs with it and
 //! [`admit`] drops an output stamped with another. Replacing the server
 //! services always reports `ServerChosen`, which starts a new epoch, so the
-//! replaced State's outputs are dropped.
-use crate::{common::messages::DomainMessage, state::State};
+//! replaced State's outputs are dropped. Only the server console sorts out
+//! by itself which answers are its own (`domains::console`).
+use crate::{common::messages::DomainMessage, domains::console, state::State};
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
@@ -182,11 +183,16 @@ pub fn close_local_presentations(state: &mut State) -> Task<DomainMessage> {
     Task::batch([overlay, search])
 }
 
-/// Stamp a task's outputs with the epoch they belong to.
+/// Stamp a task's outputs with the epoch they belong to. An answer to the
+/// server console goes without: it is still the right one when the account
+/// sees other libraries, and nothing else would tell the console.
 pub fn fence(task: Task<DomainMessage>, epoch: u64) -> Task<DomainMessage> {
-    task.map(move |message| DomainMessage::EndpointScoped {
-        epoch,
-        message: Box::new(message),
+    task.map(move |message| match message {
+        DomainMessage::Console(console::Message::Answer { .. }) => message,
+        message => DomainMessage::EndpointScoped {
+            epoch,
+            message: Box::new(message),
+        },
     })
 }
 

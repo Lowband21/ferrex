@@ -12,35 +12,23 @@ use crate::{domains::ui::library_ui::LibraryUiMessage, state::State};
 pub(crate) fn loading(
     state: &State,
 ) -> iced::Element<'_, crate::domains::ui::messages::UiMessage> {
-    use iced::widget::{button, column, text};
-    let error =
-        error(state).or_else(|| card_summaries::capability_error(state));
-    if !state.interface_mode.is_tenfoot() && error.is_some() {
-        use ferrex_player_kit::{action, failed};
-        let kit = &state.domains.ui.state.size_provider.kit();
-        let again = LibraryUiMessage::CatalogueBootstrap(Message::Retry);
-        return failed(
-            kit,
-            "The titles did not load",
-            "Check the connection to the server and try again.",
-        )
-        .action(
-            action(kit, "Try again")
-                .id("library-retry-details")
-                .on_press(again.into()),
-        )
-        .into();
+    use ferrex_player_kit::{action, failed};
+    if error(state).is_none()
+        && card_summaries::capability_error(state).is_none()
+    {
+        return super::super::placeholders::library(state);
     }
-    if let Some(error) = error {
-        column![
-            text(error),
-            button("Retry loading titles").on_press(
-                LibraryUiMessage::CatalogueBootstrap(Message::Retry).into()
-            )
-        ]
-        .spacing(12)
-        .into()
-    } else {
-        super::super::placeholders::library(state)
-    }
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let again = LibraryUiMessage::CatalogueBootstrap(Message::Retry);
+    failed(
+        kit,
+        "The titles did not load",
+        "Check the connection to the server and try again.",
+    )
+    .action(
+        action(kit, "Try again")
+            .id("library-retry-details")
+            .on_press(again.into()),
+    )
+    .into()
 }

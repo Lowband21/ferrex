@@ -328,10 +328,7 @@ impl BackgroundShaderState {
     /// Reset colors to specific view defaults
     pub fn reset_to_view_colors(&mut self, view: &ViewState) {
         match view {
-            ViewState::Library
-            | ViewState::LibraryManagement
-            | ViewState::AdminDashboard
-            | ViewState::UserSettings => {
+            ViewState::Library | ViewState::UserSettings => {
                 // All these views use library default colors
                 self.reset_to_library_colors();
             }

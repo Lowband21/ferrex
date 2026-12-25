@@ -1331,12 +1331,12 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                     button(text(action.label).size(if short {
                         sizes.font.caption
                     } else {
-                        sizes.font.body
+                        sizes.scale_font(26.0)
                     }))
                     .padding(if short {
                         sizes.spacing.xs
                     } else {
-                        sizes.spacing.sm
+                        sizes.scale(16.0)
                     })
                     .width(Length::Fill)
                     .on_press_maybe(action.message.is_some().then(|| {
@@ -1481,6 +1481,7 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                     }
                 })
                 .secure(field != Field::Username && field != Field::Server)
+                .style(crate::domains::ui::theme::TextInput::style())
                 .padding(16.0 * scale)
                 .size(sizes.scale_font(26.0))
                 .width(Length::Fill),
@@ -1535,15 +1536,20 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                         "key",
                     ));
                 let control = container(
-                    button(text(label.clone()).size(sizes.scale_font(24.0)))
-                        .padding(12.0 * scale)
-                        .width(Length::Fill)
-                        .on_press(message(Message::BoundKey {
-                            field: retained.keyboard.expect("visible keyboard"),
-                            visit: retained.keyboard_visit,
-                            key: label.clone(),
-                        }))
-                        .style(control_style(has_focus, sizes)),
+                    button(
+                        text(label.clone())
+                            .size(sizes.scale_font(24.0))
+                            .width(Length::Fill)
+                            .center(),
+                    )
+                    .padding(12.0 * scale)
+                    .width(Length::Fill)
+                    .on_press(message(Message::BoundKey {
+                        field: retained.keyboard.expect("visible keyboard"),
+                        visit: retained.keyboard_visit,
+                        key: label.clone(),
+                    }))
+                    .style(control_style(has_focus, sizes)),
                 )
                 .width(Length::Fill);
                 let key = SemanticFocusKey::new(
