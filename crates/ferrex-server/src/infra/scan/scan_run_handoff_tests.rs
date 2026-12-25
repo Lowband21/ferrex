@@ -1068,3 +1068,105 @@ async fn a_scan_does_not_count_the_work_of_others(pool: PgPool) {
     assert_eq!((after.total_items, after.completed_items), (2, 0));
     fixture.orchestrator.shutdown().await.unwrap();
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_next_scan_tries_a_failed_file_again(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let library_id = fixture.library_id;
+    let film = fixture.root.join("Synthetic Movie").join("feature.mkv");
+    std::fs::write(&film, b"synthetic fixture").unwrap();
+    let queue = fixture.orchestrator.runtime().queue();
+    let scan = async || {
+        let scan = fixture
+            .control
+            .start_library_scan(library_id, None, ScanRunMode::Manual)
+            .await
+            .unwrap()
+            .scan_id;
+        scan_ready_folders(&fixture.orchestrator).await;
+        let analysis = queue
+            .dequeue(DequeueRequest {
+                kind: JobKind::MediaAnalyze,
+                worker_id: "synthetic-analysis-worker".into(),
+                lease_ttl: ChronoDuration::seconds(120),
+                selector: None,
+            })
+            .await
+            .unwrap();
+        (scan, analysis)
+    };
+
+    // Stands for a provider that refused the key of the server.
+    let (first, analysis) = scan().await;
+    let error = "TMDB search failed: Invalid API key".to_string();
+    queue
+        .dead_letter_with_outcome(analysis.unwrap().lease_id, Some(error))
+        .await
+        .unwrap();
+    fixture
+        .control
+        .cancel_scan(library_id, &first)
+        .await
+        .unwrap();
+
+    // Nothing in the folder has changed, but the file has an open problem.
+    let (second, analysis) = scan().await;
+    let analysis = analysis.expect("the file is tried again");
+    assert_eq!(
+        analysis.job.dedupe_key,
+        format!("analyze:{library_id}:{}", film.display())
+    );
+    queue
+        .complete_with_outcome(analysis.lease_id)
+        .await
+        .unwrap();
+    fixture
+        .control
+        .cancel_scan(library_id, &second)
+        .await
+        .unwrap();
+
+    let (_, analysis) = scan().await;
+    assert!(analysis.is_none(), "a solved file rests until it changes");
+    fixture.orchestrator.shutdown().await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_library_that_cannot_be_read_is_not_an_empty_library(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let library_id = fixture.library_id;
+    let folder = fixture.root.join("Synthetic Movie");
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+    let (orchestrator, control) = restarted(&pool, &fixture).await;
+    let scan = async || {
+        control
+            .start_library_scan(library_id, None, ScanRunMode::Manual)
+            .await
+            .unwrap()
+            .scan_id
+    };
+    let open = async || -> Vec<(String, String, Option<Uuid>)> {
+        sqlx::query_as(
+            "SELECT path,code,last_run_id FROM media_problems WHERE resolved_at IS NULL",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    let unreadable = scan().await;
+    assert_eq!(ended(&pool, unreadable).await, "failed");
+    let entry = control.history(1, None).await.unwrap().history.remove(0);
+    assert_eq!(entry.last_error.as_deref(), Some("folder_unreadable"));
+    assert_eq!(entry.failed_items, 1);
+    let root = fixture.root.to_str().unwrap().to_string();
+    assert_eq!(
+        open().await,
+        vec![(root, "folder_unreadable".into(), Some(unreadable))]
+    );
+
+    std::fs::create_dir_all(&folder).unwrap();
+    scan().await;
+    assert!(open().await.is_empty());
+    orchestrator.shutdown().await.unwrap();
+}

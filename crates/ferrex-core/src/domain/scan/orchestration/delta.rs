@@ -61,6 +61,21 @@ pub struct DirectMediaDelta {
 }
 
 impl DirectMediaDelta {
+    /// Put these files through the pipeline again although they are as they
+    /// were. Files that go through it anyway are left alone.
+    pub fn look_again_at(&mut self, files: Vec<MediaFileDiscovered>) {
+        for mut media in files {
+            let known = self
+                .unchanged
+                .iter()
+                .position(|stored| stored.path_norm == media.path_norm);
+            if let Some(index) = known {
+                media.media_id = self.unchanged.swap_remove(index).media_id;
+                self.modifications.push(media);
+            }
+        }
+    }
+
     pub fn media_requiring_pipeline(&self) -> Vec<MediaFileDiscovered> {
         self.additions
             .iter()

@@ -11,7 +11,7 @@
 //!   and fair scheduling state.
 //! - `job`, `lease`, `queue`, and `persistence` define the durable queue port and
 //!   its Postgres adapter. `run_cancellation` empties the queue of a cancelled
-//!   scan run.
+//!   scan run. `problem` names the reasons why a file or folder cannot be used.
 //! - `runtime` owns mailbox execution, lease supervision, scan-event fan-out,
 //!   and the `LibraryCommandExecutor` entry point used by production producers.
 //! - `work_planning`, `maintenance`, and `scan_cursor` plan library/fs-watch
@@ -48,6 +48,7 @@ pub mod lease;
 pub mod maintenance;
 pub mod missing;
 pub mod persistence;
+pub mod problem;
 pub mod queue;
 pub mod run_cancellation;
 pub mod runtime;
@@ -113,6 +114,7 @@ pub use maintenance::{
     plan_maintenance_sweep, plan_maintenance_sweep_from_summaries,
 };
 pub use persistence::{PostgresCursorRepository, PostgresQueueService};
+pub use problem::{MediaProblemLog, NoopMediaProblemLog, ProblemCode};
 pub use queue::{
     DurableJobState, DurableSeriesIdentity, FailOutcome, LeaseExpiryScanner,
     QueueInstrumentation, QueueService, QueueSnapshot, QueueSnapshotEntry,

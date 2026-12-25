@@ -10,6 +10,7 @@ use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tracing::warn;
 use uuid::Uuid;
@@ -24,6 +25,7 @@ use crate::domain::scan::orchestration::context::{
 use crate::domain::scan::orchestration::job::{
     EnqueueRequest, FolderScanJob, JobPayload, JobPriority, ScanReason,
 };
+use crate::domain::scan::orchestration::problem::ProblemCode;
 use crate::domain::scan::orchestration::scan_cursor::normalize_path;
 use crate::error::{MediaError, Result};
 use crate::types::prelude::LibraryReference;
@@ -121,21 +123,26 @@ pub struct ScanWorkPlan {
 }
 
 /// A place that could not be planned, although it should have been.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanningError {
     pub path: String,
-    /// Stable, for everything that does not read the message.
-    pub code: &'static str,
+    pub code: ProblemCode,
     pub message: String,
 }
 
 impl PlanningError {
     /// The folder, or an entry in it, could not be read.
     pub(super) fn unreadable(path: impl Display, error: impl Display) -> Self {
+        let message = error.to_string();
+        let denied = message.to_lowercase().contains("permission denied");
         Self {
             path: path.to_string(),
-            code: "folder_unreadable",
-            message: error.to_string(),
+            code: if denied {
+                ProblemCode::FolderNotPermitted
+            } else {
+                ProblemCode::FolderUnreadable
+            },
+            message,
         }
     }
 
@@ -143,7 +150,7 @@ impl PlanningError {
     pub(super) fn misplaced(path: impl Display, error: impl Display) -> Self {
         Self {
             path: path.to_string(),
-            code: "folder_not_scannable",
+            code: ProblemCode::FolderNotScannable,
             message: error.to_string(),
         }
     }

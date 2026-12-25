@@ -14,8 +14,8 @@ use ferrex_core::{
         orchestration::{
             ActiveSweep, DurableJobState, FinishedScanRun, JobEvent,
             LibraryActorCommand, LibraryScanRun, LibraryScanRunProgressUpdate,
-            NewLibraryScanRun, PlanningError, ScanRunCounts, ScanRunOutcome,
-            StartMode,
+            NewLibraryScanRun, PlanningError, ProblemCode, ScanRunCounts,
+            ScanRunOutcome, StartMode,
             context::SeriesRootPath,
             events::{JobEventPayload, ScanEvent, ScanSeedSummary},
             job::{JobId, JobKind, JobState},
@@ -60,6 +60,8 @@ use uuid::Uuid;
 
 const EVENT_VERSION: &str = "2";
 const SCAN_CANCELLED: &str = "scan_cancelled";
+/// Key of the item for a folder that a scan could not even plan.
+const UNPLANNED_ITEM: &str = "unplanned:";
 const EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_BROADCAST_CAPACITY: usize = 512;
@@ -180,15 +182,12 @@ fn reason_message(reason_code: &str) -> &'static str {
         "scan_episode_in_movie_library" => {
             "This file has a numbered episode name in a movie library"
         }
-        "folder_unreadable" => {
-            "This folder could not be read. Check that it is there and that the server may open it."
-        }
-        "folder_not_scannable" => {
-            "The library does not cover this folder any more, or it is in a place the scanner does not look at"
-        }
         "temporary_scan_issue" => "A temporary scan issue is being retried",
         "scan_cancelled" | "scan_canceled" => "The scan was canceled",
-        _ => "Review this path and rescan when it is ready",
+        _ => ProblemCode::parse(reason_code).map_or(
+            "Review this path and rescan when it is ready",
+            ProblemCode::message,
+        ),
     }
 }
 
@@ -196,8 +195,8 @@ fn reason_message(reason_code: &str) -> &'static str {
 pub(crate) fn planning_detail(error: &PlanningError) -> ScanPathReasonDetail {
     ScanPathReasonDetail {
         category: ScanPathReasonCategory::NeedsAttention,
-        reason_code: error.code.to_string(),
-        message: Some(reason_message(error.code).to_string()),
+        reason_code: error.code.as_str().to_string(),
+        message: Some(error.code.message().to_string()),
         path_key: SubjectKey::path(error.path.clone()).ok(),
         path: Some(error.path.clone()),
         retryable: true,
@@ -1877,10 +1876,15 @@ impl ScanRun {
 
     async fn has_unmaterialized_durable_progress(&self) -> bool {
         let state = self.state.lock().await;
+        let unplanned = state
+            .item_states
+            .keys()
+            .filter(|item| item.starts_with(UNPLANNED_ITEM))
+            .count() as u64;
         state.durable_rebuild_pending
-            && (state.total_items > 0
+            && (state.total_items > unplanned
                 || state.completed_items > 0
-                || state.dead_lettered_items > 0
+                || state.dead_lettered_items > unplanned
                 || state.retrying_items > 0)
     }
 
@@ -2060,6 +2064,16 @@ impl ScanRun {
                 summary.enrolled_job_ids.iter().copied().for_each(|job_id| {
                     state.tracked_job_ids.insert(job_id);
                 });
+                for error in &summary.unplanned {
+                    state.update_item_status(
+                        &format!("{UNPLANNED_ITEM}{}", error.path),
+                        None,
+                        ScanItemStatus::DeadLettered,
+                        summary.completed_at,
+                        SubjectKey::path(error.path.clone()).ok(),
+                        Some(error.code.as_str().to_owned()),
+                    );
+                }
 
                 if !terminalization_allowed {
                     state.seed_completed = true;
@@ -2876,11 +2890,13 @@ impl ScanRunState {
             // The first successful PostgreSQL read is a complete correlation
             // snapshot, so rebuild from it instead of adding to the persisted
             // aggregate and double-counting every recovered job.
+            // No job stands for a folder that could not be planned.
+            self.item_states
+                .retain(|item, _| item.starts_with(UNPLANNED_ITEM));
             self.completed_items = 0;
-            self.total_items = 0;
-            self.dead_lettered_items = 0;
+            self.total_items = self.item_states.len() as u64;
+            self.dead_lettered_items = self.total_items;
             self.retrying_items = 0;
-            self.item_states.clear();
             self.durable_rebuild_pending = false;
         }
 
@@ -3087,15 +3103,7 @@ impl ScanRunState {
                 let reason_code = item
                     .last_error
                     .as_deref()
-                    .filter(|code| {
-                        matches!(
-                            *code,
-                            "scan_sample"
-                                | "scan_extra"
-                                | "scan_ignore_rule"
-                                | "scan_episode_in_movie_library"
-                        )
-                    })
+                    .filter(|code| ScanExclusion::is_reason_code(code))
                     .unwrap_or_else(|| skipped_reason_code(outcome));
                 Some(ScanPathReasonDetail {
                     category: ScanPathReasonCategory::Skipped,
@@ -3180,7 +3188,10 @@ impl ScanRunState {
                 }
             }
             ScanStateEvent::QuiescenceComplete => {
-                if self.can_transition_to(ScanPhase::Completed) {
+                if let Some(reason) = self.nothing_could_be_planned() {
+                    self.last_error = Some(reason);
+                    self.transition(ScanPhase::Failed, now)
+                } else if self.can_transition_to(ScanPhase::Completed) {
                     self.transition(ScanPhase::Completed, now)
                 } else {
                     None
@@ -3195,6 +3206,15 @@ impl ScanRunState {
                 }
             }
         }
+    }
+
+    /// Why the scan found no folder at all to look into, if that is so.
+    fn nothing_could_be_planned(&self) -> Option<String> {
+        self.item_states
+            .keys()
+            .all(|item| item.starts_with(UNPLANNED_ITEM))
+            .then(|| self.item_states.values().next()?.last_error.clone())
+            .flatten()
     }
 
     fn can_transition_to(&self, next: ScanPhase) -> bool {
@@ -4328,6 +4348,7 @@ mod tests {
             mode: ferrex_core::domain::scan::orchestration::ScanSeedMode::Bulk,
             queued_folders: 1,
             enrolled_job_ids: vec![shared_job_id],
+            unplanned: Vec::new(),
             completed_at: Utc::now(),
         };
 

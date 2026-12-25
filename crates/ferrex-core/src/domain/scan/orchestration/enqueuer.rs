@@ -10,6 +10,7 @@ use crate::{
         },
         job::{DependencyKey, EnqueueRequest, JobHandle},
         queue::QueueService,
+        work_planning::PlanningError,
     },
     error::{MediaError, Result},
     types::LibraryId,
@@ -229,6 +230,18 @@ where
             .publish_enqueue_results(&handles, &requests)
             .await?;
         Ok(handles)
+    }
+
+    /// Keep which folders of a library could not be planned.
+    pub(crate) async fn report_planning(
+        &self,
+        library_id: LibraryId,
+        correlation_id: Option<Uuid>,
+        errors: &[PlanningError],
+    ) -> Result<()> {
+        self.queue
+            .report_planning(library_id, correlation_id, errors)
+            .await
     }
 
     /// Release queued jobs that were blocked on a scan dependency.

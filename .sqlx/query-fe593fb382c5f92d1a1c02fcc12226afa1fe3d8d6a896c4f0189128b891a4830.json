@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT path\n            FROM ferrex.media_problems\n            WHERE library_id = $1 AND folder = $2 AND resolved_at IS NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fe593fb382c5f92d1a1c02fcc12226afa1fe3d8d6a896c4f0189128b891a4830"
+}

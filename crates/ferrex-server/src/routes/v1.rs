@@ -697,6 +697,10 @@ fn create_scan_routes(state: AppState) -> Router<AppState> {
         .route(v1::libraries::scans::CANCEL, post(cancel_scan_handler))
         .route(v1::scan::ACTIVE, get(active_scans_handler))
         .route(v1::scan::HISTORY, get(scan_history_handler))
+        .route(
+            v1::admin::MEDIA_PROBLEMS,
+            get(crate::handlers::scan::problems::list),
+        )
         .route(v1::scan::PROGRESS, get(latest_progress_handler))
         .route(v1::scan::EVENTS, get(scan_events_handler))
         .route(v1::scan::PROGRESS_STREAM, get(scan_progress_sse_handler))

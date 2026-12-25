@@ -69,6 +69,14 @@ pub struct FolderListingPlan {
     pub folder_missing: bool,
 }
 
+/// What a listing holds for the media pipeline.
+#[derive(Clone, Debug, Default)]
+pub struct DiscoveredMedia {
+    pub files: Vec<MediaFileDiscovered>,
+    /// Files that look like media and still had to be left out.
+    pub excluded_paths: Vec<(String, ScanExclusion)>,
+}
+
 /// Captures state while the folder scan actor is running.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FolderScanState {
@@ -112,6 +120,18 @@ pub trait FolderScanActor: Send + Sync {
         plan: &FolderListingPlan,
         job: &FolderScanJob,
     ) -> Result<Vec<MediaFileDiscovered>>;
+
+    /// [`discover_media`](Self::discover_media), with the files it left out.
+    async fn sort_media(
+        &self,
+        plan: &FolderListingPlan,
+        job: &FolderScanJob,
+    ) -> Result<DiscoveredMedia> {
+        Ok(DiscoveredMedia {
+            files: self.discover_media(plan, job).await?,
+            excluded_paths: Vec::new(),
+        })
+    }
 
     async fn derive_child_contexts(
         &self,
@@ -293,7 +313,11 @@ impl DefaultFolderScanActor {
         None
     }
 
-    async fn list_directory(&self, path: &Path) -> Result<Vec<ListingEntry>> {
+    async fn list_directory(
+        &self,
+        path: &Path,
+        unreadable: &mut Vec<(String, ScanExclusion)>,
+    ) -> Result<Vec<ListingEntry>> {
         let mut entries = Vec::new();
         let mut dir = fs::read_dir(path).await.map_err(|e| {
             MediaError::Io(std::io::Error::other(format!(
@@ -308,6 +332,10 @@ impl DefaultFolderScanActor {
                 Ok(ent) => ent,
                 Err(e) => {
                     tracing::warn!(target: "scan::jobs", path = %path.display(), error = %e, "skipping unreadable directory entry");
+                    unreadable.push((
+                        path.to_string_lossy().into_owned(),
+                        ScanExclusion::Unreadable,
+                    ));
                     continue;
                 }
             };
@@ -334,8 +362,15 @@ impl DefaultFolderScanActor {
                 }
                 Err(e) => {
                     tracing::warn!(target: "scan::jobs", entry = %name_string, path = %path.display(), error = %e, "skipping entry due to metadata error");
-                    // Skip this entry altogether
-                    // TODO: Collect the failures and allow rematching
+                    // A file that has just been removed is no problem.
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        unreadable.push((
+                            path.join(&name_string)
+                                .to_string_lossy()
+                                .into_owned(),
+                            ScanExclusion::Unreadable,
+                        ));
+                    }
                     continue;
                 }
             };
@@ -410,12 +445,14 @@ impl FolderScanActor for DefaultFolderScanActor {
             &self.filters.ignored_path_patterns,
         )
         .await?;
-        let entries = self.list_directory(&folder_path).await?;
+        let mut excluded_paths = Vec::new();
+        let entries = self
+            .list_directory(&folder_path, &mut excluded_paths)
+            .await?;
 
         let mut directories = Vec::new();
         let mut media_files = Vec::new();
         let mut ancillary_files = Vec::new();
-        let mut excluded_paths = Vec::new();
 
         let stems = entries
             .iter()
@@ -544,6 +581,14 @@ impl FolderScanActor for DefaultFolderScanActor {
         plan: &FolderListingPlan,
         job: &FolderScanJob,
     ) -> Result<Vec<MediaFileDiscovered>> {
+        Ok(self.sort_media(plan, job).await?.files)
+    }
+
+    async fn sort_media(
+        &self,
+        plan: &FolderListingPlan,
+        job: &FolderScanJob,
+    ) -> Result<DiscoveredMedia> {
         let context = &job.context;
 
         let only_hinted = if let FolderScanContext::Season(season) = context {
@@ -569,12 +614,19 @@ impl FolderScanActor for DefaultFolderScanActor {
         };
 
         let mut out = Vec::new();
+        let mut excluded_paths = Vec::new();
+        let mut leave_out = |file: &Path, reason: ScanExclusion| {
+            excluded_paths.push((file.to_string_lossy().into_owned(), reason));
+        };
 
         for file in &plan.media_files {
             let md = match fs::metadata(file).await {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::warn!(target: "scan::jobs", file = %file.display(), error = %e, "skipping file due to metadata error");
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        leave_out(file, ScanExclusion::Unreadable);
+                    }
                     continue;
                 }
             };
@@ -639,6 +691,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                         Ok(evidence) => evidence,
                         Err(error) => {
                             tracing::warn!(path = %file.display(), %error, "invalid episode address sidecar");
+                            leave_out(file, ScanExclusion::InvalidSidecar);
                             continue;
                         }
                     };
@@ -671,6 +724,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                         }
                     });
                     let Some(address) = address else {
+                        leave_out(file, ScanExclusion::EpisodeAddressMissing);
                         continue;
                     };
                     let (season, number) = match address {
@@ -680,6 +734,10 @@ impl FolderScanActor for DefaultFolderScanActor {
                                 && default_season
                                     .is_some_and(|expected| expected != season)
                             {
+                                leave_out(
+                                    file,
+                                    ScanExclusion::EpisodeInOtherSeason,
+                                );
                                 continue;
                             }
                             (season, first)
@@ -751,7 +809,10 @@ impl FolderScanActor for DefaultFolderScanActor {
                 scan_reason: job.scan_reason,
             });
         }
-        Ok(out)
+        Ok(DiscoveredMedia {
+            files: out,
+            excluded_paths,
+        })
     }
 
     async fn derive_child_contexts(

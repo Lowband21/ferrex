@@ -1,5 +1,8 @@
 //! Postgres-backed persistence for the scan orchestrator queue and cursors.
 
+use crate::database::repositories::media_problems::{
+    FailedJob, MediaProblems, record_failed_job,
+};
 use crate::database::repository_ports::transcripts::TranscriptProcessingState;
 use crate::error::Result;
 use async_trait::async_trait;
@@ -28,6 +31,7 @@ use crate::domain::scan::orchestration::{
     },
     run_cancellation,
     scan_cursor::{ScanCursor, ScanCursorId, ScanCursorRepository},
+    work_planning::PlanningError,
 };
 use crate::{
     domain::scan::actors::FolderScanResult, error::MediaError, types::LibraryId,
@@ -773,7 +777,7 @@ impl PostgresQueueService {
     pub async fn scan_expired_leases(&self) -> Result<u64> {
         let expired = sqlx::query!(
             r#"
-            SELECT id, attempts, library_id, payload
+            SELECT id, attempts, library_id, payload, dedupe_key, correlation_id
             FROM orchestrator_jobs
             WHERE state = 'leased'
               AND lease_expires_at IS NOT NULL
@@ -862,7 +866,8 @@ impl PostgresQueueService {
                     .map_err(|e| MediaError::Internal(format!("lease resurrection failed: {e}")))?;
                 resurrected += 1;
             } else {
-                sqlx::query!(
+                let mut tx = self.pool.begin().await?;
+                let given_up = sqlx::query!(
                     r#"
                     UPDATE orchestrator_jobs
                     SET
@@ -876,9 +881,25 @@ impl PostgresQueueService {
                     "#,
                     row.id
                 )
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| MediaError::Internal(format!("lease DLQ update failed: {e}")))?;
+                if given_up.rows_affected() > 0
+                    && let Ok(payload) = from_value(row.payload)
+                {
+                    record_failed_job(
+                        &mut tx,
+                        FailedJob {
+                            library_id: LibraryId(row.library_id),
+                            dedupe_key: &row.dedupe_key,
+                            payload: &payload,
+                            correlation_id: row.correlation_id,
+                            error: Some("lease expired"),
+                        },
+                    )
+                    .await;
+                }
+                tx.commit().await?;
             }
         }
 
@@ -1731,24 +1752,65 @@ impl QueueService for PostgresQueueService {
         &self,
         lease_id: LeaseId,
     ) -> Result<QueueTransitionOutcome> {
-        let res = sqlx::query!(
+        // The job also solves the problems it does not report any more: its
+        // own, and, once a file is in the library, those of the steps before.
+        // `available_at` is the time of the lease. A folder scan that found
+        // its listing unchanged has not looked at the files again.
+        let completed = sqlx::query_scalar!(
             r#"
-            UPDATE orchestrator_jobs
-            SET state='completed',
-                lease_owner=NULL,
-                lease_id=NULL,
-                lease_expires_at=NULL
-            WHERE lease_id = $1 AND state='leased'
+            WITH done AS (
+                UPDATE orchestrator_jobs
+                SET state='completed',
+                    lease_owner=NULL,
+                    lease_id=NULL,
+                    lease_expires_at=NULL
+                WHERE lease_id = $1 AND state='leased'
+                RETURNING library_id, kind, dedupe_key, available_at,
+                    (folder_result->>'outcome') IS NOT DISTINCT FROM 'unchanged_cursor'
+                        AS unchanged
+            ),
+            solved AS (
+                SELECT problem.id
+                FROM done
+                JOIN ferrex.media_problems problem
+                  ON problem.source = done.dedupe_key
+                WHERE problem.resolved_at IS NULL
+                  AND problem.last_seen < done.available_at
+                  AND NOT (problem.finding AND done.unchanged)
+                UNION
+                SELECT problem.id
+                FROM done
+                JOIN ferrex.media_problems problem
+                  ON problem.library_id = done.library_id
+                 AND problem.path = regexp_replace(done.dedupe_key, '^[^:]*:[^:]*:', '')
+                WHERE done.kind = $2
+                  AND problem.resolved_at IS NULL
+                  AND problem.last_seen < done.available_at
+                  AND problem.kind IN ('unmatched','ambiguous','metadata','internal')
+            ),
+            closed AS (
+                UPDATE ferrex.media_problems
+                SET resolved_at = NOW()
+                WHERE id IN (
+                    SELECT id
+                    FROM ferrex.media_problems
+                    WHERE id IN (SELECT id FROM solved)
+                    ORDER BY path, code
+                    FOR UPDATE
+                )
+            )
+            SELECT count(*) AS "count!" FROM done
             "#,
-            lease_id.0
+            lease_id.0,
+            JobKind::IndexUpsert as i16,
         )
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("complete update failed: {e}"))
         })?;
 
-        if res.rows_affected() > 0 {
+        if completed > 0 {
             debug!("completed job with lease {:?}", lease_id.0);
             Ok(QueueTransitionOutcome::Applied)
         } else {
@@ -1842,7 +1904,7 @@ impl QueueService for PostgresQueueService {
         // Lock the row and get current attempts
         let row = sqlx::query!(
             r#"
-            SELECT id, attempts, library_id, payload, correlation_id
+            SELECT id, attempts, library_id, payload, correlation_id, dedupe_key
             FROM orchestrator_jobs
             WHERE lease_id = $1::uuid AND state = 'leased'
             FOR UPDATE
@@ -1863,6 +1925,7 @@ impl QueueService for PostgresQueueService {
         let row_id = row.id;
         let attempts_before = row.attempts;
         let row_correlation_id = row.correlation_id;
+        let row_dedupe_key = row.dedupe_key;
         let max_attempts = i32::from(self.retry_config.max_attempts);
         let attempt_next = attempts_before.saturating_add(1) as u16;
         let job_id = JobId(row_id);
@@ -2087,6 +2150,17 @@ impl QueueService for PostgresQueueService {
                 )
                 .await?;
             }
+            record_failed_job(
+                &mut tx,
+                FailedJob {
+                    library_id,
+                    dedupe_key: &row_dedupe_key,
+                    payload: &payload,
+                    correlation_id: row_correlation_id,
+                    error: error.as_deref(),
+                },
+            )
+            .await;
 
             tx.commit().await.map_err(|e| {
                 MediaError::Internal(format!("fail tx commit failed: {e}"))
@@ -2204,7 +2278,7 @@ impl QueueService for PostgresQueueService {
 
         let row = sqlx::query!(
             r#"
-            SELECT id, attempts, payload, correlation_id
+            SELECT id, attempts, payload, correlation_id, library_id, dedupe_key
             FROM orchestrator_jobs
             WHERE lease_id = $1::uuid AND state = 'leased'
             FOR UPDATE
@@ -2339,6 +2413,17 @@ impl QueueService for PostgresQueueService {
             )
             .await?;
         }
+        record_failed_job(
+            &mut tx,
+            FailedJob {
+                library_id: LibraryId(row.library_id),
+                dedupe_key: &row.dedupe_key,
+                payload: &locked_job,
+                correlation_id: row_correlation_id,
+                error: error.as_deref(),
+            },
+        )
+        .await;
 
         tx.commit().await.map_err(|e| {
             MediaError::Internal(format!("dead_letter tx commit failed: {e}"))
@@ -2389,6 +2474,17 @@ impl QueueService for PostgresQueueService {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    async fn report_planning(
+        &self,
+        library_id: LibraryId,
+        correlation_id: Option<uuid::Uuid>,
+        errors: &[PlanningError],
+    ) -> Result<()> {
+        MediaProblems::new(self.pool.clone())
+            .report_planning(library_id, correlation_id, errors)
+            .await
     }
 
     async fn queue_depth(&self, kind: JobKind) -> Result<usize> {

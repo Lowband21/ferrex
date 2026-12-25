@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH known AS (\n            SELECT id\n            FROM ferrex.media_problems\n            WHERE library_id = $1 AND path = $2\n            ORDER BY code\n            FOR UPDATE\n        )\n        UPDATE ferrex.media_problems problem\n        SET resolved_at = NOW()\n        FROM known\n        WHERE problem.id = known.id\n          AND problem.source = $3 AND problem.code <> $4\n          AND NOT problem.finding AND problem.resolved_at IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "63ea4f488cd073b25e942bb7eff4762ff0564e931a09adbd48dc202b92cfa89d"
+}

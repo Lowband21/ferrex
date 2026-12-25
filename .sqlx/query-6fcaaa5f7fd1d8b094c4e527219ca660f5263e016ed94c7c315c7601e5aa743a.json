@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE ferrex.media_problems\n            SET resolved_at = NOW()\n            WHERE id IN (\n                SELECT problem.id\n                FROM ferrex.media_problems problem\n                WHERE problem.library_id = $1\n                  AND problem.resolved_at IS NULL\n                  AND EXISTS (\n                      SELECT 1\n                      FROM unnest($2::text[]) AS gone(path)\n                      WHERE problem.path = gone.path\n                         OR starts_with(problem.path, gone.path || '/')\n                  )\n                ORDER BY problem.path, problem.code\n                FOR UPDATE\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6fcaaa5f7fd1d8b094c4e527219ca660f5263e016ed94c7c315c7601e5aa743a"
+}

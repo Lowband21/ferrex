@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ferrex.media_problems AS problem (\n            library_id, path, media_file_id, code, kind, message,\n            source, finding, last_run_id\n        )\n        SELECT DISTINCT ON (seen.path, seen.code)\n               $1::uuid, seen.path, file.id, seen.code, seen.kind, seen.message,\n               $2::text, $3::boolean, (\n                   SELECT run.scan_id\n                   FROM library_scan_runs run\n                   WHERE run.correlation_id = $4\n                   LIMIT 1\n               )\n        FROM unnest($5::text[], $6::text[], $7::text[], $8::text[])\n             AS seen(path, code, kind, message)\n        LEFT JOIN media_files file\n          ON file.file_path = seen.path AND file.library_id = $1\n        ORDER BY seen.path, seen.code\n        ON CONFLICT (library_id, path, code) DO UPDATE\n        SET media_file_id = COALESCE(EXCLUDED.media_file_id, problem.media_file_id),\n            kind = EXCLUDED.kind,\n            message = EXCLUDED.message,\n            source = EXCLUDED.source,\n            finding = EXCLUDED.finding,\n            last_run_id = EXCLUDED.last_run_id,\n            last_seen = NOW(),\n            occurrences = problem.occurrences + 1,\n            resolved_at = NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "Uuid",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "75eb6b1dd66f12e20bfc9bf58a5172f9356d761f72503504bb905723337f2901"
+}

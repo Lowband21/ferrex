@@ -28,9 +28,10 @@ use crate::domain::scan::orchestration::{
     queue::QueueService,
     scan_cursor::normalize_path,
     work_planning::{
-        FsEventPlanningInput, LibraryStartPlanningInput, ScanFilesystemEvent,
-        ScanFilesystemEventKind, ScanPlanningLimits, ScanPlanningRoot,
-        ScanStartPlanningMode, plan_fs_event_burst, plan_library_start,
+        FsEventPlanningInput, LibraryStartPlanningInput, PlanningError,
+        ScanFilesystemEvent, ScanFilesystemEventKind, ScanPlanningLimits,
+        ScanPlanningRoot, ScanStartPlanningMode, plan_fs_event_burst,
+        plan_library_start,
     },
 };
 
@@ -132,6 +133,10 @@ pub enum LibraryActorEvent {
         job: Box<MetadataEnrichJob>,
         priority: JobPriority,
         correlation_id: Option<Uuid>,
+    },
+    /// Folders that a bulk seed could not look at.
+    Unplanned {
+        errors: Vec<PlanningError>,
     },
     JobEnqueued(JobHandle),
     JobThrottled {
@@ -454,6 +459,11 @@ where
             // For bulk seeding we bypass outstanding throttles; persistence dedupe ensures safety.
             let mut issued = self.enqueue_folder_scan(request).await?;
             events.append(&mut issued);
+        }
+        if !plan.errors.is_empty() {
+            events.push(LibraryActorEvent::Unplanned {
+                errors: plan.errors,
+            });
         }
 
         Ok(events)

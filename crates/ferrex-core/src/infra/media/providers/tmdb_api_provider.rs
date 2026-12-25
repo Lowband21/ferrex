@@ -28,11 +28,15 @@ pub enum ProviderError {
 /// "couldn't execute request") name no transient condition, so the scan
 /// dispatcher dead-lettered jobs that hit a rate limit, a server error or a
 /// dropped connection. The request source is never shown: its URL carries the
-/// API key. Other statuses keep their message, which callers match for 404.
+/// API key. A refused key is called by its name, so that people are told to
+/// look at it. Other statuses keep their message, which callers match for 404.
 fn client_error(err: tmdb_api::error::Error) -> ProviderError {
     use tmdb_api::error::Error;
 
     match err {
+        Error::Server {
+            code: 401 | 403, ..
+        } => ProviderError::InvalidApiKey,
         Error::Server { code: 429, .. } => ProviderError::RateLimited,
         Error::Server { code, .. } if code >= 500 => ProviderError::ApiError(
             format!("TMDB temporarily unavailable (HTTP {code})"),
@@ -1474,6 +1478,11 @@ mod tests {
         });
         assert!(reset.contains("connection"));
         assert!(!reset.contains("secret"));
+    }
+
+    #[test]
+    fn a_refused_key_is_called_by_its_name() {
+        assert!(as_scan_error(server(401)).contains("api key"));
     }
 
     #[test]

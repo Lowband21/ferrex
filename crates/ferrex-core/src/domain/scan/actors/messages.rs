@@ -150,15 +150,38 @@ pub enum ScanExclusion {
     Extra,
     IgnoreRule,
     EpisodeInMovieLibrary,
+    Unreadable,
+    InvalidSidecar,
+    EpisodeAddressMissing,
+    EpisodeInOtherSeason,
 }
 
 impl ScanExclusion {
+    const ALL: [Self; 8] = [
+        Self::Sample,
+        Self::Extra,
+        Self::IgnoreRule,
+        Self::EpisodeInMovieLibrary,
+        Self::Unreadable,
+        Self::InvalidSidecar,
+        Self::EpisodeAddressMissing,
+        Self::EpisodeInOtherSeason,
+    ];
+
+    pub fn is_reason_code(code: &str) -> bool {
+        Self::ALL.iter().any(|known| known.reason_code() == code)
+    }
+
     pub fn reason_code(self) -> &'static str {
         match self {
             Self::Sample => "scan_sample",
             Self::Extra => "scan_extra",
             Self::IgnoreRule => "scan_ignore_rule",
             Self::EpisodeInMovieLibrary => "scan_episode_in_movie_library",
+            Self::Unreadable => "file_unreadable",
+            Self::InvalidSidecar => "sidecar_invalid",
+            Self::EpisodeAddressMissing => "episode_address_missing",
+            Self::EpisodeInOtherSeason => "episode_in_other_season",
         }
     }
 }

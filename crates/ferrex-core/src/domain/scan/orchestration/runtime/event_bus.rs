@@ -198,6 +198,7 @@ mod tests {
                     mode: crate::domain::scan::orchestration::events::ScanSeedMode::Bulk,
                     queued_folders: sequence,
                     enrolled_job_ids: Vec::new(),
+                    unplanned: Vec::new(),
                     completed_at: Utc::now(),
                 },
             ))

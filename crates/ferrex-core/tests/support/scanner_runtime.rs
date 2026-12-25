@@ -630,6 +630,7 @@ pub fn scan_event_seed_completed(
         mode,
         queued_folders,
         enrolled_job_ids: Vec::new(),
+        unplanned: Vec::new(),
         completed_at: Utc::now(),
     })
 }

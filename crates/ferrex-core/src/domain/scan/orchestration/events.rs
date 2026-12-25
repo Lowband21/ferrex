@@ -12,6 +12,7 @@ use crate::{
 use super::{
     job::{JobHandle, JobId, JobKind, JobPayload, JobPriority},
     lease::LeaseId,
+    work_planning::PlanningError,
 };
 
 /// Metadata envelope attached to every orchestrator job event.
@@ -166,6 +167,9 @@ pub struct ScanSeedSummary {
     /// were dropped from the broadcast stream.
     #[serde(default)]
     pub enrolled_job_ids: Vec<JobId>,
+    /// Folders that could not be planned, so nothing of them was queued.
+    #[serde(default)]
+    pub unplanned: Vec<PlanningError>,
     pub completed_at: DateTime<Utc>,
 }
 

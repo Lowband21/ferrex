@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH done AS (\n                UPDATE orchestrator_jobs\n                SET state='completed',\n                    lease_owner=NULL,\n                    lease_id=NULL,\n                    lease_expires_at=NULL\n                WHERE lease_id = $1 AND state='leased'\n                RETURNING library_id, kind, dedupe_key, available_at,\n                    (folder_result->>'outcome') IS NOT DISTINCT FROM 'unchanged_cursor'\n                        AS unchanged\n            ),\n            solved AS (\n                SELECT problem.id\n                FROM done\n                JOIN ferrex.media_problems problem\n                  ON problem.source = done.dedupe_key\n                WHERE problem.resolved_at IS NULL\n                  AND problem.last_seen < done.available_at\n                  AND NOT (problem.finding AND done.unchanged)\n                UNION\n                SELECT problem.id\n                FROM done\n                JOIN ferrex.media_problems problem\n                  ON problem.library_id = done.library_id\n                 AND problem.path = regexp_replace(done.dedupe_key, '^[^:]*:[^:]*:', '')\n                WHERE done.kind = $2\n                  AND problem.resolved_at IS NULL\n                  AND problem.last_seen < done.available_at\n                  AND problem.kind IN ('unmatched','ambiguous','metadata','internal')\n            ),\n            closed AS (\n                UPDATE ferrex.media_problems\n                SET resolved_at = NOW()\n                WHERE id IN (\n                    SELECT id\n                    FROM ferrex.media_problems\n                    WHERE id IN (SELECT id FROM solved)\n                    ORDER BY path, code\n                    FOR UPDATE\n                )\n            )\n            SELECT count(*) AS \"count!\" FROM done\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fee46a3234916085ad186fb93314ec6234cc982c3cbe07abecb1c293c0635a87"
+}

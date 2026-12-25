@@ -794,6 +794,7 @@ impl RuntimeTaskGraph {
                                     // Batch enqueue requests for transactional queue implementations.
                                     let mut batch: Vec<EnqueueRequest> = Vec::new();
                                     let mut provisional_folder_jobs = Vec::new();
+                                    let mut unplanned = Vec::new();
                                     for evt in actor_events {
                                         match evt {
                                             crate::domain::scan::actors::LibraryActorEvent::EnqueueFolderScan { request } => {
@@ -808,6 +809,9 @@ impl RuntimeTaskGraph {
                                                 let mut request = EnqueueRequest::new(priority, payload);
                                                 request.correlation_id = correlation_id;
                                                 batch.push(request);
+                                            }
+                                            crate::domain::scan::actors::LibraryActorEvent::Unplanned { errors } => {
+                                                unplanned = errors;
                                             }
                                             _ => {}
                                         }
@@ -868,6 +872,15 @@ impl RuntimeTaskGraph {
                                         correlation_id,
                                     } = &command
                                     {
+                                        // An empty list says that everything
+                                        // could be planned this time.
+                                        if *mode == StartMode::Bulk
+                                            && let Err(err) = enqueuer
+                                                .report_planning(library_id, *correlation_id, &unplanned)
+                                                .await
+                                        {
+                                            tracing::warn!(target: "scan::mailbox", error = %err, "failed to store which folders could not be planned");
+                                        }
                                         let mode = match mode {
                                             StartMode::Bulk => ScanSeedMode::Bulk,
                                             StartMode::Maintenance => {
@@ -881,6 +894,7 @@ impl RuntimeTaskGraph {
                                             mode,
                                             queued_folders,
                                             enrolled_job_ids,
+                                            unplanned,
                                             completed_at: chrono::Utc::now(),
                                         };
                                         events

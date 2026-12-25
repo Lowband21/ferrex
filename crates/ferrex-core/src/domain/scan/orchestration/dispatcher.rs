@@ -1,4 +1,6 @@
-use std::{any::type_name, fmt, path::PathBuf, sync::Arc};
+use std::{
+    any::type_name, collections::HashSet, fmt, path::PathBuf, sync::Arc,
+};
 
 use crate::api::types::MarkSystemCollectionsStaleRequest;
 use crate::database::repository_ports::{
@@ -19,8 +21,8 @@ use crate::domain::scan::actors::metadata::{
 };
 use crate::domain::scan::actors::{
     analyze::{AnalysisContext, MediaAnalyzeActor, MediaAnalyzed},
-    folder::FolderScanActor,
-    messages::{FolderScanOutcome, FolderScanSummary},
+    folder::{DiscoveredMedia, FolderListingPlan, FolderScanActor},
+    messages::{FolderScanOutcome, FolderScanSummary, MediaFileDiscovered},
 };
 use crate::domain::scan::orchestration::{
     context::FolderScanContext,
@@ -40,6 +42,7 @@ use crate::domain::scan::orchestration::{
         TranscriptExtractTrigger,
     },
     lease::JobLease,
+    problem::{MediaProblemLog, NoopMediaProblemLog, ProblemCode},
     queue::QueueService,
     scan_cursor::{ScanCursor, ScanCursorId, ScanCursorRepository},
     series::{
@@ -208,6 +211,16 @@ where
         deltas: Arc<dyn FolderDeltaRepository>,
     ) -> Self {
         self.folder_flow = self.folder_flow.with_delta_repository(deltas);
+        self
+    }
+
+    /// Keep what folder scans leave out and which files cannot be opened.
+    pub fn with_problem_log(
+        mut self,
+        problems: Arc<dyn MediaProblemLog>,
+    ) -> Self {
+        self.folder_flow.problems = Arc::clone(&problems);
+        self.media_pipeline_flow.problems = problems;
         self
     }
 
@@ -714,6 +727,7 @@ where
     deltas: Arc<dyn FolderDeltaRepository>,
     intelligence: Option<Arc<dyn IntelligenceRepository>>,
     collections: Option<Arc<dyn CollectionRepository>>,
+    problems: Arc<dyn MediaProblemLog>,
     /// Mark missing files instead of tombstoning them (grace period).
     defer_missing_files: bool,
     planner: FollowUpPlanner,
@@ -765,6 +779,7 @@ where
             deltas,
             intelligence: None,
             collections: None,
+            problems: Arc::new(NoopMediaProblemLog),
             defer_missing_files: false,
             planner,
             follow_ups,
@@ -891,13 +906,63 @@ where
         }
         if let Err(err) = self
             .cursors
-            .delete_by_path_prefixes(library_id, prefixes)
+            .delete_by_path_prefixes(library_id, prefixes.clone())
             .await
+        {
+            return classify_media_error(err);
+        }
+        if let Err(err) = self.problems.forget_paths(library_id, prefixes).await
         {
             return classify_media_error(err);
         }
 
         DispatchStatus::Success
+    }
+
+    /// What the listing of a folder says about the files that did not make it
+    /// into the library.
+    async fn report_problems(
+        &self,
+        lease: &JobLease,
+        context: &FolderScanContext,
+        plan: &FolderListingPlan,
+        summary: &FolderScanSummary,
+        known: HashSet<String>,
+    ) -> Result<()> {
+        let mut gone = Vec::new();
+        for path in known {
+            if matches!(tokio::fs::try_exists(&path).await, Ok(false)) {
+                gone.push(path);
+            }
+        }
+        self.problems
+            .forget_paths(context.library_id(), gone)
+            .await?;
+
+        let folder = context.folder_path_norm();
+        let mut found: Vec<_> = summary
+            .excluded_paths
+            .iter()
+            .filter_map(|(path, reason)| {
+                let code = if path == folder {
+                    ProblemCode::FolderUnreadable
+                } else {
+                    ProblemCode::of_exclusion(*reason)?
+                };
+                Some((path.clone(), code))
+            })
+            .collect();
+        // The folder of a library holds folders. Every other one should hold
+        // videos, or seasons with videos.
+        if !matches!(context, FolderScanContext::MovieLibraryRoot(_))
+            && plan.total_entries > 0
+            && plan.media_files.is_empty()
+            && plan.directories.is_empty()
+            && summary.excluded_paths.is_empty()
+        {
+            found.push((folder.to_string(), ProblemCode::FolderWithoutVideo));
+        }
+        self.problems.report(lease, found).await
     }
 
     async fn reconcile_folder_delta(
@@ -907,6 +972,7 @@ where
         discovered: Vec<
             crate::domain::scan::actors::messages::MediaFileDiscovered,
         >,
+        look_again_at: Vec<MediaFileDiscovered>,
         children: &[FolderScanContext],
     ) -> std::result::Result<
         Vec<crate::domain::scan::actors::messages::MediaFileDiscovered>,
@@ -921,6 +987,7 @@ where
             .await
             .map_err(classify_media_error)?;
         let mut delta = reconcile_direct_media(stored, discovered);
+        delta.look_again_at(look_again_at);
         // A new file in a dedicated movie folder whose movie's current file
         // is gone from the listing (deleted now, or tombstoned earlier) is
         // that movie's replacement. A file added beside a present movie file
@@ -1205,7 +1272,32 @@ where
                             | ScanReason::UserRequested
                     );
 
-            if listing_unchanged && !scan_series_children {
+            // The files with a problem are part of an unchanged listing too.
+            // Whoever starts a scan wants them tried again.
+            let explicit = matches!(
+                job.scan_reason,
+                ScanReason::BulkSeed | ScanReason::UserRequested
+            );
+            let troubled = if explicit || !listing_unchanged {
+                match self
+                    .problems
+                    .open_in_folder(
+                        context.library_id(),
+                        context.folder_path_norm(),
+                    )
+                    .await
+                {
+                    Ok(paths) => paths,
+                    Err(err) => return classify_media_error(err),
+                }
+            } else {
+                HashSet::new()
+            };
+
+            if listing_unchanged
+                && !scan_series_children
+                && troubled.is_empty()
+            {
                 debug!("listing hash unchanged, refreshing cursor + emitting completion");
 
                 // Even when we short-circuit, we still emit `FolderScanCompleted` so
@@ -1250,11 +1342,22 @@ where
                 return DispatchStatus::Success;
             }
 
-            let discovered =
-                match self.actors.folder.discover_media(&plan, job).await {
-                    Ok(files) => files,
-                    Err(err) => return classify_media_error(err),
-                };
+            let DiscoveredMedia {
+                files: discovered,
+                excluded_paths: left_out,
+            } = match self.actors.folder.sort_media(&plan, job).await {
+                Ok(media) => media,
+                Err(err) => return classify_media_error(err),
+            };
+            let look_again_at = if explicit {
+                discovered
+                    .iter()
+                    .filter(|media| troubled.contains(&media.path_norm))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let children = match self
                 .actors
                 .folder
@@ -1266,7 +1369,13 @@ where
             };
 
             let discovered = match self
-                .reconcile_folder_delta(&context, &plan, discovered, &children)
+                .reconcile_folder_delta(
+                    &context,
+                    &plan,
+                    discovered,
+                    look_again_at,
+                    &children,
+                )
                 .await
             {
                 Ok(discovered) => discovered,
@@ -1284,6 +1393,13 @@ where
             };
             if had_cursor {
                 summary.outcome = FolderScanOutcome::Changed;
+            }
+            summary.excluded_paths.extend(left_out);
+            if let Err(err) = self
+                .report_problems(lease, &context, &plan, &summary, troubled)
+                .await
+            {
+                return classify_media_error(err);
             }
 
             if let FolderScanContext::Series(series_ctx) = &context
@@ -1520,6 +1636,7 @@ where
     series_coordinator: Arc<SeriesCoordinator>,
     intelligence: Option<Arc<dyn IntelligenceRepository>>,
     collections: Option<Arc<dyn CollectionRepository>>,
+    problems: Arc<dyn MediaProblemLog>,
     timed_text: Option<TimedTextRuntime>,
     planner: FollowUpPlanner,
     follow_ups: FollowUpEnqueuer<Q, E>,
@@ -1562,6 +1679,7 @@ where
             series_coordinator,
             intelligence: None,
             collections: None,
+            problems: Arc::new(NoopMediaProblemLog),
             timed_text: None,
             planner,
             follow_ups,
@@ -1636,7 +1754,7 @@ where
                 self.handle_series_resolve(lease.into(), job).await
             }
             JobPayload::MediaAnalyze(job) => {
-                self.handle_media_analyze(lease.into(), job).await
+                self.handle_media_analyze(lease, job).await
             }
             JobPayload::MetadataEnrich(job) => {
                 self.handle_metadata_enrich(lease.into(), job).await
@@ -1656,14 +1774,29 @@ where
 
     async fn handle_media_analyze(
         &self,
-        parent: FollowUpParent,
+        lease: &JobLease,
         job: &MediaAnalyzeJob,
     ) -> DispatchStatus {
+        let parent = FollowUpParent::from(lease);
         // TODO: Refactor clone
         let analyzed = match self.actors.analyze.analyze(job.clone()).await {
             Ok(result) => result,
             Err(err) => return classify_media_error(err),
         };
+
+        // The file still gets its place in the library, by its name.
+        if let Some(error) = &analyzed.analysis.probe_error
+            && path_exists(&job.path_norm).await
+        {
+            let code = ProblemCode::of_probe(error, job.fingerprint.size);
+            if let Err(err) = self
+                .problems
+                .report(lease, vec![(job.path_norm.clone(), code)])
+                .await
+            {
+                return classify_media_error(err);
+            }
+        }
 
         if let Err(err) = self
             .events
@@ -1824,6 +1957,7 @@ where
                 technical: None,
                 demo_note: None,
                 tmdb_id_hint: None,
+                probe_error: None,
             },
             thumbnails: vec![],
         };
@@ -1927,6 +2061,7 @@ where
                     technical: None,
                     demo_note: None,
                     tmdb_id_hint: None,
+                    probe_error: None,
                 },
                 thumbnails: vec![],
             },
@@ -2573,6 +2708,7 @@ mod tests {
                     technical: None,
                     demo_note: None,
                     tmdb_id_hint: None,
+                    probe_error: None,
                 },
                 thumbnails: vec![],
             })
@@ -2641,6 +2777,7 @@ mod tests {
                     technical: None,
                     demo_note: None,
                     tmdb_id_hint: None,
+                    probe_error: None,
                 },
                 thumbnails: vec![],
             };

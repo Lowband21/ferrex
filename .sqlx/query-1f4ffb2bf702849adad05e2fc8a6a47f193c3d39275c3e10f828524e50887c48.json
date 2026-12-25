@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(\n            (\n                SELECT file.file_path\n                FROM media_files file\n                WHERE file.media_id = image.media_id\n                  AND file.library_id = $1\n                ORDER BY file.is_available DESC, file.file_path\n                LIMIT 1\n            ),\n            (\n                SELECT state.series_root_path\n                FROM series_scan_state state\n                WHERE state.library_id = $1\n                  AND state.series_id = COALESCE(\n                      (\n                          SELECT season.series_id\n                          FROM season_references season\n                          WHERE season.id = image.media_id\n                      ),\n                      image.media_id\n                  )\n                ORDER BY state.series_root_path\n                LIMIT 1\n            )\n        ) AS path\n        FROM tmdb_image_variants image\n        WHERE image.id = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1f4ffb2bf702849adad05e2fc8a6a47f193c3d39275c3e10f828524e50887c48"
+}

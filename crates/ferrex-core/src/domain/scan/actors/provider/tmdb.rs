@@ -4132,6 +4132,7 @@ impl SeriesMetadataProvider for TmdbMetadataActor {
                 technical: None,
                 demo_note: None,
                 tmdb_id_hint: Some(series_ref.tmdb_id),
+                probe_error: None,
             },
             thumbnails: Vec::new(),
         };

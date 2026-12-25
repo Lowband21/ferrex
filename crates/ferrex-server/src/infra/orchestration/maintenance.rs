@@ -451,12 +451,21 @@ impl MaintenanceScheduler {
         errors: &[PlanningError],
     ) -> bool {
         let details: Vec<_> = errors.iter().map(planning_detail).collect();
-        let last_error = errors.first().map(|error| error.code);
-        match self
+        let last_error = errors.first().map(|error| error.code.as_str());
+        let started = self
             .sweeps
             .begin(correlation_id, library_id, last_error, &details)
-            .await
-        {
+            .await;
+        // The run has to be there before a problem can point to it.
+        let started = match started {
+            Ok(true) => self
+                .orchestrator
+                .report_planning(library_id, correlation_id, errors)
+                .await
+                .map(|()| true),
+            other => other,
+        };
+        match started {
             Ok(started) => started,
             Err(err) => {
                 warn!(

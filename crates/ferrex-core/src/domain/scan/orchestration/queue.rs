@@ -12,6 +12,7 @@ use super::{
     context::SeriesRootPath,
     job::{EnqueueRequest, JobHandle, JobId, JobKind, JobPriority, JobState},
     lease::{DequeueRequest, JobLease, LeaseRenewal},
+    work_planning::PlanningError,
 };
 use crate::domain::scan::actors::{FolderScanResult, index::IndexingChange};
 use crate::types::{LibraryId, MediaID, SeriesID};
@@ -211,6 +212,17 @@ pub trait QueueService: Send + Sync {
         &self,
         _lease: &JobLease,
         _result: &FolderScanResult,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Keep which folders of a library could not be planned. The ones that are
+    /// not among them any more are in order again.
+    async fn report_planning(
+        &self,
+        _library_id: LibraryId,
+        _correlation_id: Option<Uuid>,
+        _errors: &[PlanningError],
     ) -> Result<()> {
         Ok(())
     }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id, attempts, payload, correlation_id\n            FROM orchestrator_jobs\n            WHERE lease_id = $1::uuid AND state = 'leased'\n            FOR UPDATE\n            ",
+  "query": "\n            SELECT id, attempts, payload, correlation_id, library_id, dedupe_key\n            FROM orchestrator_jobs\n            WHERE lease_id = $1::uuid AND state = 'leased'\n            FOR UPDATE\n            ",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,16 @@
         "ordinal": 3,
         "name": "correlation_id",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "dedupe_key",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -33,8 +43,10 @@
       false,
       false,
       false,
-      true
+      true,
+      false,
+      false
     ]
   },
-  "hash": "386f193c8d84b877df2947af35a35a27747539c84e666ae2ffea288961ac4ca4"
+  "hash": "2bd3093f7eaa53f0b32d39cbddcd460091b37467cb4464d18b6c28c931459e4b"
 }

@@ -37,6 +37,9 @@ pub struct AnalysisContext {
     pub technical: Option<MediaFileMetadata>,
     pub demo_note: Option<String>,
     pub tmdb_id_hint: Option<u64>,
+    /// Why the file could not be read as a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_error: Option<String>,
 }
 
 #[async_trait]
@@ -82,6 +85,7 @@ impl MediaAnalyzeActor for DefaultMediaAnalyzeActor {
                         "metadata probe skipped in demo mode".into(),
                     ),
                     tmdb_id_hint: None,
+                    probe_error: None,
                 },
                 thumbnails: Vec::new(),
             });
@@ -107,14 +111,14 @@ impl MediaAnalyzeActor for DefaultMediaAnalyzeActor {
             ))
         })?;
 
-        let technical = match extraction {
-            Ok(metadata) => Some(metadata),
+        let (technical, probe_error) = match extraction {
+            Ok(metadata) => (Some(metadata), None),
             Err(err) => {
                 warn!(
                     "Metadata extraction failed for {}: {}",
                     command.path_norm, err
                 );
-                None
+                (None, Some(err.to_string()))
             }
         };
 
@@ -132,6 +136,7 @@ impl MediaAnalyzeActor for DefaultMediaAnalyzeActor {
                 technical,
                 demo_note: None,
                 tmdb_id_hint: None,
+                probe_error,
             },
             thumbnails: Vec::new(),
         })

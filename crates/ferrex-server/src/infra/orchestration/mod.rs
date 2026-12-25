@@ -20,7 +20,9 @@ use ferrex_core::api::{
 };
 use ferrex_core::application::unit_of_work::AppUnitOfWork;
 use ferrex_core::database::PostgresDatabase;
-use ferrex_core::database::repositories::media::PostgresMediaRepository;
+use ferrex_core::database::repositories::{
+    media::PostgresMediaRepository, media_problems::MediaProblems,
+};
 use ferrex_core::database::repository_ports::transcripts::{
     TranscriptProcessingState, TranscriptStatusFilter,
 };
@@ -50,6 +52,7 @@ use ferrex_core::domain::scan::orchestration::{
     },
     lease::{DequeueRequest, JobLease},
     missing::{MissingMediaRepository, MissingMediaSettler},
+    problem::MediaProblemLog,
     queue::{DurableJobState, QueueService},
     runtime::{
         InProcJobEventBus, LibraryActorHandle, LibraryCommandExecutor,
@@ -61,6 +64,7 @@ use ferrex_core::domain::scan::orchestration::{
         DefaultSeriesResolver, SeriesMetadataProvider, SeriesResolverPort,
     },
     series_state::PostgresSeriesScanStateRepository,
+    work_planning::PlanningError,
 };
 use ferrex_core::domain::scan::{
     FileChangeEventBus, FsWatchConfig, FsWatchObserver, FsWatchService,
@@ -207,6 +211,7 @@ impl ScanOrchestrator {
 
         let delta_repo =
             Arc::new(PostgresMediaRepository::new(queue.pool().clone()));
+        let problems = Arc::new(MediaProblems::new(queue.pool().clone()));
         let missing_file_grace =
             std::time::Duration::from_millis(config.missing_files.grace_ms);
         let missing_files = Arc::new(
@@ -227,6 +232,7 @@ impl ScanOrchestrator {
             correlations.clone(),
         )
         .with_delta_repository(delta_repo)
+        .with_problem_log(problems)
         .with_missing_file_grace(missing_file_grace)
         .with_intelligence_repository(unit_of_work.intelligence.clone())
         .with_collection_repository(unit_of_work.collections.clone());
@@ -387,9 +393,24 @@ impl ScanOrchestrator {
         folders: Vec<String>,
     ) -> Result<()> {
         self.cursors
-            .delete_by_path_prefixes(library_id, folders)
+            .delete_by_path_prefixes(library_id, folders.clone())
             .await?;
-        Ok(())
+        MediaProblems::new(self.runtime.queue().pool().clone())
+            .forget_paths(library_id, folders)
+            .await
+    }
+
+    /// Keep which folders a sweep could not plan.
+    async fn report_planning(
+        &self,
+        library_id: LibraryId,
+        correlation_id: Uuid,
+        errors: &[PlanningError],
+    ) -> Result<()> {
+        self.runtime
+            .queue()
+            .report_planning(library_id, Some(correlation_id), errors)
+            .await
     }
 
     /// Count the ready work again after a library was paused or goes on.
