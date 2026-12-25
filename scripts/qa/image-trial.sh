@@ -89,6 +89,12 @@ stop() {
 	((took <= 10)) || logs | tail -n 15
 }
 
+# written_down: what the server says once its database is on the disk, if it
+# did so since its last start.
+written_down() {
+	logs | grep -o 'settings are kept here\|the database has written .*' | tail -n 1 | grep '^the'
+}
+
 # owners FOLDER: whom the files belong to, seen from the machine.
 owners() { find "$WORK/$1" -printf '%U:%G\n' | sort -u | paste -sd' '; }
 
@@ -246,9 +252,18 @@ sign_in
 expect "the library is back" "$(ask GET /admin/libraries)" '*"name":"Films"*"path":"/media/films"*'
 
 say "Stopping and starting"
+# This database is new, so there is a lot to write to the disk. Once that is
+# done, the server ends within the ten seconds that a runtime gives it.
+since=$SECONDS
+until written="$(written_down)"; do
+	((SECONDS - since < 180))
+	sleep 0.5
+done
+echo "    $written"
 stop
 expect "it stopped by itself after $took seconds" \
 	"$("$RUNTIME" inspect -f '{{.State.ExitCode}}' "$NAME")" 0
+expect "before a runtime would have ended it" "$((took <= 10))" 1
 "$RUNTIME" start "$NAME" >/dev/null
 wait_until_well
 "$RUNTIME" kill "$NAME" >/dev/null
