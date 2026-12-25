@@ -83,6 +83,11 @@ impl Database {
         })
     }
 
+    /// Whether a server has kept its own database in this home.
+    pub fn is_in(home: &Path) -> bool {
+        home.join(cluster::DATA).exists()
+    }
+
     /// How to connect to it. It can hold a password.
     pub fn address(&self) -> &str {
         &self.address

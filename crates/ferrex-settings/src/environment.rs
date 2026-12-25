@@ -12,6 +12,13 @@ use crate::{
 };
 use std::{collections::BTreeMap, io, time::Duration};
 
+/// What the example for `.env` had for folders. Many people have it in theirs
+/// and never chose one.
+const EXAMPLES: [(&str, &str); 2] = [
+    ("CACHE_DIR", "./cache"),
+    ("TRANSCODE_CACHE_DIR", "./cache/transcode"),
+];
+
 /// What the environment says.
 #[derive(Debug, Default)]
 pub struct Reading {
@@ -42,7 +49,9 @@ pub fn read(
     let given = |name: &str| {
         variable(name)
             .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
+            .filter(|text| {
+                !text.is_empty() && !EXAMPLES.contains(&(name, text.as_str()))
+            })
     };
     let mut reading = Reading::default();
     for setting in catalog::settings() {
@@ -207,7 +216,11 @@ mod tests {
     #[test]
     fn a_mistake_is_named_and_an_empty_field_is_none() {
         let name = name(WATCH_EVERY.setting());
-        let reading = environment(&[(&name, "often"), ("TMDB_API_KEY", " ")]);
+        let reading = environment(&[
+            (&name, "often"),
+            ("TMDB_API_KEY", " "),
+            ("CACHE_DIR", "./cache"),
+        ]);
         assert!(reading.layer.is_empty());
         assert_eq!(reading.problems.len(), 1);
         assert_eq!(reading.problems[0].place, name);

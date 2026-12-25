@@ -12,7 +12,7 @@ use crate::{
     loader,
     models::sources::EnvConfig,
     store::{self, Store},
-    util::{is_mapped, mapped_places},
+    util::{is_mapped, mapped_places, mounts},
 };
 use anyhow::{Context, bail, ensure};
 use ferrex_settings::catalog::{backup, folders};
@@ -25,7 +25,7 @@ use std::{
     collections::BTreeSet,
     env,
     fs::{self, Metadata},
-    io,
+    io, iter,
     os::unix::{
         fs::{FileTypeExt, MetadataExt, chown, lchown},
         process::CommandExt,
@@ -133,15 +133,24 @@ fn groups_of_graphics() -> impl Iterator<Item = u32> {
 /// elsewhere.
 fn make_ready(home: &Path, user: u32, group: u32) {
     let settings = Store::open(home.to_owned()).settings();
-    // A share can refuse this and still be writable for the user.
-    if let Err(error) = hand_over(home, user, group) {
-        eprintln!(
-            "warning: {} does not belong to user {user} and group {group}, \
-             and that cannot be changed: {error}",
-            home.display()
-        );
+    let mounts = mounts().unwrap_or_default();
+    let env = EnvConfig::gather();
+    let cache = loader::cache(&env, &settings, home, Some(&mounts));
+    // Nobody but Ferrex keeps anything in the older folder for the cache.
+    let older = loader::older_cache(&mounts).filter(|older| {
+        let folder = older.clone();
+        cache.root == *older && patiently(|| fs::metadata(folder)).is_some()
+    });
+    for own in iter::once(home).chain(older.as_deref()) {
+        // A share can refuse this and still be writable for the user.
+        if let Err(error) = hand_over(own, user, group) {
+            eprintln!(
+                "warning: {} does not belong to user {user} and group \
+                 {group}, and that cannot be changed: {error}",
+                own.display()
+            );
+        }
     }
-    let cache = loader::cache(&EnvConfig::gather(), &settings, home);
     let review = cache.review();
     let mut wanted = vec![
         cache.root,
@@ -153,7 +162,6 @@ fn make_ready(home: &Path, user: u32, group: u32) {
     wanted.extend(settings.get(&backup::FOLDER));
     wanted.retain(|folder| folder.is_absolute() && !folder.starts_with(home));
 
-    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let media = settings.get(&folders::MEDIA);
     wanted.extend(to_choose(&mounts, media.as_deref()));
     // The user tries out afterwards what works. A share that never answers

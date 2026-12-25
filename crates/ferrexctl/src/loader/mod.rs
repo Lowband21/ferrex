@@ -22,6 +22,7 @@ use crate::{
     },
     older,
     store::{self, Store},
+    util::{is_mapped_itself, mounts},
     validation::{self, ConfigWarnings},
 };
 use error::ConfigLoadError;
@@ -142,7 +143,7 @@ fn compose(
         scanner_source,
     };
 
-    let mut cache = cache(env, &settings, home);
+    let mut cache = cache(env, &settings, home, mounts().as_deref());
     replace_broken(&mut cache, home);
     let mut config = Config {
         server: ServerConfig {
@@ -185,14 +186,23 @@ fn compose(
     Ok((config, warnings))
 }
 
+/// The folder for the cache that a container gets from an older Compose file or
+/// template. Many people update without ever changing theirs.
+pub(crate) fn older_cache(mounts: &str) -> Option<PathBuf> {
+    let folder = PathBuf::from("/app/cache");
+    is_mapped_itself(mounts, &folder).then_some(folder)
+}
+
 /// The folders for everything that Ferrex can make again, as people want them.
 pub(crate) fn cache(
     env: &EnvConfig,
     settings: &Settings,
     home: &Path,
+    mounts: Option<&str>,
 ) -> CacheConfig {
     let root = settings
         .get(&folders::CACHE)
+        .or_else(|| older_cache(mounts?))
         .unwrap_or_else(|| home.join("cache"));
     let below = |chosen: Option<PathBuf>, name| {
         chosen.unwrap_or_else(|| root.join(name))
@@ -324,18 +334,35 @@ mod tests {
         home: &Path,
         set: &[(&str, Value)],
     ) -> (Config, ConfigWarnings) {
+        let env = EnvConfig {
+            dev_mode: Some(true),
+            ..EnvConfig::default()
+        };
+        compose(&env, Arc::new(settings(set)), home, false).unwrap()
+    }
+
+    fn settings(set: &[(&str, Value)]) -> Settings {
         let mut layer = Layer::default();
         for (key, value) in set {
             let setting = ferrex_settings::catalog::find(key).unwrap();
             let value = setting.kind.check(value).unwrap();
             layer.set(setting, Some(value));
         }
-        let env = EnvConfig {
-            dev_mode: Some(true),
-            ..EnvConfig::default()
+        Settings::new(Declared::default(), layer)
+    }
+
+    #[test]
+    fn an_older_container_goes_on_with_its_cache_folder() {
+        let root = |set: &[(&str, Value)], mounts| {
+            let (env, home) = (EnvConfig::default(), Path::new("/config"));
+            cache(&env, &settings(set), home, mounts).root
         };
-        let settings = Settings::new(Declared::default(), layer);
-        compose(&env, Arc::new(settings), home, false).unwrap()
+        let older = "9 8 8:1 /ferrex/cache /app/cache rw - ext4 /dev/sda1 rw";
+        assert_eq!(root(&[], Some(older)), Path::new("/app/cache"));
+        assert_eq!(root(&[], Some("")), Path::new("/config/cache"));
+        assert_eq!(root(&[], None), Path::new("/config/cache"));
+        let chosen = [("folders.cache", Value::Text("/ssd".into()))];
+        assert_eq!(root(&chosen, Some(older)), Path::new("/ssd"));
     }
 
     #[cfg(unix)]

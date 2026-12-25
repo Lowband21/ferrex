@@ -11,6 +11,7 @@ use crate::infra::{
     backup::{self, Places, missed},
     config::models::Replaced,
     connections,
+    database::Database,
     folders::{MISSING, PATIENCE, SILENT, Wrong},
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -308,24 +309,45 @@ async fn database(state: &AppState) -> Vec<Found> {
 fn home(state: &AppState) -> Vec<Found> {
     let home = state.settings_store().home();
     let goes = &state.needs().0.goes;
-    if !goes.get_or_init(|| goes_with_the_container(home)) {
-        return Vec::new();
-    }
+    let goes = goes.get_or_init(|| goes_with_the_container(home));
+    Vec::from_iter(goes.then(|| lost_with_the_container(home)))
+}
+
+/// What an update takes along. A backup is not brought back into a database
+/// that is there already, so whoever has one elsewhere needs other help.
+fn lost_with_the_container(home: &Path) -> Found {
+    let is_everything = Database::is_in(home);
     let home = home.display();
-    vec![Found {
+    let (what, detail) = if is_everything {
+        (
+            "Everything is",
+            format!(
+                "No folder of the machine is mapped to {home}, so accounts, \
+                 history and settings are inside the container. Make a backup \
+                 and download it. Then set the container up again with a \
+                 folder for {home}, and put the backup into `backups` in \
+                 there before it starts."
+            ),
+        )
+    } else {
+        (
+            "Settings are",
+            format!(
+                "No folder of the machine is mapped to {home}, so settings, \
+                 keys and backups are inside the container. Copy that folder \
+                 to the machine, for example with `docker cp`. Then set the \
+                 container up again with the copy for {home}."
+            ),
+        )
+    };
+    Found {
         key: "home:container".into(),
         weight: Weight::Trouble,
-        title: "Everything is lost when the container is updated".into(),
-        detail: format!(
-            "No folder of the machine is mapped to {home}, so accounts, \
-             history and settings are inside the container. Make a backup \
-             and download it. Then set the container up again with a folder \
-             for {home}, and put the backup into `backups` in there before \
-             it starts."
-        ),
+        title: format!("{what} lost when the container is updated"),
+        detail,
         remedy: None,
         unnamed: None,
-    }]
+    }
 }
 
 fn settings(state: &AppState) -> Vec<Found> {
@@ -992,6 +1014,23 @@ mod tests {
                 .to_owned(),
         );
         assert_eq!(look(Err("does not answer")), [full, closed]);
+    }
+
+    #[test]
+    fn an_update_only_takes_along_what_is_in_the_container() {
+        let home = tempfile::tempdir().unwrap();
+        let lost = || lost_with_the_container(home.path());
+        assert_eq!(
+            lost().title,
+            "Settings are lost when the container is updated"
+        );
+        assert!(!lost().detail.contains("accounts"));
+        std::fs::create_dir(home.path().join("postgres")).unwrap();
+        assert_eq!(
+            lost().title,
+            "Everything is lost when the container is updated"
+        );
+        assert!(lost().detail.contains("accounts, history and settings"));
     }
 
     #[test]

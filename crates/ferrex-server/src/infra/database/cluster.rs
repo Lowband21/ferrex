@@ -18,6 +18,8 @@ use std::{
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
 
+/// What the folder with the data is called in the server's home.
+pub const DATA: &str = "postgres";
 /// What a leftover PostgreSQL gets to write everything down.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// What the programs may know about the machine. Everything else is meant for
@@ -70,7 +72,7 @@ pub struct Cluster {
 
 impl Cluster {
     pub fn new(programs: PathBuf, home: &Path) -> Self {
-        let (home, data) = (home.to_owned(), home.join("postgres"));
+        let (home, data) = (home.to_owned(), home.join(DATA));
         Self {
             programs,
             home,

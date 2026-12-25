@@ -395,6 +395,19 @@ if "$RUNTIME" compose version >/dev/null 2>&1; then
 		"$RUNTIME" compose up -d >/dev/null 2>&1
 		wait_until_well
 		expect "$example keeps the owner" "$(owners "$example/config")" 1000:1000
+		if [[ "$example" == *postgres ]]; then
+			# Older files have a folder for the cache, but none for /config.
+			mkdir -p cache/images
+			echo "a poster" >cache/images/metropolis.jpg
+			sed -i 's|\./config:/config|./cache:/app/cache|' compose.yml
+			"$RUNTIME" compose up -d >/dev/null 2>&1
+			wait_until_well
+			sleep 2
+			expect "an older file goes on with its cache" "$(ls -m cache)" 'images, review, *'
+			expect "all of it belongs to the chosen user" "$(owners "$example/cache")" 1000:1000
+			expect "the log says what that file lacks" "$(logs)" \
+				'*Settings are lost when the container is updated*'
+		fi
 		"$RUNTIME" compose down >/dev/null 2>&1
 		cd "$WORK"
 	done

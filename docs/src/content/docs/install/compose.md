@@ -28,6 +28,22 @@ docker compose pull
 docker compose up -d
 ```
 
+### From an older version
+
+Earlier files started three containers. They still work, but have no folder for the settings, keys and backups, which would be lost with the container. If you updated already, copy them out of it first:
+
+```bash
+docker cp ferrex_media_server:/config config
+```
+
+Then add the folder below `volumes` of `ferrex`, and run `docker compose up -d`:
+
+```yaml
+      - ./config:/config
+```
+
+The artwork stays in the folder `cache`. Ferrex does not use Redis any more, so you can remove the service `cache`, and its name below `depends_on`. `docker compose up -d --remove-orphans` then removes its container as well.
+
 ## Back up
 
 Back up the folder `config`. [What to leave out](/install/#back-up).

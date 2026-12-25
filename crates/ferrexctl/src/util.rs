@@ -29,21 +29,25 @@ pub fn in_a_container() -> bool {
     env::var_os("PUID").is_some()
 }
 
+/// What the system says about everything that is mapped into this container.
+pub fn mounts() -> Option<String> {
+    if !in_a_container() {
+        return None;
+    }
+    fs::read_to_string("/proc/self/mountinfo").ok()
+}
+
 /// Whether a folder is a part of the container, which takes it along when
 /// somebody replaces it.
 pub fn goes_with_the_container(folder: &Path) -> bool {
-    if !in_a_container() {
-        return false;
-    }
-    let mounts = fs::read_to_string("/proc/self/mountinfo").ok();
-    let folder = fs::canonicalize(folder).ok();
-    mounts
-        .zip(folder)
-        .is_some_and(|(mounts, folder)| !is_mapped(&mounts, &folder))
+    mounts().is_some_and(|mounts| {
+        let folder = fs::canonicalize(folder);
+        folder.is_ok_and(|folder| !is_mapped(&mounts, &folder))
+    })
 }
 
-/// Whether a folder, or one above it, comes from outside of this container.
-/// `mounts` is what the system says in `/proc/self/mountinfo`.
+/// Whether a folder, or one above it, comes from outside of this container,
+/// going by its [`mounts`].
 pub fn is_mapped(mounts: &str, folder: &Path) -> bool {
     mapped_places(mounts).any(|place| folder.starts_with(place))
 }

@@ -22,6 +22,16 @@ Ferrex keeps everything in `/mnt/user/appdata/ferrex`. If your appdata share use
 
 Press **Check for Updates** on the Docker page, and then **apply update** beside ferrex.
 
+### From an older version
+
+Earlier templates have no folder for the settings, keys and backups, which would be lost with the container. If you updated already, copy them out of it first, in Unraid's terminal:
+
+```bash
+docker cp ferrex:/config/. /mnt/user/appdata/ferrex
+```
+
+Then edit the container, choose **Add another Path, Port, Variable, Label or Device**, and add a path with the container path `/config` and the host path `/mnt/user/appdata/ferrex`. The artwork is in there already, so you can remove **Cache Path**. Ferrex does not use Redis any more, and **Redis URL** can go as well.
+
 ## Back up
 
 Back up `/mnt/user/appdata/ferrex`. [What to leave out](/install/#back-up).
