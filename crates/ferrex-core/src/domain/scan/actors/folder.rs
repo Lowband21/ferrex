@@ -19,8 +19,7 @@ use crate::domain::scan::actors::provider::episode_evidence::{
 use crate::domain::scan::actors::provider::evidence::is_of_extra;
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieScanHierarchy, ScanNodeKind, SeasonFolderPath,
-    SeasonFolderScanContext, SeasonLink, SeriesFolderScanContext, SeriesHint,
-    SeriesLink,
+    SeasonFolderScanContext, SeasonLink, SeriesHint, SeriesLink,
 };
 use crate::error::{MediaError, Result};
 use ferrex_model::{MediaID, VideoMediaType};
@@ -1084,7 +1083,8 @@ impl FolderScanActor for DefaultFolderScanActor {
 mod tests {
     use super::*;
     use crate::domain::scan::context::{
-        MovieFolderScanContext, MovieRootPath, SeriesRootPath,
+        MovieFolderScanContext, MovieRootPath, SeriesFolderScanContext,
+        SeriesRootPath,
     };
     use crate::domain::scan::orchestration::job::ScanReason;
     use crate::types::ids::LibraryId;

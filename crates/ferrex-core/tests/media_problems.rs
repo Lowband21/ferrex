@@ -29,10 +29,7 @@ use ferrex_core::{
                 FileStamp, Ignored, IgnoredFile, MediaProblemLog, ProblemCode,
                 links_in,
             },
-            queue::{
-                FailOutcome, LeaseExpiryScanner, QueueService,
-                QueueTransitionOutcome,
-            },
+            queue::{FailOutcome, QueueService, QueueTransitionOutcome},
         },
     },
     error::MediaError,

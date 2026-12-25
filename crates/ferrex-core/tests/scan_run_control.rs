@@ -27,10 +27,7 @@ use ferrex_core::{
         },
         lease::{DequeueRequest, JobLease, QueueSelector},
         persistence::PostgresQueueService,
-        queue::{
-            FailOutcome, LeaseExpiryScanner, QueueService,
-            QueueTransitionOutcome,
-        },
+        queue::{FailOutcome, QueueService, QueueTransitionOutcome},
         scan_cursor::ScanCursorId,
     },
     error::MediaError,
