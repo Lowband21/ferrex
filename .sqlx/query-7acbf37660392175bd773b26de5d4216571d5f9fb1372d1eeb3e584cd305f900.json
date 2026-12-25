@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_try_advisory_lock($1) AS \"alone!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alone!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7acbf37660392175bd773b26de5d4216571d5f9fb1372d1eeb3e584cd305f900"
+}

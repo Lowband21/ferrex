@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Moves what is there aside and begins a new schema. Its mark says that it is\n-- not complete.\nDO $$\nBEGIN\n    IF to_regnamespace('ferrex') IS NOT NULL THEN\n        ALTER SCHEMA ferrex RENAME TO ferrex_replaced;\n    END IF;\n    CREATE SCHEMA ferrex;\n    CREATE TABLE ferrex.restoring ();\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "45d5ad7ebfe17828e8cd105e717376dafc7f67ebb6171a62c01ba59903103e81"
+}

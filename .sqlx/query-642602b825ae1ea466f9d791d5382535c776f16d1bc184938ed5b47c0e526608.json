@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Drops the tables of the schema that `ferrex.clearing` names. Each of them\n-- goes at once, so that few locks are needed at a time. The mark of a restore\n-- stays until the schema goes.\nDO $$\nDECLARE\n    one text;\nBEGIN\n    FOR one IN\n        SELECT format('%I.%I', n.nspname, c.relname)\n        FROM pg_class c\n        JOIN pg_namespace n ON n.oid = c.relnamespace\n        WHERE n.nspname = current_setting('ferrex.clearing')\n          AND c.relkind IN ('r', 'p') AND c.relname <> 'restoring'\n    LOOP\n        EXECUTE 'DROP TABLE IF EXISTS ' || one || ' CASCADE';\n        COMMIT;\n    END LOOP;\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "642602b825ae1ea466f9d791d5382535c776f16d1bc184938ed5b47c0e526608"
+}

@@ -9,7 +9,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::health::{Need, Remedy, Weight};
 use ferrex_core::infra::media::providers::tmdb_api_provider::ProviderError;
 use ferrex_settings::{
-    catalog::{folders, metadata::TMDB_KEY},
+    catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
 use std::{
@@ -119,6 +119,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         needs.report("metadata", key.look(&state).await);
         needs.report("folder", library_folders(&state, &needs).await);
         needs.report("room", room(&state));
+        needs.report("backup", backups(&state));
         needs.0.looked.notify_waiters();
         tokio::select! {
             () = stop.cancelled() => return,
@@ -142,6 +143,19 @@ fn settings(state: &AppState) -> Vec<Found> {
             remedy: None,
         })
         .collect()
+}
+
+fn backups(state: &AppState) -> Vec<Found> {
+    let failed = state.backups().failed().map(|why| Found {
+        key: "backup:failed".into(),
+        weight: Weight::Attention,
+        title: "The last backup could not be made".into(),
+        detail: format!("{why}. The server tries again in an hour."),
+        remedy: Some(Remedy::OpenSetting {
+            key: catalog::backup::FOLDER.name().into(),
+        }),
+    });
+    failed.into_iter().collect()
 }
 
 /// What the metadata provider said about the key, and when.
@@ -334,7 +348,8 @@ fn room(state: &AppState) -> Vec<Found> {
     found
 }
 
-fn free(path: &Path) -> Option<u64> {
+/// How many bytes are left on the disk of a folder.
+pub fn free(path: &Path) -> Option<u64> {
     let about = rustix::fs::statvfs(path).ok()?;
     Some(about.f_bavail.saturating_mul(about.f_frsize))
 }

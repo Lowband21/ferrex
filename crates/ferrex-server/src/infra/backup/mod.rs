@@ -1,0 +1,595 @@
+//! Backups of everything that cannot be found out again.
+//!
+//! One is made every day, before an update changes the database and before a
+//! restore replaces it. A restore happens while the server starts, before
+//! anything uses the database. That is also when a database that was lost
+//! comes back by itself.
+
+pub mod archive;
+mod copy;
+
+use crate::infra::{
+    app_state::AppState,
+    config::store::{Author, Store},
+    http_app::release_version,
+    lifecycle, needs,
+};
+use anyhow::{Context, bail, ensure};
+use archive::Files;
+use chrono::{
+    DateTime, Days, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc,
+};
+use ferrex_console::backup::{self as wire, Holds, Why};
+use ferrex_settings::{catalog::backup as settings, write_size};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sqlx::PgPool;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+
+/// How a file begins while it is being uploaded.
+pub const UPLOADING: &str = ".uploading-";
+/// What to restore at the next start.
+const NEXT: &str = "restore-next.json";
+/// How the last restore ended.
+const LAST: &str = "restored.json";
+/// How many to keep of those that were made before something else.
+const KEPT_BEFORE: usize = 5;
+/// What a backup leaves free on its disk. Often the database is on the same
+/// one, and it stops when nothing is left.
+const SPARE: u64 = 1 << 30;
+/// The server has more important things to do right after its start.
+const SETTLE: Duration = Duration::from_secs(300);
+/// After a backup that could not be made.
+const TRY_AGAIN: Duration = Duration::from_secs(3_600);
+
+/// Where the backups are and what goes into them.
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// The server's home.
+    pub home: PathBuf,
+    /// The folder with the backups.
+    pub folder: PathBuf,
+}
+
+impl Places {
+    /// The places that the settings name.
+    pub fn of(store: &Store) -> Self {
+        let home = store.home().to_path_buf();
+        let folder = store.settings().get(&settings::FOLDER);
+        let folder = folder.unwrap_or_else(|| home.join("backups"));
+        Self { home, folder }
+    }
+}
+
+/// What is going on with backups in this process.
+#[derive(Debug, Clone, Default)]
+pub struct Backups(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    /// Only one is made at a time.
+    alone: tokio::sync::Mutex<()>,
+    busy: Mutex<Option<(DateTime<Utc>, f32)>>,
+    failed: Mutex<Option<(DateTime<Utc>, String)>>,
+}
+
+impl Backups {
+    /// Everything the console shows.
+    pub fn view(&self, store: &Store) -> wire::Backups {
+        let places = Places::of(store);
+        let chosen = store.settings();
+        let hour = chosen.get(&settings::HOUR);
+        let next = times(Local::now().naive_local(), hour).1;
+        let restored: Option<Restored> = read_json(&places.home.join(LAST));
+        wire::Backups {
+            folder: places.folder.display().to_string(),
+            next_at: chosen.get(&settings::DAILY).then(|| said(utc(next))),
+            busy: lock(&self.0.busy).map(|(since, done)| wire::Busy {
+                since: said(since),
+                done,
+            }),
+            failed: self.failed(),
+            restored: restored.map(|one| wire::Restored {
+                name: one.name,
+                at: said(one.at),
+                failed: one.failed,
+            }),
+            list: list(&places.folder),
+        }
+    }
+
+    /// Why the last one could not be made.
+    pub fn failed(&self) -> Option<String> {
+        lock(&self.0.failed).as_ref().map(|(_, why)| why.clone())
+    }
+
+    /// Whether one is being made.
+    pub fn is_busy(&self) -> bool {
+        lock(&self.0.busy).is_some()
+    }
+
+    /// Makes a backup and removes those that are too many afterwards.
+    pub async fn make(
+        &self,
+        pool: PgPool,
+        store: &Store,
+        why: Why,
+    ) -> anyhow::Result<()> {
+        let Ok(_alone) = self.0.alone.try_lock() else {
+            bail!("a backup is already being made");
+        };
+        let places = Places::of(store);
+        let keep = store.settings().get(&settings::KEEP);
+        let since = Utc::now();
+        *lock(&self.0.busy) = Some((since, 0.0));
+        let progress = {
+            let inner = Arc::clone(&self.0);
+            move |done| *lock(&inner.busy) = Some((since, done))
+        };
+        let made = make(pool, places, why, keep, progress).await;
+        *lock(&self.0.busy) = None;
+        *lock(&self.0.failed) =
+            made.as_ref().err().map(|e| (Utc::now(), format!("{e:#}")));
+        made
+    }
+
+    /// When one could not be made, there is no use in trying at once again.
+    fn may_try(&self) -> bool {
+        let failed = lock(&self.0.failed);
+        failed.as_ref().is_none_or(|(at, _)| {
+            (Utc::now() - *at).to_std().is_ok_and(|ago| ago > TRY_AGAIN)
+        })
+    }
+}
+
+async fn make(
+    pool: PgPool,
+    places: Places,
+    why: Why,
+    keep: usize,
+    progress: impl FnMut(f32) + Send + 'static,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    // Compressing keeps a thread busy, so it does not take one of those that
+    // answer people.
+    let runtime = tokio::runtime::Handle::current();
+    let made = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&places.folder).with_context(|| {
+            format!("cannot create {}", places.folder.display())
+        })?;
+        runtime.block_on(ensure_room(&pool, &places.folder))?;
+        let name = name(Utc::now(), why);
+        let file = places.folder.join(&name);
+        let version = release_version();
+        runtime.block_on(archive::write(
+            &pool,
+            &places.home,
+            &file,
+            why,
+            &version,
+            progress,
+        ))?;
+        let bytes = fs::metadata(&file)?.len();
+        thin_out(&places.folder, keep);
+        anyhow::Ok((name, bytes))
+    });
+    let (name, bytes) = made.await??;
+    let seconds = started.elapsed().as_secs();
+    info!(name, bytes, seconds, "made a backup");
+    Ok(())
+}
+
+/// Better no backup than a database that stops.
+async fn ensure_room(pool: &PgPool, folder: &Path) -> anyhow::Result<()> {
+    let size = sqlx::query_scalar!(
+        r#"SELECT pg_database_size(current_database()) AS "size!""#
+    )
+    .fetch_one(pool)
+    .await?;
+    // Compressed rows take much less than tables with their indexes.
+    let wanted = u64::try_from(size).unwrap_or(0) / 2 + SPARE;
+    let free = needs::free(folder).unwrap_or(u64::MAX);
+    ensure!(
+        free >= wanted,
+        "the disk of {} has {} left, and a backup may need up to {}",
+        folder.display(),
+        write_size(free >> 20 << 20),
+        write_size(wanted >> 20 << 20)
+    );
+    Ok(())
+}
+
+/// Removes what a server that was stopped in the middle left behind.
+fn clean(folder: &Path) {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let gone = if name.starts_with(archive::MAKING) {
+            fs::remove_dir_all(entry.path())
+        } else if name.starts_with(UPLOADING) {
+            fs::remove_file(entry.path())
+        } else {
+            continue;
+        };
+        if let Err(error) = gone {
+            warn!(name = %name, %error, "cannot remove an unfinished backup");
+        }
+    }
+}
+
+/// Removes the oldest ones. Those that somebody asked for or brought here
+/// stay until somebody removes them.
+fn thin_out(folder: &Path, keep: usize) {
+    let mut all = names(folder);
+    all.sort();
+    for (why, keep) in [
+        (Why::Schedule, keep.max(1)),
+        (Why::Update, KEPT_BEFORE),
+        (Why::Restore, KEPT_BEFORE),
+    ] {
+        let such = all.iter().rev().filter(|name| parse(name).1 == why);
+        for name in such.skip(keep) {
+            if let Err(error) = fs::remove_file(folder.join(name)) {
+                warn!(name, %error, "cannot remove an old backup");
+            }
+        }
+    }
+}
+
+fn name(at: DateTime<Utc>, why: Why) -> String {
+    format!("ferrex-{}-{}.tar", at.format("%Y%m%d-%H%M%S"), why.name())
+}
+
+/// When and why a backup was made, from its name.
+fn parse(name: &str) -> (Option<DateTime<Utc>>, Why) {
+    let parse = || {
+        let rest = name.strip_prefix("ferrex-")?.strip_suffix(".tar")?;
+        let (at, why) = rest.split_at_checked(15)?;
+        let at = NaiveDateTime::parse_from_str(at, "%Y%m%d-%H%M%S").ok()?;
+        let why = why.strip_prefix('-')?;
+        let why = Why::ALL.into_iter().find(|one| one.name() == why)?;
+        Some((at.and_utc(), why))
+    };
+    parse().map_or((None, Why::Unknown), |(at, why)| (Some(at), why))
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| parse(name).0.is_some())
+        .collect()
+}
+
+/// The file of a backup, if there is one with exactly this name.
+pub fn file(store: &Store, name: &str) -> Option<PathBuf> {
+    let folder = Places::of(store).folder;
+    let known = names(&folder).iter().any(|one| one == name);
+    known.then(|| folder.join(name))
+}
+
+/// All backups in a folder, the latest first.
+fn list(folder: &Path) -> Vec<wire::Backup> {
+    let mut names = names(folder);
+    names.sort_by(|a, b| b.cmp(a));
+    names
+        .into_iter()
+        .map(|name| {
+            let file = folder.join(&name);
+            let bytes = fs::metadata(&file).map_or(0, |about| about.len());
+            let (at, why) = parse(&name);
+            let about = archive::about(&file);
+            let problem = match &about {
+                Ok(about) if about.migration > copy::latest() => {
+                    Some("It comes from a newer version of Ferrex.".into())
+                }
+                Ok(_) => None,
+                Err(error) => Some(format!("It cannot be read: {error:#}")),
+            };
+            let (version, holds, at) = match about {
+                Ok(about) => (about.version, about.holds, about.made_at),
+                Err(_) => {
+                    (String::new(), Holds::default(), at.unwrap_or_default())
+                }
+            };
+            let made_at = said(at);
+            wire::Backup {
+                name,
+                made_at,
+                why,
+                bytes,
+                version,
+                holds,
+                problem,
+            }
+        })
+        .collect()
+}
+
+/// Takes a file from somewhere else into the folder, if it is a backup.
+pub fn take_in(
+    store: &Store,
+    file: tempfile::NamedTempFile,
+) -> anyhow::Result<()> {
+    let about = archive::about(file.path())?;
+    let name = name(about.made_at, Why::Uploaded);
+    file.persist(Places::of(store).folder.join(name))?;
+    Ok(())
+}
+
+/// A restore that somebody asked for.
+#[derive(Debug, Serialize, Deserialize)]
+struct Wanted {
+    name: String,
+    by: Author,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Restored {
+    name: String,
+    at: DateTime<Utc>,
+    failed: Option<String>,
+}
+
+/// Restores a backup: the server stops, and does it when it starts again.
+pub fn restore(state: &AppState, name: &str, by: Author) -> anyhow::Result<()> {
+    restore_next(state.settings_store(), name, by)?;
+    lifecycle::start_again(&state.context().shutdown_token());
+    Ok(())
+}
+
+/// Has a backup restored when the server starts the next time.
+pub fn restore_next(
+    store: &Store,
+    name: &str,
+    by: Author,
+) -> anyhow::Result<()> {
+    let file = file(store, name).context("there is no such backup")?;
+    let about = archive::about(&file)?;
+    ensure!(
+        about.migration <= copy::latest(),
+        "this backup comes from a newer version of Ferrex"
+    );
+    info!(name, by = by.name, "restoring a backup");
+    let wanted = Wanted {
+        name: name.into(),
+        by,
+    };
+    write_json(&store.home().join(NEXT), &wanted)?;
+    Ok(())
+}
+
+/// Does what has to be done before the server uses its database: a restore
+/// that somebody asked for, the return of a database that was lost, or a
+/// backup before an update changes it.
+pub async fn before_start(pool: &PgPool, store: &Store) -> anyhow::Result<()> {
+    let places = Places::of(store);
+    clean(&places.folder);
+    let keep = store.settings().get(&settings::KEEP);
+    let next = places.home.join(NEXT);
+    copy::settle(pool).await?;
+    let version = copy::version(pool).await?;
+    if let Some(Wanted { name, .. }) = read_json(&next) {
+        // Forgotten first, so that a server that dies of it starts normally.
+        fs::remove_file(&next)?;
+        let done = async {
+            if version.is_some() && !is_empty(pool).await? {
+                let before = Why::Restore;
+                make(pool.clone(), places.clone(), before, keep, |_| ())
+                    .await?;
+            }
+            bring_back(pool, &places, &name, Files::All).await
+        };
+        remember(&places.home, &name, done.await);
+    } else if version.is_none() {
+        // Not even its tables are there. Somebody who wants to begin anew
+        // deletes the backups as well.
+        let latest = list(&places.folder)
+            .into_iter()
+            .find(|backup| backup.problem.is_none());
+        if let Some(backup) = latest {
+            warn!(name = backup.name, "the database is gone, restoring it");
+            let done =
+                bring_back(pool, &places, &backup.name, Files::Missing).await;
+            remember(&places.home, &backup.name, done);
+        }
+    }
+
+    copy::settle(pool).await?;
+    let version = copy::version(pool).await?;
+    if version.is_some_and(|version| version < copy::latest())
+        && !is_empty(pool).await?
+    {
+        let made = make(pool.clone(), places, Why::Update, keep, |_| ()).await;
+        if let Err(error) = made {
+            // Without the update there would be no server at all.
+            error!("no backup before the update: {error:#}");
+        }
+    }
+    Ok(())
+}
+
+async fn bring_back(
+    pool: &PgPool,
+    places: &Places,
+    name: &str,
+    files: Files,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let runtime = tokio::runtime::Handle::current();
+    let (pool, places) = (pool.clone(), places.clone());
+    let file = places.folder.join(name);
+    let done = tokio::task::spawn_blocking(move || {
+        runtime.block_on(archive::restore(&pool, &places.home, &file, files))
+    });
+    let about = done.await??;
+    let seconds = started.elapsed().as_secs();
+    info!(name, seconds, holds = ?about.holds, "restored a backup");
+    Ok(())
+}
+
+fn remember(home: &Path, name: &str, done: anyhow::Result<()>) {
+    let failed = done.err().map(|error| format!("{error:#}"));
+    if let Some(error) = &failed {
+        error!(name, error, "the backup was not restored");
+    }
+    let last = Restored {
+        name: name.into(),
+        at: Utc::now(),
+        failed,
+    };
+    if let Err(error) = write_json(&home.join(LAST), &last) {
+        warn!(%error, "cannot write down how the restore ended");
+    }
+}
+
+/// Whether nobody would miss what is in the database.
+async fn is_empty(pool: &PgPool) -> anyhow::Result<bool> {
+    let empty = sqlx::query_scalar!(
+        r#"SELECT NOT EXISTS (SELECT 1 FROM users)
+              AND NOT EXISTS (SELECT 1 FROM libraries) AS "empty!""#
+    );
+    Ok(empty.fetch_one(pool).await?)
+}
+
+/// Makes the daily backup until the server stops.
+pub async fn watch(state: AppState, stop: CancellationToken) {
+    let started = tokio::time::Instant::now();
+    let mut looks = tokio::time::interval(Duration::from_secs(60));
+    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            _ = looks.tick() => {}
+        }
+        let store = state.settings_store();
+        let chosen = store.settings();
+        if !chosen.get(&settings::DAILY)
+            || started.elapsed() < SETTLE
+            || !state.backups().may_try()
+        {
+            continue;
+        }
+        let hour = chosen.get(&settings::HOUR);
+        let due = utc(times(Local::now().naive_local(), hour).0);
+        let folder = Places::of(store).folder;
+        let done =
+            names(&folder)
+                .iter()
+                .map(|name| parse(name))
+                .any(|(at, why)| {
+                    why == Why::Schedule && at.is_some_and(|at| at >= due)
+                });
+        if done {
+            continue;
+        }
+        let pool = state.postgres().pool().clone();
+        // Someone who stops the server does not wait for a backup.
+        tokio::select! {
+            () = stop.cancelled() => return,
+            made = state.backups().make(pool, store, Why::Schedule) => {
+                if let Err(error) = made {
+                    error!("the daily backup failed: {error:#}");
+                }
+            }
+        }
+    }
+}
+
+/// The last time it was this hour, and the next.
+fn times(now: NaiveDateTime, hour: u32) -> (NaiveDateTime, NaiveDateTime) {
+    let today = now.date().and_hms_opt(hour.min(23), 0, 0).unwrap_or(now);
+    let day = Days::new(1);
+    if now >= today {
+        (today, today + day)
+    } else {
+        (today - day, today)
+    }
+}
+
+/// A clock that is put forward skips an hour, which counts as the next one.
+fn utc(local: NaiveDateTime) -> DateTime<Utc> {
+    let hour = chrono::TimeDelta::hours(1);
+    let found = Local.from_local_datetime(&local).earliest();
+    found
+        .or_else(|| Local.from_local_datetime(&(local + hour)).earliest())
+        .map_or_else(|| local.and_utc(), |time| time.to_utc())
+}
+
+fn said(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn read_json<T: DeserializeOwned>(file: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(file).ok()?).ok()
+}
+
+fn write_json(file: &Path, value: &impl Serialize) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(file, serde_json::to_vec_pretty(value)?)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_daily_backup_has_one_hour() {
+        let at = |text: &str| {
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap()
+        };
+        let four = |now| times(at(now), 4);
+        let (first, second) = (at("2026-01-02 04:00"), at("2026-01-03 04:00"));
+        assert_eq!(four("2026-01-02 04:00"), (first, second));
+        assert_eq!(four("2026-01-03 03:59"), (first, second));
+    }
+
+    #[test]
+    fn what_was_not_finished_is_removed_and_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let place = |name: &str| folder.path().join(name);
+        fs::create_dir(place(".making-a1b2")).unwrap();
+        fs::write(place(".making-a1b2/0"), "half").unwrap();
+        fs::write(place(".uploading-c3"), "half").unwrap();
+        fs::write(place(".making-notes"), "a file of someone").unwrap();
+        fs::write(place("letter.tar"), "").unwrap();
+        clean(folder.path());
+        assert!(!place(".making-a1b2").exists());
+        assert!(!place(".uploading-c3").exists());
+        assert!(place(".making-notes").exists());
+        assert!(place("letter.tar").exists());
+    }
+
+    #[test]
+    fn only_old_ones_that_nobody_asked_for_are_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let day = |day: u32, why| {
+            let at = Utc.with_ymd_and_hms(2026, 1, day, 4, 0, 0).unwrap();
+            fs::write(folder.path().join(name(at, why)), "").unwrap();
+            name(at, why)
+        };
+        let asked = day(1, Why::Asked);
+        let old = day(2, Why::Schedule);
+        let kept = [day(3, Why::Schedule), day(4, Why::Schedule)];
+        fs::write(folder.path().join("ferrex-notes.tar"), "").unwrap();
+        thin_out(folder.path(), 2);
+        let mut left = names(folder.path());
+        left.sort();
+        assert!(!left.contains(&old));
+        assert_eq!(left, [&[asked][..], &kept[..]].concat());
+        assert!(folder.path().join("ferrex-notes.tar").exists());
+    }
+}

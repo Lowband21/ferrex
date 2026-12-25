@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT to_regclass('ferrex.restoring') IS NOT NULL AS \"half!\",\n                      to_regnamespace('ferrex_replaced') IS NOT NULL\n                          AS \"replaced!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "half!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "replaced!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "7c5c378369b81c422fca03a76d668ea421654dd820db0eabe642225af82d56ed"
+}

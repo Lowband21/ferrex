@@ -75,6 +75,7 @@ macro_rules! section {
     (@list $($older:expr),+) => { &[$($older),+] };
 }
 
+pub mod backup;
 pub mod conversion;
 pub mod database;
 pub mod discovery;
@@ -98,6 +99,7 @@ pub static SECTIONS: &[&Section] = &[
     &remote::SECTION,
     &subtitles::SECTION,
     &discovery::SECTION,
+    &backup::SECTION,
     &database::SECTION,
     &log::SECTION,
 ];

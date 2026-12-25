@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT to_regclass('ferrex.restoring') IS NOT NULL\n                  OR to_regnamespace('ferrex_replaced') IS NOT NULL\n                  AS \"interrupted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "interrupted!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f6fdf9539fdaf873aa0f5a9aa62e5233f2e3559f4ef35fa343c461719e058417"
+}

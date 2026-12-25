@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.nspname AS \"schema!\", c.relname AS \"name!\",\n       array_agg(a.attname::text ORDER BY a.attnum) AS \"columns!: Vec<String>\"\nFROM pg_class c\nJOIN pg_namespace n ON n.oid = c.relnamespace\nJOIN pg_attribute a\n    ON a.attrelid = c.oid AND a.attnum > 0\n    AND NOT a.attisdropped AND a.attgenerated = ''\nWHERE n.nspname = 'ferrex' AND c.relkind = 'r'\n  AND c.relpersistence = 'p' AND c.relname <> '_sqlx_migrations'\nGROUP BY 1, 2\nORDER BY 1, 2\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema!",
+        "type_info": "Name"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Name"
+      },
+      {
+        "ordinal": 2,
+        "name": "columns!: Vec<String>",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "4deb5421a4c05491640eb4ff4f5fb1c7240f1464387a4f4bca39995a6c001c8a"
+}

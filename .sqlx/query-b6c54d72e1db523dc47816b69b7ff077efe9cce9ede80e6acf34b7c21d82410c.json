@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DROP SCHEMA ferrex_replaced CASCADE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b6c54d72e1db523dc47816b69b7ff077efe9cce9ede80e6acf34b7c21d82410c"
+}

@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT schemaname::text AS \"schema!\", sequencename::text AS \"name!\",\n                      last_value AS \"last!\"\n               FROM pg_sequences\n               WHERE schemaname = 'ferrex' AND last_value IS NOT NULL\n               ORDER BY 1, 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "last!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "69e84a2363d685c14a5fa71732a88a6726aca10917bae49ae1ed226049c60a45"
+}

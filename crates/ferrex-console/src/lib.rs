@@ -3,6 +3,7 @@
 //! The desktop app and the browser draw the same console with different
 //! tools. What they have in common lives here.
 
+pub mod backup;
 pub mod health;
 pub mod log;
 pub mod machine;

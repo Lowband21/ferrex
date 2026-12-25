@@ -777,6 +777,34 @@ A number from 0 to 10 tries. Default: `1`. Counts after a restart. Variable: `FE
 
 A number from 1 to 16 questions. Default: `1`. Counts after a restart. Variable: `FERREX__DISCOVERY__LOCAL__PER_PERSON` or `FERREX_INTELLIGENCE_PER_USER_CONCURRENCY`.
 
+## Backups
+
+Copies of the database and the server's own files.
+
+### `backup.daily`
+
+**Back up every day.** Watch history, collections, channels, artwork and accounts come back from a backup if the database is lost.
+
+On or off. Default: `on`. Variable: `FERREX__BACKUP__DAILY`.
+
+### `backup.hour`
+
+**Hour of the day.** The server is a little busier for a minute or two. If it is off at this hour, it catches up later.
+
+A number from 0 to 23 o'clock. Default: `4`. Variable: `FERREX__BACKUP__HOUR`.
+
+### `backup.keep`
+
+**Daily backups to keep.** Older ones are removed. Those that you make yourself stay until you remove them.
+
+A number from 1 to 365 days. Default: `14`. Variable: `FERREX__BACKUP__KEEP`.
+
+### `backup.folder`
+
+**Backup folder.** Another disk than the database's protects against a broken disk as well. Leave it empty to keep backups next to the settings.
+
+The full path of a folder. Variable: `FERREX__BACKUP__FOLDER`.
+
 ## Database
 
 How Ferrex reaches PostgreSQL.

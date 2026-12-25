@@ -15,7 +15,7 @@ use crate::infra::scan::scan_manager::ScanControlPlane;
 use crate::infra::setup_code::SetupCode;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
-use crate::infra::{machine::Machine, needs::Needs};
+use crate::infra::{backup::Backups, machine::Machine, needs::Needs};
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
 };
@@ -53,6 +53,7 @@ pub struct AppState {
     settings: Arc<Store>,
     needs: Needs,
     machine: Machine,
+    backups: Backups,
     started_at: DateTime<Utc>,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
@@ -125,6 +126,7 @@ impl AppState {
             settings,
             needs: Needs::default(),
             machine: Machine::default(),
+            backups: Backups::default(),
             started_at: Utc::now(),
             admin_sessions,
             series_bundles_cache,
@@ -185,6 +187,11 @@ impl AppState {
     /// What was measured on the machine under the server.
     pub fn machine(&self) -> &Machine {
         &self.machine
+    }
+
+    /// The server's backups.
+    pub fn backups(&self) -> &Backups {
+        &self.backups
     }
 
     pub fn started_at(&self) -> DateTime<Utc> {

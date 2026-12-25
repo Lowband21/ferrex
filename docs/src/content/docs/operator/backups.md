@@ -1,0 +1,56 @@
+---
+title: "Backups"
+description: "What a Ferrex server backs up, when, and how to bring everything back on the same or another machine."
+sidebar:
+  order: 4
+---
+
+Ferrex backs up by itself. A backup holds the whole database and the files in the server's own folder: accounts, watch history, collections, channels, uploaded artwork, libraries with their titles, settings, and keys. It does not hold films or artwork that Ferrex can download again.
+
+## When one is made
+
+| Backup | When | How many stay |
+| --- | --- | --- |
+| Daily | At 4 in the morning, or as soon as the server runs again | 14 |
+| Before an update | When a new version is about to change the database | 5 |
+| Before a restore | So that a restore can be undone | 5 |
+| By hand | In the console under **Backups**, or with `ferrex-server backup make` | All, until you delete them |
+
+[Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later.
+
+Ferrex makes no backup when it could fill the disk, because a full disk stops the database as well.
+
+## Restore
+
+Choose a backup in the console and press **Restore**. The server first backs up how it is now, starts again, and restores before anything else happens. Either everything is back afterwards or nothing has changed, and the page then says why. That also holds if the power fails in between. Until the restore is complete, the database needs room for both.
+
+Without the console, for example when the server does not start:
+
+```bash
+ferrex-server backup list
+ferrex-server backup restore ferrex-20261225-040000-schedule.tar
+```
+
+Then restart the server.
+
+A backup from an older version goes through all updates since. One from a newer version cannot be restored: update the server first.
+
+## If the database is lost
+
+When Ferrex starts with a new, empty database and finds backups, it restores the latest one by itself. Settings, libraries and accounts also lie in files of their own, which are newer, so those files win.
+
+To begin with an empty server on purpose, delete the `backups` folder as well.
+
+## Move to another machine
+
+1. Copy the server's own folder to the new machine: `/config` for a container, `/var/lib/ferrex` on NixOS. Or download a single backup in the console and put it into the `backups` folder there.
+2. Start Ferrex with an empty database.
+3. If your media lies in another place there, change the folders of your libraries.
+
+The server keeps its identity, so paired devices find it again once they can reach it.
+
+## Keep them safe
+
+A backup holds password hashes and keys. Only the server's own user can read the files. Copy them only to a place that is just as private.
+
+Each one is an ordinary `tar` archive. `about.json` says what is in it, `tables/` has the rows of every table as compressed text, and `home/` has the server's files.

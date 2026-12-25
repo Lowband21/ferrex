@@ -174,6 +174,9 @@ enum Command {
     Direct(DirectCommand),
     #[command(subcommand)]
     Db(DbCommand),
+    /// Copies of the database and the server's own files
+    #[command(subcommand)]
+    Backup(BackupCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -200,6 +203,19 @@ enum DirectShareFormat {
 }
 
 #[derive(Debug, Subcommand)]
+enum BackupCommand {
+    /// List all backups, the latest first
+    List,
+    /// Make a backup now
+    Make,
+    /// Restore a backup when the server starts the next time
+    Restore {
+        /// Its name in the list
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum DbCommand {
     /// Run database preflight checks (privileges + extensions) and exit
     Preflight,
@@ -211,7 +227,9 @@ fn main() -> anyhow::Result<()> {
     ferrex_server::infra::lifecycle::run_with_bounded_runtime(
         async_main(),
         Duration::from_secs(1),
-    )?
+    )??;
+    ferrex_server::infra::lifecycle::start_again_if_asked()
+        .context("the server could not start again")
 }
 
 async fn async_main() -> anyhow::Result<()> {
@@ -229,6 +247,10 @@ async fn async_main() -> anyhow::Result<()> {
             }
             Command::Db(DbCommand::Migrate) => {
                 run_db_migrate(&cli.serve).await?;
+                return Ok(());
+            }
+            Command::Backup(command) => {
+                run_backup_command(&cli.serve, command).await?;
                 return Ok(());
             }
         }
@@ -256,16 +278,69 @@ async fn run_db_preflight(args: &ServeArgs) -> anyhow::Result<()> {
 async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
     let ConfigBootstrap {
         config,
+        settings,
         database_url,
         ..
     } = load_runtime_config(args).await?;
     let pg = PostgresDatabase::new(&database_url, None, pool_size(&config))
         .await
         .context("failed to connect to PostgreSQL for migration")?;
+    ferrex_server::infra::backup::before_start(pg.pool(), &settings).await?;
     pg.initialize_schema()
         .await
         .context("database migration failed")?;
     info!("Database migrations applied successfully");
+    Ok(())
+}
+
+async fn run_backup_command(
+    args: &ServeArgs,
+    command: BackupCommand,
+) -> anyhow::Result<()> {
+    use ferrex_console::backup::Why;
+    use ferrex_server::infra::{
+        backup,
+        config::store::{self, Author},
+    };
+    let backups = backup::Backups::default();
+    // Looking at files needs neither the database nor a log.
+    let files = || Store::open(store::home());
+    match command {
+        BackupCommand::List => {
+            for one in backups.view(&files()).list {
+                let size = ferrex_settings::write_size(one.bytes >> 20 << 20);
+                let note = one
+                    .problem
+                    .unwrap_or_else(|| format!("{}, {size}", one.why.title()));
+                println!("{}  {}  {note}", one.name, one.made_at);
+            }
+        }
+        BackupCommand::Make => {
+            let ConfigBootstrap {
+                config,
+                settings,
+                database_url,
+                ..
+            } = load_runtime_config(args).await?;
+            let size = pool_size(&config);
+            let pg = PostgresDatabase::new(&database_url, None, size)
+                .await
+                .context("failed to connect to PostgreSQL")?;
+            let pool = pg.pool().clone();
+            backups.make(pool, &settings, Why::Asked).await?;
+        }
+        BackupCommand::Restore { name } => {
+            let by = Author {
+                id: None,
+                name: "The command line".into(),
+            };
+            backup::restore_next(&files(), &name, by)?;
+            println!(
+                "Restart the server now. It backs up how it is, and then \
+                 restores {name} before it starts."
+            );
+        }
+    }
     Ok(())
 }
 
@@ -503,6 +578,11 @@ async fn wire_app_resources(
 
     let postgres_backend = db_context.postgres();
 
+    ferrex_server::infra::backup::before_start(
+        postgres_backend.pool(),
+        &settings,
+    )
+    .await?;
     match postgres_backend.initialize_schema().await {
         Ok(()) => {
             info!("Database schema initialized successfully");
@@ -1320,6 +1400,10 @@ where
         shutdown.child_token(),
     ));
     tokio::spawn(ferrex_server::infra::needs::watch(
+        state.clone(),
+        shutdown.child_token(),
+    ));
+    tokio::spawn(ferrex_server::infra::backup::watch(
         state.clone(),
         shutdown.child_token(),
     ));

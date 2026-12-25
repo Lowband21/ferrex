@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Puts back what `open.sql` took away. A row whose foreign key points at\n-- nothing makes this fail, and with it the whole restore.\nDO $$\nDECLARE\n    one record;\nBEGIN\n    FOR one IN SELECT * FROM restored_keys LOOP\n        EXECUTE format(\n            'ALTER TABLE %s ADD CONSTRAINT %s %s',\n            one.place, one.name, one.definition\n        );\n        COMMIT;\n    END LOOP;\n    FOR one IN SELECT * FROM restored_tables LOOP\n        EXECUTE format('ALTER TABLE %s ENABLE TRIGGER USER', one.place);\n        COMMIT;\n    END LOOP;\n    FOR one IN\n        SELECT format('%I.%I', n.nspname, c.relname) AS name\n        FROM pg_class c\n        JOIN pg_namespace n ON n.oid = c.relnamespace\n        WHERE n.nspname = 'ferrex' AND c.relkind = 'm'\n        ORDER BY c.oid\n    LOOP\n        EXECUTE 'REFRESH MATERIALIZED VIEW ' || one.name;\n        COMMIT;\n    END LOOP;\n\n    -- From here on the backup counts. A list of migrations from before would\n    -- contradict the one that came with it.\n    DROP TABLE ferrex.restoring;\n    DROP TABLE IF EXISTS public._sqlx_migrations;\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0e417a220a5e99a5b84a3265c119a6efa3173bd7d7013c5a37b401e03e025f3f"
+}

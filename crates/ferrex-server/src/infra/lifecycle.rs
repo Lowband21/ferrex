@@ -1,6 +1,34 @@
 //! Both transports stop accepting immediately and bound long-lived HTTP bodies.
-use std::{future::Future, io, net::SocketAddr, time::Duration};
+use std::{
+    future::Future,
+    io,
+    net::SocketAddr,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
+
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// Stops the server in good order, so that it starts again in its place.
+pub fn start_again(shutdown: &CancellationToken) {
+    AGAIN.store(true, Ordering::Release);
+    shutdown.cancel();
+}
+
+/// Puts a new server in the place of this process if somebody asked for one.
+/// Whatever watches the process sees the same one go on. Call it last.
+pub fn start_again_if_asked() -> io::Result<()> {
+    if !AGAIN.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mut again = std::process::Command::new(std::env::current_exe()?);
+    again.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    return Err(std::os::unix::process::CommandExt::exec(&mut again));
+    #[cfg(not(unix))]
+    again.spawn().map(drop)
+}
 
 /// Unlike #[tokio::main]'s implicit drop, this process boundary cannot wait
 /// forever for an OS call inside spawn_blocking. Call only after async owners

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Makes room for the rows of a backup, in any order: without foreign keys\n-- and triggers, and without what the migrations put in themselves. Every step\n-- counts at once, so that few locks are needed at a time.\nDO $$\nDECLARE\n    one record;\nBEGIN\n    CREATE TEMPORARY TABLE restored_keys AS\n    SELECT format('%I.%I', n.nspname, r.relname) AS place,\n           quote_ident(c.conname) AS name,\n           pg_get_constraintdef(c.oid) AS definition\n    FROM pg_constraint c\n    JOIN pg_class r ON r.oid = c.conrelid\n    JOIN pg_namespace n ON n.oid = r.relnamespace\n    WHERE c.contype = 'f' AND n.nspname = 'ferrex';\n\n    CREATE TEMPORARY TABLE restored_tables AS\n    SELECT format('%I.%I', n.nspname, r.relname) AS place\n    FROM pg_class r\n    JOIN pg_namespace n ON n.oid = r.relnamespace\n    WHERE n.nspname = 'ferrex' AND r.relkind = 'r'\n      AND r.relname NOT IN ('_sqlx_migrations', 'restoring');\n    COMMIT;\n\n    FOR one IN SELECT * FROM restored_keys LOOP\n        EXECUTE format(\n            'ALTER TABLE %s DROP CONSTRAINT %s', one.place, one.name\n        );\n        COMMIT;\n    END LOOP;\n    FOR one IN SELECT * FROM restored_tables LOOP\n        EXECUTE format('ALTER TABLE %s DISABLE TRIGGER USER', one.place);\n        EXECUTE 'TRUNCATE ' || one.place;\n        COMMIT;\n    END LOOP;\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "eb4337386c4aa825fb4087a5c79dfd6ee95f5d51c56a67ce4b332940cae0b6aa"
+}

@@ -1,0 +1,395 @@
+//! A backup has everything, and a restore brings all of it back or changes
+//! nothing.
+
+use anyhow::Result;
+use ferrex_console::backup::{Backup, Why};
+use ferrex_core::MIGRATOR;
+use ferrex_server::infra::{
+    backup::{Backups, before_start},
+    config::store::Store,
+};
+use serde_json::json;
+use sqlx::{PgPool, migrate::Migrator};
+use std::{borrow::Cow, collections::BTreeMap, fs, path::Path, time::Duration};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+#[path = "fixtures/home_rows.rs"]
+#[allow(dead_code)]
+mod home;
+
+/// One of everything that nobody can find out again.
+async fn fill(pool: &PgPool) -> Result<()> {
+    let libraries = home::Libraries::new();
+    home::seed(pool, libraries, 40, 6, false).await?;
+    let [anna, collection, channel] = [(); 3].map(|()| Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO users(id, username, display_name, preferences) \
+         VALUES ($1, 'anna', E'Änna\\t\"\\\\N\"\\n2', '{\"a\": [1, null]}')",
+    )
+    .bind(anna)
+    .execute(pool)
+    .await?;
+    home::movie_progress(pool, anna, home::id(3), 61.25, 5_400.0, 9, 0).await?;
+    let old = home::id(1);
+    home::episode_progress(pool, anna, 2, 1, 0.1, 1_500.0, 8, true, old)
+        .await?;
+    sqlx::query(
+        "INSERT INTO collection_definitions \
+             (id, stable_key, title, owner_type, owner_user_id, visibility) \
+         VALUES ($1, $2, 'Rainy days', 'user', $3, 'private')",
+    )
+    .bind(collection)
+    .bind(collection.to_string())
+    .bind(anna)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO channels(id, owner_id, document) VALUES ($1, $2, $3)",
+    )
+    .bind(channel)
+    .bind(anna)
+    .bind(json!({ "name": "Evenings" }))
+    .execute(pool)
+    .await?;
+    let jpeg: Vec<u8> = (0..=255).cycle().take(70_000).collect();
+    sqlx::query(
+        "INSERT INTO artwork_uploads \
+             (id, owner_id, iid, input_hash, token, jpeg, width, height, collection_id) \
+         VALUES ($1, $2, $3, 'hash', 'token', $4, 10, 15, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(anna)
+    .bind(Uuid::now_v7())
+    .bind(jpeg)
+    .bind(collection)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A fingerprint of every table and the state of every counter.
+async fn everything(pool: &PgPool) -> Result<BTreeMap<String, String>> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables \
+         WHERE schemaname IN ('public', 'ferrex') \
+           AND tablename <> '_sqlx_migrations'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut all = BTreeMap::new();
+    for table in tables {
+        let rows: String = sqlx::query_scalar(&format!(
+            "SELECT count(*) || ' ' || coalesce(md5(string_agg(t::text, '|' \
+             ORDER BY t::text)), '') FROM {table} t"
+        ))
+        .fetch_one(pool)
+        .await?;
+        all.insert(table, rows);
+    }
+    let counters: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT format('%I.%I', schemaname, sequencename), last_value \
+         FROM pg_sequences WHERE schemaname IN ('public', 'ferrex')",
+    )
+    .fetch_all(pool)
+    .await?;
+    all.extend(
+        counters
+            .into_iter()
+            .map(|(name, at)| (name, format!("{at:?}"))),
+    );
+    // Everything that keeps rows in order has to be back as well.
+    let rules: Vec<(String, String)> = sqlx::query_as(
+        "SELECT 'rule ' || conrelid::regclass || '.' || conname, \
+                pg_get_constraintdef(oid) \
+         FROM pg_constraint WHERE conrelid <> 0 \
+           AND connamespace IN ('public'::regnamespace, 'ferrex'::regnamespace) \
+         UNION ALL \
+         SELECT 'trigger ' || c.oid::regclass || '.' || tgname, tgenabled::text \
+         FROM pg_trigger JOIN pg_class c ON c.oid = tgrelid \
+         WHERE NOT tgisinternal \
+           AND relnamespace IN ('public'::regnamespace, 'ferrex'::regnamespace)",
+    )
+    .fetch_all(pool)
+    .await?;
+    all.extend(rules);
+    Ok(all)
+}
+
+fn differences(
+    a: &BTreeMap<String, String>,
+    b: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let keys = a.keys().chain(b.keys());
+    let mut differ: Vec<_> = keys
+        .filter(|key| a.get(*key) != b.get(*key))
+        .map(|key| format!("{key}: {:?} is {:?}", a.get(key), b.get(key)))
+        .collect();
+    differ.dedup();
+    differ
+}
+
+fn home_with(settings: &str) -> Result<(TempDir, Store)> {
+    let home = tempfile::tempdir()?;
+    fs::write(home.path().join("ferrex.toml"), settings)?;
+    let store = Store::open(home.path().into());
+    Ok((home, store))
+}
+
+fn backups(store: &Store) -> Vec<Backup> {
+    Backups::default().view(store).list
+}
+
+/// The disk with the database is gone, and there is a new one. To drop every
+/// table at once would take more locks than the tests have together.
+async fn lose(pool: &PgPool) -> Result<()> {
+    sqlx::raw_sql(
+        "DO $$ DECLARE one text; BEGIN \
+             FOR one IN SELECT extname FROM pg_extension \
+                        WHERE extname <> 'plpgsql' \
+             LOOP EXECUTE format('DROP EXTENSION %I CASCADE', one); END LOOP; \
+         END $$; \
+         ALTER SCHEMA ferrex RENAME TO lost; \
+         ALTER SCHEMA public RENAME TO lost_as_well; \
+         CREATE SCHEMA public;",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The most locks that this database has at the same time while work is done.
+async fn most_locks<T>(
+    pool: &PgPool,
+    work: impl Future<Output = T>,
+) -> (T, i64) {
+    let mut most = 0;
+    let watch = async {
+        loop {
+            let now = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE database = \
+                 (SELECT oid FROM pg_database WHERE datname = current_database())",
+            );
+            most = now.fetch_one(pool).await.map_or(most, |now| most.max(now));
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let done = tokio::select! {
+        done = work => done,
+        () = watch => unreachable!("it never ends"),
+    };
+    (done, most)
+}
+
+const EVERY_5: &str = "[scanning.watch]\nevery = \"5m\"\n";
+const EVERY_4: &str = "[scanning.watch]\nevery = \"4m\"\n";
+
+fn settings(home: &Path) -> String {
+    fs::read_to_string(home.join("ferrex.toml")).unwrap_or_default()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_lost_database_comes_back_by_itself(pool: PgPool) -> Result<()> {
+    fill(&pool).await?;
+    let before = everything(&pool).await?;
+    let (home, store) = home_with(EVERY_5)?;
+    fs::write(home.path().join("accounts.toml"), "anna = 1\n")?;
+    Backups::default()
+        .make(pool.clone(), &store, Why::Schedule)
+        .await?;
+    let made = backups(&store);
+    let [backup] = made.as_slice() else {
+        panic!("{made:?}")
+    };
+    assert_eq!((backup.why, &backup.problem), (Why::Schedule, &None));
+    let holds = backup.holds;
+    assert_eq!((holds.people, holds.films, holds.watched), (1, 41, 2));
+    assert_eq!((holds.collections, holds.channels), (1, 1));
+
+    // The settings survived and are newer. The accounts did not.
+    fs::write(home.path().join("ferrex.toml"), EVERY_4)?;
+    fs::remove_file(home.path().join("accounts.toml"))?;
+    // Whoever removes everything by hand meant it.
+    sqlx::query("TRUNCATE users, libraries CASCADE")
+        .execute(&pool)
+        .await?;
+    before_start(&pool, &store).await?;
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(users, 0);
+
+    lose(&pool).await?;
+    before_start(&pool, &store).await?;
+    let after = everything(&pool).await?;
+    assert_eq!(differences(&before, &after), Vec::<String>::new());
+    assert_eq!(settings(home.path()), EVERY_4);
+    assert!(home.path().join("accounts.toml").exists());
+    let restored = Backups::default().view(&store).restored.unwrap();
+    assert_eq!(
+        (restored.name, restored.failed),
+        (backup.name.clone(), None)
+    );
+
+    // A server that has something to lose keeps what it has.
+    sqlx::query("UPDATE users SET display_name = 'Anna'")
+        .execute(&pool)
+        .await?;
+    let changed = everything(&pool).await?;
+    before_start(&pool, &store).await?;
+    assert_eq!(differences(&changed, &everything(&pool).await?).len(), 0);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_restore_brings_back_that_day_and_can_be_undone(
+    pool: PgPool,
+) -> Result<()> {
+    fill(&pool).await?;
+    let that_day = everything(&pool).await?;
+    let (home, store) = home_with(EVERY_5)?;
+    Backups::default()
+        .make(pool.clone(), &store, Why::Asked)
+        .await?;
+    let name = backups(&store).remove(0).name;
+
+    sqlx::query("DELETE FROM collection_definitions")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE user_watch_progress SET position = 1")
+        .execute(&pool)
+        .await?;
+    fs::write(home.path().join("ferrex.toml"), EVERY_4)?;
+    let today = everything(&pool).await?;
+
+    let next = home.path().join("restore-next.json");
+    let ask = |name: &str| {
+        let wanted = json!({ "name": name, "by": { "name": "Anna" } });
+        fs::write(&next, wanted.to_string())
+    };
+    ask(&name)?;
+    let (done, locks) = most_locks(&pool, before_start(&pool, &store)).await;
+    done?;
+    // An ordinary PostgreSQL has room for 6400, and others need some as well.
+    assert!(locks < 4_000, "{locks}");
+    assert_eq!(differences(&that_day, &everything(&pool).await?).len(), 0);
+    assert_eq!(settings(home.path()), EVERY_5);
+    assert!(!next.exists(), "it happens once");
+
+    let undo = backups(&store);
+    let undo = undo.iter().find(|one| one.why == Why::Restore).unwrap();
+    ask(&undo.name)?;
+    before_start(&pool, &store).await?;
+    assert_eq!(differences(&today, &everything(&pool).await?).len(), 0);
+    assert_eq!(settings(home.path()), EVERY_4);
+
+    // Half a file changes nothing, and says so.
+    let file = home.path().join("backups").join(&name);
+    let whole = fs::read(&file)?;
+    fs::write(&file, &whole[..whole.len() / 2])?;
+    ask(&name)?;
+    before_start(&pool, &store).await?;
+    assert_eq!(differences(&today, &everything(&pool).await?).len(), 0);
+    let restored = Backups::default().view(&store).restored.unwrap();
+    let why = restored.failed.unwrap();
+    assert!(why.contains("damaged"), "{why}");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_interrupted_restore_leaves_what_was_there(
+    pool: PgPool,
+) -> Result<()> {
+    fill(&pool).await?;
+    let before = everything(&pool).await?;
+    let (_home, store) = home_with(EVERY_5)?;
+    let cut_off = [
+        // While the backup came in.
+        "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
+         CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
+         CREATE TABLE ferrex.users (id uuid PRIMARY KEY); \
+         CREATE TABLE ferrex.films (id uuid REFERENCES ferrex.users)",
+        // When it was complete, and the old rows were being dropped.
+        "CREATE SCHEMA ferrex_replaced; \
+         CREATE TABLE ferrex_replaced.users (id uuid PRIMARY KEY); \
+         CREATE TABLE ferrex_replaced.films (LIKE ferrex_replaced.users)",
+    ];
+    for state in cut_off {
+        sqlx::raw_sql(state).execute(&pool).await?;
+        before_start(&pool, &store).await?;
+        let after = everything(&pool).await?;
+        assert_eq!(differences(&before, &after), Vec::<String>::new());
+        let left: bool = sqlx::query_scalar(
+            "SELECT to_regnamespace('ferrex_replaced') IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(!left);
+    }
+    Ok(())
+}
+
+/// The migrations up to one of them, as an earlier version had them.
+fn up_to(version: i64) -> Migrator {
+    let some = MIGRATOR.iter().filter(|one| one.version <= version);
+    Migrator {
+        migrations: Cow::Owned(some.cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_older_backup_goes_through_the_updates_since(
+    pool: PgPool,
+) -> Result<()> {
+    let mut one = pool.acquire().await?;
+    // First of all, so that the ledger of the updates is where it belongs.
+    for prepare in ["CREATE SCHEMA ferrex", "SET search_path = ferrex, public"]
+    {
+        sqlx::query(prepare).execute(&mut *one).await?;
+    }
+    up_to(83).run(&mut *one).await?;
+    drop(one);
+    let options = pool.connect_options().as_ref().clone();
+    let pool = PgPool::connect_with(
+        options.options([("search_path", "ferrex,public")]),
+    )
+    .await?;
+    fill(&pool).await?;
+
+    // The update makes a backup first.
+    let (_home, store) = home_with(EVERY_5)?;
+    before_start(&pool, &store).await?;
+    let made = backups(&store);
+    let [backup] = made.as_slice() else {
+        panic!("{made:?}")
+    };
+    assert_eq!((backup.why, &backup.problem), (Why::Update, &None));
+    MIGRATOR.run(&pool).await?;
+    let updated = everything(&pool).await?;
+
+    lose(&pool).await?;
+    before_start(&pool, &store).await?;
+    MIGRATOR.run(&pool).await?;
+    let again = everything(&pool).await?;
+    assert_eq!(differences(&updated, &again), Vec::<String>::new());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn nothing_in_a_backup_needs_what_is_left_out(
+    pool: PgPool,
+) -> Result<()> {
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT conrelid::regclass || '.' || conname FROM pg_constraint \
+         WHERE contype = 'f' \
+           AND confrelid IN ('ferrex.media_inspections'::regclass, \
+                             'ferrex.playbacks'::regclass) \
+           AND conrelid NOT IN ('ferrex.media_inspections'::regclass, \
+                                'ferrex.playbacks'::regclass)",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(missing, Vec::<String>::new());
+    Ok(())
+}
