@@ -44,7 +44,11 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     let layer = save.layer()?;
     let sizes = &state.domains.ui.state.size_provider;
     let surfaces = SurfaceTokens::from_sizes(sizes);
-    let controls = ControlStyle::new(sizes);
+    let controls = if state.interface_mode.is_tenfoot() {
+        ControlStyle::couch(sizes)
+    } else {
+        ControlStyle::desktop(sizes)
+    };
     let fonts = &sizes.font;
     let gap = sizes.spacing.sm;
     let pad = sizes.scale(10.0);

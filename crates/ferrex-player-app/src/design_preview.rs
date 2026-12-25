@@ -1401,11 +1401,6 @@ mod tests {
         use crate::domains::ui::theme::{self, MediaServerTheme};
         assert_eq!(theme::design_accent(), MediaServerTheme::ACCENT);
         assert_eq!(
-            theme::design_accent_hover(),
-            MediaServerTheme::ACCENT_HOVER
-        );
-        assert_eq!(theme::design_accent_glow(), MediaServerTheme::ACCENT_GLOW);
-        assert_eq!(
             MediaServerTheme::theme_for_state(&state, None)
                 .palette()
                 .primary,

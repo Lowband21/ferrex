@@ -134,7 +134,9 @@ impl<'s> Layout<'s> {
         } else {
             self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
         };
-        let radius = self.colors.card_radius(self.sizes.scale(12.));
+        let radius = self
+            .colors
+            .card_radius(surface::corner(self.sizes, 12., self.couch));
         container(content.into())
             .width(Length::Fill)
             .padding(if self.tight { self.gap } else { self.gap * 1.5 })
@@ -211,13 +213,14 @@ fn device_badge<'a>(ui: &Layout<'_>, device: &Device, tint: Color) -> View<'a> {
         tint,
         if tint == ui.focus { 0.25 } else { 0.13 },
     );
+    let radius = surface::corner(ui.sizes, 100., ui.couch);
     container(icon(glyph, ui.body * 1.42).color(tint))
         .center_x(ui.body * 2.65)
         .center_y(ui.body * 2.65)
         .style(move |_| container::Style {
             background: Some(disk.into()),
             border: Border {
-                radius: 100.into(),
+                radius: radius.into(),
                 ..Default::default()
             },
             ..Default::default()

@@ -11,6 +11,7 @@ use super::{
 use crate::{
     domains::ui::theme, infra::design_tokens::surfaces::SurfaceTokens,
 };
+use ferrex_player_kit::{tone, word};
 pub use finite_tenfoot::{finite_tenfoot_preferred_focus, finite_tenfoot_view};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Size, Theme,
@@ -33,19 +34,29 @@ struct Palette {
 }
 impl Palette {
     fn new(state: &State) -> Self {
-        let t =
-            SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
+        let sizes = &state.domains.ui.state.size_provider;
+        let t = SurfaceTokens::from_sizes(sizes);
+        if state.interface_mode.is_tenfoot() {
+            return Self {
+                background: t.background(Color::from_rgb8(10, 17, 23)),
+                rail: t.surface(Color::from_rgb8(20, 35, 42)),
+                surface: t.surface(Color::from_rgb8(34, 52, 59)),
+                line: t.border(Color::from_rgb8(65, 88, 99)),
+                text: t.primary(Color::from_rgb8(243, 246, 246)),
+                muted: t.secondary(Color::from_rgb8(184, 201, 206)),
+                accent: theme::design_accent(),
+                radius: t.control_radius(sizes.scale(10.0)),
+            };
+        }
         Self {
-            background: t.background(Color::from_rgb8(10, 17, 23)),
-            rail: t.surface(Color::from_rgb8(20, 35, 42)),
-            surface: t.surface(Color::from_rgb8(34, 52, 59)),
-            line: t.border(Color::from_rgb8(65, 88, 99)),
-            text: t.primary(Color::from_rgb8(243, 246, 246)),
-            muted: t.secondary(Color::from_rgb8(184, 201, 206)),
+            background: t.background(tone::CANVAS),
+            rail: t.surface(tone::PANEL),
+            surface: t.surface(tone::SELECTED),
+            line: t.border(tone::SEAM_STRONG),
+            text: t.primary(word::TEXT),
+            muted: t.secondary(word::SOFT),
             accent: theme::design_accent(),
-            radius: t.control_radius(
-                state.domains.ui.state.size_provider.scale(10.0),
-            ),
+            radius: t.control_radius(0.0),
         }
     }
     fn panel(self, background: Color) -> container::Style {
@@ -91,7 +102,7 @@ fn action<'a>(
         } else {
             ControlRole::Secondary
         };
-        return button(label(state, title, 14.))
+        return button(label(state, title, 14.).font(role.font()))
             .padding([sizes.scale(7.), sizes.scale(11.)])
             .on_press_maybe(enabled.then(|| message.into()))
             .style(
@@ -546,31 +557,12 @@ fn finite_control_message<'a>(
     if control.enabled
         && let Some(scene) = menu_scene(state)
     {
-        use crate::domains::ui::widgets::keyboard_action::{
-            keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
-        };
-        let scale = state.domains.ui.state.size_provider.scale;
-        let id = format!("{scene}:{}", control.title);
-        if control.primary {
-            let fill = if state.interface_mode.is_tenfoot() {
-                p.accent
-            } else {
-                crate::domains::ui::views::components::primitives::control::desktop_primary(&state.domains.ui.state.size_provider)
-            };
-            let linear = fill.into_linear();
-            let luminance =
-                0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-            let color = if luminance > 0.179 {
-                Color::BLACK
-            } else {
-                Color::WHITE
-            };
-            keyboard_action_with_id_and_focus_ring(
-                button, message, scale, id, color,
-            )
-        } else {
-            keyboard_action_with_id(button, message, scale, id)
-        }
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            button,
+            message,
+            state.domains.ui.state.size_provider.scale,
+            format!("{scene}:{}", control.title),
+        )
     } else {
         button.into()
     }
@@ -598,7 +590,7 @@ fn finite_actions_menu<'a>(state: &'a State) -> Element<'a, UiMessage> {
     )
     .padding([7, 11])
     .on_press(message.clone())
-    .style(theme::Button::HeaderMenuSecondary.style());
+    .style(theme::Button::Secondary.style());
     crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
         trigger,
         message,
@@ -823,6 +815,8 @@ fn surface<'a>(
             pick_list(choices, selected, |choice| {
                 ChannelsMessage::Select(choice.id).into()
             })
+            .style(theme::PickList::style())
+            .menu_style(theme::PickList::menu())
             .placeholder(placeholder)
             .text_size(sizes.scale_font(15.0))
             .padding(10)
@@ -1573,6 +1567,7 @@ fn entry_row_with_mode<'a>(
                         0.0..=1.0,
                         (ms as f32 / total as f32).min(1.),
                     )
+                    .style(theme::Progress::style())
                     .girth(c.scale(5.)),
                 );
             }
@@ -1585,6 +1580,7 @@ fn entry_row_with_mode<'a>(
             format!("{:02}", index + 1),
             if tenfoot { 24. } else { 14. }
         )
+        .width(c.scale(if tenfoot { 34. } else { 20. }))
         .color(if current { p.accent } else { p.muted })
     ]
     .spacing(c.scale(14.))

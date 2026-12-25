@@ -257,7 +257,7 @@ fn desktop_presets(
         let control = button(container(content).center_x(Length::Fill))
             .width(sizes.scale(116.))
             .padding(sizes.spacing.sm)
-            .style(ControlStyle::new(sizes).button(
+            .style(ControlStyle::desktop(sizes).button(
                 ControlRole::Secondary,
                 ControlState {
                     selected,

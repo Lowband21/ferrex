@@ -2927,7 +2927,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             .width(Length::Fill)
             .padding(12)
             .style(if selected {
-                theme::Button::Primary.style()
+                theme::Button::Chosen.style()
             } else {
                 theme::Button::Secondary.style()
             })
@@ -3093,14 +3093,17 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
         if draft.editing.is_some() && !short {
             footer = footer.push(text("Your current session keeps its original order. Exit playback to start the saved lineup.").size(14));
         }
+        let footer = container(
+            scrollable(footer).id("finite-channel-authoring-controls"),
+        )
+        .max_height(bounds.height * if short { 0.4 } else { 0.75 })
+        .padding(if short { 8 } else { 16 })
+        .width(Length::Fill)
+        .style(theme::Container::Card.style());
+        // As wide as the panels above it, which leave room for the scrollbar.
         details = details.push(
-            container(
-                scrollable(footer).id("finite-channel-authoring-controls"),
-            )
-            .max_height(bounds.height * if short { 0.4 } else { 0.75 })
-            .padding(if short { 8 } else { 16 })
-            .width(Length::Fill)
-            .style(theme::Container::Card.style()),
+            container(footer)
+                .padding(iced::Padding::ZERO.left(4.).right(c.scale(18.))),
         );
     }
     let intro: Element<'_, UiMessage> = if compact || drafting {

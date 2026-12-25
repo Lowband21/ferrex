@@ -68,6 +68,7 @@ pub mod surface;
 pub mod table;
 pub mod tip;
 pub mod tokens;
+pub mod typeface;
 pub mod workbench;
 
 pub use action::{action, actions, footer};
@@ -87,7 +88,7 @@ pub use setting::{Source, above, changes, code, decision, setting};
 pub use surface::{panel, rule, surface};
 pub use table::table;
 pub use tip::tip;
-pub use tokens::{Ink, Kit, Shade, Type, height, space, tone};
+pub use tokens::{Ink, Kit, Shade, Type, height, space, tone, word};
 pub use workbench::{Room, rail, section, workbench};
 
 /// Names a component in debug output without the parts that cannot be shown.

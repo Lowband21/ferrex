@@ -289,6 +289,7 @@ fn management_card<'a>(
 fn access_controls(s: &Surface, blocked: bool) -> Element<'_, UiMessage> {
     let token = s.token();
     let search = text_input("Username", &s.query)
+        .style(crate::domains::ui::theme::TextInput::style())
         .on_input(move |value| {
             UiMessage::Catalog(Message::Click(token, Action::Username(value)))
         })

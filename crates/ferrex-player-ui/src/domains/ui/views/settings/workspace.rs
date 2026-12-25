@@ -1020,7 +1020,7 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
                     if state.domains.settings.workspace.confirm_selected {
                         theme::Button::Secondary
                     } else {
-                        theme::Button::Primary
+                        theme::Button::Chosen
                     }
                     .style()
                 )
@@ -1041,7 +1041,7 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
             .padding([10, 14])
             .style(
                 if state.domains.settings.workspace.confirm_selected {
-                    theme::Button::Primary
+                    theme::Button::Chosen
                 } else {
                     theme::Button::Secondary
                 }

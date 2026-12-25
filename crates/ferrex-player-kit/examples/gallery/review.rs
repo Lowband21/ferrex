@@ -320,7 +320,7 @@ fn chosen(app: &Gallery) -> Element<'_, Message> {
             note(
                 kit,
                 "So it matches by itself next time",
-                "Name the folder like this in Radarr:",
+                "Name the folder like this in Film finder:",
             ),
             folder
         ]

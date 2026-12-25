@@ -422,7 +422,7 @@ fn item<'a>(
         panel.into()
     } else {
         // Read-only rows must still scroll into view with the remote.
-        keyboard_action_with_id(
+        couch_action(
             panel,
             DomainMessage::NoOp,
             c.scale(1.),

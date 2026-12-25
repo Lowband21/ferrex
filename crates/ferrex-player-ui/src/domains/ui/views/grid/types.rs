@@ -36,25 +36,6 @@ impl CardSize {
         (w * scale, h * scale)
     }
 
-    /// Get the corner radius appropriate for this size (unscaled)
-    pub fn radius(&self) -> f32 {
-        match self {
-            CardSize::Small => 4.0,
-            CardSize::Medium => 4.0,
-            CardSize::Large => 8.0,
-            CardSize::Wide => 12.0,
-            CardSize::Custom(w, _) => {
-                // Scale radius based on width
-                (w / 200.0 * 8.0).clamp(4.0, 16.0)
-            }
-        }
-    }
-
-    /// Get scaled corner radius for this card size
-    pub fn scaled_radius(&self, scale: f32) -> f32 {
-        self.radius() * scale
-    }
-
     /// Get appropriate text sizes for this card size
     pub fn text_sizes(&self) -> (u32, u32) {
         match self {

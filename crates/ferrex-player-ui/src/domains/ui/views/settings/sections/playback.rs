@@ -40,7 +40,7 @@ pub fn view_playback_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .width(Length::Fill)
                 .padding([10, 16])
                 .style(if subtitles::mode(state) == choice {
-                    theme::Button::Primary.style()
+                    theme::Button::Chosen.style()
                 } else {
                     theme::Button::Secondary.style()
                 })

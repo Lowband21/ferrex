@@ -1,6 +1,7 @@
 //! Compact feedback for an entire desktop view. The caller owns recovery.
 use crate::{
-    domains::ui::theme::MediaServerTheme, infra::design_tokens::SizeProvider,
+    domains::ui::theme::{self, MediaServerTheme},
+    infra::design_tokens::SizeProvider,
 };
 use iced::{
     Alignment, Element, Length,
@@ -44,15 +45,10 @@ pub(crate) fn status_panel<'a, Message: 'a>(
     } else {
         body.into()
     };
-    let radius = sizes.scale(10.);
     let card = container(panel)
         .max_width(sizes.scale(504.))
         .padding(sizes.spacing.lg)
-        .style(move |_| container::Style {
-            background: Some(iced::Color::from_rgba8(14, 27, 34, 0.97).into()),
-            border: iced::Border::default().rounded(radius),
-            ..Default::default()
-        });
+        .style(theme::Container::Card.style());
     container(card)
         .padding(sizes.spacing.md)
         .center_x(Length::Fill)

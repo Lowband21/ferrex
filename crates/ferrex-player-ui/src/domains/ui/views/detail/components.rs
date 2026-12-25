@@ -11,7 +11,9 @@ use crate::{
             VirtualCarouselState,
         },
         widgets::image_for::{ImageFor, image_for},
-        widgets::keyboard_action::{keyboard_action_with_id, media_action},
+        widgets::keyboard_action::{
+            keyboard_action_with_id, media_action, media_card,
+        },
     },
     infra::design_tokens::SizeProvider,
 };
@@ -30,6 +32,7 @@ use super::{
 };
 use ferrex_core::player_prelude::Priority;
 use ferrex_model::ImageSize;
+use ferrex_player_kit::tone;
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Shadow, Theme,
     Vector, alignment,
@@ -40,7 +43,7 @@ use iced::{
 };
 use iced_aw::menu::{Item, Menu, MenuBar};
 use lucide_icons::Icon;
-use std::ops::Range;
+use std::{f32::consts::FRAC_PI_2, ops::Range};
 
 /// Semantic foreground surface families for Theater Plate detail stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -301,28 +304,26 @@ pub fn detail_foreground_surface_tokens(
         ),
     };
 
-    // Keep bright backdrop pixels outside the reading planes. These surfaces
-    // deliberately retain the desktop teal identity regardless of artwork.
+    // Keep bright backdrop pixels outside the reading planes. The desktop
+    // takes its own tones, whatever the artwork.
     if plan.composition != DetailComposition::TenFoot {
         background = match surface {
             DetailForegroundSurface::StageField => {
-                Color::from_rgba(0.043, 0.082, 0.110, 0.42)
+                tone::PANEL.scale_alpha(0.42)
             }
-            DetailForegroundSurface::ProjectionShelf => {
-                Color::from_rgba(0.063, 0.114, 0.141, 0.96)
+            DetailForegroundSurface::ProjectionShelf
+            | DetailForegroundSurface::FactRibbon => {
+                tone::PANEL.scale_alpha(0.96)
             }
             DetailForegroundSurface::ControlShelf => Color::TRANSPARENT,
             DetailForegroundSurface::MetadataRibbon => {
-                Color::from_rgba(0.14, 0.21, 0.24, 0.65)
+                tone::SELECTED.scale_alpha(0.65)
             }
             DetailForegroundSurface::NoticeSlab => Color {
                 a: 0.96,
                 ..background
             },
-            DetailForegroundSurface::FactRibbon => {
-                Color::from_rgba(0.063, 0.118, 0.145, 0.96)
-            }
-            _ => Color::from_rgba(0.075, 0.137, 0.165, 0.96),
+            _ => tone::RAISED.scale_alpha(0.96),
         };
     }
 
@@ -337,12 +338,7 @@ pub fn detail_foreground_surface_tokens(
         radius: if plan.composition == DetailComposition::TenFoot {
             radius
         } else {
-            match surface {
-                DetailForegroundSurface::StageField
-                | DetailForegroundSurface::ControlShelf => 0.,
-                DetailForegroundSurface::MetadataRibbon => 4. * plan.scale,
-                _ => 8. * plan.scale,
-            }
+            0.
         },
         // A long page can contain dozens of nested trays and list rows.
         // Keep the cast shadows on the TV stage, which has its own lighting.
@@ -351,12 +347,14 @@ pub fn detail_foreground_surface_tokens(
         } else {
             0.
         },
-        padding_scale: if surface == DetailForegroundSurface::ControlShelf
-            && plan.composition != DetailComposition::TenFoot
-        {
-            0.
-        } else {
-            padding_scale
+        // On the desktop the words of every panel start on the same line.
+        padding_scale: match surface {
+            _ if plan.composition == DetailComposition::TenFoot => {
+                padding_scale
+            }
+            DetailForegroundSurface::ControlShelf => 0.,
+            DetailForegroundSurface::MetadataRibbon => padding_scale,
+            _ => 1.,
         },
     }
 }
@@ -407,7 +405,7 @@ pub fn view_detail_stage_with_registered_rails(
                     .shaping(text::Shaping::Advanced)
                     .size(sizes.font.body),
                 )
-                .style(ControlStyle::new(sizes).contextual().button(
+                .style(ControlStyle::desktop(sizes).button(
                     ControlRole::Quiet,
                     ControlState {
                         selected,
@@ -965,11 +963,13 @@ fn view_fact_ribbon_with_height(
             DetailForegroundSurface::FactRibbon,
             fact.tone,
         );
-        facts = facts.push(
-            container(view_fact(fact, plan, sizes))
-                .padding(stage_surface_padding(sizes.spacing.xs, tokens))
-                .style(foreground_surface_style(tokens)),
-        );
+        let row = container(view_fact(fact, plan, sizes));
+        let margin = stage_surface_padding(sizes.spacing.xs, tokens);
+        facts = facts.push(if plan.composition == DetailComposition::TenFoot {
+            row.padding(margin).style(foreground_surface_style(tokens))
+        } else {
+            row.padding([margin, 0.])
+        });
     }
 
     view_stage_surface_shell_with_height(
@@ -1446,9 +1446,7 @@ fn view_page_actions(
     let Some(context) = &model.action_context else {
         return render(&model.actions);
     };
-    let mut group = Column::new()
-        .spacing(sizes.spacing.xs)
-        .width(Length::Fixed(width));
+    let mut words = Column::new().spacing(sizes.spacing.xs).width(Length::Fill);
     for (copy, role) in [
         (&context.label, DetailTextRole::ActionLabel),
         (&context.status, DetailTextRole::ActionSubtitle),
@@ -1457,7 +1455,7 @@ fn view_page_actions(
             let mut style = role_style_for_measure(plan, role, width);
             style.overflow = DetailTextOverflow::Wrap;
             style.alignment = DetailTextAlignment::Start;
-            group = group.push(styled_text(
+            words = words.push(styled_text(
                 copy.clone(),
                 style,
                 detail_text_color(style.color_intent),
@@ -1466,7 +1464,14 @@ fn view_page_actions(
             ));
         }
     }
-    group.push(render(&model.actions)).into()
+    // The actions stay the second child, with or without words above them, so
+    // the keyboard stays on them.
+    if context.label.is_some() || context.status.is_some() {
+        words = words.padding(iced::Padding::ZERO.bottom(sizes.spacing.md));
+    }
+    column![words, render(&model.actions)]
+        .width(Length::Fixed(width))
+        .into()
 }
 
 fn role_style_for_measure(
@@ -2352,8 +2357,7 @@ pub fn view_backdrop_controls(
             .padding([0., sizes.spacing.md])
             .height(height)
             .style(
-                ControlStyle::new(sizes)
-                    .contextual()
+                ControlStyle::desktop(sizes)
                     .button(ControlRole::Quiet, ControlState::default()),
             );
         row = row.push(keyboard_action_with_id(
@@ -2508,13 +2512,7 @@ fn view_action_button(
     if let Some(icon) = action.icon {
         label_row = label_row.push(icon_text_with_size(icon, sizes.icon.sm));
     }
-    label_row = label_row.push(styled_text(
-        action.label.clone(),
-        label_style,
-        None,
-        Length::Shrink,
-        true,
-    ));
+    label_row = label_row.push(action_word(action, label_style));
 
     let mut content = Column::new()
         .spacing(action_text_spacing(plan, sizes))
@@ -2569,16 +2567,8 @@ fn view_action_button(
         button = button.on_press(message.clone());
         if plan.composition != DetailComposition::TenFoot {
             let id = format!("detail-action-{}", action.id);
-            let target = media_action(
-                button,
-                message.clone(),
-                plan.scale,
-                id,
-                (action.role == DetailActionRole::Primary).then(|| {
-                    use super::super::components::primitives::control;
-                    control::action_foreground(control::desktop_primary(sizes))
-                }),
-            );
+            let target =
+                media_action(button, message.clone(), plan.scale, id, None);
             if action.id == super::page::CATCH_UP_ID {
                 return super::super::components::primitives::hint_tooltip(
                     target,
@@ -2622,13 +2612,7 @@ fn view_action_menu(
     if let Some(icon) = action.icon {
         label_row = label_row.push(icon_text_with_size(icon, sizes.icon.sm));
     }
-    label_row = label_row.push(styled_text(
-        action.label.clone(),
-        label_style,
-        None,
-        Length::Shrink,
-        false,
-    ));
+    label_row = label_row.push(action_word(action, label_style));
 
     let width = plan.action_cluster.button_width;
     let height = plan.action_cluster.button_height;
@@ -2641,14 +2625,12 @@ fn view_action_menu(
         let more = format!("detail-menu-{}", action.id);
         let open: UiMessage =
             InteractionMessage::DetailMenu(Some(action.id.clone())).into();
-        use crate::{
-            domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring,
-            infra::theme::accent,
+        use crate::domains::ui::widgets::keyboard_action::{
+            Ring, keyboard_action_with_ring,
         };
         // Retain the trigger as the focus target for Escape. Only the
         // active menu item should carry a ring while the popup is open.
-        let focus = accent::focus_on_slate(accent::accent());
-        let trigger = keyboard_action_with_id_and_focus_ring(
+        let trigger = keyboard_action_with_ring(
             button(container(label_row).center_x(width).center_y(height))
                 .padding(0)
                 .style(paint)
@@ -2657,9 +2639,9 @@ fn view_action_menu(
             plan.scale,
             more.clone(),
             if action.menu_open {
-                iced::Color::TRANSPARENT
+                Ring::Hidden
             } else {
-                focus
+                Ring::Inside
             },
         );
         let popup = action.menu_open.then(|| {
@@ -2684,12 +2666,11 @@ fn view_action_menu(
                 );
                 let entry: Element<'static, UiMessage> =
                     if let Some(command) = command {
-                        keyboard_action_with_id_and_focus_ring(
+                        keyboard_action_with_id(
                             row,
                             command,
                             plan.scale,
                             format!("{more}-{index}"),
-                            focus,
                         )
                     } else {
                         row.into()
@@ -2745,7 +2726,7 @@ fn view_action_menu(
             false,
         ))
         .on_press_maybe(item.on_press.clone())
-        .style(theme::Button::HeaderMenuSecondary.style());
+        .style(theme::Button::Secondary.style());
         items.push(Item::new(item_button));
     }
 
@@ -2760,6 +2741,27 @@ fn view_action_menu(
         .close_on_item_click(true);
 
     Stack::new().push(bar).push(label).into()
+}
+
+fn action_word(
+    action: &DetailAction,
+    style: DetailTextStyle,
+) -> Element<'static, UiMessage> {
+    text(action.label.clone())
+        .size(style.size)
+        .line_height(style.line_height)
+        .font(control_role(action.role).font())
+        .wrapping(text_wrapping(style.overflow, false))
+        .align_x(text_alignment(style.alignment))
+        .into()
+}
+
+fn control_role(role: DetailActionRole) -> ControlRole {
+    if role == DetailActionRole::Primary {
+        ControlRole::Primary
+    } else {
+        ControlRole::Secondary
+    }
 }
 
 fn action_button_inner_width(
@@ -2872,7 +2874,6 @@ fn rail_item_uses_shader_text(
 fn rail_art_layout(
     variant: DetailRailCardVariant,
     metrics: DetailRailMetrics,
-    sizes: &SizeProvider,
 ) -> DetailArtLayout {
     let aspect = match variant {
         DetailRailCardVariant::StillWide => DetailArtAspect::Still,
@@ -2880,17 +2881,9 @@ fn rail_art_layout(
             DetailArtAspect::Poster
         }
     };
-    let corner_radius = match variant {
-        DetailRailCardVariant::Profile => sizes.scale(3.0),
-        DetailRailCardVariant::Poster | DetailRailCardVariant::StillWide => {
-            sizes.scale(10.0)
-        }
-    };
-
     DetailArtLayout {
         width: metrics.art_width,
         height: metrics.art_height,
-        corner_radius,
         aspect,
     }
 }
@@ -2963,7 +2956,7 @@ fn media_rail_card_content(
     priority: Priority,
     native_caption: Option<iced::widget::Id>,
 ) -> Element<'static, UiMessage> {
-    let image_layout = rail_art_layout(rail.card_variant, metrics, sizes);
+    let image_layout = rail_art_layout(rail.card_variant, metrics);
     let desktop = plan.composition != DetailComposition::TenFoot;
     let uses_shader_text = !desktop
         && native_caption.is_none()
@@ -3008,7 +3001,6 @@ fn media_rail_card_content(
         } else if desktop && item.selected {
             // Mark the selected artwork itself. A border around the whole
             // card would run through the caption and progress track.
-            let radius = image_layout.corner_radius;
             let width = sizes.scale(2.);
             iced::widget::stack![
                 image,
@@ -3018,8 +3010,8 @@ fn media_rail_card_content(
                     .style(move |theme: &Theme| container::Style {
                         border: Border {
                             color: theme.palette().primary,
-                            radius: radius.into(),
                             width,
+                            ..Default::default()
                         },
                         ..Default::default()
                     })
@@ -3044,7 +3036,7 @@ fn media_rail_card_content(
         })
         .push(image);
 
-    if matches!(rail.card_variant, DetailRailCardVariant::Profile) {
+    if !desktop && matches!(rail.card_variant, DetailRailCardVariant::Profile) {
         content = content.align_x(Alignment::Center);
     }
 
@@ -3101,8 +3093,11 @@ fn media_rail_card_content(
     }
 
     if let Some(progress) = item.progress {
-        content = content
-            .push(iced::widget::progress_bar(0.0..=1.0, progress).girth(3));
+        content = content.push(
+            iced::widget::progress_bar(0.0..=1.0, progress)
+                .style(theme::Progress::style())
+                .girth(3),
+        );
     }
     if !desktop && item.selected {
         container(content)
@@ -3142,7 +3137,7 @@ fn view_media_rail_item(
         if !desktop {
             return target.into();
         }
-        media_action(
+        media_card(
             target,
             message.clone(),
             plan.scale,
@@ -3159,6 +3154,7 @@ fn view_media_rail_item(
         let button = button(
             text(label.clone())
                 .size(sizes.font.small)
+                .font(ControlRole::Secondary.font())
                 .shaping(text::Shaping::Advanced)
                 .align_x(Alignment::Center),
         )
@@ -3173,9 +3169,7 @@ fn view_media_rail_item(
             play.clone(),
             plan.scale,
             format!("rail-play-{}-{}", rail.stable_key, item.stable_id),
-            Some(crate::infra::theme::accent::focus_on_slate(
-                crate::infra::theme::accent::accent(),
-            )),
+            None,
         );
         return iced::widget::stack![
             card,
@@ -3312,7 +3306,6 @@ fn view_artwork(
                 .skip_request(image_id.is_none() || options.skip_request)
                 .request_size(request_size)
                 .display_size(layout.width, layout.height)
-                .radius(layout.corner_radius)
                 .priority(priority)
                 .placeholder(*placeholder)
                 .tight_bounds();
@@ -3347,7 +3340,6 @@ fn view_artwork(
                 .skip_request(image_id.is_none() || options.skip_request)
                 .request_size(request_size)
                 .display_size(layout.width, layout.height)
-                .radius(layout.corner_radius)
                 .priority(priority)
                 .placeholder(Icon::Clapperboard)
                 .tight_bounds()
@@ -3367,7 +3359,6 @@ fn view_artwork(
                 .skip_request(image_id.is_none() || options.skip_request)
                 .request_size(request_size)
                 .display_size(layout.width, layout.height)
-                .radius(layout.corner_radius)
                 .priority(priority)
                 .placeholder(Icon::User)
                 .tight_bounds()
@@ -3524,7 +3515,13 @@ fn registered_horizontal_scroller(
         .height(Length::Fixed(height))
         .clip(true)
         .into();
-    let scroll = detail_rail_scroller_with_edge_fades(scroll, height, metrics);
+    let scroll = detail_rail_scroller_with_edge_fades(
+        scroll,
+        height,
+        metrics,
+        carousel_state.scroll_x > 0.5,
+        carousel_state.scroll_x + 0.5 < carousel_state.max_scroll,
+    );
 
     mouse_area(scroll)
         .on_enter(UiMessage::VirtualCarousel(
@@ -3548,13 +3545,11 @@ fn media_rail_horizontal_scroller(
         .width(Length::Fill)
         .height(Length::Fixed(height));
 
-    let scroll: Element<'static, UiMessage> = container(scroll)
+    container(scroll)
         .width(Length::Fill)
         .height(Length::Fixed(height))
         .clip(true)
-        .into();
-
-    detail_rail_scroller_with_edge_fades(scroll, height, metrics)
+        .into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3563,10 +3558,13 @@ enum RailEdgeFadeSide {
     Right,
 }
 
+/// Lets the cards fade out at each end where the row goes on.
 fn detail_rail_scroller_with_edge_fades(
     scroll: Element<'static, UiMessage>,
     height: f32,
     metrics: DetailRailMetrics,
+    before: bool,
+    after: bool,
 ) -> Element<'static, UiMessage> {
     let fade_width = metrics
         .edge_fade_width
@@ -3577,11 +3575,11 @@ fn detail_rail_scroller_with_edge_fades(
     }
 
     let fades = row![
-        rail_edge_fade(RailEdgeFadeSide::Left, fade_width, height),
+        rail_edge_fade(RailEdgeFadeSide::Left, before, fade_width, height),
         Space::new()
             .width(Length::Fill)
             .height(Length::Fixed(height)),
-        rail_edge_fade(RailEdgeFadeSide::Right, fade_width, height),
+        rail_edge_fade(RailEdgeFadeSide::Right, after, fade_width, height),
     ]
     .width(Length::Fill)
     .height(Length::Fixed(height));
@@ -3596,13 +3594,21 @@ fn detail_rail_scroller_with_edge_fades(
 
 fn rail_edge_fade(
     side: RailEdgeFadeSide,
+    shown: bool,
     width: f32,
     height: f32,
 ) -> Element<'static, UiMessage> {
+    let style = rail_edge_fade_style(side);
     container(Space::new())
         .width(Length::Fixed(width))
         .height(Length::Fixed(height))
-        .style(rail_edge_fade_style(side))
+        .style(move |theme| {
+            if shown {
+                style(theme)
+            } else {
+                container::Style::default()
+            }
+        })
         .into()
 }
 
@@ -3610,18 +3616,17 @@ fn rail_edge_fade_style(
     side: RailEdgeFadeSide,
 ) -> impl Fn(&Theme) -> container::Style + Clone {
     move |_| {
-        let solid = Color::from_rgba(0.010, 0.010, 0.018, 0.34);
-        let transparent = Color::from_rgba(0.010, 0.010, 0.018, 0.0);
-        let angle = match side {
-            RailEdgeFadeSide::Left => 0.0,
-            RailEdgeFadeSide::Right => std::f32::consts::PI,
-        };
+        // Zero points up, and the angle grows clockwise.
+        let inwards = iced::Radians(match side {
+            RailEdgeFadeSide::Left => FRAC_PI_2,
+            RailEdgeFadeSide::Right => 3.0 * FRAC_PI_2,
+        });
 
         container::Style {
             background: Some(Background::Gradient(
-                iced::gradient::Linear::new(iced::Radians(angle))
-                    .add_stop(0.0, solid)
-                    .add_stop(1.0, transparent)
+                iced::gradient::Linear::new(inwards)
+                    .add_stop(0.0, tone::RAISED)
+                    .add_stop(1.0, tone::RAISED.scale_alpha(0.0))
                     .into(),
             )),
             ..Default::default()
@@ -3840,7 +3845,7 @@ fn detail_rail_card_button_style(
                     Color::TRANSPARENT
                 },
                 width: if hovered { 1.0 } else { 0.0 },
-                radius: 8.0.into(),
+                radius: if desktop { 0.0 } else { 8.0 }.into(),
             },
             shadow: Shadow::default(),
             snap: false,
@@ -3857,7 +3862,7 @@ fn pill_style(tone: DetailTone) -> impl Fn(&Theme) -> container::Style + Clone {
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
             width: 1.0,
-            radius: 3.0.into(),
+            ..Default::default()
         },
         shadow: Shadow::default(),
         snap: false,
@@ -3871,18 +3876,11 @@ fn detail_action_style(
     sizes: &SizeProvider,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Clone + 'static {
     let controls = if plan.composition == DetailComposition::TenFoot {
-        ControlStyle::new(sizes).contextual()
+        ControlStyle::couch(sizes)
     } else {
         ControlStyle::desktop(sizes)
     };
-    let style = controls.button(
-        if role == DetailActionRole::Primary {
-            ControlRole::Primary
-        } else {
-            ControlRole::Secondary
-        },
-        ControlState::default(),
-    );
+    let style = controls.button(control_role(role), ControlState::default());
     let scale = plan.scale;
     move |theme, status| {
         let status = if disabled {
@@ -4244,11 +4242,8 @@ mod tests {
 
         let still_metrics =
             plan.rail.metrics_for(DetailRailCardVariant::StillWide);
-        let still_layout = rail_art_layout(
-            DetailRailCardVariant::StillWide,
-            still_metrics,
-            &sizes,
-        );
+        let still_layout =
+            rail_art_layout(DetailRailCardVariant::StillWide, still_metrics);
         let still_aspect = still_layout.width / still_layout.height;
         assert!((still_aspect - 16.0 / 9.0).abs() < 0.001);
         assert_eq!(still_layout.aspect, DetailArtAspect::Still);
@@ -4263,11 +4258,8 @@ mod tests {
 
         let profile_metrics =
             plan.rail.metrics_for(DetailRailCardVariant::Profile);
-        let profile_layout = rail_art_layout(
-            DetailRailCardVariant::Profile,
-            profile_metrics,
-            &sizes,
-        );
+        let profile_layout =
+            rail_art_layout(DetailRailCardVariant::Profile, profile_metrics);
         let profile_aspect = profile_layout.width / profile_layout.height;
         assert!((profile_aspect - 2.0 / 3.0).abs() < 0.001);
         assert_eq!(profile_layout.aspect, DetailArtAspect::Poster);

@@ -1,6 +1,5 @@
-use iced::border::Radius;
 use iced::{
-    Alignment, Background, Border, Element, Length, Shadow,
+    Alignment, Element, Length,
     widget::{
         Space, button, column, container, pick_list, row, scrollable, text,
     },
@@ -14,7 +13,6 @@ use crate::{
         messages::UiMessage,
         theme::{self, MediaServerTheme},
     },
-    infra::theme::{accent, accent_hover},
     state::State,
 };
 use ferrex_core::player_prelude::{
@@ -89,6 +87,8 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let decade_pick = pick_list(decades, selected_decade, |opt| {
         LibraryUiMessage::SetFilterDecade(opt).into()
     })
+    .style(theme::PickList::style())
+    .menu_style(theme::PickList::menu())
     .placeholder("Decade")
     .text_size(fonts.caption)
     .width(Length::Fixed(field_width));
@@ -99,6 +99,8 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         pick_list(resolutions, Some(ui_state.selected_resolution), |opt| {
             LibraryUiMessage::SetFilterResolution(opt).into()
         })
+        .style(theme::PickList::style())
+        .menu_style(theme::PickList::menu())
         .placeholder("Resolution")
         .text_size(fonts.caption)
         .width(Length::Fixed(field_width));
@@ -110,6 +112,8 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         Some(ui_state.selected_watch_status),
         |opt| LibraryUiMessage::SetFilterWatchStatus(opt).into(),
     )
+    .style(theme::PickList::style())
+    .menu_style(theme::PickList::menu())
     .placeholder("Watch Status")
     .text_size(fonts.caption)
     .width(Length::Fixed(field_width));
@@ -195,7 +199,7 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
             .padding(sizes.spacing.md)
             .width(Length::Fixed(panel_width))
             .max_height(panel_height)
-            .style(theme::Container::Card.style()),
+            .style(theme::Container::Raised.style()),
     )
     .align_x(iced::alignment::Horizontal::Right)
     .width(Length::Fill)
@@ -204,40 +208,10 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
 fn filter_chip_style(
     is_selected: bool,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let (background, border_color, text_color) = if is_selected {
-            match status {
-                button::Status::Hovered | button::Status::Pressed => {
-                    (accent_hover(), accent(), MediaServerTheme::TEXT_PRIMARY)
-                }
-                _ => (accent(), accent(), MediaServerTheme::TEXT_PRIMARY),
-            }
-        } else {
-            match status {
-                button::Status::Hovered | button::Status::Pressed => (
-                    MediaServerTheme::CARD_HOVER,
-                    accent(),
-                    MediaServerTheme::TEXT_PRIMARY,
-                ),
-                _ => (
-                    MediaServerTheme::CARD_BG,
-                    MediaServerTheme::BORDER_COLOR,
-                    MediaServerTheme::TEXT_SECONDARY,
-                ),
-            }
-        };
-
-        button::Style {
-            text_color,
-            background: Some(Background::Color(background)),
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: Radius::from(16.0),
-            },
-            shadow: Shadow::default(),
-            snap: false,
-        }
+) -> fn(&iced::Theme, button::Status) -> button::Style {
+    if is_selected {
+        theme::Button::Chosen.style()
+    } else {
+        theme::Button::Secondary.style()
     }
 }

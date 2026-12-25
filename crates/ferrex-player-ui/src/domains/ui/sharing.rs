@@ -423,18 +423,16 @@ fn action<'a>(
     name: &str,
     message: Message,
     enabled: bool,
-    primary: bool,
+    look: theme::Button,
 ) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let scale = sizes.scale;
     let id = iced::widget::Id::from(format!("sharing-{name}"));
     let event: UiMessage = message.into();
-    let style = if !enabled {
-        theme::Button::Disabled
-    } else if primary {
-        theme::Button::Primary
+    let style = if enabled {
+        look
     } else {
-        theme::Button::Secondary
+        theme::Button::Disabled
     };
     let button = button(text(name.to_owned()).size(sizes.font.body))
         .padding([8. * scale, 14. * scale])
@@ -510,7 +508,7 @@ fn entry<'a>(
         &caption,
         Message::Open(target, title.to_owned()),
         enabled,
-        false,
+        theme::Button::Secondary,
     )
 }
 
@@ -545,7 +543,11 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     label(value),
                     Message::Choose(value),
                     enabled,
-                    draft.visibility == value,
+                    if draft.visibility == value {
+                        theme::Button::Chosen
+                    } else {
+                        theme::Button::Secondary
+                    },
                 ));
             }
             content = content.push(options.wrap());
@@ -662,7 +664,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
             "Reload",
             Message::Reload,
             idle,
-            false,
+            theme::Button::Secondary,
         ));
     } else {
         content = content.push(text("Loading visibility…").size(fonts.body));
@@ -672,7 +674,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
         "Close",
         Message::Close,
         !editor.saving,
-        false
+        theme::Button::Secondary,
     )]
     .spacing(10. * scale);
     if editor.draft.as_ref().is_some_and(|d| d.settings.is_owner) {
@@ -685,7 +687,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
             },
             Message::Save,
             can_save,
-            true,
+            theme::Button::Primary,
         ));
     }
     Some(

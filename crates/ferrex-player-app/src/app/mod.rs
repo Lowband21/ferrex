@@ -6,14 +6,13 @@ use iced::{
     Theme, window,
 };
 use iced_aw::ICED_AW_FONT_BYTES;
-const SEARCH_FONT: &[u8] =
-    include_bytes!("../../../../design/assets/fonts/Inter.ttf");
 use log::LevelFilter;
 
 use crate::common::messages::DomainMessage;
 use crate::domains::ui::{
     shell_ui::UiShellMessage, theme::MediaServerTheme, windows::WindowKind,
 };
+use crate::infra::theme::typeface;
 use crate::state::State;
 use crate::{subscriptions, update, view};
 
@@ -187,7 +186,6 @@ fn run_standard(config: AppConfig) -> crate::Result {
     .settings(daemon_settings())
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
-    .font(SEARCH_FONT)
     .font(lucide_icons::lucide_font_bytes())
     .title(daemon_title)
     .theme(|state: &State, window| {
@@ -363,6 +361,7 @@ fn work_area() -> Option<iced::Rectangle> {
 }
 
 fn daemon_settings() -> Settings {
+    typeface::bring();
     Settings {
         id: Some("ferrex-player".to_string()),
         antialiasing: false,
@@ -441,7 +440,6 @@ pub fn application(
     .title(application_title())
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
-    .font(SEARCH_FONT)
     .font(lucide_icons::lucide_font_bytes())
     .theme(app_theme)
     .window(window::Settings {
@@ -456,6 +454,7 @@ pub fn application(
 }
 
 fn application_settings() -> Settings {
+    typeface::bring();
     Settings {
         id: Some("ferrex-player".to_string()),
         antialiasing: true,
@@ -509,7 +508,6 @@ pub fn application_with_presets(
     .title(application_title())
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
-    .font(SEARCH_FONT)
     .font(lucide_icons::lucide_font_bytes())
     .theme(app_theme)
     .window(window::Settings {

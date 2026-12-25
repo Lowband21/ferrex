@@ -289,6 +289,7 @@ pub(super) fn view<'a>(
                 c,
                 super::entry::Field::Window(field),
                 text_input("", text)
+                    .style(crate::domains::ui::theme::TextInput::style())
                     .on_input(move |s| Message::Episodes(Change::Type(
                         field, s
                     )))
@@ -445,10 +446,7 @@ pub fn choices<'a>(
             container(lines.push(buttons.wrap()))
                 .padding(c.scale(12.))
                 .width(Length::Fill)
-                .style(move |_| container::Style {
-                    border: iced::border::rounded(10.),
-                    ..p.panel(p.panel)
-                }),
+                .style(move |_| p.panel(p.panel)),
         );
     }
     if !working.edits.is_empty() {

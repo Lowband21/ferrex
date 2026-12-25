@@ -18,9 +18,6 @@ use crate::{
     domains::ui::{
         messages::UiMessage,
         views::{
-            components::primitives::control::{
-                action_foreground, desktop_primary,
-            },
             detail::page::bar_icon,
             library_surface::card_text::{self, Treatment},
         },
@@ -30,6 +27,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, Priority};
+use ferrex_player_kit::word;
 use ferrex_presentation::{
     couch_detail::{CouchFocus, CouchRow},
     detail_page::SectionKind,
@@ -481,7 +479,7 @@ fn bar<'a>(
                     } else {
                         name.to_owned()
                     };
-                    let tint = control_tint(draw, control, primary);
+                    let tint = control_tint(control, primary);
                     let mark = mark_tint(slot.icon, control, tint);
                     let icon = if control.catch_up() {
                         Icon::History
@@ -521,11 +519,7 @@ fn bar<'a>(
                     .align_bottom(Length::Fill),
             );
         }
-        let fill = if play {
-            desktop_primary(&draw.state.domains.ui.state.size_provider)
-        } else {
-            CONTROL
-        };
+        let fill = if play { word::LEAD } else { CONTROL };
         let ring = draw.ring(draw.focused(focus), m.px(4.0));
         controls = controls.push(
             container(
@@ -563,13 +557,11 @@ fn mark_tint(icon: BarIcon, control: &Control, tint: Color) -> Color {
     }
 }
 
-fn control_tint(draw: &Draw<'_>, control: &Control, primary: bool) -> Color {
+fn control_tint(control: &Control, primary: bool) -> Color {
     if !control.enabled() {
         MUTED.scale_alpha(0.6)
     } else if primary {
-        action_foreground(desktop_primary(
-            &draw.state.domains.ui.state.size_provider,
-        ))
+        word::ON_LEAD
     } else {
         PRIMARY
     }
@@ -642,7 +634,7 @@ fn notice_row<'a>(
             container(
                 button(
                     label(retry.label.clone(), m.px(12.0))
-                        .color(control_tint(draw, retry, false)),
+                        .color(control_tint(retry, false)),
                 )
                 .padding([m.px(7.0), m.px(12.0)])
                 .on_press(draw.press(focus))
@@ -1075,7 +1067,7 @@ fn options_panel<'a>(
         } else {
             bar_icon(mark)
         };
-        let tint = control_tint(draw, control, false);
+        let tint = control_tint(control, false);
         let mut copy =
             column![label(control.label.clone(), m.px(12.0)).color(tint)];
         if let Some(reason) = &control.reason {

@@ -39,7 +39,6 @@ pub fn view_progress_indicator<'a>(
                 };
                 container::Style {
                     background: Some(track.into()),
-                    border: iced::border::rounded(4. * scale),
                     ..Default::default()
                 }
             });
@@ -104,7 +103,7 @@ pub fn view_progress_indicator<'a>(
                         .into(),
                     ),
                     border: iced::Border {
-                        radius: 5.0.into(),
+                        radius: 0.0.into(),
                         ..Default::default()
                     },
                     ..Default::default()

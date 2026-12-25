@@ -7,8 +7,7 @@ use crate::{
         shell_ui::remote_scope,
         theme::{self, Button, MediaServerTheme as Palette},
         views::components::primitives::{
-            ControlRole, ControlState, ControlStyle, PinnedPanel,
-            form_scrollbar,
+            ControlRole, ControlState, PinnedPanel, form_scrollbar,
         },
         views::library_surface::card_text::{self, Treatment},
     },
@@ -169,7 +168,9 @@ impl<'s> Style<'s> {
         } else {
             self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
         };
-        let radius = self.colors.card_radius(self.sizes.scale(12.));
+        let radius =
+            self.colors
+                .card_radius(surface::corner(&self.sizes, 12., self.tv));
         container(content.into())
             .width(width)
             .padding(self.sizes.spacing.md)
@@ -270,7 +271,7 @@ impl<'s> Style<'s> {
             .on_press(message.clone())
             .padding([size * 0.62, size * 0.82]);
         let (b, outline) = if tab {
-            let style = ControlStyle::new(&self.sizes).button(
+            let style = surface::controls(&self.sizes, self.tv).button(
                 ControlRole::Secondary,
                 ControlState {
                     selected: primary,

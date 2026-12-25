@@ -1,7 +1,7 @@
 //! Reading-width form surface. Its parent supplies actual available bounds.
-use crate::infra::design_tokens::SizeProvider;
+use crate::{domains::ui::theme, infra::design_tokens::SizeProvider};
 use iced::{
-    Element, Length, Theme,
+    Element, Length,
     widget::{Container, container},
 };
 
@@ -15,18 +15,7 @@ pub fn form_surface<'a, Message: 'a>(
         .width(Length::Fill)
         .max_width(sizes.scale(640.0))
         .padding(sizes.spacing.lg)
-        .style(|theme: &Theme| {
-            let palette = theme.extended_palette();
-            container::Style {
-                background: Some(palette.background.weak.color.into()),
-                border: iced::Border {
-                    color: palette.background.strong.color,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            }
-        })
+        .style(theme::Container::Card.style())
 }
 
 /// Keep the thumb beside long form content so fields and their focus rings

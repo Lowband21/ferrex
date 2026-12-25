@@ -1737,7 +1737,7 @@ pub fn sign_out_view<'a>(
             .on_press(DomainMessage::Ui(
                 UiShellMessage::TenFoot(message).into(),
             ))
-            .style(ControlStyle::new(sizes).contextual().button(
+            .style(ControlStyle::couch(sizes).button(
                 ControlRole::Secondary,
                 ControlState {
                     focused,

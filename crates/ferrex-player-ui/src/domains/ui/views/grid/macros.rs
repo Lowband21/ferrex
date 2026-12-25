@@ -410,7 +410,6 @@ macro_rules! media_card {
         // Extract dimensions from card size
         let card_size = CardSize::$size;
         let (width, height) = card_size.dimensions();
-        let radius = card_size.radius();
         let (title_size, subtitle_size) = card_size.text_sizes();
 
         // Determine if card is hovered
@@ -466,7 +465,6 @@ macro_rules! media_card {
                 .skip_request(iid.is_none())
                 .request_size(image_size)
                 .display_size(width, height)
-                .radius(radius)
                 .animation_behavior(animation_behavior)
                 .placeholder($fallback.chars().next().map(|c| {
                     // Convert emoji to appropriate icon

@@ -4,6 +4,7 @@
 mod stage;
 
 use ferrex_player_kit::field;
+use ferrex_player_kit::keyboard::keyboard_action_with_id;
 use ferrex_player_kit::paint::Paint;
 use ferrex_player_kit::seam::{Change, Extent, Pane, Panes, Seam};
 use ferrex_player_kit::table::column;
@@ -17,7 +18,7 @@ use ferrex_player_kit::{
 };
 use iced::advanced::widget::Id;
 use iced::keyboard::{Modifiers, key::Named};
-use iced::widget::{Column, Space, row};
+use iced::widget::{Column, Space, button, row};
 use iced::{Element, Length, Rectangle, Size};
 use iced_test::selector::{Candidate, Target};
 use stage::Stage;
@@ -1034,4 +1035,23 @@ fn an_action_keeps_the_keyboard_when_its_word_changes() {
     stage.operate(view(false), focus::on::<()>(Id::new("pause")));
     assert_eq!(stage.key(view(false), Named::Enter, NONE), [Said::Inner]);
     assert_eq!(stage.key(view(true), Named::Enter, NONE), [Said::Inner]);
+}
+
+#[test]
+fn a_button_drawn_elsewhere_shows_its_ring_for_the_keyboard_only() {
+    let mut stage = Stage::new(120.0, 60.0);
+    let view = || -> Element<'static, Said> {
+        let play = button("Play").on_press(Said::Inner);
+        keyboard_action_with_id(play, Said::Inner, 1.0, "play")
+    };
+    let rest = stage.draw(view());
+    stage.point(view(), 20.0, 15.0);
+    stage.press(view());
+    assert_eq!(stage.release(view()), [Said::Inner]);
+    stage.leave();
+    assert!(stage.draw(view()) == rest);
+
+    // The pointer left the keyboard here all the same, and a key shows it.
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
+    assert!(stage.draw(view()) != rest);
 }

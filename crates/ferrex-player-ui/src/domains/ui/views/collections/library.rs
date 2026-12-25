@@ -578,9 +578,8 @@ fn collection_item_grid<'a>(
                         .card_button(SourceCardAction::Play, "Play")
                         .on_press(message.clone());
                     actions=actions.push(container(
-                        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
+                        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
                             play,message,paint.scale,target.clone(),
-                            crate::domains::ui::views::components::primitives::control::action_foreground(paint.card_primary_fill)
                         )
                     ).id(target));
                 }
@@ -919,8 +918,12 @@ fn collection_member_poster<'a>(
             collection_id,
             &member.item_key,
         );
-        container(crate::domains::ui::widgets::keyboard_action::media_action_with_menu(
-            button,details,sizes.scale,target,None,menu
+        container(crate::domains::ui::widgets::keyboard_action::media_card(
+            button,
+            details,
+            sizes.scale,
+            target,
+            menu,
         ))
         .id(collections::collection_action_focus_id(
             collection_id,

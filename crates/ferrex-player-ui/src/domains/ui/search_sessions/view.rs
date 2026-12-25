@@ -370,7 +370,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                         .width(Length::Fill)
                         .on_press_maybe(activation(&focus))
                         .style(
-                            ControlStyle::new(sizes).button(
+                            ControlStyle::desktop(sizes).button(
                                 ControlRole::Quiet,
                                 control(state, &focus),
                             ),
@@ -452,7 +452,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                     )
                     .on_press(message(Session::New))
                     .style(
-                        ControlStyle::new(sizes).button(
+                        ControlStyle::desktop(sizes).button(
                             ControlRole::Quiet,
                             control(state, &Focus::New)
                         )
@@ -490,7 +490,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                         .on_press_maybe(available.then(|| {
                             DomainMessage::Search(s.workspace.submit())
                         }))
-                        .style(ControlStyle::new(sizes).button(
+                        .style(ControlStyle::desktop(sizes).button(
                             ControlRole::Primary,
                             control(state, &focus),
                         )),

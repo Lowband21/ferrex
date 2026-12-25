@@ -40,7 +40,7 @@ use crate::{
             },
             tenfoot::EditorTarget,
         },
-        widgets::keyboard_action::keyboard_action_with_id,
+        widgets::keyboard_action::couch_action,
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -276,7 +276,7 @@ fn directory_card<'a>(
         art_height * 2.0 / 3.0,
         art_height,
     );
-    let image = keyboard_action_with_id(
+    let image = couch_action(
         frame(image, nav::focused(state, &key), scale),
         message.clone(),
         scale,

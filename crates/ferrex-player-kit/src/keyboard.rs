@@ -3,16 +3,20 @@
 //! The square controls of this crate carry their focus themselves. These
 //! wrappers are for buttons drawn elsewhere.
 
+use crate::paint;
+use crate::tokens::Kit;
+
 /// Adds native keyboard focus to the pinned Iced pointer-only button without
 /// replacing its drawing or pointer behavior. Pass the same UI scale as the
 /// wrapped button. The caller owns the action message and enabled state; wrap
-/// enabled buttons only. Focus uses the current user accent.
+/// enabled buttons only. The ring is the one that the controls of this crate
+/// draw, which stays visible on any fill.
 pub fn keyboard_action<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, None, None, None)
+    keyboard_action_inner(content, message, scale, None, Ring::Inside, None)
 }
 
 /// The existing action/focus paint with a stable native focus target.
@@ -22,33 +26,17 @@ pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, Some(id.into()), None, None)
-}
-
-/// Opt-in inset focus ring for a filled primary action whose fill already uses
-/// the focus accent. Other actions retain their existing accent edge.
-pub fn keyboard_action_with_id_and_focus_ring<
-    'a,
-    Message: Clone + 'a + 'static,
->(
-    content: impl Into<iced::Element<'a, Message>>,
-    message: Message,
-    scale: f32,
-    id: impl Into<iced::advanced::widget::Id>,
-    color: iced::Color,
-) -> iced::Element<'a, Message> {
     keyboard_action_inner(
         content,
         message,
         scale,
         Some(id.into()),
-        Some(color.into()),
+        Ring::Inside,
         None,
     )
 }
 
-/// Follow the shape and stroke of a remote control without moving its
-/// pointer target or replacing the original native action.
+/// The ring around a control that has a shape of its own, as on television.
 #[derive(Debug, Clone, Copy)]
 pub struct FocusOutline {
     /// The color of the ring.
@@ -57,34 +45,55 @@ pub struct FocusOutline {
     pub radius: f32,
     /// The width of its stroke at 100% scale.
     pub width: f32,
+    /// How far inside the control it lies, in logical pixels.
+    pub inset: f32,
 }
 
-impl From<iced::Color> for FocusOutline {
-    fn from(color: iced::Color) -> Self {
-        Self {
-            color,
-            radius: 2.,
-            width: 2.,
-        }
+impl FocusOutline {
+    fn draw(
+        self,
+        renderer: &mut iced::Renderer,
+        bounds: iced::Rectangle,
+        scale: f32,
+    ) {
+        use iced::advanced::Renderer as _;
+        renderer.fill_quad(
+            iced::advanced::renderer::Quad {
+                bounds: bounds.shrink(self.inset),
+                border: iced::Border {
+                    color: self.color,
+                    width: self.width * scale,
+                    radius: (self.radius * scale).into(),
+                },
+                ..Default::default()
+            },
+            iced::Color::TRANSPARENT,
+        );
     }
 }
 
-/// An action whose focus ring follows the given outline.
-pub fn outlined_action<'a, Message: Clone + 'a + 'static>(
+/// How a control shows that the keyboard is there.
+#[derive(Debug, Clone, Copy)]
+pub enum Ring {
+    /// Inside the control, as everywhere in this crate.
+    Inside,
+    /// In the gutter around it, for artwork whose caption lies flush with it.
+    Around,
+    /// As the control itself wants it.
+    Outline(FocusOutline),
+    /// Not at all, while a menu that the control opened shows its own place.
+    Hidden,
+}
+
+/// An action with another ring than the usual one.
+pub fn keyboard_action_with_ring<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
-    outline: FocusOutline,
+    ring: Ring,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(
-        content,
-        message,
-        scale,
-        Some(id.into()),
-        Some(outline),
-        None,
-    )
+    keyboard_action_inner(content, message, scale, Some(id.into()), ring, None)
 }
 
 /// Extra keys that a focused action answers.
@@ -109,15 +118,14 @@ impl<Message> std::fmt::Debug for ArtworkBinding<Message> {
     }
 }
 
-/// An action on artwork. The ring is painted in the gutter around it, and the
-/// owner hears which target was used last. The button or poster inside is
-/// still the only source of pointer actions.
+/// An action on artwork, whose owner hears which target was used last. The
+/// button or poster inside is still the only source of pointer actions.
 pub fn artwork_action<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
-    ring: Option<iced::Color>,
+    ring: Ring,
     binding: ArtworkBinding<Message>,
 ) -> iced::Element<'a, Message> {
     keyboard_action_inner(
@@ -125,7 +133,7 @@ pub fn artwork_action<'a, Message: Clone + 'a + 'static>(
         message,
         scale,
         Some(id.into()),
-        ring.map(Into::into),
+        ring,
         Some(binding),
     )
 }
@@ -135,14 +143,14 @@ fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     message: Message,
     scale: f32,
     id: Option<iced::advanced::widget::Id>,
-    focus_ring: Option<FocusOutline>,
+    ring: Ring,
     media: Option<ArtworkBinding<Message>>,
 ) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
         id,
         content: content.into(),
         message,
-        focus_ring,
+        ring,
         media,
         scale: if scale.is_finite() && scale > 0.0 {
             scale
@@ -156,7 +164,7 @@ struct KeyboardAction<'a, Message> {
     content: iced::Element<'a, Message>,
     message: Message,
     scale: f32,
-    focus_ring: Option<FocusOutline>,
+    ring: Ring,
     media: Option<ArtworkBinding<Message>>,
 }
 /// Read-only admission snapshot for the existing measured native dispatcher.
@@ -171,9 +179,9 @@ pub struct NativeAction<Message> {
 #[derive(Default)]
 struct ActionFocus {
     focused: bool,
-    // A desktop context click routes keys to the poster without drawing
-    // a keyboard outline around the artwork and caption.
-    pointer_menu: bool,
+    // The pointer put the keyboard here. The ring waits for the first key, as
+    // on the other controls of this crate.
+    quiet: bool,
     identity: Option<iced::advanced::widget::Id>,
 }
 impl iced::advanced::widget::operation::Focusable for ActionFocus {
@@ -182,11 +190,11 @@ impl iced::advanced::widget::operation::Focusable for ActionFocus {
     }
     fn focus(&mut self) {
         self.focused = true;
-        self.pointer_menu = false;
+        self.quiet = false;
     }
     fn unfocus(&mut self) {
         self.focused = false;
-        self.pointer_menu = false;
+        self.quiet = false;
     }
 }
 impl<Message: Clone + 'static>
@@ -318,27 +326,29 @@ impl<Message: Clone + 'static>
                 remember(shell);
             }
             let state = tree.state.downcast_mut::<ActionFocus>();
-            // Only posters with a desktop menu take secondary focus. Keep
-            // it quiet through the subsequent press on a menu command.
-            let pointer_menu = focused && (secondary || state.pointer_menu);
-            if state.focused != focused || state.pointer_menu != pointer_menu {
+            if state.focused != focused || state.quiet != focused {
                 state.focused = focused;
-                state.pointer_menu = pointer_menu;
+                state.quiet = focused;
                 shell.request_redraw();
             }
         }
-        let focused = !shell.is_event_captured()
-            && tree.state.downcast_ref::<ActionFocus>().focused;
+        let state = tree.state.downcast_mut::<ActionFocus>();
+        let focused = state.focused && !shell.is_event_captured();
+        if focused
+            && state.quiet
+            && matches!(
+                event,
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+            )
+        {
+            state.quiet = false;
+            shell.request_redraw();
+        }
         if focused
             && let Some(handle) = shortcut
             && let iced::Event::Keyboard(key) = event
             && let Some(message) = handle(key)
         {
-            let state = tree.state.downcast_mut::<ActionFocus>();
-            if state.pointer_menu {
-                state.pointer_menu = false;
-                shell.request_redraw();
-            }
             remember(shell);
             shell.publish(message);
             // Tab still belongs to window traversal after dismissing a menu.
@@ -405,53 +415,20 @@ impl<Message: Clone + 'static>
             viewport,
         );
         let focus = tree.state.downcast_ref::<ActionFocus>();
-        if focus.focused && !focus.pointer_menu {
-            use iced::advanced::Renderer;
-            renderer.fill_quad(
-                iced::advanced::renderer::Quad {
-                    bounds: if self.focus_ring.is_some() {
-                        // The owner button retains fixed native padding even
-                        // when its label scales. Keep the inset off the text.
-                        layout.bounds().shrink(1.0)
-                    } else if self.media.is_some() {
-                        // Media captions sit flush with their artwork. Paint
-                        // in the gutter without moving either hit target.
-                        let bounds = layout.bounds();
-                        let gap = 4. * self.scale;
-                        iced::Rectangle {
-                            x: bounds.x - gap,
-                            y: bounds.y - gap,
-                            width: bounds.width + 2. * gap,
-                            height: bounds.height + 2. * gap,
-                        }
-                    } else {
-                        layout.bounds()
-                    },
-                    border: iced::Border {
-                        color: self
-                            .focus_ring
-                            .map(|ring| ring.color)
-                            .unwrap_or_else(|| {
-                                let accent = crate::accent::accent();
-                                if self.media.is_some() {
-                                    crate::accent::focus_on_slate(accent)
-                                } else {
-                                    accent
-                                }
-                            }),
-                        width: self.focus_ring.map_or(2., |ring| ring.width)
-                            * self.scale,
-                        radius: ((if self.media.is_some() {
-                            6.0
-                        } else {
-                            self.focus_ring.map_or(2., |ring| ring.radius)
-                        }) * self.scale)
-                            .into(),
-                    },
-                    ..Default::default()
-                },
-                iced::Color::TRANSPARENT,
-            );
+        if !focus.focused || focus.quiet {
+            return;
+        }
+        let kit = Kit::new(self.scale);
+        let bounds = layout.bounds();
+        match self.ring {
+            Ring::Inside => paint::ring(renderer, bounds, &kit),
+            Ring::Around => {
+                paint::ring(renderer, bounds.expand(kit.px(4.0)), &kit);
+            }
+            Ring::Outline(outline) => {
+                outline.draw(renderer, bounds, self.scale)
+            }
+            Ring::Hidden => {}
         }
     }
     fn mouse_interaction(

@@ -430,7 +430,7 @@ fn browse_scope_summary(
     };
     parts.push(format!(
         "{field} · {}",
-        crate::domains::ui::widgets::library_menu::direction_summary(
+        crate::domains::ui::widgets::sort_option::direction_summary(
             sort, order
         )
     ));
@@ -442,16 +442,8 @@ pub(crate) fn source_control_paint(
     state: &crate::state::State,
 ) -> crate::domains::ui::views::components::primitives::SourceControlPaint {
     use crate::domains::ui::views::components::primitives::SourceControlPaint;
-    let accent = state.domains.settings.theme.effective_accent();
-    let custom = accent
-        != ferrex_player_settings::AccentColorConfig::default().primary_color();
     SourceControlPaint {
         scale: state.domains.ui.state.size_provider.scale,
         focus_accent: crate::infra::theme::accent(),
-        card_primary_fill: if custom {
-            accent
-        } else {
-            iced::Color::from_rgb8(183, 122, 83)
-        },
     }
 }

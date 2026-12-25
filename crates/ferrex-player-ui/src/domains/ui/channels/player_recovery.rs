@@ -2,10 +2,7 @@
 //! Recovery acts only on the delivery that opened the question.
 use super::*;
 use crate::domains::ui::{
-    theme::Button,
-    widgets::keyboard_action::{
-        keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
-    },
+    theme::Button, widgets::keyboard_action::keyboard_action_with_id,
 };
 use iced::widget::column;
 
@@ -394,14 +391,6 @@ pub(crate) fn with_player_recovery<'a>(
                 .on_press_maybe((!busy).then_some(event.clone()));
             if busy {
                 button.into()
-            } else if primary {
-                keyboard_action_with_id_and_focus_ring(
-                    button,
-                    event,
-                    scale,
-                    id,
-                    palette.background,
-                )
             } else {
                 keyboard_action_with_id(button, event, scale, id)
             }

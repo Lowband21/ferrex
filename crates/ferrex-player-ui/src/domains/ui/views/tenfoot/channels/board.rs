@@ -861,9 +861,17 @@ fn forecast<'a>(
         ));
     }
     for notice in &future.notices {
-        content = content.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-            c.muted(&notice.message, 24.0), DomainMessage::NoOp, c.scale(1.0),
-            iced::widget::Id::from(format!("tenfoot-source-notice:{}:{}", board.channel_id, notice.source_id))));
+        content = content.push(
+            crate::domains::ui::widgets::keyboard_action::couch_action(
+                c.muted(&notice.message, 24.0),
+                DomainMessage::NoOp,
+                c.scale(1.0),
+                iced::widget::Id::from(format!(
+                    "tenfoot-source-notice:{}:{}",
+                    board.channel_id, notice.source_id
+                )),
+            ),
+        );
     }
     if future.has_more {
         content = content.push(c.muted("More turns ahead", 22.0));

@@ -11,10 +11,14 @@ use crate::{
             types::ViewState,
         },
     },
-    infra::constants::layout::header::HEIGHT,
+    infra::{
+        constants::layout::header::HEIGHT,
+        theme::{accent, accent::focus_on_slate},
+    },
     state::State,
 };
 
+use ferrex_player_kit::tone;
 use iced::{
     Element, Length,
     widget::{Space, Stack, button, container, row, text, tooltip},
@@ -60,7 +64,7 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     };
     container(content)
         .style(|_| container::Style {
-            background: Some(iced::Color::from_rgb8(13, 23, 30).into()),
+            background: Some(tone::TRACK.into()),
             ..Default::default()
         })
         .padding([0., inset])
@@ -345,7 +349,7 @@ fn connection_button<'a>(
         container(
             row![
                 icon_text_with_size(Icon::Waypoints, 18. * scale)
-                    .color(theme::MediaServerTheme::ACCENT),
+                    .color(focus_on_slate(accent())),
                 text("Connections").size(14. * scale)
             ]
             .align_y(iced::Alignment::Center)
@@ -524,13 +528,13 @@ pub(super) fn cell_style(
     move |_, status| button::Style {
         background: Some(iced::Background::Color(
             if status == button::Status::Pressed {
-                iced::Color::from_rgb8(43, 72, 82)
+                tone::PRESSED
             } else if selected || focused {
-                iced::Color::from_rgb8(32, 53, 61)
+                tone::SELECTED
             } else if status == button::Status::Hovered {
-                iced::Color::from_rgb8(33, 52, 62)
+                tone::HOVER
             } else {
-                iced::Color::from_rgb8(13, 23, 30)
+                tone::TRACK
             },
         )),
         text_color: if status == button::Status::Disabled {
@@ -547,14 +551,12 @@ pub(super) fn layout_style(
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
         background: Some(
-            if status == button::Status::Pressed {
-                iced::Color::from_rgb8(51, 84, 92)
-            } else if selected {
-                iced::Color::from_rgb8(43, 72, 82)
+            if selected || status == button::Status::Pressed {
+                tone::PRESSED
             } else if status == button::Status::Hovered {
-                iced::Color::from_rgb8(27, 45, 54)
+                tone::HOVER
             } else {
-                iced::Color::from_rgb8(8, 17, 22)
+                tone::WELL
             }
             .into(),
         ),
@@ -589,7 +591,7 @@ pub(super) fn segment_frame<'a>(
             .width(1)
             .height(Length::Fill)
             .style(|_| container::Style {
-                background: Some(iced::Color::from_rgb8(51, 67, 76).into()),
+                background: Some(tone::SEAM_STRONG.into()),
                 ..Default::default()
             })
     ]
@@ -605,7 +607,7 @@ pub(super) fn segment_frame<'a>(
                 .height(2)
                 .width(Length::Fill)
                 .style(|_| container::Style {
-                    background: Some(theme::design_accent().into()),
+                    background: Some(focus_on_slate(accent()).into()),
                     ..Default::default()
                 })
         ]);
@@ -713,7 +715,7 @@ fn row_baseline<'a>(
                 .width(Length::Fill)
                 .height(1)
                 .style(|_| container::Style {
-                    background: Some(iced::Color::from_rgb8(51, 67, 76).into()),
+                    background: Some(tone::SEAM_STRONG.into()),
                     ..Default::default()
                 })
         ])

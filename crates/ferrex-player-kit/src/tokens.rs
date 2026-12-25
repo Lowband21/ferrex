@@ -166,15 +166,34 @@ impl Shade {
     ];
 }
 
-const TEXT: Color = color!(0xf2f2eb);
-const SOFT: Color = color!(0xb3c0c2);
-const DIM: Color = color!(0x7e9197);
-/// [`DIM`] loses its contrast on a selected surface. This one keeps 4.5:1.
+/// The colors of words and signs, for styles that need a constant.
+///
+/// [`Ink`] says what each is for. Inside a component take [`Kit::ink`], which
+/// also knows the user's accent and what lies on a selected surface.
+pub mod word {
+    use super::{Color, color};
+
+    /// Names and values.
+    pub const TEXT: Color = color!(0xf2f2eb);
+    /// Sentences, and names that are not chosen.
+    pub const SOFT: Color = color!(0xb3c0c2);
+    /// Help, units and everything that may be overlooked.
+    pub const DIM: Color = color!(0x7e9197);
+    /// The leading action: copper.
+    pub const LEAD: Color = color!(0xb77a53);
+    /// On a copper fill.
+    pub const ON_LEAD: Color = super::tone::CANVAS;
+    /// Needs attention: amber.
+    pub const ATTENTION: Color = color!(0xffb067);
+    /// Stops or deletes: red.
+    pub const DANGER: Color = color!(0xff7a70);
+    /// Works.
+    pub const GOOD: Color = color!(0x7fc79a);
+}
+
+/// [`word::DIM`] loses its contrast on a selected surface. This one keeps
+/// 4.5:1.
 const DIM_LIT: Color = color!(0x90a4aa);
-const LEAD: Color = color!(0xb77a53);
-const ATTENTION: Color = color!(0xffb067);
-const DANGER: Color = color!(0xff7a70);
-const GOOD: Color = color!(0x7fc79a);
 
 /// Everything a square component needs to know to draw itself: the text scale
 /// and the user's accent.
@@ -268,18 +287,18 @@ impl Kit {
     /// The color of a meaning.
     pub fn ink(&self, ink: Ink) -> Color {
         match ink {
-            Ink::Text => TEXT,
-            Ink::Soft => SOFT,
+            Ink::Text => word::TEXT,
+            Ink::Soft => word::SOFT,
             Ink::Dim if self.lit => DIM_LIT,
-            Ink::Dim => DIM,
+            Ink::Dim => word::DIM,
             Ink::Live => self.live,
             // Copper is a fill. As a word on a selected surface it needs light.
-            Ink::Lead if self.lit => mix(LEAD, Color::WHITE, 0.18),
-            Ink::Lead => LEAD,
-            Ink::Attention => ATTENTION,
-            Ink::Danger => DANGER,
-            Ink::Good => GOOD,
-            Ink::OnLead => tone::CANVAS,
+            Ink::Lead if self.lit => mix(word::LEAD, Color::WHITE, 0.18),
+            Ink::Lead => word::LEAD,
+            Ink::Attention => word::ATTENTION,
+            Ink::Danger => word::DANGER,
+            Ink::Good => word::GOOD,
+            Ink::OnLead => word::ON_LEAD,
         }
     }
 

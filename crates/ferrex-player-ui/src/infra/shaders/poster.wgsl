@@ -230,6 +230,23 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return output;
 }
 
+// The side of the play button in the middle, as a share of the poster's height.
+// program.rs takes presses in the same square.
+const PLAY_BUTTON_SIDE: f32 = 0.16;
+// The dark of the canvas, and the copper of a leading action, in linear light.
+const PLAY_REST: vec3<f32> = vec3<f32>(0.0030, 0.0056, 0.0086);
+const PLAY_LEAD: vec3<f32> = vec3<f32>(0.4735, 0.1946, 0.0865);
+// A square control under the pointer, in linear light.
+const CONTROL_HOVER: vec3<f32> = vec3<f32>(0.0110, 0.0262, 0.0369);
+
+// A square control over the picture, with a line of one pixel around it.
+// `edge` is the distance to its edge and negative inside.
+fn control_over_art(edge: f32, fill: vec4<f32>, line: vec4<f32>) -> vec4<f32> {
+    let px = edge / max(1e-5, fwidth(edge));
+    let color = mix(fill, line, clamp(1.5 + px, 0.0, 1.0));
+    return vec4<f32>(color.rgb, color.a * clamp(0.5 - px, 0.0, 1.0));
+}
+
 // Render overlay buttons with hover states
 fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2<f32>, connections: bool, theme_color: vec3<f32>, progress_color: vec3<f32>, aspect_ratio: f32) -> vec4<f32> {
     // Only render inside poster bounds
@@ -242,82 +259,59 @@ fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2
 
     var button_color = vec4<f32>(0.0);
 
-    // Center play button - using circle for cleaner appearance
-    let center_button_pos = vec2<f32>(0.5, 0.5);
-    let center_button_radius = 0.08; // 8% of poster size (circle radius)
-    let center_button_dist = circle_sdf_aspect(tex_coord, center_button_pos, center_button_radius, aspect_ratio);
+    // Center play button. Playing is the leading action, so the button turns
+    // to copper under the pointer.
+    let center = vec2<f32>(0.5, 0.5);
+    let play_edge = square_button_sdf_aspect(tex_coord, center, PLAY_BUTTON_SIDE, 0.0, aspect_ratio);
+    let play_hover = has_mouse && square_button_sdf_aspect(mouse_pos, center, PLAY_BUTTON_SIDE, 0.0, aspect_ratio) < 0.0;
+    let play_rest = vec4<f32>(PLAY_REST, 0.82);
+    let play_lead = vec4<f32>(PLAY_LEAD, 1.0);
+    let rest_line = vec4<f32>(1.0, 1.0, 1.0, 0.5);
+    let play = control_over_art(
+        play_edge,
+        select(play_rest, play_lead, play_hover),
+        select(rest_line, play_lead, play_hover),
+    );
 
-    // Check if mouse is over center button
-    let center_hover = has_mouse && circle_sdf_aspect(mouse_pos, center_button_pos, center_button_radius, aspect_ratio) < 0.0;
+    if play.a > 0.0 {
+        button_color = play;
 
-    // For circles, we need proper anti-aliasing
-    let aa_width = max(1e-3, fwidth(center_button_dist));
-
-    if center_button_dist < -aa_width {
-        // Fully inside button
-        if center_hover {
-            // Hovered state - clean solid color, no border
-            button_color = vec4<f32>(progress_color, 1.0);
-        } else {
-            // Not hovered - transparent grey with white border
-            let border_thickness = 0.004; // Slightly thicker border for visibility
-            let inner_radius = center_button_radius - border_thickness;
-            let inner_dist = circle_sdf_aspect(tex_coord, center_button_pos, inner_radius, aspect_ratio);
-
-            if inner_dist < -aa_width {
-                // Inside transparent grey area
-                button_color = vec4<f32>(0.0, 0.0, 0.0, 0.6);
-            } else if inner_dist < aa_width {
-                // Anti-aliased edge between grey and white border
-                let t = smoothstep(aa_width, -aa_width, inner_dist);
-                button_color = mix(vec4<f32>(1.0, 1.0, 1.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 0.6), t);
-            } else {
-                // White border area
-                button_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-            }
-        }
-    } else if center_button_dist < aa_width {
-        // Anti-aliased outer edge
-        let t = smoothstep(aa_width, -aa_width, center_button_dist);
-        if center_hover {
-            // Hovered - fade out solid color
-            button_color = vec4<f32>(progress_color, t);
-        } else {
-            // Not hovered - fade out white border
-            button_color = vec4<f32>(1.0, 1.0, 1.0, t);
-        }
-    }
-
-    // Play icon - render on top of button background
-    if center_button_dist < 0.0 {
-        let play_icon_size = center_button_radius * 0.7; // Icon is 70% of button radius
-        let play_dist = play_icon_sdf(tex_coord, center_button_pos, play_icon_size);
-        if play_dist < 0.0 {
-            let icon_color = select(
-                vec4<f32>(1.0, 1.0, 1.0, 1.0), // White when not hovered
-                vec4<f32>(0.0, 0.0, 0.0, 1.0), // Black when hovered
-                center_hover
-            );
-            let play_aa = max(1e-3, fwidth(play_dist));
-            let icon_alpha = smoothstep(play_aa, -play_aa, play_dist);
-            button_color = mix(button_color, icon_color, icon_alpha);
-        }
+        // The sign keeps its shape on a poster of any shape.
+        let icon_pos = (tex_coord - center) * vec2<f32>(aspect_ratio, 1.0);
+        let icon_dist = play_icon_sdf(icon_pos, vec2<f32>(0.0), PLAY_BUTTON_SIDE * 0.42);
+        let icon_aa = max(1e-5, fwidth(icon_dist) * 0.5);
+        let icon_color = select(
+            vec4<f32>(1.0, 1.0, 1.0, 1.0), // White when not hovered
+            vec4<f32>(PLAY_REST, 1.0), // Dark on copper
+            play_hover
+        );
+        let icon_alpha = 1.0 - smoothstep(-icon_aa, icon_aa, icon_dist);
+        button_color = mix(button_color, icon_color, icon_alpha);
     }
 
     if connections {
+        // program.rs takes presses in the same square.
+        let shape = vec2<f32>(aspect_ratio, 1.0);
         let center = vec2<f32>(0.85, 0.15);
-        let delta = (tex_coord - center) * vec2<f32>(aspect_ratio, 1.0);
-        let highlight = has_mouse && abs(mouse_pos.x - center.x) <= 0.09 && abs(mouse_pos.y - center.y) <= 0.06;
-        let radius = select(0.052, 0.060, highlight);
-        let edge = length(delta) - radius;
-        let aa = max(0.001, fwidth(edge));
-        let fill = 1.0 - smoothstep(-aa, aa, edge);
-        let glyph = connections_path_distance(delta / (radius * 0.62));
-        let ink = 1.0 - smoothstep(-0.6 * fwidth(glyph), 0.6 * fwidth(glyph) + 0.001, glyph);
-        let dark = vec3<f32>(0.008, 0.022, 0.029);
-        let teal = vec3<f32>(0.37, 0.76, 0.72);
-        let color = mix(select(dark, teal, highlight), select(teal, dark, highlight), ink);
-        button_color = mix(button_color, vec4<f32>(color, 1.0), fill);
+        let reach = vec2<f32>(0.09, 0.06);
+        let highlight = has_mouse && all(abs(mouse_pos - center) <= reach);
+        let delta = (tex_coord - center) * shape;
+        let beyond = abs(delta) - reach * shape;
+        // A dark accent is drawn lighter, so that it shows on the dark square.
+        let light = dot(progress_color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let lift = clamp((0.28 - light) / max(1.0 - light, 0.01), 0.0, 1.0);
+        let accent = vec4<f32>(mix(progress_color, vec3<f32>(1.0), lift), 1.0);
+        let control = control_over_art(
+            max(beyond.x, beyond.y),
+            select(play_rest, vec4<f32>(CONTROL_HOVER, 1.0), highlight),
+            select(rest_line, accent, highlight),
+        );
+        if control.a > 0.0 {
+            let glyph = connections_path_distance(delta / 0.032);
+            let soft = 0.6 * fwidth(glyph);
+            let ink = 1.0 - smoothstep(-soft, soft + 0.001, glyph);
+            button_color = mix(control, accent, ink);
+        }
     } else {
         // Top-right edit button (icon only, no background)
         let edit_button_pos = vec2<f32>(0.85, 0.15);
@@ -448,7 +442,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         // Watch status corner indicator (top-right) after animation completes
         if input.progress >= 0.0 && dist < 0.0 && input.animation_progress >= 0.99 {
             let aspect_ratio = input.aspect_ratio;
-            let fold_size_x = input.corner_radius_normalized * 2.5;
+            let fold_size_x = fold_corner(input.corner_radius_normalized) * 2.5;
             let fold_size_y = fold_size_x * aspect_ratio;
             let corner_origin = vec2<f32>(1.0, 0.0);
             let rel_pos = input.local_pos - corner_origin;
@@ -584,7 +578,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let aspect_ratio = input.aspect_ratio;
 
         // Create a triangular indicator shaped like a folded corner
-        let fold_size_x = input.corner_radius_normalized * 3.0;
+        let fold_size_x = fold_corner(input.corner_radius_normalized) * 3.0;
         let fold_size_y = fold_size_x * aspect_ratio;
 
         // Top-right corner origin

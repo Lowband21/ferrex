@@ -19,7 +19,8 @@ fn unavailable_card(
     retry: Option<crate::domains::ui::library_ui::LibraryUiMessage>,
 ) -> Element<'static, UiMessage> {
     use crate::domains::ui::{
-        theme::MediaServerTheme, views::components::primitives::recovery_action,
+        theme::{self, MediaServerTheme},
+        views::components::primitives::recovery_action,
     };
     use iced::widget::{column, container, text};
     let sizes = &state.domains.ui.state.size_provider;
@@ -39,17 +40,12 @@ fn unavailable_card(
             format!("retry-title:{}:{:?}", media.library_id, media.media_id),
         ));
     }
-    let radius = sizes.scale(8.);
     container(body)
         .padding(sizes.spacing.sm)
         .center_x(geometry.card_width)
         .center_y(geometry.card_height)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(iced::Color::from_rgba8(22, 36, 43, 0.94).into()),
-            border: iced::Border::default().rounded(radius),
-            ..Default::default()
-        })
+        .style(theme::Container::Card.style())
         .into()
 }
 

@@ -63,7 +63,7 @@ pub fn view_credential_entry<'a>(
                 background: Some(palette.primary.weak.color.into()),
                 text_color: Some(palette.primary.weak.text),
                 border: iced::Border {
-                    radius: 40.0.into(),
+                    radius: 0.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()

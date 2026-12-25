@@ -8,7 +8,7 @@ use crate::{
             model::{Board, Progress},
             selection::{self, PageStatus},
         },
-        widgets::keyboard_action::keyboard_action_with_id,
+        widgets::keyboard_action::couch_action,
     },
 };
 use iced::{
@@ -30,7 +30,7 @@ fn readable<'a>(
         .padding(c.scale(16.))
         .style(move |_| c.palette.panel(c.palette.panel))
         .id(id.clone());
-    keyboard_action_with_id(panel, DomainMessage::NoOp, c.scale(1.), id)
+    couch_action(panel, DomainMessage::NoOp, c.scale(1.), id)
 }
 
 pub(super) fn activity<'a>(

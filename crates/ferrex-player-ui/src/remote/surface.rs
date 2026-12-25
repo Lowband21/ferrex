@@ -5,13 +5,15 @@ use crate::{
         theme::MediaServerTheme as Palette,
         views::components::primitives::{
             ControlRole, ControlState, ControlStyle,
-            control::{COPPER, action_foreground, desktop_primary},
         },
-        widgets::keyboard_action::{FocusOutline, outlined_action},
+        widgets::keyboard_action::{
+            FocusOutline, Ring, keyboard_action_with_ring,
+        },
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
     state::State,
 };
+use ferrex_player_kit::word;
 use iced::{Color, Element, Font};
 use std::borrow::Cow;
 
@@ -60,6 +62,20 @@ pub(super) fn card_color(
     }
 }
 
+/// Which controls these pages have.
+pub(super) fn controls(sizes: &SizeProvider, couch: bool) -> ControlStyle {
+    if couch {
+        ControlStyle::couch(sizes)
+    } else {
+        ControlStyle::desktop(sizes)
+    }
+}
+
+/// Television rounds its corners.
+pub(super) fn corner(sizes: &SizeProvider, radius: f32, couch: bool) -> f32 {
+    if couch { sizes.scale(radius) } else { 0. }
+}
+
 /// Keep the play action visually distinct from a selected tab or TV focus.
 pub(super) fn control<'a>(
     button: iced::widget::Button<'a, DomainMessage>,
@@ -68,24 +84,13 @@ pub(super) fn control<'a>(
     focus: Color,
     couch: bool,
 ) -> (iced::widget::Button<'a, DomainMessage>, Color) {
-    let style = if couch {
-        ControlStyle::new(sizes).contextual()
-    } else {
-        ControlStyle::desktop(sizes)
-    };
     let ring = if matches!(role, ControlRole::Primary) {
-        action_foreground(if couch {
-            COPPER
-        } else {
-            desktop_primary(sizes)
-        })
+        word::ON_LEAD
     } else {
         focus
     };
-    (
-        button.style(style.button(role, ControlState::default())),
-        ring,
-    )
+    let style = controls(sizes, couch).button(role, ControlState::default());
+    (button.style(style), ring)
 }
 
 pub(super) fn action<'a>(
@@ -96,12 +101,17 @@ pub(super) fn action<'a>(
     color: Color,
     couch: bool,
 ) -> Element<'a, DomainMessage> {
-    let outline = FocusOutline {
-        color,
-        radius: SurfaceTokens::from_sizes(sizes)
-            .control_radius(sizes.scale(7.))
-            / sizes.scale,
-        width: if couch { 3.5 } else { 2. },
+    let ring = if couch {
+        Ring::Outline(FocusOutline {
+            color,
+            radius: SurfaceTokens::from_sizes(sizes)
+                .control_radius(sizes.scale(7.))
+                / sizes.scale,
+            width: 3.5,
+            inset: 1.,
+        })
+    } else {
+        Ring::Inside
     };
-    outlined_action(content, message, sizes.scale, id, outline)
+    keyboard_action_with_ring(content, message, sizes.scale, id, ring)
 }

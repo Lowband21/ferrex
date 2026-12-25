@@ -1,11 +1,15 @@
 //! The same programme, progress and controls appear in both Home rows. The
 //! runtime supplies measured, authorized data and qualifies every action.
 use super::{ChannelCardStatus, ChannelSlot};
-use crate::domains::ui::views::components::primitives::hint_tooltip;
+use crate::domains::ui::views::components::primitives::{
+    ControlRole, ControlState, ControlStyle, hint_tooltip,
+};
 use crate::{
     common::ui_utils::{elide_label, icon_text_with_size},
     domains::ui::{
-        messages::UiMessage, widgets::keyboard_action::keyboard_action_with_id,
+        messages::UiMessage,
+        theme,
+        widgets::keyboard_action::{couch_action, keyboard_action_with_id},
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
@@ -39,6 +43,30 @@ impl Layout {
             Self::TenFoot => (180.0, 328.0),
         };
         iced::Size::new(sizes.scale(width), sizes.scale(height))
+    }
+
+    /// Only television rounds its corners.
+    fn corner(self, radius: f32) -> f32 {
+        match self {
+            Self::Desktop => 0.0,
+            Self::TenFoot => radius,
+        }
+    }
+
+    /// Gives a part of the card its place for the keyboard.
+    fn action<'a>(
+        self,
+        content: impl Into<Element<'a, UiMessage>>,
+        message: UiMessage,
+        scale: f32,
+        id: Id,
+    ) -> Element<'a, UiMessage> {
+        match self {
+            Self::Desktop => {
+                keyboard_action_with_id(content, message, scale, id)
+            }
+            Self::TenFoot => couch_action(content, message, scale, id),
+        }
     }
 }
 
@@ -288,6 +316,8 @@ pub fn view_continue<'a>(
     let wide_height = (size.width * 0.41).clamp(130.0 * scale, 220.0 * scale);
     let body_height = (size.height - 48.0 * scale).max(1.0);
     let art_height = wide_height.min((body_height - 98.0 * scale).max(1.0));
+    let [chip, card] =
+        [6.0, 10.0].map(|radius| props.layout.corner(radius) * scale);
     let header = container(
         row![
             icon_text_with_size(
@@ -304,7 +334,7 @@ pub fn view_continue<'a>(
         background: Some(INK.scale_alpha(0.86).into()),
         text_color: Some(PRIMARY),
         border: Border {
-            radius: surfaces.control_radius(6.0 * scale).into(),
+            radius: surfaces.control_radius(chip).into(),
             ..Default::default()
         },
         ..Default::default()
@@ -330,7 +360,7 @@ pub fn view_continue<'a>(
                     border: Border {
                         color: surfaces.focus(FOCUS),
                         width: if focused { 3.0 * scale } else { 0.0 },
-                        radius: surfaces.card_radius(10.0 * scale).into(),
+                        radius: surfaces.card_radius(card).into(),
                     },
                     ..Default::default()
                 }),
@@ -339,7 +369,9 @@ pub fn view_continue<'a>(
         .height(art_height);
     let art: Element<'a, UiMessage> = match props.open.clone() {
         Some(message) => {
-            keyboard_action_with_id(art, message, scale, props.ids.body.clone())
+            props
+                .layout
+                .action(art, message, scale, props.ids.body.clone())
         }
         None => container(art).id(props.ids.body.clone()).into(),
     };
@@ -354,7 +386,7 @@ pub fn view_continue<'a>(
             surfaces
         ),
         Space::new().height(Length::Fill),
-        progress(props.content.progress, scale),
+        progress(props.content.progress, props.layout, scale),
     ])
     .height((body_height - art_height).max(1.0))
     .width(size.width)
@@ -370,12 +402,19 @@ pub fn view_continue<'a>(
     frame(props, body.into(), size, true, sizes, surfaces)
 }
 
-fn progress<'a>(fraction: Option<f32>, scale: f32) -> Element<'a, UiMessage> {
-    match fraction {
-        Some(fraction) => progress_bar(0.0..=1.0, fraction.clamp(0.0, 1.0))
-            .girth(4.0 * scale)
-            .into(),
-        None => Space::new().height(4.0 * scale).into(),
+fn progress<'a>(
+    fraction: Option<f32>,
+    layout: Layout,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    let Some(fraction) = fraction else {
+        return Space::new().height(4.0 * scale).into();
+    };
+    let bar =
+        progress_bar(0.0..=1.0, fraction.clamp(0.0, 1.0)).girth(4.0 * scale);
+    match layout {
+        Layout::Desktop => bar.style(theme::Progress::style()).into(),
+        Layout::TenFoot => bar.into(),
     }
 }
 
@@ -520,7 +559,7 @@ pub fn view<'a>(
             ]
             .spacing(14.0 * s),
             Space::new().height(Length::Fill),
-            progress(props.content.progress, s),
+            progress(props.content.progress, props.layout, s),
         ]
         .padding(Padding::ZERO.top(10.0 * s).left(14.0 * s).right(14.0 * s))
         .height(body_height)
@@ -529,7 +568,7 @@ pub fn view<'a>(
             container(portrait(90.0 * s, 135.0 * s)).center_x(Length::Fill),
             caption(&props.content, props.layout, 108.0 * s, sizes, surfaces),
             Space::new().height(Length::Fill),
-            progress(props.content.progress, s),
+            progress(props.content.progress, props.layout, s),
         ]
         .spacing(6.0 * s)
         .padding(Padding::ZERO.top(8.0 * s).left(10.0 * s).right(10.0 * s))
@@ -567,7 +606,7 @@ fn frame<'a>(
     let body: Element<'a, UiMessage> = if wide {
         button.into()
     } else if let Some(open) = props.open {
-        keyboard_action_with_id(button, open, s, props.ids.body)
+        props.layout.action(button, open, s, props.ids.body)
     } else {
         container(button).id(props.ids.body).into()
     };
@@ -583,6 +622,7 @@ fn frame<'a>(
     } else {
         "Play"
     };
+    let corner = props.layout.corner(10.0) * s;
     let controls = playback(
         props.playback,
         props.ids.playback,
@@ -611,7 +651,7 @@ fn frame<'a>(
                 } else {
                     s
                 },
-                radius: surfaces.card_radius(10.0 * s).into(),
+                radius: surfaces.card_radius(corner).into(),
             },
             ..Default::default()
         })
@@ -644,6 +684,13 @@ fn playback<'a>(
         Layout::Desktop => 14.0,
         Layout::TenFoot => 18.0,
     });
+    let square = ControlStyle::desktop(sizes).button(
+        ControlRole::Secondary,
+        ControlState {
+            focused: focus == Focus::Playback,
+            selected: false,
+        },
+    );
     let control = button(
         row![
             icon_text_with_size(
@@ -658,7 +705,10 @@ fn playback<'a>(
     .on_press(playback.clone())
     .height(sizes.scale(36.0))
     .padding([sizes.scale(6.0), sizes.scale(10.0)])
-    .style(move |_, status| {
+    .style(move |theme, status| {
+        if layout == Layout::Desktop {
+            return square(theme, status);
+        }
         let selected = focus == Focus::Playback
             || matches!(
                 status,
@@ -686,12 +736,14 @@ fn playback<'a>(
             ..Default::default()
         }
     });
-    let control = keyboard_action_with_id(
-        container(control).height(height).center_y(height),
-        playback,
-        scale,
-        id,
-    );
+    let control: Element<'a, UiMessage> = match layout {
+        Layout::Desktop => control.into(),
+        // On television the ring keeps a distance from the button.
+        Layout::TenFoot => {
+            container(control).height(height).center_y(height).into()
+        }
+    };
+    let control = layout.action(control, playback, scale, id);
     container(control)
         .width(Length::Fill)
         .height(height)
@@ -704,5 +756,6 @@ fn playback<'a>(
             }),
         ])
         .align_x(Alignment::Start)
+        .align_y(Alignment::Center)
         .into()
 }

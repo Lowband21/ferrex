@@ -1,13 +1,11 @@
-//! Accent theme with user-configurable base color
+//! The accent that the user chose.
 //!
-//! Provides a shared accent color system that can be read from any thread.
-//! The accent color is stored atomically for lock-free reads in theme functions.
+//! Any thread can read it. It is stored atomically, so that the functions of a
+//! theme read it without a lock.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use iced::Color;
-
-use crate::color::{brighten, lighten, with_alpha};
 
 // =============================================================================
 // Default Accent Color
@@ -15,9 +13,6 @@ use crate::color::{brighten, lighten, with_alpha};
 
 /// Approved F01/N01 focus accent; saved user preferences still override it.
 pub const DEFAULT_ACCENT: Color = Color::from_rgb8(133, 198, 200);
-
-/// Default accent hover color (slightly lighter)
-pub const DEFAULT_ACCENT_HOVER: Color = Color::from_rgb8(141, 206, 208);
 
 /// Default accent glow color (with alpha for shadows)
 pub const DEFAULT_ACCENT_GLOW: Color = Color {
@@ -62,12 +57,6 @@ fn unpack_color(packed: u32) -> Color {
 // Public API - Accent Color Access
 // =============================================================================
 
-/// A color as it comes back from the packed store, which keeps eight bits per
-/// channel.
-pub fn stored(color: Color) -> Color {
-    unpack_color(pack_color(color))
-}
-
 /// Focus can sit directly over reflected art. Keep the selected accent
 /// whenever it clears the darkest and brightest desktop reading surfaces.
 /// Only tint the stroke, never the stored colour or primary action.
@@ -103,69 +92,9 @@ pub fn accent() -> Color {
     unpack_color(ACCENT_RGB.load(Ordering::Relaxed))
 }
 
-/// Get the accent hover color (slightly lighter than base)
-pub fn accent_hover() -> Color {
-    lighten(accent(), 0.03)
-}
-
-/// Get the accent glow color (base with reduced alpha for shadows)
-pub fn accent_glow() -> Color {
-    with_alpha(accent(), 0.3)
-}
-
 /// Reset the accent color to the default
 pub fn reset_accent() {
     ACCENT_RGB.store(pack_color_const(DEFAULT_ACCENT), Ordering::Relaxed);
-}
-
-// =============================================================================
-// AccentTheme Struct
-// =============================================================================
-
-/// Computed accent theme with base, hover, and glow variants
-///
-/// Use this when you need a snapshot of accent colors that won't change
-/// during a render pass.
-#[derive(Debug, Clone, Copy)]
-pub struct AccentTheme {
-    /// The accent itself.
-    pub accent: Color,
-    /// Slightly lighter, for a hovered control.
-    pub accent_hover: Color,
-    /// See-through, for a glow.
-    pub accent_glow: Color,
-}
-
-impl Default for AccentTheme {
-    fn default() -> Self {
-        Self::from_base(DEFAULT_ACCENT)
-    }
-}
-
-impl AccentTheme {
-    /// Create an AccentTheme from a base color
-    pub fn from_base(base: Color) -> Self {
-        Self {
-            accent: base,
-            accent_hover: lighten(base, 0.03),
-            accent_glow: with_alpha(base, 0.3),
-        }
-    }
-
-    /// Create an AccentTheme from RGB u8 values (0-255)
-    pub fn from_rgb_u8(r: u8, g: u8, b: u8) -> Self {
-        Self::from_base(Color::from_rgb8(r, g, b))
-    }
-
-    /// Get the current accent theme from global state
-    pub fn current() -> Self {
-        Self::from_base(accent())
-    }
-
-    /// Create a brighter variant for pressed/active states
-    pub fn bright(&self) -> Color {
-        brighten(self.accent, 0.2)
-    }
 }
 
 #[cfg(test)]
@@ -210,12 +139,5 @@ mod tests {
 
         // Reset for other tests
         reset_accent();
-    }
-
-    #[test]
-    fn test_accent_theme_from_base() {
-        let theme = AccentTheme::from_base(Color::from_rgb(0.5, 0.0, 0.5));
-        assert!((theme.accent.r - 0.5).abs() < 0.01);
-        assert!((theme.accent_glow.a - 0.3).abs() < 0.01);
     }
 }

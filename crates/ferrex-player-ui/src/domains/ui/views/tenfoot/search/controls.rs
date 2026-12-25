@@ -1,7 +1,7 @@
 //! Couch controls share native scale, semantic surfaces and named focus targets.
 use crate::{
     common::messages::DomainMessage,
-    domains::ui::{theme, widgets::keyboard_action::keyboard_action_with_id},
+    domains::ui::{theme, widgets::keyboard_action::couch_action},
     infra::design_tokens::SurfaceTokens,
     state::State,
 };
@@ -93,7 +93,7 @@ pub(super) fn action_with_width<'a>(
         ..Default::default()
     });
     match message {
-        Some(message) => keyboard_action_with_id(
+        Some(message) => couch_action(
             container(control).id(id.clone()).width(width),
             message,
             sizes.scale,

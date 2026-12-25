@@ -8,6 +8,7 @@ use ferrex_core::{
     api::types::discovery::DiscoveryItem,
     player_prelude::{MediaID, Priority},
 };
+use ferrex_player_kit::{Ink, tone, word};
 use iced::{
     Element, Length,
     widget::{Space, Stack, button, column, container, row, scrollable},
@@ -34,10 +35,7 @@ pub(crate) fn wide_action<'a>(
     };
     let text = iced::widget::text(label)
         .size(sizes.scale(14.))
-        .font(iced::Font {
-            weight: iced::font::Weight::Medium,
-            ..iced::Font::with_name("Inter")
-        })
+        .font(role.font())
         .wrapping(iced::widget::text::Wrapping::None);
     let mut content = row![]
         .spacing(sizes.scale(6.))
@@ -52,16 +50,7 @@ pub(crate) fn wide_action<'a>(
         .padding([sizes.scale(9.), sizes.scale(12.)])
         .on_press(message.clone())
         .style(ControlStyle::desktop(sizes).button(role, Default::default()));
-    media_action(
-        control,
-        message,
-        sizes.scale,
-        id,
-        primary.then(|| {
-            use super::super::components::primitives::control;
-            control::action_foreground(control::desktop_primary(sizes))
-        }),
-    )
+    media_action(control, message, sizes.scale, id, None)
 }
 
 /// A landscape card keeps its playback controls and row height. The corner
@@ -77,8 +66,10 @@ pub(crate) fn turnable_wide<'a>(
         common::ui_utils::icon_text_with_size,
         domains::ui::{
             menu::{DesktopMenu, PosterMenuMessage},
-            views::components::primitives::hint_tooltip,
-            widgets::{image_for, keyboard_action::media_action_with_menu},
+            views::components::primitives::{
+                ControlRole, ControlStyle, hint_tooltip,
+            },
+            widgets::{image_for, keyboard_action::media_action},
         },
         infra::shader_widgets::poster::PosterFace,
     };
@@ -89,7 +80,8 @@ pub(crate) fn turnable_wide<'a>(
         return content;
     }
     let ui = &state.domains.ui.state;
-    let scale = ui.size_provider.scale;
+    let sizes = &ui.size_provider;
+    let scale = sizes.scale;
     let open = ui.poster_menu_open.as_ref() == Some(&key);
     let menu = DesktopMenu::new(state, key.clone());
     let mut stack = Stack::new().push(content);
@@ -126,9 +118,8 @@ pub(crate) fn turnable_wide<'a>(
         let scrim = container(Space::new())
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(iced::Color::from_rgba8(2, 9, 14, 0.8).into()),
-                border: iced::border::rounded(8. * scale),
+            .style(|_| container::Style {
+                background: Some(tone::CANVAS.scale_alpha(0.8).into()),
                 ..Default::default()
             });
         stack = stack
@@ -137,43 +128,35 @@ pub(crate) fn turnable_wide<'a>(
             )))
             .push(container(art).center(Length::Fill));
     }
-    let (icon, hint, action) = if open {
+    let (icon, color, hint, action) = if open {
         (
             Icon::X,
+            word::TEXT,
             "Show poster",
             PosterMenuMessage::Close(key.clone()),
         )
     } else {
         (
             Icon::Waypoints,
+            sizes.kit().ink(Ink::Live),
             "Turn over for Connections",
             PosterMenuMessage::ShowConnections(key.clone()),
         )
     };
     let action = UiMessage::PosterMenu(action);
-    let corner = button(icon_text_with_size(icon, 18. * scale))
-        .padding(10. * scale)
-        .style(move |_, status| button::Style {
-            background: Some(iced::Color::from_rgba8(4, 16, 21, 0.94).into()),
-            text_color: theme::MediaServerTheme::ACCENT,
-            border: iced::Border {
-                width: if status == button::Status::Hovered {
-                    1.5 * scale
-                } else {
-                    0.
-                },
-                color: theme::MediaServerTheme::ACCENT,
-                radius: (20. * scale).into(),
-            },
-            ..Default::default()
-        })
+    let sign = icon_text_with_size(icon, 18. * scale).color(color);
+    let corner = button(container(sign).center(44. * scale))
+        .padding(0)
+        .style(
+            ControlStyle::desktop(sizes)
+                .button(ControlRole::Secondary, Default::default()),
+        )
         .on_press(action.clone());
-    let action = media_action_with_menu(
+    let action = media_action(
         corner,
         action,
         scale,
         format!("wide-turn:{key:?}"),
-        None,
         Some(menu),
     );
     let corner = hint_tooltip(
@@ -527,9 +510,9 @@ fn wide_card_content<'a>(
     use ferrex_core::player_prelude::{ImageRequest, ImageSize, MediaIDLike};
     use std::hash::{Hash, Hasher};
     let scale = state.domains.ui.state.size_provider.scale;
-    let plane = iced::Color::from_rgb8(10, 17, 23);
-    let primary = iced::Color::from_rgb8(242, 242, 235);
-    let muted = iced::Color::from_rgb8(179, 192, 194);
+    let plane = tone::CANVAS;
+    let primary = word::TEXT;
+    let muted = word::SOFT;
     let text_cache = super::card_text::cache(state);
     use super::card_text::Treatment;
     let card_text = |content, size, lines, color, treatment| {
@@ -566,7 +549,7 @@ fn wide_card_content<'a>(
     let fallback = if desktop {
         iced::Background::Gradient(
             iced::gradient::Linear::new(iced::Radians::PI)
-                .add_stop(0., iced::Color::from_rgb8(28, 49, 58))
+                .add_stop(0., tone::SELECTED)
                 .add_stop(0.85, plane)
                 .into(),
         )
@@ -693,7 +676,7 @@ fn wide_card_content<'a>(
                 state, poster_iid, scale,
             )))
             .display_size(poster_width, poster_height)
-            .radius(4.0)
+            .radius(if desktop { 0.0 } else { 4.0 })
             .placeholder(lucide_icons::Icon::Film)
             .theme_color(plane)
             .priority(priority)
@@ -716,12 +699,12 @@ fn wide_card_content<'a>(
         .style(move |_| {
             if desktop {
                 container::Style {
-                    background: Some(iced::Color::from_rgb8(35, 51, 61).into()),
+                    background: Some(tone::SELECTED.into()),
                     text_color: Some(muted),
                     border: iced::Border {
-                        radius: (4. * scale).into(),
-                        color: muted.scale_alpha(0.25),
-                        width: scale,
+                        color: tone::SEAM_STRONG,
+                        width: 1.0,
+                        ..Default::default()
                     },
                     ..Default::default()
                 }
@@ -753,7 +736,12 @@ fn wide_card_content<'a>(
             let mut style = theme::Container::Card.style()(theme);
             style.text_color = Some(primary);
             style.background = Some(plane.into());
-            style.border.color = iced::Color::from_rgb8(56, 80, 90);
+            if desktop {
+                style.border.color = tone::SEAM_STRONG;
+            } else {
+                style.border.color = iced::Color::from_rgb8(56, 80, 90);
+                style.border.radius = 8.0.into();
+            }
             style
         })
         .into()

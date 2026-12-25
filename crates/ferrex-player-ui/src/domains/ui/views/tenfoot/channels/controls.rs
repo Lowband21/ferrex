@@ -5,7 +5,7 @@ use crate::{
             ChannelsMessage,
             authoring::personal::{self, Message, PresentationContext},
         },
-        widgets::keyboard_action::keyboard_action_with_id_and_focus_ring,
+        widgets::keyboard_action::couch_action_with_ring,
     },
 };
 use iced::{
@@ -85,13 +85,7 @@ pub(super) fn retained_domain_action<'a>(
     if let Some(action) =
         action.or_else(|| retain_disabled_focus.then_some(DomainMessage::NoOp))
     {
-        keyboard_action_with_id_and_focus_ring(
-            control,
-            action,
-            c.scale(1.5),
-            id,
-            p.ink,
-        )
+        couch_action_with_ring(control, action, c.scale(1.5), id, p.ink)
     } else {
         control.into()
     }

@@ -459,30 +459,31 @@ pub(crate) fn card_with_priority<'a>(
 pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::{
         shell_ui::{Destination, UiShellMessage},
-        views::components::primitives::{ControlState, ControlStyle},
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
     };
     let sizes = &state.domains.ui.state.size_provider;
     let make = |label: String, destination: Destination, selected: bool| {
         let id = format!("browse-library-{label}");
         let action =
             UiMessage::from(UiShellMessage::SelectDestination(destination));
-        let choice = ControlStyle::quiet_choice(
-            label,
-            id.clone(),
-            Some(action.clone()),
-            ControlState {
-                selected,
-                focused: false,
-            },
-            sizes,
-            crate::infra::theme::accent::accent(),
-        );
+        let choice = button(text(label).size(sizes.font.body))
+            .padding([sizes.scale(12.0), sizes.scale(16.0)])
+            .on_press(action.clone())
+            .style(ControlStyle::couch(sizes).button(
+                ControlRole::Quiet,
+                ControlState {
+                    selected,
+                    ..Default::default()
+                },
+            ));
         if super::browse_controls::active(state) {
             crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
                 choice, action, sizes.scale, id,
             )
         } else {
-            choice
+            choice.into()
         }
     };
     let mut choices = row![].spacing(8);

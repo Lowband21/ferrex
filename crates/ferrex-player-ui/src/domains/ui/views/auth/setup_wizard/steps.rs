@@ -286,7 +286,7 @@ pub fn view_device_claim_step<'a>(
                 border: iced::Border {
                     color: theme.extended_palette().primary.weak.color,
                     width: 2.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             });

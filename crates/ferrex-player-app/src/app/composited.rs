@@ -6,8 +6,8 @@ use std::sync::Arc;
 use iced::{Element, Program, Settings, Task, Theme, window};
 
 use super::{
-    AppConfig, ICED_AW_FONT_BYTES, SEARCH_FONT, daemon_boot, daemon_settings,
-    daemon_title, gpu_host, native_service_qa, smoke_harness,
+    AppConfig, ICED_AW_FONT_BYTES, daemon_boot, daemon_settings, daemon_title,
+    gpu_host, native_service_qa, smoke_harness,
 };
 use crate::{
     common::messages::DomainMessage, domains::ui::theme::MediaServerTheme,
@@ -130,7 +130,6 @@ impl Program for CompositedProgram {
     fn settings(&self) -> Settings {
         let mut settings = daemon_settings();
         settings.fonts.push(ICED_AW_FONT_BYTES.into());
-        settings.fonts.push(SEARCH_FONT.into());
         settings
             .fonts
             .push(lucide_icons::lucide_font_bytes().into());

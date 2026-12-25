@@ -1,11 +1,20 @@
 //! Approved personal-channel visual roles through native semantic tokens.
 use super::{Message, PersonalState, model::*};
 use crate::{
-    domains::ui::{theme, widgets::image_for::image_for},
+    domains::ui::{
+        theme,
+        widgets::{
+            image_for::image_for,
+            keyboard_action::{
+                couch_action_with_ring, keyboard_action_with_id,
+            },
+        },
+    },
     infra::design_tokens::surfaces::SurfaceTokens,
     state::State,
 };
 use ferrex_model::{ImageSize, MediaID, SeriesID};
+use ferrex_player_kit::{tone, word};
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::{
     Border, Color, Element, Font, Length, Theme,
@@ -48,17 +57,27 @@ impl<'a> Context<'a> {
     pub fn new(root: &'a State) -> Self {
         let tokens =
             SurfaceTokens::from_sizes(&root.domains.ui.state.size_provider);
+        // Television keeps tones of its own.
+        let (panel, raised, line) = if root.interface_mode.is_tenfoot() {
+            (
+                Color::from_rgb8(20, 35, 42),
+                Color::from_rgb8(34, 52, 59),
+                Color::from_rgb8(57, 79, 86),
+            )
+        } else {
+            (tone::PANEL, tone::SELECTED, tone::SEAM_STRONG)
+        };
         Self {
             root,
             bounds: root.domains.ui.state.window_size,
             palette: Palette {
-                background: tokens.background(Color::from_rgb8(10, 17, 23)),
-                panel: tokens.surface(Color::from_rgb8(20, 35, 42)),
-                raised: tokens.surface_hover(Color::from_rgb8(34, 52, 59)),
-                ink: tokens.primary(Color::from_rgb8(242, 242, 235)),
-                muted: tokens.secondary(Color::from_rgb8(179, 192, 194)),
+                background: tokens.background(tone::CANVAS),
+                panel: tokens.surface(panel),
+                raised: tokens.surface_hover(raised),
+                ink: tokens.primary(word::TEXT),
+                muted: tokens.secondary(word::SOFT),
                 accent: theme::design_accent(),
-                line: tokens.border(Color::from_rgb8(57, 79, 86)),
+                line: tokens.border(line),
             },
         }
     }
@@ -249,11 +268,16 @@ impl<'a> Context<'a> {
                 }
             });
         if enabled && primary && self.tv_editor() {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
-                control,event,self.scale(1.),action_id,p.background)
+            // The usual ring has the color of this fill.
+            couch_action_with_ring(
+                control,
+                event,
+                self.scale(1.0),
+                action_id,
+                p.background,
+            )
         } else if enabled {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                control, event, self.scale(1.0), action_id)
+            keyboard_action_with_id(control, event, self.scale(1.0), action_id)
         } else {
             control.into()
         }
@@ -301,19 +325,51 @@ impl<'a> Context<'a> {
                 border: Border {
                     color: if selected { p.accent } else { p.line },
                     width: if selected { 2.0 } else { 1.0 },
-                    radius: 4.0.into(),
+                    ..Default::default()
                 },
                 ..Default::default()
             });
         if enabled && self.tv_editor() {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
-                control,event,self.scale(1.),action_id,p.ink)
+            // The one that is chosen has a frame in the accent already.
+            couch_action_with_ring(
+                control,
+                event,
+                self.scale(1.0),
+                action_id,
+                p.ink,
+            )
         } else if enabled {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                control, event, self.scale(1.0), action_id)
+            keyboard_action_with_id(control, event, self.scale(1.0), action_id)
         } else {
             control.into()
         }
+    }
+    /// One of several views of the same thing, of which one is shown.
+    pub fn tab<'text>(
+        self,
+        title: impl text::IntoFragment<'text>,
+        shown: bool,
+        message: Message,
+    ) -> Element<'text, Message> {
+        use crate::domains::ui::views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        };
+        let action_id = super::action_id(&message);
+        let sizes = &self.root.domains.ui.state.size_provider;
+        // The one that is shown has no sign, which would make it wider and
+        // move the next one away from the pointer.
+        let tab =
+            button(self.label(title, 15.).font(ControlRole::Quiet.font()))
+                .padding([self.scale(8.), self.scale(12.)])
+                .on_press(message.clone())
+                .style(ControlStyle::desktop(sizes).button(
+                    ControlRole::Quiet,
+                    ControlState {
+                        selected: shown,
+                        ..Default::default()
+                    },
+                ));
+        keyboard_action_with_id(tab, message, self.scale(1.), action_id)
     }
     /// Resolve display context from the current authorized catalogue only.
     /// Canonical episode numbers and the server's episode title stay intact
@@ -462,7 +518,6 @@ impl<'a> Context<'a> {
                 self.root.domains.settings.display.library_poster_quality,
             ))
             .display_size(self.scale(width), self.scale(width * 1.5))
-            .radius(self.scale(4.))
             .tight_bounds()
             .item_identity(identity)
             .priority(ferrex_core::player_prelude::Priority::Visible);
@@ -611,7 +666,8 @@ pub fn errors<'a>(
                 c.label(error, 15.0),
                 c.action("Reload", Message::Refresh, true, false)
             ]
-            .spacing(12),
+            .spacing(12)
+            .align_y(iced::Alignment::Center),
         );
     }
     for (id, attempt) in &state.writes {
@@ -643,7 +699,7 @@ pub fn errors<'a>(
                 c.label(if attempt.was_uncertain { "This action isn’t confirmed. Retry uses the same request." }
                     else { "Couldn’t complete this action." }, 15.0),
                 c.action("Retry", Message::RetryWrite(*id), true, true),
-            ].spacing(12).into(),
+            ].spacing(12).align_y(iced::Alignment::Center).into(),
         };
         content = content.push(status);
     }
@@ -696,4 +752,121 @@ pub fn activity_subtitle(
     item.item
         .as_ref()
         .and_then(|item| super::home::item_subtitle(root, item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domains::ui::channels::{ChannelsMessage, lineup::control},
+        state::InterfaceMode,
+    };
+    use iced::{
+        Event, Pixels, Size,
+        advanced::{
+            clipboard,
+            renderer::{Headless, Style},
+            widget::{Id, operation::focusable},
+        },
+        mouse, window,
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use std::time::Instant;
+
+    /// The first pixels from the left edge of an action inwards, while the
+    /// remote control is on it.
+    fn edge<M>(
+        renderer: &mut iced::Renderer,
+        action: Element<'_, M>,
+        id: Id,
+    ) -> Vec<[u8; 3]> {
+        let size = Size::new(400.0, 80.0);
+        let cursor = mouse::Cursor::Unavailable;
+        let mut ui =
+            UserInterface::build(action, size, Cache::default(), renderer);
+        ui.operate(renderer, &mut focusable::focus::<()>(id));
+        ui.update(
+            &[Event::Window(
+                window::Event::RedrawRequested(Instant::now()),
+            )],
+            cursor,
+            renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        let style = Style {
+            text_color: Color::WHITE,
+        };
+        ui.draw(renderer, &Theme::Dark, &style, cursor);
+        let pixels = <iced::Renderer as Headless>::screenshot(
+            renderer,
+            Size::new(400, 80),
+            1.0,
+            Color::BLACK,
+        );
+        // Below the upper edge, and before the word begins.
+        let row = 10 * 400 * 4;
+        pixels[row..row + 8 * 4]
+            .chunks_exact(4)
+            .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect()
+    }
+
+    fn width(edge: &[[u8; 3]], color: Color) -> usize {
+        let [red, green, blue, _] = color.into_rgba8();
+        edge.iter()
+            .filter(|pixel| {
+                pixel
+                    .iter()
+                    .zip([red, green, blue])
+                    .all(|(drawn, wanted)| drawn.abs_diff(wanted) <= 3)
+            })
+            .count()
+    }
+
+    /// From the couch a line of one pixel is not enough, and neither is a
+    /// line in the color of what it lies on.
+    #[tokio::test]
+    async fn the_remote_control_is_seen_on_filled_and_on_chosen_actions() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = InterfaceMode::TenFoot;
+        state.domains.ui.state.channels.personal.presentation.route =
+            Route::TurnSettings(DraftId(uuid::Uuid::nil()));
+        let c = Context::new(&state);
+        assert!(c.tv_editor());
+        let mut renderer = <iced::Renderer as Headless>::new(
+            Font::with_name("Inter"),
+            Pixels(16.0),
+            None,
+        )
+        .await
+        .unwrap();
+        let renderer = &mut renderer;
+        let id = super::super::action_id;
+
+        let leading = c.action("Save changes", Message::Save, true, true);
+        let drawn = edge(renderer, leading, id(&Message::Save));
+        assert!(width(&drawn, c.palette.background) >= 2, "{drawn:?}");
+
+        for chosen in [false, true] {
+            let choice = c.choice("In order", chosen, Message::Save, true);
+            let drawn = edge(renderer, choice, id(&Message::Save));
+            assert!(width(&drawn, c.palette.ink) >= 2, "{drawn:?}");
+        }
+
+        let save = ChannelsMessage::Save;
+        let drawn = edge(
+            renderer,
+            control(c, "Save", save, true, true),
+            Id::new("lineup:Save"),
+        );
+        assert!(width(&drawn, c.palette.background) >= 2, "{drawn:?}");
+        let chosen = ChannelsMessage::Manual(true);
+        let drawn = edge(
+            renderer,
+            control(c, "Choose titles", chosen, true, true),
+            Id::new("lineup:Choose titles"),
+        );
+        assert!(width(&drawn, c.palette.ink) >= 2, "{drawn:?}");
+    }
 }

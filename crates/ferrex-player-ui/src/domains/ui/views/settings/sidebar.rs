@@ -30,7 +30,9 @@ pub fn build_settings_sidebar(
     active: SettingsSection,
 ) -> Element<'_, UiMessage> {
     use crate::domains::ui::{
-        views::components::primitives::{ControlState, ControlStyle},
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
         widgets::keyboard_action::keyboard_action_with_id,
     };
     use iced::widget::{Space, row};
@@ -57,7 +59,6 @@ pub fn build_settings_sidebar(
         )
         .style(move |_| container::Style {
             background: selected.then_some(accent.into()),
-            border: iced::border::rounded(sizes.scale(2.)),
             ..Default::default()
         });
         let b = button(
@@ -75,8 +76,8 @@ pub fn build_settings_sidebar(
         .width(Length::Fill)
         .padding(sizes.scale(10.))
         .style(
-            ControlStyle::new(sizes)
-                .quiet_marker(ControlState::default(), accent),
+            ControlStyle::desktop(sizes)
+                .button(ControlRole::Quiet, ControlState::default()),
         );
         let entry: Element<'_, UiMessage> =
             if state.domains.settings.workspace.busy {
@@ -100,8 +101,8 @@ pub fn build_settings_sidebar(
             .width(Length::Fill)
             .padding([sizes.scale(10.), sizes.scale(23.)])
             .style(
-                ControlStyle::new(sizes)
-                    .quiet_marker(ControlState::default(), accent),
+                ControlStyle::desktop(sizes)
+                    .button(ControlRole::Quiet, ControlState::default()),
             )
             .on_press(open.clone());
         c = c.push(keyboard_action_with_id(
@@ -178,6 +179,8 @@ pub fn build_settings_layout<'a>(
                 pick_list(sections(state), Some(active), |s| {
                     SettingsUiMessage::NavigateToSection(s).into()
                 })
+                .style(theme::PickList::style())
+                .menu_style(theme::PickList::menu())
                 .text_size(sizes.font.body)
                 .padding(sizes.scale(10.))
                 .width(Length::Fill),

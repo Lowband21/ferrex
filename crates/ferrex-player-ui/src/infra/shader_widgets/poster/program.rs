@@ -3,6 +3,7 @@ use crate::{
         menu::{MenuAppearance, MenuButton, PosterMenuMessage},
         messages::UiMessage,
     },
+    infra::constants::layout::poster::PLAY_BUTTON_SIDE,
     infra::shader_widgets::poster::{
         PosterFace, PosterInstanceKey,
         animation::{AnimatedPosterBounds, PosterAnimationType},
@@ -48,6 +49,21 @@ pub struct PosterProgram {
     pub title: Option<String>,
     /// Meta text (e.g., year) to render below the title
     pub meta: Option<String>,
+}
+
+/// Whether a position, as [`poster_hit_position`] gives it, lies on the square
+/// play button. The button is measured in heights of the poster, so its width
+/// depends on the poster's shape.
+fn on_play_button(
+    position: Point,
+    bounds: Rectangle,
+    animated_bounds: Option<&AnimatedPosterBounds>,
+) -> bool {
+    let (_, [width, height]) =
+        poster_position_and_size(&bounds, animated_bounds);
+    let half = PLAY_BUTTON_SIDE / 2.0;
+    (position.x - 0.5).abs() * width / height <= half
+        && (position.y - 0.5).abs() <= half
 }
 
 /// Hit targets belong to the visible card, excluding reserved effects/text.
@@ -324,16 +340,11 @@ impl Program<UiMessage> for PosterProgram {
                         }
 
                         // Front face button detection (existing logic)
-                        // Center play button (circle with 8% radius at center)
-                        // Note: Unlike shader, we don't need aspect ratio adjustment in click detection
-                        // because norm_x and norm_y are already normalized to widget bounds
-                        let center_x = 0.5;
-                        let center_y = 0.5;
-                        let radius = 0.08;
-                        let dist_from_center = ((norm_x - center_x).powi(2)
-                            + (norm_y - center_y).powi(2))
-                        .sqrt();
-                        if dist_from_center <= radius {
+                        if on_play_button(
+                            normalized,
+                            bounds,
+                            self.bounds.as_ref(),
+                        ) {
                             if let Some(on_play) = &self.on_play {
                                 log::debug!("Play button clicked (release)!");
                                 return Some(iced::widget::Action::publish(
@@ -632,5 +643,32 @@ mod tests {
             Some(UiMessage::NoOp)
         ));
         assert!(click(&program, bounds, text, text).is_none());
+    }
+
+    #[test]
+    fn a_poster_plays_wherever_its_play_button_is_drawn() {
+        let shader = include_str!("../../shaders/poster.wgsl");
+        assert!(shader.contains(&format!(
+            "const PLAY_BUTTON_SIDE: f32 = {PLAY_BUTTON_SIDE};"
+        )));
+
+        let (mut program, bounds, _) = fixture(1.0);
+        program.face = PosterFace::Front;
+        let (position, size) =
+            poster_position_and_size(&bounds, program.bounds.as_ref());
+        // The button is a square, whatever the shape of the poster.
+        let half = size[1] * PLAY_BUTTON_SIDE / 2.0;
+        for (across, down) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        {
+            let at = |reach: f32| {
+                Point::new(
+                    position[0] + size[0] * 0.5 + across * reach,
+                    position[1] + size[1] * 0.5 + down * reach,
+                )
+            };
+            let (inside, outside) = (at(half - 1.0), at(half + 1.0));
+            assert!(click(&program, bounds, inside, inside).is_some());
+            assert!(click(&program, bounds, outside, outside).is_none());
+        }
     }
 }

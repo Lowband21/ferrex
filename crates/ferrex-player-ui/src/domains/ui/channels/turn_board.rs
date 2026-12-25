@@ -9,8 +9,10 @@ use super::{
 use crate::domains::ui::channels::{
     personal_playback, playback_bridge::personal as bridge,
 };
+use ferrex_player_kit::Kit;
 use iced::{
-    Alignment, Border, Element, Font, Length,
+    Alignment, Border, Element, Length,
+    font::Weight,
     widget::{column, container, progress_bar, row, scrollable},
 };
 use uuid::Uuid;
@@ -62,10 +64,7 @@ pub(super) fn view<'a>(
     }
     heading = heading.push(
         column![
-            c.label(&board.title, 26.).font(Font {
-                weight: iced::font::Weight::Bold,
-                ..Font::DEFAULT
-            }),
+            c.label(&board.title, 26.).font(Kit::font(Weight::Semibold)),
             c.muted(
                 format!(
                     "Personal channel  ·  {}  ·  {}",
@@ -108,14 +107,13 @@ pub(super) fn view<'a>(
         (Section::Activity, "Recent activity"),
     ] {
         if value != Section::Activity || activity {
-            nav = nav.push(c.action(
+            nav = nav.push(c.tab(
                 label,
+                value == section,
                 Message::Programme(Action::Switch {
                     scene: state.scene,
                     section: value,
                 }),
-                true,
-                value == section,
             ));
         }
     }
@@ -381,9 +379,13 @@ fn committed_row<'a>(
     turn: &TurnView,
 ) -> Element<'a, Message> {
     let p = c.palette;
-    let mut line = row![c.muted(format!("{:02}", index + 1), 15.)]
-        .spacing(c.scale(16.))
-        .align_y(Alignment::Center);
+    let mut line = row![
+        // Digits differ in width, and what stands beside them has to line up.
+        c.muted(format!("{:02}", index + 1), 15.)
+            .width(c.scale(21.))
+    ]
+    .spacing(c.scale(16.))
+    .align_y(Alignment::Center);
     if c.bounds.width > c.scale(650.) && item.occurrence_id.is_some() {
         line = line.push(c.artwork(
             item.media_id,
@@ -406,10 +408,7 @@ fn committed_row<'a>(
     container(line)
         .width(Length::Fill)
         .padding(c.scale(14.))
-        .style(move |_| container::Style {
-            border: iced::border::rounded(10.),
-            ..p.panel(p.panel)
-        })
+        .style(move |_| p.panel(p.panel))
         .into()
 }
 fn spotlight<'a>(
@@ -461,10 +460,9 @@ fn spotlight<'a>(
             .color(p.accent),
         );
         if let Some(item) = turn.items.get(board.item_index) {
-            body = body.push(c.label(&item.title, 23.).font(Font {
-                weight: iced::font::Weight::Semibold,
-                ..Font::DEFAULT
-            }));
+            body = body.push(
+                c.label(&item.title, 23.).font(Kit::font(Weight::Semibold)),
+            );
             if item.occurrence_id.is_some() {
                 if c.bounds.width >= c.scale(625.) {
                     poster = Some(c.artwork(
@@ -493,6 +491,7 @@ fn spotlight<'a>(
                                 (item.position_ms as f32 / duration as f32)
                                     .min(1.),
                             )
+                            .style(crate::domains::ui::theme::Progress::style())
                             .girth(c.scale(4.))
                             .length(Length::Fill),
                         );
@@ -673,7 +672,7 @@ fn spotlight<'a>(
             border: Border {
                 color: p.accent.scale_alpha(0.60),
                 width: 1.,
-                radius: 14.0.into(),
+                ..Default::default()
             },
             ..p.panel(p.panel)
         })
@@ -772,10 +771,7 @@ pub(super) fn forecast<'a>(
             container(group)
                 .padding(c.scale(16.))
                 .width(Length::Fill)
-                .style(move |_| container::Style {
-                    border: iced::border::rounded(10.),
-                    ..p.panel(p.panel)
-                }),
+                .style(move |_| p.panel(p.panel)),
         );
     }
     if forecast.turns.len() > show {

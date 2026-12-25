@@ -165,7 +165,7 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
                     ),
                     ..Default::default()
                 },
-                iced::Color::from_rgb8(51, 67, 76),
+                ferrex_player_kit::tone::SEAM_STRONG,
             );
         }
     }

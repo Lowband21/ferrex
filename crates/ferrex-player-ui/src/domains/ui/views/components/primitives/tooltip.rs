@@ -11,5 +11,5 @@ pub fn hint_tooltip<'a, Message>(
     Tooltip::new(content, hint, position)
         .padding(8.0 * scale)
         .gap(4.0 * scale)
-        .style(theme::Container::Card.style())
+        .style(theme::Container::Raised.style())
 }

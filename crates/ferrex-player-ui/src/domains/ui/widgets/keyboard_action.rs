@@ -1,44 +1,82 @@
 //! Keyboard focus and activation come from the shared kit. The actions on
-//! desktop artwork stay here, because they know this app's messages and menu.
+//! desktop artwork stay here, because they know this app's messages and menu,
+//! and so does the ring of television, which has a shape of its own.
 use crate::domains::ui::{
     interaction_ui::InteractionMessage, menu::DesktopMenu, messages::UiMessage,
 };
 use ferrex_player_kit::keyboard::{ArtworkBinding, Shortcut, artwork_action};
 pub(crate) use ferrex_player_kit::keyboard::{
-    FocusOutline, NativeAction, outlined_action,
+    FocusOutline, NativeAction, Ring, keyboard_action_with_ring,
 };
 pub use ferrex_player_kit::keyboard::{
-    KeyedActionRow, keyboard_action, keyboard_action_with_id,
-    keyboard_action_with_id_and_focus_ring, keyed_action_row,
+    KeyedActionRow, keyboard_action, keyboard_action_with_id, keyed_action_row,
 };
 use iced::{Color, Element, advanced::widget::Id, keyboard};
 
-/// Remember which desktop media command opened the next screen. The
-/// existing button or poster is still the only source of pointer actions.
+/// A desktop command on artwork. It is remembered as the one that opened the
+/// next screen. The existing button is still the only source of pointer
+/// actions. With a menu it also takes the keys of a card's back.
 pub(crate) fn media_action<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     message: UiMessage,
     scale: f32,
     id: impl Into<Id>,
-    ring: Option<Color>,
+    menu: Option<DesktopMenu>,
 ) -> Element<'a, UiMessage> {
-    media_action_with_menu(content, message, scale, id, ring, None)
+    artwork_action(content, message, scale, id, Ring::Inside, binding(menu))
 }
 
-pub(crate) fn media_action_with_menu<'a>(
+/// A card of the desktop, remembered in the same way. Its caption lies flush
+/// with its artwork, so the ring goes around both.
+pub(crate) fn media_card<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     message: UiMessage,
     scale: f32,
     id: impl Into<Id>,
-    ring: Option<Color>,
     menu: Option<DesktopMenu>,
 ) -> Element<'a, UiMessage> {
-    let binding = ArtworkBinding {
+    artwork_action(content, message, scale, id, Ring::Around, binding(menu))
+}
+
+fn binding(menu: Option<DesktopMenu>) -> ArtworkBinding<UiMessage> {
+    ArtworkBinding {
         remember: |id| InteractionMessage::MediaFocus(id).into(),
         shortcut: menu.map(|menu| {
             Box::new(move |event: &keyboard::Event| menu.command(event))
                 as Shortcut<_>
         }),
-    };
-    artwork_action(content, message, scale, id, ring, binding)
+    }
+}
+
+/// An action on television, which draws a frame around what has the focus.
+/// The ring lies on that frame.
+pub(crate) fn couch_action<'a, Message: Clone + 'a + 'static>(
+    content: impl Into<Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: impl Into<Id>,
+) -> Element<'a, Message> {
+    let ring = couch_ring(crate::infra::theme::accent(), 0.0);
+    keyboard_action_with_ring(content, message, scale, id, ring)
+}
+
+/// A filled action on television, with a ring in a color that its fill needs.
+pub(crate) fn couch_action_with_ring<'a, Message: Clone + 'a + 'static>(
+    content: impl Into<Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: impl Into<Id>,
+    color: Color,
+) -> Element<'a, Message> {
+    let ring = couch_ring(color, 1.0);
+    keyboard_action_with_ring(content, message, scale, id, ring)
+}
+
+fn couch_ring(color: Color, inset: f32) -> Ring {
+    Ring::Outline(FocusOutline {
+        color,
+        radius: 2.0,
+        width: 2.0,
+        inset,
+    })
 }

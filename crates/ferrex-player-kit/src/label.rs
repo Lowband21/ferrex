@@ -665,13 +665,7 @@ mod tests {
     /// How a plain label looks. A machine that only builds may have no fonts
     /// at all, so this brings one.
     fn plain() -> Look {
-        static FONT: std::sync::Once = std::sync::Once::new();
-        FONT.call_once(|| {
-            let inter =
-                include_bytes!("../../../design/assets/fonts/Inter.ttf");
-            let mut fonts = font_system().write().unwrap();
-            fonts.load_font(inter.as_slice().into());
-        });
+        crate::typeface::bring();
         label(&Kit::new(1.0), "").look()
     }
 
@@ -681,6 +675,29 @@ mod tests {
         let (shaped, _) = shortened(content, &full, &look, elide, room)?;
         let text = shaped.buffer.lines[0].text().to_owned();
         Some((text, shaped.width))
+    }
+
+    #[test]
+    fn strong_words_are_in_the_typeface_of_the_others() {
+        for (weight, value) in [
+            (Weight::Normal, 400),
+            (Weight::Medium, 500),
+            (Weight::Semibold, 600),
+        ] {
+            let look = Look {
+                font: Kit::font(weight),
+                ..plain()
+            };
+            let shaped = Shaped::new("Skip files", &look);
+            let mut system = font_system().write().unwrap();
+            let faces = system.raw().db();
+            for glyph in shaped.buffer.layout_runs().flat_map(|run| run.glyphs)
+            {
+                let face = faces.face(glyph.font_id).unwrap();
+                assert!(face.families.iter().any(|(name, _)| name == "Inter"));
+                assert_eq!(face.weight.0, value, "{weight:?}");
+            }
+        }
     }
 
     #[test]

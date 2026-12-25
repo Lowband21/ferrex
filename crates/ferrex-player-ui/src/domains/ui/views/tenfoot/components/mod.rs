@@ -8,7 +8,7 @@ pub mod poster_reveal;
 use crate::{
     domains::ui::{
         messages::UiMessage,
-        widgets::{image_for, keyboard_action::keyboard_action_with_id},
+        widgets::{image_for, keyboard_action::couch_action},
     },
     infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
     state::State,
@@ -165,7 +165,7 @@ pub fn artwork_action_overlay<'a>(
         });
     container(iced::widget::stack![
         content,
-        keyboard_action_with_id(outline, message, scale, id),
+        couch_action(outline, message, scale, id),
     ])
     .padding(4.0 * scale)
     .into()
@@ -223,7 +223,7 @@ pub(super) fn action_slot<'a>(
             }
         });
     match message {
-        Some(message) => keyboard_action_with_id(control, message, scale, id),
+        Some(message) => couch_action(control, message, scale, id),
         None => control.into(),
     }
 }
@@ -386,12 +386,8 @@ fn poster_presentation<'a>(
         .into();
     let image = poster_reveal::observe(state, image, menu_key, open);
     let (image, width, caption) = if let Some((id, focused)) = focus {
-        let image = keyboard_action_with_id(
-            frame(image, focused, scale),
-            primary,
-            scale,
-            id,
-        );
+        let image =
+            couch_action(frame(image, focused, scale), primary, scale, id);
         (
             image,
             card.width + 8.0 * scale,

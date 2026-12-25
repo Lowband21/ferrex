@@ -11,7 +11,7 @@ use crate::{
             authoring, lineup, selected_session,
         },
         messages::UiMessage,
-        widgets::keyboard_action::keyboard_action_with_id,
+        widgets::keyboard_action::couch_action,
     },
     state::State,
 };
@@ -398,13 +398,10 @@ fn control<'a>(
         .id(action.id.clone())
         .width(Length::Shrink);
     match message {
-        Some(message) => keyboard_action_with_id(
-            element,
-            message,
-            sizes.scale(1.0),
-            action.id.clone(),
-        ),
-        None if action.retain_focus => keyboard_action_with_id(
+        Some(message) => {
+            couch_action(element, message, sizes.scale(1.0), action.id.clone())
+        }
+        None if action.retain_focus => couch_action(
             element,
             DomainMessage::NoOp,
             sizes.scale(1.0),
@@ -635,7 +632,7 @@ pub fn finite_tenfoot_view<'a>(
             true,
         )
         .map(DomainMessage::Ui);
-        content = content.push(keyboard_action_with_id(
+        content = content.push(couch_action(
             row,
             lineup::Programme::target(s, entry)
                 .map(|t| {

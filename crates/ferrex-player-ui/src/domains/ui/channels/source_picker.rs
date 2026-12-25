@@ -192,7 +192,7 @@ fn picker<'a>(
                         "Search saved collections"
                     },
                     query
-                )
+                ).style(crate::domains::ui::theme::TextInput::style())
                 .id(iced::widget::Id::from(format!(
                     "personal-picker:{:?}:{tab:?}",
                     draft.id

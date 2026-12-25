@@ -13,10 +13,10 @@ use crate::{
         shell_ui::{
             Destination, Scope, UiShellMessage, destinations, update_shell_ui,
         },
-        theme::FerrexTheme,
+        theme::MediaServerTheme,
         types::ViewState,
         widgets::{
-            keyboard_action::keyboard_action_with_id, sort_dropdown::SortOption,
+            keyboard_action::keyboard_action_with_id, sort_option::SortOption,
         },
     },
     state::State,
@@ -313,7 +313,7 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let mode = catalog::mode(state).unwrap_or_else(|| {
         library_surface::retained(state).preferences.mode(id)
     });
-    let summary = crate::domains::ui::widgets::library_menu::sort_summary_label(
+    let summary = crate::domains::ui::widgets::sort_option::sort_summary_label(
         state.domains.ui.state.sort_by,
         state.domains.ui.state.sort_order,
     );
@@ -356,7 +356,7 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
             } else {
                 text(detail)
                     .size(14.0 * scale)
-                    .color(FerrexTheme::SubduedText.text_color())
+                    .color(MediaServerTheme::TEXT_SECONDARY)
                     .into()
             },
         ]
@@ -534,7 +534,7 @@ pub(super) fn count_label(
                 .font(iced::Font::with_name("Inter"))
                 .size(font_size)
                 .wrapping(iced::widget::text::Wrapping::None)
-                .color(FerrexTheme::SubduedText.text_color()),
+                .color(MediaServerTheme::TEXT_SECONDARY),
         )
         .padding([0.0, 16.0 * scale])
         .center_y(Length::Fill)
@@ -623,7 +623,7 @@ fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
             }
         }
         Menu::Sort => {
-            use crate::domains::ui::widgets::library_menu::{
+            use crate::domains::ui::widgets::sort_option::{
                 direction_summary, opposite_order,
             };
             let field = state.domains.ui.state.sort_by;

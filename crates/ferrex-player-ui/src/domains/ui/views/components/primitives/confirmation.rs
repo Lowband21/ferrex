@@ -2,9 +2,9 @@
 //! isolation, backdrop dismissal and the actual mutation; this only composes
 //! measured native controls and a body that can scroll without hiding actions.
 use super::{ControlRole, ControlState, ControlStyle, PinnedPanel};
-use crate::infra::design_tokens::SizeProvider;
+use crate::{domains::ui::theme, infra::design_tokens::SizeProvider};
 use iced::{
-    Color, Element, Length,
+    Element, Length,
     widget::{self, Id, button, container, row, scrollable},
 };
 #[derive(Debug)]
@@ -22,7 +22,7 @@ pub fn confirmation_panel<'a, Message: Clone + 'a>(
     sizes: &SizeProvider,
 ) -> Element<'a, Message> {
     let scale = sizes.scale;
-    let style = ControlStyle::new(sizes).contextual();
+    let style = ControlStyle::desktop(sizes);
     let action = |a: ConfirmationAction<Message>, role| {
         container(
             button(
@@ -66,10 +66,7 @@ pub fn confirmation_panel<'a, Message: Clone + 'a>(
         container(panel)
             .padding(28.0 * scale)
             .width(480.0 * scale)
-            .style(|_| container::Style {
-                background: Some(Color::from_rgb8(17, 27, 35).into()),
-                ..Default::default()
-            }),
+            .style(theme::Container::Modal.style()),
     )
     .into()
 }

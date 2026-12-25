@@ -217,7 +217,7 @@ fn admin_session_indicator<'a>(
             border: iced::Border {
                 color,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: 0.0.into(),
             },
             ..Default::default()
         }
@@ -267,7 +267,7 @@ fn user_button<'a>(
                 container::Style {
                     background: Some(palette.primary.weak.color.into()),
                     border: iced::Border {
-                        radius: 24.0.into(),
+                        radius: 0.0.into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -310,7 +310,7 @@ fn user_button<'a>(
                 border: iced::Border {
                     color: palette.background.strong.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -320,7 +320,7 @@ fn user_button<'a>(
                 border: iced::Border {
                     color: palette.primary.weak.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -330,7 +330,7 @@ fn user_button<'a>(
                 border: iced::Border {
                     color: palette.primary.base.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -340,7 +340,7 @@ fn user_button<'a>(
                 border: iced::Border {
                     color: palette.background.strong.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -379,7 +379,7 @@ fn add_user_button<'a>(
                 container::Style {
                     background: Some(palette.background.strong.color.into()),
                     border: iced::Border {
-                        radius: 24.0.into(),
+                        radius: 0.0.into(),
                         width: 2.0,
                         color: palette.primary.base.color,
                     },
@@ -421,7 +421,7 @@ fn add_user_button<'a>(
                 border: iced::Border {
                     color: palette.primary.weak.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -431,7 +431,7 @@ fn add_user_button<'a>(
                 border: iced::Border {
                     color: palette.primary.base.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -441,7 +441,7 @@ fn add_user_button<'a>(
                 border: iced::Border {
                     color: palette.primary.strong.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -451,7 +451,7 @@ fn add_user_button<'a>(
                 border: iced::Border {
                     color: palette.background.strong.color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },

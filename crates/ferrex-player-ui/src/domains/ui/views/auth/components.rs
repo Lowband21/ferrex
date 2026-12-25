@@ -153,7 +153,7 @@ pub fn primary_button<'a>(
                 background: Some(palette.primary.base.color.into()),
                 text_color: palette.primary.base.text,
                 border: iced::Border {
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -162,7 +162,7 @@ pub fn primary_button<'a>(
                 background: Some(palette.primary.strong.color.into()),
                 text_color: palette.primary.strong.text,
                 border: iced::Border {
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -171,7 +171,7 @@ pub fn primary_button<'a>(
                 background: Some(palette.primary.weak.color.into()),
                 text_color: palette.primary.weak.text,
                 border: iced::Border {
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -180,7 +180,7 @@ pub fn primary_button<'a>(
                 background: Some(palette.background.strong.color.into()),
                 text_color: palette.background.strong.text,
                 border: iced::Border {
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -210,7 +210,7 @@ pub fn secondary_button<'a>(
                 border: iced::Border {
                     color: palette.primary.base.color,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -220,7 +220,7 @@ pub fn secondary_button<'a>(
                 border: iced::Border {
                     color: palette.primary.base.color,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -230,7 +230,7 @@ pub fn secondary_button<'a>(
                 border: iced::Border {
                     color: palette.primary.base.color,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -240,7 +240,7 @@ pub fn secondary_button<'a>(
                 border: iced::Border {
                     color: palette.background.strong.color,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: 0.0.into(),
                 },
                 ..Default::default()
             },
@@ -269,7 +269,7 @@ pub fn error_message<'a>(
             border: iced::Border {
                 color: theme.extended_palette().danger.base.color,
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: 0.0.into(),
             },
             ..Default::default()
         }

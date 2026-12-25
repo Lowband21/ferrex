@@ -300,10 +300,10 @@ pub(super) fn input<'a>(
     c: Context<'a>,
     field: Field,
     enabled: bool,
-    desktop: impl Into<Element<'a, UiMessage>>,
+    desktop: iced::widget::TextInput<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
     if !c.root.interface_mode.is_tenfoot() {
-        return desktop.into();
+        return desktop.size(c.scale(16.)).into();
     }
     let s = &c.root.domains.ui.state.channels;
     let Some((title, _, value)) = field.read(s) else {

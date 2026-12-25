@@ -354,29 +354,40 @@ fn poster_menu(input: VertexOutput, art: vec3<f32>) -> vec3<f32> {
     let selected = enabled && row == i32(round(input.selected_button));
     let pressed = hovered && input.desktop > 1.5;
     let controller = input.desktop < 0.5;
-    let focus = vec3<f32>(0.37, 0.76, 0.72);
-    let warm = vec3<f32>(0.91, 0.50, 0.27);
+    // The chosen accent, which batch_state.rs makes light enough for the menu.
+    let accent = input.progress_color;
+    let copper = vec3<f32>(0.4735, 0.1946, 0.0865);
     let white = vec3<f32>(0.89, 0.90, 0.84);
     let quiet = vec3<f32>(0.13, 0.17, 0.19);
+    let dark = vec3<f32>(0.0030, 0.0056, 0.0086);
     let px = max(fwidth(pos.y), 0.0001);
+    // The rows reach the edges of the card, with a line between them.
     let local = vec2<f32>((pos.x - 0.5) * aspect, pos.y - (f32(row) + 0.5) * BUTTON_HEIGHT);
-    let edge = icon_box_sdf(local, vec2<f32>(0.465 * aspect, 0.085), 0.023);
-    let fill = 1.0 - smoothstep(-px * 0.5, px * 0.5, edge);
+    let edge = icon_box_sdf(local, vec2<f32>(0.5 * aspect, BUTTON_HEIGHT * 0.5), 0.0);
     var color = mix(vec3<f32>(0.005, 0.012, 0.016), art, 0.024);
+    // The tones of the square controls, in linear light. From the couch the
+    // row that the remote is on has to stand out more, so it is filled.
     let remote_focus = controller && selected;
-    if selected || hovered {
-        let lift = select(0.065, 0.028, pressed);
-        color = mix(color, select(color + vec3<f32>(lift), focus, remote_focus), fill);
+    if remote_focus {
+        color = accent;
+    } else if pressed {
+        color = vec3<f32>(0.0242, 0.0648, 0.0844);
+    } else if selected {
+        color = vec3<f32>(0.0144, 0.0356, 0.0467);
+    } else if hovered {
+        color = vec3<f32>(0.0110, 0.0262, 0.0369);
     }
-    if selected {
-        let outline = 1.0 - smoothstep(0.6 * px, 1.6 * px, abs(edge));
-        color = mix(color, select(focus, white, remote_focus), outline);
+    let last = row == NUM_BUTTONS - 1;
+    if !last && f32(row + 1) * BUTTON_HEIGHT - pos.y < px {
+        color = vec3<f32>(0.0159, 0.0319, 0.0437);
     }
-    let dark = vec3<f32>(0.012, 0.030, 0.036);
+    if selected && !controller {
+        let outline = 1.0 - smoothstep(1.5 * px, 2.5 * px, abs(edge));
+        color = mix(color, accent, outline);
+    }
     let label_color = select(select(quiet, white, enabled), dark, remote_focus);
-    let accent = select(warm, focus, row == BTN_CONNECTIONS);
     let colored = enabled && !remote_focus && (row == BTN_PLAY || row == BTN_CONNECTIONS);
-    let icon_color = select(label_color, accent, colored);
+    let icon_color = select(label_color, select(accent, copper, row == BTN_PLAY), colored);
     let symbol = render_icon(pos, row, select(0.032, 0.037, controller), aspect);
     let label = render_atlas_label(pos, row, select(0.048, 0.055, controller), aspect);
     color = mix(color, icon_color, symbol);

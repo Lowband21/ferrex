@@ -313,7 +313,12 @@ fn strip<'a>(
                     control.enabled.then_some(control.message.clone()),
                 );
         let widget: Element<'_, UiMessage> = if control.enabled {
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button, control.message, scale, nav::widget_id(&control.key))
+            crate::domains::ui::widgets::keyboard_action::couch_action(
+                button,
+                control.message,
+                scale,
+                nav::widget_id(&control.key),
+            )
         } else {
             button.into()
         };
@@ -885,7 +890,7 @@ fn filter_groups(state: &State) -> Vec<(&'static str, Vec<Control>)> {
     let ui = &state.domains.ui.state;
     let scale = ui.size_provider.scale;
     let series = matches!(state.tab_manager.active_tab(), TabState::Library(tab) if tab.library_type == LibraryType::Series);
-    let sort = crate::domains::ui::widgets::sort_dropdown::SortOption::OPTIONS
+    let sort = crate::domains::ui::widgets::sort_option::SortOption::OPTIONS
         .iter()
         .filter(|option| {
             !series
@@ -902,7 +907,7 @@ fn filter_groups(state: &State) -> Vec<(&'static str, Vec<Control>)> {
             )
         })
         .collect();
-    use crate::domains::ui::widgets::library_menu::{
+    use crate::domains::ui::widgets::sort_option::{
         direction_summary, opposite_order,
     };
     let mut order: Vec<_> = [
@@ -1086,8 +1091,23 @@ fn content(state: &State) -> Element<'_, UiMessage> {
         let list = column(choices.into_iter().map(|c| {
             let selected = c.selected;
             let focused = nav::focused(state, &c.key);
-            let button = iced::widget::button(container(label(c.title, 22.0 * scale)).center_y(Length::Fill)).width(Length::Fill).height(64.0 * scale).style(super::super::header::cell_style(selected, focused)).on_press(c.message.clone());
-            super::super::header::cell_frame(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button, c.message, scale, nav::widget_id(&c.key)), selected, focused)
+            let button = iced::widget::button(
+                container(label(c.title, 22.0 * scale)).center_y(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(64.0 * scale)
+            .style(super::super::header::cell_style(selected, focused))
+            .on_press(c.message.clone());
+            super::super::header::cell_frame(
+                crate::domains::ui::widgets::keyboard_action::couch_action(
+                    button,
+                    c.message,
+                    scale,
+                    nav::widget_id(&c.key),
+                ),
+                selected,
+                focused,
+            )
         }));
         return column![
             strip(state, toolbar_controls(state)),

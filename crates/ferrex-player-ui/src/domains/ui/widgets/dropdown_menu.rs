@@ -1,6 +1,7 @@
 //! Shared compact dropdown surface and full-width menu items.
 use super::keyboard_action::keyboard_action_with_id;
-use crate::domains::ui::{messages::UiMessage, theme::MediaServerTheme};
+use crate::domains::ui::{messages::UiMessage, theme};
+use ferrex_player_kit::{tone, word};
 use iced::{
     Element, Length,
     widget::{Space, button, container, row, text},
@@ -32,20 +33,13 @@ pub fn item<'a>(
             .height(40.0 * scale)
             .padding([0.0, 12.0 * scale])
             .style(move |_, status| button::Style {
-                background: Some(
-                    if matches!(
-                        status,
-                        button::Status::Hovered | button::Status::Pressed
-                    ) {
-                        iced::Color::from_rgba8(64, 89, 99, 0.55)
-                    } else if selected {
-                        iced::Color::from_rgba8(50, 77, 87, 0.4)
-                    } else {
-                        iced::Color::TRANSPARENT
-                    }
-                    .into(),
-                ),
-                text_color: MediaServerTheme::TEXT_PRIMARY,
+                background: match status {
+                    button::Status::Pressed => Some(tone::PRESSED.into()),
+                    _ if selected => Some(tone::SELECTED.into()),
+                    button::Status::Hovered => Some(tone::HOVER.into()),
+                    _ => None,
+                },
+                text_color: word::TEXT,
                 ..Default::default()
             })
             .on_press(message.clone()),
@@ -62,17 +56,10 @@ pub fn panel<'a>(
     scale: f32,
 ) -> Element<'a, UiMessage> {
     container(content)
-        .padding(4.0 * scale)
+        // The entries reach the line around the menu.
+        .padding(1.0)
         .width(width)
         .max_height(520.0 * scale)
-        .style(move |_| container::Style {
-            background: Some(iced::Color::from_rgba8(17, 29, 37, 0.92).into()),
-            border: iced::Border {
-                color: iced::Color::from_rgba8(85, 112, 123, 0.65),
-                width: 1.0,
-                radius: (8.0 * scale).into(),
-            },
-            ..Default::default()
-        })
+        .style(theme::Container::Raised.style())
         .into()
 }

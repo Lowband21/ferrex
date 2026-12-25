@@ -317,8 +317,8 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     let mut body=column![
         header,
         c.muted("Choose a collection you can access. The lineup is fixed when saved. Review the order again to include later changes.",15.),
-        tv::input(c,tv::Field::Collection(visit),!s.busy,text_input("Find a collection",&p.query).on_input(move|value|ChannelsMessage::Collection(Message::Query(visit,value)).into())
-            .padding(c.scale(10.)).size(c.scale(16.)))
+        tv::input(c,tv::Field::Collection(visit),!s.busy,text_input("Find a collection",&p.query).style(crate::domains::ui::theme::TextInput::style()).on_input(move|value|ChannelsMessage::Collection(Message::Query(visit,value)).into())
+            .padding(c.scale(10.)))
     ].spacing(c.scale(14.)).width(Length::Fill);
     let mut matches = 0;
     for row in p

@@ -124,7 +124,7 @@ fn view_single_toast(
             border: iced::Border {
                 color: border_color,
                 width: 1.0,
-                radius: 6.0.into(),
+                ..Default::default()
             },
             shadow: iced::Shadow {
                 color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.3),

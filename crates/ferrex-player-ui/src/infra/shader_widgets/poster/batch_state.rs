@@ -17,6 +17,7 @@ use crate::{
                 create_batch_instance, create_placeholder_instance,
             },
         },
+        theme::accent::focus_on_slate,
     },
 };
 
@@ -618,8 +619,12 @@ impl PosterBatchState {
             instance.mouse_pos_and_padding[3] = 1.;
         }
         if pending.face == PosterFace::Back {
-            instance.progress_color_and_padding[3] =
-                pending.menu.unavailable.shader_bits();
+            // This side shows no progress. What marks the chosen row takes
+            // that color, light enough for any accent.
+            let mark = focus_on_slate(pending.progress_color);
+            let [red, green, blue, _] = mark.into_linear();
+            instance.progress_color_and_padding =
+                [red, green, blue, pending.menu.unavailable.shader_bits()];
         }
         if pending.face == PosterFace::Back && !pending.menu.controller {
             // A pending upload has no texture coordinates and used to leave
@@ -1918,9 +1923,94 @@ impl PosterBatchState {
 
 #[cfg(test)]
 mod tests {
-    use super::{FaceLocalRanges, LogicalBatchSlot};
-    use crate::infra::shader_widgets::poster::PosterFace;
+    use super::{
+        FaceLocalRanges, LogicalBatchSlot, PendingPrimitive, PosterBatchState,
+        create_placeholder_instance,
+    };
+    use crate::{
+        domains::ui::menu::{MenuAppearance, MenuButton, Unavailable},
+        infra::{
+            shader_widgets::poster::{
+                PosterFace, animation::PosterAnimationType,
+            },
+            theme::DEFAULT_ACCENT,
+        },
+    };
+    use ferrex_player_kit::tone;
+    use iced::{Color, Rectangle, Size, widget::image::Handle};
     use std::ops::Range;
+
+    /// Somebody may choose an accent that is as dark as the menu.
+    #[test]
+    fn the_chosen_row_on_the_back_stands_out_with_every_accent() {
+        let unavailable = Unavailable::default().without(MenuButton::Watched);
+        for (controller, accent) in [
+            DEFAULT_ACCENT,
+            Color::BLACK,
+            Color::from_rgb8(16, 48, 72),
+            Color::from_rgb8(150, 12, 20),
+        ]
+        .into_iter()
+        .flat_map(|accent| [(false, accent), (true, accent)])
+        {
+            let pending = PendingPrimitive {
+                id: 1,
+                handle: Handle::from_rgba(1, 1, vec![0; 4]),
+                artwork: [0.0; 4],
+                bounds: Rectangle::with_size(Size::new(200.0, 300.0)),
+                radius: 0.0,
+                animation: PosterAnimationType::None,
+                load_time: None,
+                opacity: 1.0,
+                theme_color: Color::BLACK,
+                animated_bounds: None,
+                is_hovered: false,
+                hover_scale_enabled: false,
+                mouse_position: None,
+                progress: None,
+                progress_color: accent,
+                rotation_override: None,
+                face: PosterFace::Back,
+                menu: MenuAppearance {
+                    controller,
+                    unavailable,
+                    ..Default::default()
+                },
+                title: None,
+                meta: None,
+            };
+            let mut instance = create_placeholder_instance(
+                &pending.bounds,
+                pending.radius,
+                pending.theme_color,
+                None,
+                None,
+                pending.progress_color,
+                pending.face,
+                None,
+                None,
+                None,
+            );
+            PosterBatchState::finish_instance(&mut instance, &pending);
+            let [red, green, blue, rows] = instance.progress_color_and_padding;
+            let mark = Color::from_linear_rgba(red, green, blue, 1.0);
+            if controller {
+                // It fills the row and has dark words on it.
+                assert!(
+                    mark.relative_contrast(tone::CANVAS) >= 4.5,
+                    "{accent:?}"
+                );
+            } else {
+                // It is a line around the row, which has this tone.
+                assert!(
+                    mark.relative_contrast(tone::SELECTED) >= 3.0,
+                    "{accent:?}"
+                );
+            }
+            // The rows without a command travel in the same four numbers.
+            assert_eq!(rows, unavailable.shader_bits());
+        }
+    }
 
     fn rendered_slots(faces: &[PosterFace]) -> Vec<LogicalBatchSlot> {
         let mut front_count = 0;

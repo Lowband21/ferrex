@@ -627,21 +627,29 @@ pub(super) fn control<'a>(
     primary: bool,
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::{
-        theme, widgets::keyboard_action::keyboard_action_with_id,
+        theme,
+        views::components::primitives::ControlRole,
+        widgets::keyboard_action::{
+            couch_action_with_ring, keyboard_action_with_id,
+        },
     };
-    let style = if primary
+    let chosen = primary
         && matches!(
             intent,
-            ChannelsMessage::Library(_) | ChannelsMessage::AllLibraries(_)
-        ) {
-        theme::Button::Primary
+            ChannelsMessage::Library(_)
+                | ChannelsMessage::AllLibraries(_)
+                | ChannelsMessage::Manual(_)
+        );
+    let (style, role) = if chosen {
+        (theme::Button::Chosen, ControlRole::Secondary)
     } else if !enabled {
-        theme::Button::Disabled
+        (theme::Button::Disabled, ControlRole::Secondary)
     } else if primary {
-        theme::Button::Primary
+        (theme::Button::Primary, ControlRole::Primary)
     } else {
-        theme::Button::Secondary
+        (theme::Button::Secondary, ControlRole::Secondary)
     };
+    let style = style.style();
     let title = title.into();
     let key = match &intent {
         ChannelsMessage::LineupEditor(tv::Message::Open(field)) => {
@@ -702,30 +710,41 @@ pub(super) fn control<'a>(
         intent.into()
     };
     let b = button(
-        text(title).size(
-            c.root
-                .domains
-                .ui
-                .state
-                .size_provider
-                .scale_font(if c.tv_editor() { 21. } else { 15. }),
-        ),
+        text(title)
+            .size(
+                c.root
+                    .domains
+                    .ui
+                    .state
+                    .size_provider
+                    .scale_font(if c.tv_editor() { 21. } else { 15. }),
+            )
+            .font(role.font()),
     )
     .padding([c.scale(9.), c.scale(14.)])
     .on_press_maybe(enabled.then(|| event.clone()))
-    .style(style.style());
-    if primary && enabled && c.tv_editor() {
-        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
-            b,event,c.scale(1.),iced::widget::Id::from(format!("lineup:{key}")),c.palette.background)
-    } else if enabled {
-        keyboard_action_with_id(
-            b,
-            event,
-            c.scale(1.),
-            iced::widget::Id::from(format!("lineup:{key}")),
+    .style(move |theme, status| {
+        // What is chosen says so, also when it cannot be pressed.
+        style(
+            theme,
+            if chosen && !enabled {
+                button::Status::Active
+            } else {
+                status
+            },
         )
-    } else {
+    });
+    let id = iced::widget::Id::from(format!("lineup:{key}"));
+    if !enabled {
         b.into()
+    } else if c.tv_editor() && chosen {
+        // It has a line in the accent already.
+        couch_action_with_ring(b, event, c.scale(1.), id, c.palette.ink)
+    } else if c.tv_editor() && primary {
+        // The accent does not stand out from copper.
+        couch_action_with_ring(b, event, c.scale(1.), id, c.palette.background)
+    } else {
+        keyboard_action_with_id(b, event, c.scale(1.), id)
     }
 }
 
@@ -743,7 +762,7 @@ fn panel<'a>(
             border: iced::Border {
                 color: c.palette.line,
                 width: 1.,
-                radius: 12.0.into(),
+                ..Default::default()
             },
             ..c.palette.panel(c.palette.panel)
         })
@@ -773,6 +792,7 @@ pub(super) fn editor<'a>(
         tv::Field::Name,
         enabled,
         text_input("Channel name", &d.title)
+            .style(crate::domains::ui::theme::TextInput::style())
             .padding(c.scale(10.))
             .on_input_maybe(
                 enabled.then_some(|v| ChannelsMessage::Title(v).into()),
@@ -799,6 +819,7 @@ pub(super) fn editor<'a>(
                         )))
                     },
                 )
+                .style(crate::domains::ui::theme::Slider::style())
                 .width(c.scale(160.)),
             )
         } else {
@@ -965,11 +986,11 @@ pub(super) fn editor<'a>(
             c.label("Match all filters",18.),
             c.muted("Leave a field blank to include anything. The server orders the results and expands available unwatched episodes, excluding specials.",15.),
             c.label("Title contains",14.),
-            tv::input(c,tv::Field::Title,enabled,text_input("Any title",&d.filter_title).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::FilterTitle(v).into()))),
+            tv::input(c,tv::Field::Title,enabled,text_input("Any title",&d.filter_title).style(crate::domains::ui::theme::TextInput::style()).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::FilterTitle(v).into()))),
             c.label("Genre",14.),
-            tv::input(c,tv::Field::Genre,enabled,text_input("Any genre",&d.genre).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Genre(v).into()))),
+            tv::input(c,tv::Field::Genre,enabled,text_input("Any genre",&d.genre).style(crate::domains::ui::theme::TextInput::style()).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Genre(v).into()))),
             c.label("Maximum runtime in minutes",14.),
-            tv::input(c,tv::Field::Runtime,enabled,text_input("Any duration",&d.max_runtime).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Runtime(v).into()))),
+            tv::input(c,tv::Field::Runtime,enabled,text_input("Any duration",&d.max_runtime).style(crate::domains::ui::theme::TextInput::style()).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Runtime(v).into()))),
         ].spacing(c.scale(9.));
         body = body.push(panel(c, filters));
     }
@@ -989,6 +1010,7 @@ fn results<'a>(
         tv::Field::Search,
         enabled,
         text_input("Movie, series or episode", &s.picker_query)
+            .style(crate::domains::ui::theme::TextInput::style())
             .padding(c.scale(10.))
             .on_input_maybe(
                 enabled.then_some(|v| ChannelsMessage::SearchText(v).into()),

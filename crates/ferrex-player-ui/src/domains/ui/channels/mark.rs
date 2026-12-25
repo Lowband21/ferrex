@@ -1,7 +1,9 @@
 //! Local channel identity when no artwork has been chosen. Keep the same
 //! title-based colour assignment as Android and iOS, including non-ASCII titles.
+use ferrex_player_kit::Kit;
 use iced::{
-    Color, Element, Font, Length, Point, Theme,
+    Color, Element, Length, Point, Theme,
+    font::Weight,
     widget::{canvas, container, stack, text},
 };
 
@@ -68,16 +70,15 @@ pub(crate) fn mark<'a, M: 'a>(
         base.g + ink.g * 0.23,
         base.b + ink.b * 0.23,
     );
-    let initials =
-        container(text(initials(title)).size(edge * 0.32).color(ink).font(
-            Font {
-                weight: iced::font::Weight::Bold,
-                ..Font::DEFAULT
-            },
-        ))
-        .padding(iced::Padding::ZERO.left(edge * 0.16))
-        .width(Length::Fill)
-        .center_y(Length::Fill);
+    let initials = container(
+        text(initials(title))
+            .size(edge * 0.32)
+            .color(ink)
+            .font(Kit::font(Weight::Semibold)),
+    )
+    .padding(iced::Padding::ZERO.left(edge * 0.16))
+    .width(Length::Fill)
+    .center_y(Length::Fill);
     container(stack![
         canvas(Signal(ink)).width(width).height(height),
         initials
@@ -86,7 +87,6 @@ pub(crate) fn mark<'a, M: 'a>(
     .height(height)
     .clip(true)
     .style(move |_| container::Style {
-        border: iced::border::rounded(edge * 0.1),
         background: Some(
             iced::gradient::Linear::new(iced::Radians::PI * 0.72)
                 .add_stop(0.0, base)
@@ -138,10 +138,7 @@ impl Starter {
         let header = row![
             icon_text_with_size(glyph, c.scale(21. * scale)).color(ink),
             c.label(title, 17. * scale)
-                .font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::DEFAULT
-                })
+                .font(Kit::font(Weight::Semibold))
                 .width(Length::Fill),
             icon_text_with_size(Icon::ChevronRight, c.scale(17. * scale))
                 .color(ink)
@@ -168,7 +165,7 @@ impl Starter {
                     border: Border {
                         color: if hovered { ink } else { p.line },
                         width: 1.,
-                        radius: 10.0.into(),
+                        radius: if remote { 10.0 } else { 0.0 }.into(),
                     },
                     ..Default::default()
                 }

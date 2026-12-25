@@ -1669,7 +1669,7 @@ fn control_style(
     sizes: &crate::infra::design_tokens::SizeProvider,
 ) -> impl Fn(&iced::Theme, iced::widget::button::Status) -> iced::widget::button::Style
 {
-    ControlStyle::new(sizes).contextual().button(
+    ControlStyle::couch(sizes).button(
         ControlRole::Secondary,
         ControlState {
             focused,

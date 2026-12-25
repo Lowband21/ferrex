@@ -113,6 +113,12 @@ fn render_drop_shadow(tex_coord: vec2<f32>, radius_normalized: f32, shadow_inten
 
 const POSTER_REFERENCE_ASPECT: f32 = 2.0 / 3.0;
 
+// The folded corner that marks something unwatched grows with a rounded
+// corner. A square poster folds as far as a 6-pixel corner on 200 pixels does.
+fn fold_corner(radius_normalized: f32) -> f32 {
+    return select(radius_normalized, 0.03, radius_normalized < 0.001);
+}
+
 // SDF for a circle that accounts for the rendered card aspect ratio.
 fn circle_sdf_aspect(p: vec2<f32>, center: vec2<f32>, radius: f32, aspect_ratio: f32) -> f32 {
     let aspect = max(aspect_ratio, 0.0001);

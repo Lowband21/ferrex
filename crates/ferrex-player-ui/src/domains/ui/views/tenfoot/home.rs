@@ -22,7 +22,7 @@ use crate::{
         tabs::{TabId, TabState},
         types::ViewState,
         views::library_surface::{self, SurfaceGeometry},
-        widgets::keyboard_action::keyboard_action_with_id,
+        widgets::keyboard_action::couch_action,
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -2678,7 +2678,7 @@ fn row_icon<'a>(
         ..Default::default()
     });
     container(hint_tooltip(
-        keyboard_action_with_id(control, message, scale, focus_name(focus)),
+        couch_action(control, message, scale, focus_name(focus)),
         label(name, 18.0 * scale),
         tooltip::Position::Bottom,
         scale,

@@ -2,7 +2,7 @@
 //! paragraph when a poster changes texture, hover or watch progress.
 use crate::domains::ui::{
     messages::UiMessage, theme::MediaServerTheme,
-    widgets::keyboard_action::media_action_with_menu,
+    widgets::keyboard_action::media_card,
 };
 use iced::{
     Color, Element, Font, Length, Rectangle, Size,
@@ -166,17 +166,9 @@ pub(crate) fn poster<'a>(
                 }
                 _ => None,
             },
-            border: iced::border::rounded(4. * scale),
             ..Default::default()
         });
-    media_action_with_menu(
-        card(caption.into()),
-        open,
-        scale,
-        id,
-        None,
-        Some(menu),
-    )
+    media_card(card(caption.into()), open, scale, id, Some(menu))
 }
 
 /// Visible lines never exceed the caller's budget. The outer card reserves

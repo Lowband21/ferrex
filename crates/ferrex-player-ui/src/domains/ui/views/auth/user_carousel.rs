@@ -399,7 +399,7 @@ fn create_user_avatar<'a>(
                     palette.primary.weak.color.into()
                 }),
                 border: iced::Border {
-                    radius: 40.0.into(),
+                    radius: 0.0.into(),
                     width: if is_selected { 3.0 } else { 0.0 },
                     color: palette.primary.strong.color,
                 },
@@ -489,7 +489,7 @@ fn button_style(theme: &Theme, status: button::Status) -> button::Style {
             background: Some(palette.background.weak.color.into()),
             text_color: palette.background.base.text,
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: 0.0.into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -498,7 +498,7 @@ fn button_style(theme: &Theme, status: button::Status) -> button::Style {
             background: Some(palette.background.strong.color.into()),
             text_color: palette.background.base.text,
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: 0.0.into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -507,7 +507,7 @@ fn button_style(theme: &Theme, status: button::Status) -> button::Style {
             background: Some(palette.background.weak.color.into()),
             text_color: palette.background.strong.text,
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: 0.0.into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -524,7 +524,7 @@ fn button_style_disabled(
         background: Some(palette.background.weak.color.into()),
         text_color: palette.background.strong.text,
         border: iced::Border {
-            radius: 6.0.into(),
+            radius: 0.0.into(),
             ..Default::default()
         },
         ..Default::default()
@@ -552,7 +552,7 @@ fn create_add_user_button<'a>(
             container::Style {
                 background: Some(palette.background.strong.color.into()),
                 border: iced::Border {
-                    radius: 40.0.into(),
+                    radius: 0.0.into(),
                     width: 2.0,
                     color: palette.primary.base.color,
                 },
@@ -583,7 +583,7 @@ fn create_add_user_button<'a>(
                 button::Status::Hovered => button::Style {
                     background: Some(palette.background.weak.color.into()),
                     border: iced::Border {
-                        radius: 8.0.into(),
+                        radius: 0.0.into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -591,7 +591,7 @@ fn create_add_user_button<'a>(
                 button::Status::Pressed => button::Style {
                     background: Some(palette.primary.weak.color.into()),
                     border: iced::Border {
-                        radius: 8.0.into(),
+                        radius: 0.0.into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -657,7 +657,6 @@ fn desktop_profiles<'a>(
             container::Style {
                 background: Some(pair.color.into()),
                 text_color: Some(pair.text),
-                border: iced::border::rounded(extent / 2.),
                 ..Default::default()
             }
         });

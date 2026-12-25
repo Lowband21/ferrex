@@ -1,11 +1,17 @@
 use iced::{
-    Background, Border, Color, Shadow, Theme, Vector, theme,
-    widget::{button, checkbox, container, scrollable, slider, text_input},
+    Background, Border, Color, Shadow, Theme, Vector,
+    overlay::menu,
+    theme,
+    widget::{
+        button, checkbox, container, pick_list, progress_bar, scrollable,
+        slider, text_input,
+    },
 };
 
 use crate::infra::design_tokens::SurfaceTokens;
-use crate::infra::theme::{accent, accent_glow, accent_hover};
+use crate::infra::theme::{accent, accent::focus_on_slate};
 use crate::state::State;
+use ferrex_player_kit::{color::mix, tone, word};
 
 /// Wrap an existing component style; absent preview values leave it intact.
 pub fn resolved_button_style(
@@ -104,45 +110,36 @@ pub fn resolved_modal_backdrop(
 pub struct MediaServerTheme;
 
 impl MediaServerTheme {
-    // Core colors
-    pub const BLACK: Color = Color::from_rgb(0.0, 0.0, 0.0); // #000000
-    pub const BACKGROUND_DARK: Color = Color::from_rgb8(17, 27, 35);
-    pub const BACKGROUND_ACCENT: Color = Color::from_rgb8(17, 28, 37);
+    pub const BLACK: Color = Color::BLACK;
     pub const ACCENT: Color = crate::infra::theme::DEFAULT_ACCENT;
-    pub const ACCENT_HOVER: Color = crate::infra::theme::DEFAULT_ACCENT_HOVER;
     pub const ACCENT_GLOW: Color = crate::infra::theme::DEFAULT_ACCENT_GLOW;
 
-    // Grays
-    pub const CARD_BG: Color = Color::from_rgb8(17, 27, 35);
-    pub const CARD_HOVER: Color = Color::from_rgb8(24, 42, 50);
-    pub const BORDER_COLOR: Color = Color::from_rgb8(56, 80, 90);
+    // Surfaces. The names are those of this app, the tones those of the kit.
+    pub const BACKGROUND: Color = tone::CANVAS;
+    pub const BACKGROUND_DARK: Color = tone::PANEL;
+    pub const SURFACE_DIM: Color = tone::PANEL;
+    pub const CARD_BG: Color = tone::PANEL;
+    pub const CARD_HOVER: Color = tone::HOVER;
+    pub const BORDER_COLOR: Color = tone::SEAM_STRONG;
+    pub const SOFT_GREY_DARK: Color = tone::CANVAS;
+    pub const SOFT_GREY_LIGHT: Color = tone::PANEL;
+    pub const SOFT_GREY_MEDIUM: Color = tone::HOVER;
 
-    // Soft grays for backgrounds - with subtle blue tint
-    pub const SOFT_GREY_DARK: Color = Color::from_rgb8(10, 17, 23);
-    pub const SOFT_GREY_LIGHT: Color = Color::from_rgb8(17, 28, 37);
-    pub const SOFT_GREY_MEDIUM: Color = Color::from_rgb8(24, 42, 50);
-
-    // Text colors
-    pub const TEXT_PRIMARY: Color = Color::from_rgb8(242, 242, 235);
-    pub const TEXT_SECONDARY: Color = Color::from_rgb8(179, 192, 194);
-    pub const TEXT_DIMMED: Color = Color::from_rgb8(126, 145, 151);
+    pub const TEXT_PRIMARY: Color = word::TEXT;
+    pub const TEXT_SECONDARY: Color = word::SOFT;
+    pub const TEXT_DIMMED: Color = word::DIM;
+    /// Between the two above: longer help that has to be read.
     pub const TEXT_SUBDUED: Color = Color::from_rgb8(151, 169, 174);
 
-    // Status colors
-    pub const SUCCESS: Color = Color::from_rgb(0.0, 0.8, 0.4); // #00CC66
-    pub const WARNING: Color = Color::from_rgb(1.0, 0.6, 0.0); // #FF9900
-    pub const ERROR: Color = Color::from_rgb(1.0, 0.2, 0.2); // #FF3333
-    pub const ERROR_COLOR: Color = Color::from_rgb(1.0, 0.2, 0.2); // #FF3333 - alias for forms
-    pub const DESTRUCTIVE: Color = Color::from_rgb(1.0, 0.2, 0.2); // #FF3333 - for destructive actions
-    pub const INFO: Color = Color::from_rgb(0.2, 0.6, 1.0); // #3399FF - informational
+    pub const SUCCESS: Color = word::GOOD;
+    pub const WARNING: Color = word::ATTENTION;
+    pub const ERROR: Color = word::DANGER;
+    pub const ERROR_COLOR: Color = word::DANGER;
+    pub const INFO: Color = Color::from_rgb(0.2, 0.6, 1.0);
 
-    // Background colors
-    pub const BACKGROUND: Color = Color::from_rgb8(10, 17, 23);
-    pub const SURFACE_DIM: Color = Color::from_rgb8(17, 28, 37);
-
-    // View-specific default gradient colors
-    pub const LIBRARY_BG_PRIMARY: Color = Self::SOFT_GREY_DARK; // Library view primary gradient
-    pub const LIBRARY_BG_SECONDARY: Color = Self::SOFT_GREY_LIGHT; // Library view secondary gradient
+    // Default colors of the background, by the kind of view.
+    pub const LIBRARY_BG_PRIMARY: Color = Self::SOFT_GREY_DARK;
+    pub const LIBRARY_BG_SECONDARY: Color = Self::SOFT_GREY_LIGHT;
 
     pub fn theme() -> Theme {
         let mut palette = theme::Palette::DARK;
@@ -153,7 +150,7 @@ impl MediaServerTheme {
         palette.success = Self::SUCCESS;
         palette.danger = Self::ERROR;
 
-        Theme::custom("Ferrex Dark", palette)
+        built(palette)
     }
 
     /// Choose a theme based on application state and window.
@@ -188,8 +185,19 @@ impl MediaServerTheme {
         palette.success = Self::SUCCESS;
         palette.danger = Self::ERROR;
 
-        Theme::custom("Ferrex Dark", palette)
+        built(palette)
     }
+}
+
+/// Iced mixes more greys from the background, and they come out blue. Of all
+/// that is drawn with them only the plain scroll bars are left.
+fn built(palette: theme::Palette) -> Theme {
+    Theme::custom_with_fn("Ferrex Dark", palette, |palette| {
+        let mut all = theme::palette::Extended::generate(palette);
+        all.background.weak.color = tone::CANVAS;
+        all.background.strongest.color = mix(tone::CANVAS, word::DIM, 0.3);
+        all
+    })
 }
 
 /// Foreground for a filled action, including arbitrary saved user accents.
@@ -200,14 +208,6 @@ pub fn accent_foreground(background: Color) -> Color {
 /// Resolve the same explicit user/preview accent for ordinary detail controls.
 pub fn design_accent() -> Color {
     accent()
-}
-
-pub fn design_accent_hover() -> Color {
-    accent_hover()
-}
-
-pub fn design_accent_glow() -> Color {
-    accent_glow()
 }
 
 #[cfg(test)]
@@ -293,18 +293,53 @@ mod tests {
     }
 }
 
-// Container styles using closures
+/// A line around something square, or none.
+fn outline(line: Option<Color>) -> Border {
+    Border {
+        color: line.unwrap_or(Color::TRANSPARENT),
+        width: if line.is_some() { 1.0 } else { 0.0 },
+        ..Border::default()
+    }
+}
+
+/// The line around an input that the pointer is on.
+fn under_pointer() -> Color {
+    mix(tone::SEAM_STRONG, word::DIM, 0.5)
+}
+
+/// A square surface.
+fn surface(fill: Color, line: Option<Color>) -> container::Style {
+    container::Style {
+        text_color: Some(word::TEXT),
+        background: Some(fill.into()),
+        border: outline(line),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The shadow of something that floats.
+fn falling(strength: f32, down: f32, blur_radius: f32) -> Shadow {
+    Shadow {
+        color: Color::BLACK.scale_alpha(strength),
+        offset: Vector::new(0.0, down),
+        blur_radius,
+    }
+}
+
+/// What a surface is for. All of them are square, and tones set them apart.
 #[derive(Debug)]
 pub enum Container {
     Default,
     Card,
-    CardHovered,
     ProgressBar,
     ProgressBarBackground,
     Header,
     HeaderAccent,
     ErrorBox,
     SuccessBox,
+    /// Floats above a page: a menu or a hint.
+    Raised,
     Modal,
     ModalOverlay,
     TechDetail,
@@ -313,649 +348,187 @@ pub enum Container {
 impl Container {
     pub fn style(&self) -> fn(&Theme) -> container::Style {
         match self {
-            Container::Default => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(Color::TRANSPARENT)),
-                border: Border::default(),
-                shadow: Shadow::default(),
-                snap: false,
-            },
-            Container::Card => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(MediaServerTheme::CARD_BG)),
-                border: Border {
-                    color: MediaServerTheme::BORDER_COLOR,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
-            },
-            Container::CardHovered => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(
-                    MediaServerTheme::CARD_HOVER,
-                )),
-                border: Border {
-                    color: accent(),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                shadow: Shadow {
-                    color: accent_glow(),
-                    offset: iced::Vector::new(0.0, 0.0),
-                    blur_radius: 10.0,
-                },
-                snap: false,
-            },
-            Container::ProgressBar => |_| container::Style {
-                text_color: None,
-                background: Some(Background::Color(accent())),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 2.0.into(),
-                },
-                shadow: Shadow {
-                    color: accent_glow(),
-                    offset: iced::Vector::new(0.0, 0.0),
-                    blur_radius: 4.0,
-                },
-                snap: false,
-            },
-            Container::ProgressBarBackground => |_| container::Style {
-                text_color: None,
-                background: Some(Background::Color(MediaServerTheme::CARD_BG)),
-                border: Border {
-                    color: MediaServerTheme::BORDER_COLOR,
-                    width: 1.0,
-                    radius: 2.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
-            },
-            Container::Header => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(
-                    MediaServerTheme::BACKGROUND_DARK,
-                )),
-                border: Border {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.2),
-                    width: 0.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
-            },
-            Container::HeaderAccent => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(
-                    MediaServerTheme::BACKGROUND_ACCENT,
-                )),
-                border: Border {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.2),
-                    width: 0.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
-            },
+            Container::Default => |_| surface(Color::TRANSPARENT, None),
+            Container::Card => |_| surface(tone::PANEL, Some(tone::SEAM)),
+            Container::ProgressBar => |_| surface(accent(), None),
+            Container::ProgressBarBackground => |_| surface(tone::WELL, None),
+            Container::Header => |_| surface(tone::TRACK, None),
+            Container::HeaderAccent => |_| surface(tone::PANEL, None),
             Container::ErrorBox => |_| container::Style {
-                text_color: Some(MediaServerTheme::ERROR_COLOR),
-                background: Some(Background::Color(Color::from_rgba(
-                    1.0, 0.2, 0.2, 0.1,
-                ))),
-                border: Border {
-                    color: MediaServerTheme::ERROR_COLOR,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
+                text_color: Some(word::DANGER),
+                ..surface(
+                    mix(tone::PANEL, word::DANGER, 0.08),
+                    Some(tone::DANGER_SEAM),
+                )
             },
-            Container::SuccessBox => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(Color::from_rgba(
-                    0.0, 0.8, 0.4, 0.12,
-                ))),
-                border: Border {
-                    color: MediaServerTheme::SUCCESS,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
+            Container::SuccessBox => |_| {
+                surface(
+                    mix(tone::PANEL, word::GOOD, 0.08),
+                    Some(mix(tone::PANEL, word::GOOD, 0.4)),
+                )
+            },
+            Container::Raised => |_| container::Style {
+                shadow: falling(0.5, 8.0, 24.0),
+                ..surface(tone::RAISED, Some(tone::SEAM_STRONG))
             },
             Container::Modal => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(MediaServerTheme::CARD_BG)),
-                border: Border {
-                    color: MediaServerTheme::BORDER_COLOR,
-                    width: 1.0,
-                    radius: 12.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.8),
-                    offset: iced::Vector::new(0.0, 4.0),
-                    blur_radius: 20.0,
-                },
-                snap: false,
+                shadow: falling(0.7, 12.0, 40.0),
+                ..surface(tone::RAISED, Some(tone::SEAM_STRONG))
             },
-            Container::ModalOverlay => |_| container::Style {
-                text_color: None,
-                background: Some(Background::Color(Color::from_rgba(
-                    0.0, 0.0, 0.0, 0.7,
-                ))),
-                border: Border::default(),
-                shadow: Shadow::default(),
-                snap: false,
-            },
-            Container::TechDetail => |_| container::Style {
-                text_color: Some(MediaServerTheme::TEXT_PRIMARY),
-                background: Some(Background::Color(Color::from_rgba(
-                    1.0, 1.0, 1.0, 0.02,
-                ))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 0.0.into(), // Sharp corners to match header buttons
-                },
-                shadow: Shadow::default(),
-                snap: false,
-            },
+            Container::ModalOverlay => {
+                |_| surface(Color::BLACK.scale_alpha(0.7), None)
+            }
+            Container::TechDetail => {
+                |_| surface(Color::WHITE.scale_alpha(0.02), None)
+            }
         }
     }
 }
 
-// Button styles using closures
+/// What a button is for.
 #[derive(Debug)]
 pub enum Button {
+    /// The one that most people came for, in copper. A surface has at most
+    /// one of them.
     Primary,
+    /// One of several.
     Secondary,
+    /// The choice that holds now, in the user's accent.
+    Chosen,
+    /// Stops or deletes something.
     Destructive,
-    MediaCard,
-    Text,
-    Icon,
-    PlayOverlay,
-    HeaderIcon,
-    // Active tab in header: primary color but square corners
-    HeaderTabActive,
-    // Menu triggers in library header: square corners
-    HeaderMenuPrimary,
-    HeaderMenuSecondary,
-    DetailAction,
-    BackdropControl,
-    Disabled,
+    /// The same as [`Button::Destructive`].
     Danger,
-}
-
-// Helper functions for views
-pub fn button_style() -> fn(&Theme, button::Status) -> button::Style {
-    Button::Primary.style()
-}
-
-pub fn container_style() -> fn(&Theme) -> container::Style {
-    Container::Default.style()
-}
-
-// FerrexTheme enum for text styles
-#[derive(Debug, Clone, Copy)]
-pub enum FerrexTheme {
+    /// A poster or a still, which answers the pointer itself.
+    MediaCard,
+    /// A word without a surface.
     Text,
-    HeaderText,
-    SubduedText,
-    ErrorText,
+    /// A sign without a surface.
+    Icon,
+    /// A cell of the header, or a sign on a picture.
+    HeaderIcon,
+    BackdropControl,
+    /// Cannot be pressed now.
+    Disabled,
 }
 
-impl FerrexTheme {
-    pub fn text_color(&self) -> Color {
-        match self {
-            FerrexTheme::Text => MediaServerTheme::TEXT_PRIMARY,
-            FerrexTheme::HeaderText => MediaServerTheme::TEXT_PRIMARY,
-            FerrexTheme::SubduedText => MediaServerTheme::TEXT_SECONDARY,
-            FerrexTheme::ErrorText => MediaServerTheme::ERROR,
-        }
+/// The square look of a button.
+fn pressable(
+    fill: Option<Color>,
+    words: Color,
+    line: Option<Color>,
+) -> button::Style {
+    button::Style {
+        text_color: words,
+        background: fill.map(Background::Color),
+        border: outline(line),
+        shadow: Shadow::default(),
+        snap: true,
     }
+}
 
-    pub fn card_background() -> Color {
-        MediaServerTheme::CARD_BG
+/// How the tone of a button answers the pointer.
+fn answering(rest: Option<Color>, status: button::Status) -> Option<Color> {
+    match status {
+        button::Status::Hovered => Some(tone::HOVER),
+        button::Status::Pressed => Some(tone::PRESSED),
+        button::Status::Active | button::Status::Disabled => rest,
     }
+}
 
-    pub fn border_color() -> Color {
-        MediaServerTheme::BORDER_COLOR
-    }
+/// Words on something that cannot be pressed.
+fn faded() -> Color {
+    mix(tone::PANEL, word::DIM, 0.7)
 }
 
 impl Button {
     pub fn style(&self) -> fn(&Theme, button::Status) -> button::Style {
         match self {
             Button::Primary => |_, status| {
-                let (background, shadow) = match status {
-                    button::Status::Active => (
-                        accent(),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    button::Status::Hovered => (
-                        accent_hover(),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 16.0,
-                        },
-                    ),
-                    button::Status::Pressed => (
-                        crate::infra::theme::darken(accent(), 0.2),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    _ => (accent(), Shadow::default()),
-                };
-
-                button::Style {
-                    text_color: accent_foreground(background),
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: background,
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    shadow,
-                    snap: false,
-                }
-            },
-            Button::HeaderTabActive => |_, status| {
-                let (background, shadow) = match status {
-                    button::Status::Active => (
-                        accent(),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    button::Status::Hovered => (
-                        accent_hover(),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 16.0,
-                        },
-                    ),
-                    button::Status::Pressed => (
-                        crate::infra::theme::darken(accent(), 0.2),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    _ => (accent(), Shadow::default()),
-                };
-
-                button::Style {
-                    text_color: accent_foreground(background),
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: background,
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow,
-                    snap: false,
-                }
-            },
-            Button::HeaderMenuPrimary => |_, status| {
-                let (background, shadow) = match status {
-                    button::Status::Active => (
-                        accent(),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    button::Status::Hovered => (
-                        accent_hover(),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 16.0,
-                        },
-                    ),
-                    button::Status::Pressed => (
-                        crate::infra::theme::darken(accent(), 0.2),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    _ => (accent(), Shadow::default()),
-                };
-
-                button::Style {
-                    text_color: accent_foreground(background),
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow,
-                    snap: false,
-                }
-            },
-            Button::HeaderMenuSecondary => |_, status| {
-                let (background, border_color) = match status {
-                    button::Status::Active => (
-                        MediaServerTheme::CARD_BG,
-                        MediaServerTheme::BORDER_COLOR,
-                    ),
+                let (fill, words) = match status {
+                    button::Status::Active => (word::LEAD, word::ON_LEAD),
                     button::Status::Hovered => {
-                        (MediaServerTheme::CARD_HOVER, accent())
+                        (mix(word::LEAD, Color::WHITE, 0.14), word::ON_LEAD)
                     }
-                    _ => (
-                        MediaServerTheme::CARD_BG,
-                        MediaServerTheme::BORDER_COLOR,
-                    ),
+                    // Darker, and its word would be hard to read.
+                    button::Status::Pressed => {
+                        (mix(word::LEAD, tone::CANVAS, 0.08), word::ON_LEAD)
+                    }
+                    button::Status::Disabled => {
+                        (mix(tone::PANEL, word::LEAD, 0.22), word::DIM)
+                    }
                 };
-
-                button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: border_color,
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                }
+                pressable(Some(fill), words, None)
             },
             Button::Secondary => |_, status| {
-                let (background, border_color) = match status {
-                    button::Status::Active => (
-                        MediaServerTheme::CARD_BG,
-                        MediaServerTheme::BORDER_COLOR,
-                    ),
-                    button::Status::Hovered => {
-                        (MediaServerTheme::CARD_HOVER, accent())
-                    }
-                    _ => (
-                        MediaServerTheme::CARD_BG,
-                        MediaServerTheme::BORDER_COLOR,
-                    ),
+                let words = match status {
+                    button::Status::Disabled => faded(),
+                    _ => word::TEXT,
                 };
-
-                button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: border_color,
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                }
+                let fill = answering(Some(tone::TRACK), status);
+                pressable(fill, words, Some(tone::SEAM_STRONG))
+            },
+            Button::Chosen => |_, status| {
+                let fill = match status {
+                    button::Status::Hovered => {
+                        mix(tone::PRESSED, Color::WHITE, 0.06)
+                    }
+                    _ => tone::PRESSED,
+                };
+                let line = match status {
+                    button::Status::Disabled => tone::SEAM_STRONG,
+                    _ => focus_on_slate(accent()),
+                };
+                pressable(Some(fill), word::TEXT, Some(line))
             },
             Button::Destructive | Button::Danger => |_, status| {
-                let (background, text_color, border_color, border_width) =
-                    match status {
-                        button::Status::Active => (
-                            MediaServerTheme::CARD_BG,
-                            MediaServerTheme::TEXT_PRIMARY,
-                            MediaServerTheme::DESTRUCTIVE.scale_alpha(0.8),
-                            1.0,
-                        ),
-                        button::Status::Hovered => (
-                            MediaServerTheme::CARD_HOVER,
-                            MediaServerTheme::TEXT_PRIMARY,
-                            MediaServerTheme::DESTRUCTIVE,
-                            2.0,
-                        ),
-                        button::Status::Pressed => (
-                            MediaServerTheme::BACKGROUND,
-                            MediaServerTheme::TEXT_PRIMARY,
-                            MediaServerTheme::DESTRUCTIVE,
-                            2.0,
-                        ),
-                        button::Status::Disabled => (
-                            MediaServerTheme::CARD_BG,
-                            MediaServerTheme::TEXT_DIMMED,
-                            MediaServerTheme::BORDER_COLOR,
-                            1.0,
-                        ),
-                    };
-
-                button::Style {
-                    text_color,
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: border_color,
-                        width: border_width,
-                        radius: 8.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                }
-            },
-            Button::MediaCard => |_, _status| {
-                // Always use transparent background - hover effects are handled by the shader
-                let background = Some(Background::Color(Color::TRANSPARENT));
-
-                button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
-                    background,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 8.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                }
-            },
-            Button::Text => |_, status| {
-                let text_color = match status {
-                    button::Status::Hovered => MediaServerTheme::TEXT_PRIMARY,
-                    _ => MediaServerTheme::TEXT_SECONDARY,
+                let (words, line) = match status {
+                    button::Status::Disabled => (faded(), tone::SEAM_STRONG),
+                    button::Status::Active => (word::DANGER, tone::DANGER_SEAM),
+                    _ => (word::DANGER, word::DANGER),
                 };
-
-                button::Style {
-                    text_color,
-                    background: None,
-                    border: Border::default(),
-                    shadow: Shadow::default(),
-                    snap: false,
-                }
+                let fill = match status {
+                    // The usual tone is too light below red words.
+                    button::Status::Pressed => {
+                        Some(mix(tone::TRACK, word::DANGER, 0.2))
+                    }
+                    _ => answering(Some(tone::TRACK), status),
+                };
+                pressable(fill, words, Some(line))
+            },
+            Button::MediaCard => {
+                |_, _| pressable(Some(Color::TRANSPARENT), word::TEXT, None)
+            }
+            Button::Text => |_, status| {
+                let words = match status {
+                    button::Status::Disabled => faded(),
+                    button::Status::Active => word::SOFT,
+                    _ => word::TEXT,
+                };
+                pressable(None, words, None)
             },
             Button::Icon => |_, status| {
-                let background = match status {
-                    button::Status::Hovered => {
-                        Some(Background::Color(accent()))
+                let words = match status {
+                    button::Status::Disabled => faded(),
+                    _ => word::TEXT,
+                };
+                pressable(answering(None, status), words, None)
+            },
+            Button::HeaderIcon | Button::BackdropControl => |_, status| {
+                let (light, words) = match status {
+                    button::Status::Active => (Some(0.02), word::TEXT),
+                    button::Status::Hovered => (Some(0.05), word::TEXT),
+                    button::Status::Pressed => {
+                        (Some(0.08), focus_on_slate(accent()))
                     }
-                    _ => Some(Background::Color(Color::from_rgba(
-                        1.0, 1.0, 1.0, 0.1,
-                    ))),
+                    button::Status::Disabled => (None, word::SOFT),
                 };
-
-                let icon_color = match status {
-                    button::Status::Hovered => MediaServerTheme::BLACK,
-                    _ => MediaServerTheme::TEXT_PRIMARY,
-                };
-                button::Style {
-                    text_color: icon_color,
-                    background,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 50.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                }
+                // These lie on pictures, so they lighten what is below them.
+                let fill = light.map(|light| Color::WHITE.scale_alpha(light));
+                pressable(fill, words, None)
             },
-            Button::PlayOverlay => |_, status| {
-                let (background, shadow) = match status {
-                    button::Status::Hovered => (
-                        Some(Background::Color(accent())),
-                        Shadow {
-                            color: accent_glow(),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 10.0,
-                        },
-                    ),
-                    _ => (
-                        Some(Background::Color(Color::from_rgba(
-                            0.0, 0.0, 0.0, 0.6,
-                        ))),
-                        Shadow {
-                            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                };
-
-                button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
-                    background,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 50.0.into(),
-                    },
-                    shadow,
-                    snap: false,
-                }
-            },
-            Button::HeaderIcon => |_, status| {
-                let (background, text_color) = match status {
-                    button::Status::Active => (
-                        Some(Background::Color(Color::from_rgba(
-                            1.0, 1.0, 1.0, 0.02,
-                        ))),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    button::Status::Hovered => (
-                        Some(Background::Color(Color::from_rgba(
-                            1.0, 1.0, 1.0, 0.05,
-                        ))),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    button::Status::Pressed => (
-                        Some(Background::Color(Color::from_rgba(
-                            1.0, 1.0, 1.0, 0.08,
-                        ))),
-                        accent(),
-                    ),
-                    _ => (None, MediaServerTheme::TEXT_SECONDARY),
-                };
-
-                button::Style {
-                    text_color,
-                    background,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 0.0.into(), // Sharp corners
-                    },
-                    shadow: Shadow::default(), // No glow
-                    snap: false,
-                }
-            },
-            Button::DetailAction => |_, status| {
-                let (background, text_color) = match status {
-                    button::Status::Active => (
-                        Some(Background::Color(
-                            crate::infra::theme::with_alpha(accent(), 0.1),
-                        )),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    button::Status::Hovered => (
-                        Some(Background::Color(accent())),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    button::Status::Pressed => (
-                        Some(Background::Color(crate::infra::theme::darken(
-                            accent(),
-                            0.2,
-                        ))),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    _ => (
-                        Some(Background::Color(
-                            crate::infra::theme::with_alpha(accent(), 0.08),
-                        )),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                };
-
-                button::Style {
-                    text_color,
-                    background,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 0.0.into(), // Sharp corners
-                    },
-                    shadow: Shadow::default(), // No glow
-                    snap: false,
-                }
-            },
-            Button::BackdropControl => |_, status| {
-                let (background, text_color) = match status {
-                    button::Status::Active => (
-                        Some(Background::Color(Color::from_rgba(
-                            1.0, 1.0, 1.0, 0.02,
-                        ))),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    button::Status::Hovered => (
-                        Some(Background::Color(Color::from_rgba(
-                            1.0, 1.0, 1.0, 0.05,
-                        ))),
-                        MediaServerTheme::TEXT_PRIMARY,
-                    ),
-                    button::Status::Pressed => (
-                        Some(Background::Color(Color::from_rgba(
-                            1.0, 1.0, 1.0, 0.08,
-                        ))),
-                        accent(),
-                    ),
-                    _ => (None, MediaServerTheme::TEXT_SECONDARY),
-                };
-
-                button::Style {
-                    text_color,
-                    background,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 0.0.into(), // Sharp corners
-                    },
-                    shadow: Shadow::default(), // No glow
-                    snap: false,
-                }
-            },
-            Button::Disabled => |_, _| button::Style {
-                text_color: MediaServerTheme::TEXT_DIMMED,
-                background: Some(Background::Color(MediaServerTheme::CARD_BG)),
-                border: Border {
-                    color: MediaServerTheme::BORDER_COLOR,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
+            Button::Disabled => |_, _| {
+                pressable(Some(tone::TRACK), faded(), Some(tone::SEAM_STRONG))
             },
         }
     }
@@ -968,65 +541,90 @@ pub struct Scrollable;
 impl Scrollable {
     pub fn style() -> fn(&Theme, scrollable::Status) -> scrollable::Style {
         |_, status| {
-            let scroller_color = match status {
-                scrollable::Status::Hovered { .. } => accent_hover(),
-                _ => accent(),
+            // Quiet beside the work, and plain to see for a hand near it.
+            let strength = match status {
+                scrollable::Status::Dragged { .. }
+                | scrollable::Status::Hovered {
+                    is_vertical_scrollbar_hovered: true,
+                    ..
+                }
+                | scrollable::Status::Hovered {
+                    is_horizontal_scrollbar_hovered: true,
+                    ..
+                } => 1.0,
+                scrollable::Status::Hovered { .. } => 0.45,
+                scrollable::Status::Active { .. } => 0.3,
             };
-
+            let handle = word::DIM.scale_alpha(strength);
+            let rail = scrollable::Rail {
+                background: None,
+                border: Border::default(),
+                scroller: scrollable::Scroller {
+                    background: handle.into(),
+                    border: Border::default(),
+                },
+            };
             scrollable::Style {
                 container: container::Style::default(),
-                vertical_rail: scrollable::Rail {
-                    background: Some(Background::Color(
-                        MediaServerTheme::CARD_BG,
-                    )),
-                    border: Border {
-                        color: MediaServerTheme::BORDER_COLOR,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    scroller: scrollable::Scroller {
-                        background: Background::Color(scroller_color),
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 4.0.into(),
-                        },
-                    },
-                },
-                horizontal_rail: scrollable::Rail {
-                    background: Some(Background::Color(
-                        MediaServerTheme::CARD_BG,
-                    )),
-                    border: Border {
-                        color: MediaServerTheme::BORDER_COLOR,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    scroller: scrollable::Scroller {
-                        background: Background::Color(scroller_color),
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 4.0.into(),
-                        },
-                    },
-                },
+                vertical_rail: rail,
+                horizontal_rail: rail,
                 gap: None,
                 auto_scroll: scrollable::AutoScroll {
-                    background: Background::Color(MediaServerTheme::CARD_BG),
-                    border: Border {
-                        color: MediaServerTheme::BORDER_COLOR,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: Color::BLACK,
-                        offset: Vector::ZERO,
-                        blur_radius: 2.0,
-                    },
-                    icon: MediaServerTheme::TEXT_PRIMARY,
+                    background: tone::RAISED.into(),
+                    border: outline(Some(tone::SEAM_STRONG)),
+                    shadow: Shadow::default(),
+                    icon: word::TEXT,
                 },
             }
+        }
+    }
+}
+
+/// How far something has come.
+#[derive(Debug)]
+pub struct Progress;
+
+impl Progress {
+    pub fn style() -> fn(&Theme) -> progress_bar::Style {
+        |_| progress_bar::Style {
+            background: tone::SEAM_STRONG.into(),
+            bar: focus_on_slate(accent()).into(),
+            border: Border::default(),
+        }
+    }
+}
+
+/// A choice from a list, which looks like an input until it opens.
+#[derive(Debug)]
+pub struct PickList;
+
+impl PickList {
+    pub fn style() -> fn(&Theme, pick_list::Status) -> pick_list::Style {
+        |_, status| {
+            let line = match status {
+                pick_list::Status::Active => tone::SEAM_STRONG,
+                pick_list::Status::Hovered => under_pointer(),
+                pick_list::Status::Opened { .. } => focus_on_slate(accent()),
+            };
+            pick_list::Style {
+                text_color: word::TEXT,
+                placeholder_color: word::DIM,
+                handle_color: word::SOFT,
+                background: tone::WELL.into(),
+                border: outline(Some(line)),
+            }
+        }
+    }
+
+    /// The list itself, which floats above the page.
+    pub fn menu() -> fn(&Theme) -> menu::Style {
+        |_| menu::Style {
+            background: tone::RAISED.into(),
+            border: outline(Some(tone::SEAM_STRONG)),
+            text_color: word::TEXT,
+            selected_text_color: word::TEXT,
+            selected_background: tone::PRESSED.into(),
+            shadow: falling(0.5, 8.0, 24.0),
         }
     }
 }
@@ -1040,26 +638,25 @@ impl Slider {
         |_, status| {
             // Iced paints the first rail up to the current value. Keep
             // the rest visible on both the panel and the dark page.
-            let (fill, radius) = match status {
-                slider::Status::Active => (accent(), 8.),
-                slider::Status::Hovered => (accent_hover(), 9.),
-                slider::Status::Dragged => (accent_hover(), 10.),
-            };
-            let fill = crate::infra::theme::accent::focus_on_slate(fill);
+            let mark = focus_on_slate(accent());
+            let held = !matches!(status, slider::Status::Active);
             slider::Style {
                 rail: slider::Rail {
                     backgrounds: (
-                        fill.into(),
+                        mark.into(),
                         Color::from_rgb8(95, 123, 130).into(),
                     ),
                     width: 4.,
-                    border: iced::border::rounded(2.),
+                    border: Border::default(),
                 },
                 handle: slider::Handle {
-                    shape: slider::HandleShape::Circle { radius },
-                    background: MediaServerTheme::TEXT_PRIMARY.into(),
+                    shape: slider::HandleShape::Rectangle {
+                        width: 10,
+                        border_radius: 0.0.into(),
+                    },
+                    background: if held { mark } else { word::TEXT }.into(),
                     border_width: 2.,
-                    border_color: MediaServerTheme::CARD_BG,
+                    border_color: tone::PANEL,
                 },
             }
         }
@@ -1073,72 +670,32 @@ pub struct Checkbox;
 impl Checkbox {
     pub fn style() -> fn(&Theme, checkbox::Status) -> checkbox::Style {
         |_, status| {
-            let (is_checked, is_hovered, is_disabled) = match status {
-                checkbox::Status::Active { is_checked } => {
-                    (is_checked, false, false)
+            let mark = focus_on_slate(accent());
+            let (fill, line, words) = match status {
+                checkbox::Status::Active { is_checked: true }
+                | checkbox::Status::Hovered { is_checked: true } => {
+                    (mark, mark, word::TEXT)
                 }
-                checkbox::Status::Hovered { is_checked } => {
-                    (is_checked, true, false)
+                checkbox::Status::Active { .. } => {
+                    (tone::WELL, word::DIM, word::SOFT)
+                }
+                checkbox::Status::Hovered { .. } => {
+                    (tone::HOVER, word::SOFT, word::TEXT)
                 }
                 checkbox::Status::Disabled { is_checked } => {
-                    (is_checked, false, true)
+                    let fill = if is_checked {
+                        mix(tone::PANEL, mark, 0.45)
+                    } else {
+                        tone::PANEL
+                    };
+                    (fill, tone::SEAM_STRONG, faded())
                 }
             };
-
-            let (background, border_color, icon_color, text_color) =
-                if is_disabled {
-                    let background = if is_checked {
-                        crate::infra::theme::darken(accent(), 0.35)
-                    } else {
-                        MediaServerTheme::SURFACE_DIM
-                    };
-
-                    (
-                        background,
-                        MediaServerTheme::BORDER_COLOR,
-                        MediaServerTheme::TEXT_DIMMED,
-                        MediaServerTheme::TEXT_DIMMED,
-                    )
-                } else if is_checked {
-                    let accent =
-                        if is_hovered { accent_hover() } else { accent() };
-
-                    (
-                        accent,
-                        accent,
-                        MediaServerTheme::TEXT_PRIMARY,
-                        MediaServerTheme::TEXT_PRIMARY,
-                    )
-                } else {
-                    let background = if is_hovered {
-                        MediaServerTheme::CARD_HOVER
-                    } else {
-                        MediaServerTheme::CARD_BG
-                    };
-
-                    let border_color = if is_hovered {
-                        accent()
-                    } else {
-                        MediaServerTheme::BORDER_COLOR
-                    };
-
-                    (
-                        background,
-                        border_color,
-                        MediaServerTheme::TEXT_PRIMARY,
-                        MediaServerTheme::TEXT_SECONDARY,
-                    )
-                };
-
             checkbox::Style {
-                background: Background::Color(background),
-                icon_color,
-                border: Border {
-                    color: border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                text_color: Some(text_color),
+                background: fill.into(),
+                icon_color: accent_foreground(fill),
+                border: outline(Some(line)),
+                text_color: Some(words),
             }
         }
     }
@@ -1158,7 +715,7 @@ impl TextInput {
     /// Iced keeps the same text colour inside a selection. Tint the
     /// highlight to a luminance between the dark field and light text.
     fn form_selection(accent: Color) -> Color {
-        let tint = crate::infra::theme::accent::focus_on_slate(accent);
+        let tint = focus_on_slate(accent);
         let [r, g, b, _] = tint.into_linear();
         let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         // At 0.14 the highlight clears 3:1 against CARD_BG while the
@@ -1168,7 +725,7 @@ impl TextInput {
     }
 
     /// Entry fields sit between the dark input fill and a lighter form panel.
-    /// Delineate both edges, including with a dark saved focus colour.
+    /// Delineate both edges.
     pub(crate) fn form(
         tenfoot: bool,
     ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + Copy {
@@ -1176,104 +733,41 @@ impl TextInput {
             let mut field = Self::style()(theme, status);
             if !tenfoot {
                 field.selection = Self::form_selection(field.selection);
-                field.border.color = match status {
-                    text_input::Status::Active => {
-                        Color::from_rgb8(92, 122, 130)
-                    }
-                    text_input::Status::Focused { .. }
-                    | text_input::Status::Hovered => {
-                        crate::infra::theme::accent::focus_on_slate(
-                            field.border.color,
-                        )
-                    }
-                    text_input::Status::Disabled => field.border.color,
-                };
+                if status == text_input::Status::Active {
+                    field.border.color = Color::from_rgb8(92, 122, 130);
+                }
             }
             field
         }
     }
     pub fn style() -> fn(&Theme, text_input::Status) -> text_input::Style {
         |_, status| {
-            let (border_color, border_width) = match status {
-                text_input::Status::Active => {
-                    (MediaServerTheme::BORDER_COLOR, 1.0)
+            let (line, width) = match status {
+                text_input::Status::Hovered => (under_pointer(), 1.0),
+                text_input::Status::Focused { .. } => {
+                    (focus_on_slate(accent()), 2.0)
                 }
-                text_input::Status::Hovered => (accent(), 1.0),
-                text_input::Status::Focused { .. } => (accent(), 2.0),
-                text_input::Status::Disabled => {
-                    (MediaServerTheme::BORDER_COLOR, 1.0)
+                text_input::Status::Active | text_input::Status::Disabled => {
+                    (tone::SEAM_STRONG, 1.0)
                 }
             };
-
-            let background = match status {
-                text_input::Status::Disabled => {
-                    Background::Color(Color::from_rgb(0.05, 0.05, 0.05))
-                }
-                _ => Background::Color(MediaServerTheme::CARD_BG),
+            // An input is cut into the panel around it.
+            let (fill, value) = match status {
+                text_input::Status::Disabled => (tone::TRACK, word::SOFT),
+                _ => (tone::WELL, word::TEXT),
             };
-
             text_input::Style {
-                background,
+                background: fill.into(),
                 border: Border {
-                    color: border_color,
-                    width: border_width,
-                    radius: 8.0.into(),
+                    color: line,
+                    width,
+                    ..Border::default()
                 },
-                icon: MediaServerTheme::TEXT_SECONDARY,
-                placeholder: MediaServerTheme::TEXT_DIMMED,
-                value: MediaServerTheme::TEXT_PRIMARY,
+                icon: word::SOFT,
+                placeholder: word::DIM,
+                value,
                 selection: accent(),
             }
         }
-    }
-
-    pub fn header_search() -> fn(&Theme, text_input::Status) -> text_input::Style
-    {
-        |_, status| {
-            let (background, text_color) = match status {
-                text_input::Status::Active => (
-                    Some(Background::Color(Color::from_rgba(
-                        1.0, 1.0, 1.0, 0.02,
-                    ))),
-                    MediaServerTheme::TEXT_SECONDARY,
-                ),
-                text_input::Status::Hovered => (
-                    Some(Background::Color(Color::from_rgba(
-                        1.0, 1.0, 1.0, 0.05,
-                    ))),
-                    MediaServerTheme::TEXT_PRIMARY,
-                ),
-                text_input::Status::Focused { .. } => (
-                    Some(Background::Color(Color::from_rgba(
-                        1.0, 1.0, 1.0, 0.08,
-                    ))),
-                    MediaServerTheme::TEXT_PRIMARY,
-                ),
-                text_input::Status::Disabled => {
-                    (None, MediaServerTheme::TEXT_DIMMED)
-                }
-            };
-
-            text_input::Style {
-                background: background
-                    .unwrap_or(Background::Color(Color::TRANSPARENT)),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 0.0.into(), // Sharp corners
-                },
-                icon: MediaServerTheme::TEXT_SECONDARY,
-                placeholder: MediaServerTheme::TEXT_DIMMED,
-                value: text_color,
-                selection: accent(),
-            }
-        }
-    }
-}
-
-// Text styles
-pub fn icon_white(_theme: &iced::Theme) -> iced::widget::text::Style {
-    iced::widget::text::Style {
-        color: Some(Color::WHITE),
     }
 }

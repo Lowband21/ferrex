@@ -407,6 +407,7 @@ fn main() -> iced::Result {
         shots::take(directory.as_ref(), arguments.next().as_deref());
         return Ok(());
     }
+    ferrex_player_kit::typeface::bring();
     let window = Size::new(1440.0, 900.0);
     iced::application(
         move || Gallery::new(Page::Overview, window, 1.0),
@@ -415,9 +416,6 @@ fn main() -> iced::Result {
     )
     .title("Ferrex kit")
     .subscription(|_| -> Subscription<Message> { event::listen_with(listen) })
-    .font(
-        include_bytes!("../../../../design/assets/fonts/Inter.ttf").as_slice(),
-    )
     .font(lucide_icons::lucide_font_bytes())
     .default_font(Font::with_name("Inter"))
     .window_size(window)

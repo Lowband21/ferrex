@@ -518,7 +518,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                         authority: ContentTaskAuthority::capture(state),
                     }))
                 }))
-                .style(ControlStyle::new(sizes).contextual().button(
+                .style(ControlStyle::couch(sizes).button(
                     ControlRole::Secondary,
                     ControlState {
                         focused: has_focus,

@@ -197,7 +197,7 @@ pub fn view_cache_debug_overlay(state: &State) -> Element<'_, UiMessage> {
                     border: iced::Border {
                         color: palette.background.strong.color,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        ..Default::default()
                     },
                     text_color: Some(palette.background.strong.text),
                     ..Default::default()

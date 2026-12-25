@@ -9,7 +9,7 @@ use super::{
 use crate::domains::ui::{
     artwork::{self, Entity, Variant},
     channels::mark,
-    views::components::primitives::{ControlRole, ControlState, ControlStyle},
+    theme,
     widgets::keyboard_action::keyboard_action_with_id,
 };
 use ferrex_player_api::channels::ChannelPresetV1;
@@ -165,6 +165,7 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
                         0.0..=1.0,
                         (f.position as f32 / duration as f32).min(1.),
                     )
+                    .style(theme::Progress::style())
                     .girth(c.scale(4. * density))
                     .length(c.scale(94. * density)),
                 );
@@ -211,7 +212,7 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
                 }
                 _ => None,
             },
-            border: iced::border::rounded(6.0),
+            border: iced::border::rounded(if remote { 6.0 } else { 0.0 }),
             ..Default::default()
         });
     keyboard_action_with_id(
@@ -304,7 +305,6 @@ fn entry<'a>(
     )
     .style(move |_| container::Style {
         background: current.then_some(p.accent.into()),
-        border: iced::border::rounded(2.),
         ..Default::default()
     });
     container(
@@ -313,10 +313,7 @@ fn entry<'a>(
             .align_y(Alignment::Center),
     )
     .padding(c.scale(12.))
-    .style(move |_| container::Style {
-        border: iced::border::rounded(c.scale(10.)),
-        ..p.panel(p.panel)
-    })
+    .style(move |_| p.panel(p.panel))
     .width(Length::Fill)
     .into()
 }
@@ -517,14 +514,7 @@ pub(super) fn view<'a>(
                     .on_input(|q| send(Action::Search(q)))
                     .padding(c.scale(11.))
                     .size(c.scale(16.))
-                    .style(move |theme, status| {
-                        let mut input = text_input::default(theme, status);
-                        input.placeholder = p.muted;
-                        input.value = p.ink;
-                        input.background = p.panel.into();
-                        input.border.radius = 8.0.into();
-                        input
-                    })
+                    .style(theme::TextInput::style())
             ]
             .spacing(c.scale(8.))
             .align_y(Alignment::Center);
@@ -546,45 +536,10 @@ pub(super) fn view<'a>(
                 .filter(|row| filter.includes(row))
                 .count();
             if count != 0 || filter == guide.filter || filter == Filter::All {
-                let active = filter == guide.filter;
-                let event = send(Action::Show(filter));
-                let id = super::action_id(&event);
-                // The check occupies the same width on every filter. Changing
-                // the selection must not move the next pointer target.
-                let label = row![
-                    c.label(format!("{}  {count}", filter.label()), 15.),
-                    crate::common::ui_utils::icon_text_with_size(
-                        lucide_icons::Icon::Check,
-                        c.scale(14.)
-                    )
-                    .color(if active {
-                        p.accent
-                    } else {
-                        iced::Color::TRANSPARENT
-                    }),
-                ]
-                .align_y(Alignment::Center)
-                .spacing(c.scale(6.));
-                let tab = button(label)
-                    .padding([c.scale(8.), c.scale(12.)])
-                    .on_press(event.clone())
-                    .style(
-                        ControlStyle::new(
-                            &c.root.domains.ui.state.size_provider,
-                        )
-                        .button(
-                            ControlRole::Quiet,
-                            ControlState {
-                                selected: active,
-                                ..Default::default()
-                            },
-                        ),
-                    );
-                tabs = tabs.push(keyboard_action_with_id(
-                    tab,
-                    event,
-                    c.scale(1.),
-                    id,
+                tabs = tabs.push(c.tab(
+                    format!("{}  {count}", filter.label()),
+                    filter == guide.filter,
+                    send(Action::Show(filter)),
                 ));
             }
         }

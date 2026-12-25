@@ -33,16 +33,11 @@ pub struct Stage {
 
 impl Stage {
     pub fn new(width: f32, height: f32) -> Self {
-        let mut fonts = iced::advanced::graphics::text::font_system()
+        ferrex_player_kit::typeface::bring();
+        iced::advanced::graphics::text::font_system()
             .write()
-            .expect("write the font system");
-        fonts.load_font(
-            include_bytes!("../../../../design/assets/fonts/Inter.ttf")
-                .as_slice()
-                .into(),
-        );
-        fonts.load_font(lucide_icons::lucide_font_bytes().into());
-        drop(fonts);
+            .expect("write the font system")
+            .load_font(lucide_icons::lucide_font_bytes().into());
         let renderer = block_on(<iced::Renderer as Headless>::new(
             Font::with_name("Inter"),
             Pixels(14.0),

@@ -81,7 +81,7 @@ pub fn view_theme_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
                         border: iced::Border {
                             color: MediaServerTheme::BORDER_COLOR,
                             width: 2.0,
-                            radius: 8.0.into(),
+                            radius: 0.0.into(),
                         },
                         ..Default::default()
                     }
@@ -177,7 +177,7 @@ pub fn view_theme_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
                         border: iced::Border {
                             color: MediaServerTheme::BORDER_COLOR,
                             width: 1.0,
-                            radius: 6.0.into(),
+                            radius: 0.0.into(),
                         },
                         ..Default::default()
                     }

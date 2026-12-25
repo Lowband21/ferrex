@@ -559,12 +559,11 @@ fn source_media_card<'a>(
                 )
                 .into();
         if wide && let Some(message) = &details {
-            crate::domains::ui::widgets::keyboard_action::media_action_with_menu(
+            crate::domains::ui::widgets::keyboard_action::media_card(
                 card,
                 message.clone(),
                 layout.scale,
                 target(),
-                None,
                 Some(menu()),
             )
         } else {
@@ -623,6 +622,7 @@ fn source_media_card<'a>(
     {
         reading = reading.push(
             iced::widget::progress_bar(0.0..=1.0, progress.clamp(0.0, 1.0))
+                .style(theme::Progress::style())
                 .girth(4.0 * layout.scale),
         );
     }

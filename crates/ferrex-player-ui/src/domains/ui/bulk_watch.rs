@@ -1094,7 +1094,7 @@ pub fn dialog(state: &State) -> Option<Element<'_, UiMessage>> {
                 container(body)
                     .padding(24)
                     .max_width(560)
-                    .style(container::rounded_box),
+                    .style(super::theme::Container::Modal.style()),
             )
             .center_x(Length::Fill)
             .center_y(Length::Fill),
@@ -1164,7 +1164,7 @@ pub fn selected_border<'a>(
             border: iced::Border {
                 color: theme.palette().primary,
                 width: 2.0,
-                radius: 4.0.into(),
+                ..Default::default()
             },
             ..Default::default()
         })

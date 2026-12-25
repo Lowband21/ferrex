@@ -320,7 +320,6 @@ pub struct DetailTheaterPlateLayout {
 pub struct DetailArtLayout {
     pub width: f32,
     pub height: f32,
-    pub corner_radius: f32,
     pub aspect: DetailArtAspect,
 }
 
@@ -664,7 +663,6 @@ fn hero_art_layout(
                 return DetailArtLayout {
                     width,
                     height: width / POSTER_ASPECT,
-                    corner_radius: clamp_scaled(3.0, 0.0, 6.0, scale),
                     aspect: DetailArtAspect::Poster,
                 };
             }
@@ -703,7 +701,6 @@ fn hero_art_layout(
     DetailArtLayout {
         width: height * POSTER_ASPECT,
         height,
-        corner_radius: clamp_scaled(3.0, 0.0, 6.0, scale),
         aspect,
     }
 }
@@ -746,7 +743,6 @@ fn still_hero_art_layout(
     DetailArtLayout {
         width,
         height: width / STILL_ASPECT,
-        corner_radius: clamp_scaled(3.0, 0.0, 6.0, scale),
         aspect: DetailArtAspect::Still,
     }
 }

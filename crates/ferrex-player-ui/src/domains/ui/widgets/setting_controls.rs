@@ -8,12 +8,11 @@ use std::ops::RangeInclusive;
 use iced::widget::{
     Space, button, column, container, pick_list, row, slider, text, text_input,
 };
-use iced::{Alignment, Border, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::theme::{self, Button, MediaServerTheme};
 use crate::infra::design_tokens::{FontTokens, ScalePreset};
-use crate::infra::theme::accent;
 
 /// Create a slider control with label, value display, and unit
 ///
@@ -304,7 +303,7 @@ fn preset_button<'a>(
         format!("{}\n{:.1}x", preset.display_name(), preset.scale_factor());
 
     let style = if is_active {
-        Button::Primary.style()
+        Button::Chosen.style()
     } else {
         Button::Secondary.style()
     };
@@ -443,32 +442,8 @@ where
             format!("settings-dropdown:{label}"),
             pick_list(options, Some(selected), on_change)
                 .width(Length::Fixed(140.0))
-                .style(|_theme, status| {
-                    let (background, border_color) = match status {
-                        pick_list::Status::Active => (
-                            Color::from_rgba(0.1, 0.1, 0.1, 0.8),
-                            MediaServerTheme::BORDER_COLOR,
-                        ),
-                        pick_list::Status::Hovered => {
-                            (Color::from_rgba(0.15, 0.15, 0.15, 0.9), accent())
-                        }
-                        pick_list::Status::Opened { .. } => {
-                            (Color::from_rgba(0.15, 0.15, 0.15, 0.95), accent())
-                        }
-                    };
-
-                    pick_list::Style {
-                        text_color: MediaServerTheme::TEXT_PRIMARY,
-                        placeholder_color: MediaServerTheme::TEXT_DIMMED,
-                        handle_color: MediaServerTheme::TEXT_SECONDARY,
-                        background: iced::Background::Color(background),
-                        border: Border {
-                            color: border_color,
-                            width: 1.0,
-                            radius: 6.0.into(),
-                        },
-                    }
-                }),
+                .style(theme::PickList::style())
+                .menu_style(theme::PickList::menu()),
         ),
     ]
     .spacing(6)

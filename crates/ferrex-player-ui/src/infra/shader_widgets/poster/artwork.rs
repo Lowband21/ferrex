@@ -54,7 +54,7 @@ impl Program<UiMessage> for ReflectedArtwork {
                 self.blur_radius / self.extent.min(cross).max(1.0),
                 0.0,
             ],
-            radius: 4.0,
+            radius: 0.0,
             animation: PosterAnimationType::None,
             load_time: None,
             opacity: 1.0,

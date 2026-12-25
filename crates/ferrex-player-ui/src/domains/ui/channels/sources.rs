@@ -68,6 +68,7 @@ fn sources<'a>(
             c,
             super::entry::Field::Name,
             text_input("e.g. Sunday mysteries", &draft.title)
+                .style(crate::domains::ui::theme::TextInput::style())
                 .id(iced::widget::Id::from(format!(
                     "personal-name:{:?}",
                     draft.id
@@ -604,12 +605,14 @@ fn turn_settings<'a>(
                 c,
                 super::entry::Field::Episodes,
                 text_input("Episodes per turn", &draft.episode_input)
+                    .style(crate::domains::ui::theme::TextInput::style())
                     .id(iced::widget::Id::from(format!(
                         "personal-episodes:{:?}",
                         draft.id
                     )))
                     .on_input(Message::EpisodeInput)
-                    .padding(c.scale(12.0)),
+                    .padding(c.scale(12.0))
+                    .size(c.scale(16.0)),
             ))
             .push(c.muted(
                 format!(
@@ -620,9 +623,9 @@ fn turn_settings<'a>(
             ));
     }
     if draft.turn_kind == TurnKind::ApproximateTime {
-        settings = settings.push(super::entry::field(state,c,super::entry::Field::Minutes,text_input("Minutes per turn", &draft.minute_input)
+        settings = settings.push(super::entry::field(state,c,super::entry::Field::Minutes,text_input("Minutes per turn", &draft.minute_input).style(crate::domains::ui::theme::TextInput::style())
             .id(iced::widget::Id::from(format!("personal-minutes:{:?}", draft.id))).on_input(Message::MinuteInput)
-            .padding(c.scale(12.0)))).push(c.muted("Turns end at a whole episode or movie. An item with unknown duration gets its own turn.", 12.0));
+            .padding(c.scale(12.0)).size(c.scale(16.0)))).push(c.muted("Turns end at a whole episode or movie. An item with unknown duration gets its own turn.", 12.0));
     }
     container(
         column![

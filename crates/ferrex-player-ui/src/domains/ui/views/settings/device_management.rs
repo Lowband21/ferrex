@@ -245,7 +245,7 @@ fn create_device_card<'a>(
                                 border: Border {
                                     color: theme::MediaServerTheme::SUCCESS,
                                     width: 1.0,
-                                    radius: 4.0.into(),
+                                    radius: 0.0.into(),
                                 },
                                 text_color: Some(
                                     theme::MediaServerTheme::SUCCESS,

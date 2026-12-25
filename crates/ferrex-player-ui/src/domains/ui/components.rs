@@ -5,7 +5,7 @@ use crate::{
         widgets::image_for,
     },
     infra::{
-        constants::{layout::carousel::ITEM_SPACING, poster::CORNER_RADIUS},
+        constants::layout::carousel::ITEM_SPACING,
         shader_widgets::poster::animation::{
             AnimationBehavior, PosterAnimationType,
         },
@@ -110,7 +110,6 @@ fn create_cast_card(actor: &ArchivedCastMember) -> Element<'static, UiMessage> {
                 PosterAnimationType::flip(),
             ))
             .display_size(card_width, image_height)
-            .radius(CORNER_RADIUS)
             .placeholder(Icon::User)
             .into()
     } else {

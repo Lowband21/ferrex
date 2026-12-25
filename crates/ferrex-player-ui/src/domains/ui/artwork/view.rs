@@ -217,8 +217,7 @@ pub(crate) fn card_image<'a>(
     let mut widget = image(handle)
         .width(width)
         .height(height)
-        .content_fit(ContentFit::Cover)
-        .border_radius(4.0);
+        .content_fit(ContentFit::Cover);
     if let Some((crop, (w, h))) = pixels {
         widget = widget.crop(Rectangle {
             x: u32::from(crop.x) * w / 10000,
@@ -373,7 +372,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                             1.0..=4.0,
                             10000.0 / f32::from(crop.width),
                             |v| Message::Zoom(v).into(),
-                        )
+                        ).style(theme::Slider::style())
                         .step(0.05),
                     )
                     .push(text("Horizontal position").size(sizes.font.caption))
@@ -387,7 +386,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                                     / f32::from(10000 - crop.width)
                             },
                             |v| Message::Horizontal(v).into(),
-                        )
+                        ).style(theme::Slider::style())
                         .step(0.01),
                     )
                     .push(text("Vertical position").size(sizes.font.caption))
@@ -401,7 +400,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                                     / f32::from(10000 - crop.height)
                             },
                             |v| Message::Vertical(v).into(),
-                        )
+                        ).style(theme::Slider::style())
                         .step(0.01),
                     );
             }
@@ -437,7 +436,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
             }
             if editable {
                 content = content.push(text("Choose existing artwork").size(sizes.font.subtitle))
-                    .push(text_input("Search titles in your libraries", &e.search.query)
+                    .push(text_input("Search titles in your libraries", &e.search.query).style(theme::TextInput::style())
                         .on_input(|q| Message::Query(q).into()).size(sizes.font.body).padding(10));
                 if base.is_some() {
                     content = content.push(action("Use current image", Message::Current, true));

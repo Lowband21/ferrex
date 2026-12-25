@@ -12,8 +12,13 @@ pub mod poster {
     /// Base height of a poster/media card in pixels
     pub const BASE_HEIGHT: f32 = 300.0;
 
-    /// Corner radius for poster/media card corners in pixels
-    pub const CORNER_RADIUS: f32 = 6.0;
+    /// Corner radius for poster/media card corners in pixels. Artwork is
+    /// square like everything on the desktop; television sets its own.
+    pub const CORNER_RADIUS: f32 = 0.0;
+
+    /// Side of the play button in the middle of a poster, as a share of the
+    /// poster's height. `poster.wgsl` draws it in the same size.
+    pub const PLAY_BUTTON_SIDE: f32 = 0.16;
 
     /// Shader-rendered title/meta zone reserved below a poster.
     ///

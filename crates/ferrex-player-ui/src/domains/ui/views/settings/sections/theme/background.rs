@@ -56,7 +56,7 @@ fn section<'a>(
                     border: Border {
                         color: Color::from_rgb8(117, 146, 155),
                         width: if size == 18.0 { scale } else { 0.0 },
-                        radius: (size * scale).into(),
+                        radius: 0.0.into(),
                     },
                     ..Default::default()
                 })
@@ -151,7 +151,7 @@ fn section<'a>(
                             Color::from_rgb8(41, 60, 68)
                         },
                         width: scale,
-                        radius: (4.0 * scale).into(),
+                        radius: 0.0.into(),
                     },
                     ..Default::default()
                 }
@@ -211,7 +211,7 @@ fn section<'a>(
                 border: Border {
                     color: Color::from_rgb8(41, 60, 68),
                     width: scale,
-                    radius: (4.0 * scale).into()
+                    radius: 0.0.into()
                 },
                 ..Default::default()
             })
@@ -315,7 +315,7 @@ fn section<'a>(
                     .style(move |_| container::Style {
                         background: Some(background_hue_rail()),
                         border: Border {
-                            radius: (6.0 * scale).into(),
+                            radius: 0.0.into(),
                             ..Default::default()
                         },
                         ..Default::default()
@@ -369,7 +369,7 @@ fn section<'a>(
                     border: Border {
                         color: Color::from_rgb8(64, 90, 101),
                         width: scale,
-                        radius: (4.0 * scale).into(),
+                        radius: 0.0.into(),
                     },
                     shadow: iced::Shadow {
                         color: Color::from_rgba(0.0, 0.0, 0.0, 0.47),

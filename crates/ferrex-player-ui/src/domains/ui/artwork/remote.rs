@@ -8,7 +8,7 @@ use crate::domains::ui::{
     },
     shell_ui::{UiShellMessage, tenfoot},
     views::tenfoot::channels::{controls::domain_action, input},
-    widgets::keyboard_action::keyboard_action_with_id_and_focus_ring,
+    widgets::keyboard_action::couch_action_with_ring,
 };
 use iced::{
     Alignment, Element, Length,
@@ -365,7 +365,7 @@ fn library<'a>(c: Context<'a>, e: &'a Editor) -> Element<'a, DomainMessage> {
                 .padding(c.scale(8.))
                 .on_press(action.clone())
                 .style(crate::domains::ui::theme::Button::MediaCard.style());
-            choices = choices.push(keyboard_action_with_id_and_focus_ring(
+            choices = choices.push(couch_action_with_ring(
                 button,
                 action,
                 c.scale(1.5),
