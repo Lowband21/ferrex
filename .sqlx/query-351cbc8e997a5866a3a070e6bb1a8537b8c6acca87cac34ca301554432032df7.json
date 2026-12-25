@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT extract(isodow FROM t.at)::int AS \"weekday!\",\n                   extract(hour FROM t.at)::int AS \"hour!\",\n                   sum(t.seconds) AS \"seconds!\"\n            FROM (\n                SELECT v.seconds,\n                       v.started_at AT TIME ZONE 'UTC'\n                           + make_interval(mins => $3) AS at\n                FROM playback_history v\n                WHERE v.started_at >= $2\n                  AND ferrex.content_account_can_read_library(\n                      $1, v.library_id\n                  )\n            ) t\n            GROUP BY 1, 2\n            ORDER BY 1, 2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "weekday!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "hour!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "seconds!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "351cbc8e997a5866a3a070e6bb1a8537b8c6acca87cac34ca301554432032df7"
+}

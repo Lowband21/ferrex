@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT (v.started_at AT TIME ZONE 'UTC'\n                       + make_interval(mins => $3))::date AS \"day!\",\n                   v.converted, sum(v.seconds) AS \"seconds!\"\n            FROM playback_history v\n            WHERE v.started_at >= $2\n              AND ferrex.content_account_can_read_library($1, v.library_id)\n            GROUP BY 1, 2\n            ORDER BY 1, 2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 1,
+        "name": "converted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "seconds!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "da52b169e8f5b5d4f2d3fb8707feba5dd8399915c3125e7b8b464c3a17cbe43c"
+}

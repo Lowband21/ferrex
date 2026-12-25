@@ -191,11 +191,11 @@ impl Playbacks {
 
     /// What each of these watches, by its place in the list. A stream is
     /// known by its playback, and the original by who plays it where. What
-    /// `reader` cannot see in the library is left out.
+    /// `reader` cannot see in the library is left out. Without one it is all.
     pub async fn watched(
         &self,
         viewers: &[(Viewer, Option<Uuid>)],
-        reader: Uuid,
+        reader: Option<Uuid>,
     ) -> Result<Vec<(usize, Watched)>> {
         let users = viewers.iter().map(|(one, _)| one.user_id);
         let users = users.collect::<Vec<_>>();
@@ -248,7 +248,8 @@ impl Playbacks {
             LEFT JOIN movie_metadata mm ON mm.movie_id = m.id
             LEFT JOIN series_metadata sm ON sm.series_id = s.id
             LEFT JOIN media_inspections i ON i.media_file_id = mf.id
-            WHERE ferrex.content_account_can_read_library($5, mf.library_id)
+            WHERE $5::uuid IS NULL
+               OR ferrex.content_account_can_read_library($5, mf.library_id)
             ORDER BY w.n
             "#,
             &users,

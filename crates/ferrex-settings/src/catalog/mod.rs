@@ -80,6 +80,7 @@ pub mod conversion;
 pub mod database;
 pub mod discovery;
 pub mod folders;
+pub mod history;
 pub mod log;
 pub mod metadata;
 pub mod network;
@@ -97,6 +98,7 @@ pub static SECTIONS: &[&Section] = &[
     &sign_in::SECTION,
     &network::SECTION,
     &remote::SECTION,
+    &history::SECTION,
     &subtitles::SECTION,
     &discovery::SECTION,
     &backup::SECTION,

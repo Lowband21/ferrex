@@ -146,7 +146,7 @@ async fn only_what_nobody_needs_is_removed(pool: PgPool) -> Result<()> {
         .await?;
     }
 
-    let said = clean(&pool, Utc::now()).await?;
+    let said = clean(&pool, Utc::now(), 0).await?;
     assert_eq!(said, "Removed 1 finished job, 1 expired sign-in");
     let left: Vec<_> = states(&pool)
         .await?
@@ -154,6 +154,6 @@ async fn only_what_nobody_needs_is_removed(pool: PgPool) -> Result<()> {
         .map(|(key, ..)| key)
         .collect();
     assert_eq!(left, ["failed", "new"]);
-    assert_eq!(clean(&pool, Utc::now()).await?, "Nothing to remove");
+    assert_eq!(clean(&pool, Utc::now(), 0).await?, "Nothing to remove");
     Ok(())
 }

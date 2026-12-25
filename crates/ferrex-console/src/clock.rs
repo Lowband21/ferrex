@@ -106,11 +106,17 @@ impl Clock {
         format!("{} ago", lasting(seconds.unsigned_abs()))
     }
 
+    /// The day it is here.
+    pub fn today(&self) -> NaiveDate {
+        self.now.date_naive()
+    }
+
     fn days_since(&self, day: NaiveDate) -> i64 {
         (self.now.date_naive() - day).num_days()
     }
 
-    fn say_day(&self, day: NaiveDate) -> String {
+    /// `3 December`, with the year if it is another one.
+    pub fn say_day(&self, day: NaiveDate) -> String {
         let year = if day.year() == self.now.year() {
             ""
         } else {

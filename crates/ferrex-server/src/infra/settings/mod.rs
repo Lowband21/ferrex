@@ -22,7 +22,7 @@ use ferrex_core::{
 use ferrex_model::playback::{conversion::ConversionLimits, plan::Quality};
 use ferrex_settings::{
     AUTOMATIC, Setting, Settings, Value,
-    catalog::{self, conversion, discovery, metadata},
+    catalog::{self, conversion, discovery, history, metadata},
     change::{Change, Checked},
 };
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
@@ -181,6 +181,9 @@ pub fn apply(state: &AppState, changed: &[&'static Setting]) {
             Ok(prepared) => runtime.apply_discovery_model_settings(prepared),
             Err(error) => warn!(%error, "the chosen model cannot be used"),
         }
+    }
+    if sections.contains(history::SECTION.id) {
+        state.playbacks().record(settings.get(&history::RECORD));
     }
     if sections.contains(conversion::SECTION.id) {
         state.playbacks().limit(conversion_limits(&settings));

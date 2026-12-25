@@ -17,6 +17,7 @@ use ferrex_core::{
         playbacks::{
             KnownDevice, NewPlayback, Playbacks as Store, StoredStream, Viewer,
         },
+        viewings::{Seen, Viewings},
     },
     error::MediaError,
 };
@@ -39,7 +40,10 @@ use sqlx::PgPool;
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{sync::watch, task::JoinHandle};
@@ -68,6 +72,10 @@ const STOPPED_FOR: Duration = Duration::from_secs(60);
 pub struct Playbacks {
     inspector: Arc<Inspector>,
     store: Store,
+    viewings: Viewings,
+    records: AtomicBool,
+    /// When it was written down last what everybody watches.
+    written: Mutex<Option<Instant>>,
     routes: Routes,
     /// The file with what was found out about this machine's hardware.
     survey: PathBuf,
@@ -206,7 +214,10 @@ impl Playbacks {
     ) -> Self {
         Self {
             inspector,
-            store: Store::new(pool),
+            store: Store::new(pool.clone()),
+            viewings: Viewings::new(pool),
+            records: AtomicBool::new(true),
+            written: Mutex::default(),
             routes,
             survey,
             retest: watch::Sender::new(false),
@@ -638,7 +649,7 @@ impl Playbacks {
             return Ok(None);
         };
         let asked = [(viewer, stream.map(|(id, _)| id))];
-        let mut watched = self.store.watched(&asked, reader).await?;
+        let mut watched = self.store.watched(&asked, Some(reader)).await?;
         let Some((_, watched)) = watched.pop() else {
             return Ok(None);
         };
@@ -672,6 +683,23 @@ impl Playbacks {
         &self,
         reader: Uuid,
     ) -> Result<PlaybackActivity, MediaError> {
+        let watching = self.watching(Some(reader)).await?;
+        Ok(PlaybackActivity {
+            watching: watching.into_iter().map(|(_, one)| one).collect(),
+            conversions: self.routes.conversions() as u32,
+            room: self.routes.room(),
+            converters: self.routes.converters(),
+            testing: *self.retest.borrow() || self.routes.is_testing(),
+            limits: self.routes.limits(),
+        })
+    }
+
+    /// Everybody who watches something that `reader` may know of. Without a
+    /// reader it is really everybody.
+    async fn watching(
+        &self,
+        reader: Option<Uuid>,
+    ) -> Result<Vec<(Viewer, Watching)>, MediaError> {
         let viewers = self.viewers();
         let asked = viewers.iter().map(|(viewer, stream)| {
             (*viewer, stream.as_ref().map(|(id, _)| *id))
@@ -683,7 +711,7 @@ impl Playbacks {
             let picture = stream.map_or(0, Session::picture);
             let facts = one.facts.as_ref();
             let told = summary(one.plan.as_ref(), facts, picture);
-            Watching {
+            let watching = Watching {
                 key: Some(key(&viewers[n].0)),
                 media: one.media,
                 backdrop: one.backdrop,
@@ -698,16 +726,39 @@ impl Playbacks {
                 why: told.why,
                 speed: stream.and_then(Session::speed),
                 bit_rate: told.bit_rate,
-            }
+            };
+            (viewers[n].0, watching)
         });
-        Ok(PlaybackActivity {
-            watching: watching.collect(),
-            conversions: self.routes.conversions() as u32,
-            room: self.routes.room(),
-            converters: self.routes.converters(),
-            testing: *self.retest.borrow() || self.routes.is_testing(),
-            limits: self.routes.limits(),
-        })
+        Ok(watching.collect())
+    }
+
+    /// Whether what is watched is written down.
+    pub fn record(&self, record: bool) {
+        self.records.store(record, Ordering::Relaxed);
+    }
+
+    /// Writes down what everybody watches at the moment.
+    async fn write_down(&self) -> Result<(), MediaError> {
+        let last = lock(&self.written).replace(Instant::now());
+        if !self.records.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        // After a pause of the whole machine nobody has watched for hours.
+        let elapsed = last.map_or(TIDY_EVERY, |last| last.elapsed());
+        let elapsed = elapsed.min(TIDY_EVERY * 2).as_secs_f64();
+        for (viewer, one) in self.watching(None).await? {
+            let seen = Seen {
+                viewer,
+                position: one.position,
+                duration: one.duration,
+                plays: one.plays,
+                converted: one.converted,
+                why: one.why,
+                bit_rate: one.bit_rate.and_then(|rate| rate.try_into().ok()),
+            };
+            self.viewings.record(&seen, elapsed).await?;
+        }
+        Ok(())
     }
 
     /// Who is watching, with the stream that plays unless it is the original.
@@ -774,6 +825,9 @@ impl Playbacks {
         };
         if let Err(error) = stored.await {
             tracing::warn!(%error, "playbacks were not updated");
+        }
+        if let Err(error) = self.write_down().await {
+            tracing::warn!(%error, "what is watched was not written down");
         }
     }
 }

@@ -6,6 +6,7 @@
 use crate::infra::{app_state::AppState, regular::Task};
 use chrono::{DateTime, Utc};
 use ferrex_console::clock::many;
+use ferrex_settings::catalog::history;
 use sqlx::{PgPool, postgres::PgQueryResult};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -33,9 +34,10 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         }
         regular.begin(Task::Upkeep);
         let pool = state.postgres().pool().clone();
+        let keep = state.settings().get(&history::KEEP);
         let done = tokio::select! {
             () = stop.cancelled() => return,
-            done = clean(&pool, Utc::now()) => done,
+            done = clean(&pool, Utc::now(), keep) => done,
         };
         match &done {
             Ok(words) => info!("upkeep: {words}"),
@@ -47,10 +49,12 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
     }
 }
 
-/// Removes everything that is old enough. Says what it was.
+/// Removes everything that is old enough. Says what it was. The viewing
+/// history stays for `keep` days, or for ever if that is 0.
 pub async fn clean(
     pool: &PgPool,
     now: DateTime<Utc>,
+    keep: u32,
 ) -> Result<String, sqlx::Error> {
     let days = |days| now - chrono::TimeDelta::days(days);
     let mut said = Vec::new();
@@ -141,6 +145,26 @@ pub async fn clean(
         .execute(pool)
     });
     tell(entries.await?, "old sign-in record", "old sign-in records");
+
+    // Nobody can say any more who may know of what was watched in a library
+    // that is gone.
+    let before = (keep > 0).then(|| days(keep.into()));
+    let viewings = steps(|| {
+        sqlx::query!(
+            "DELETE FROM playback_history WHERE id IN (
+                 SELECT h.id FROM playback_history h
+                 WHERE h.ended_at < $1
+                    OR NOT EXISTS (
+                       SELECT 1 FROM libraries l WHERE l.id = h.library_id
+                    )
+                 LIMIT $2
+             )",
+            before,
+            STEP,
+        )
+        .execute(pool)
+    });
+    tell(viewings.await?, "viewing", "viewings");
 
     Ok(match said.as_slice() {
         [] => "Nothing to remove".into(),

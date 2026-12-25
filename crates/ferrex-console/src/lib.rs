@@ -14,6 +14,7 @@ pub mod log;
 pub mod machine;
 pub mod page;
 pub mod settings;
+pub mod viewing;
 /// Text as a part of an address.
 pub(crate) fn escape(text: &str) -> String {
     use std::fmt::Write as _;

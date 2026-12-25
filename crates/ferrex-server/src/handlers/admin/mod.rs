@@ -9,3 +9,4 @@ pub mod machine;
 pub mod media_root;
 pub mod playback;
 pub mod settings;
+pub mod viewing;

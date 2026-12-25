@@ -14,6 +14,7 @@ use crate::{
     machine::{self, Machine, Measurements},
     page::Page,
     settings::SettingsDesk,
+    viewing::{self, History, Statistics, Viewing},
 };
 use ferrex_api_types::api::{
     routes::v1::admin::playback as playback_routes,
@@ -27,6 +28,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Default)]
 pub struct Console {
     page: Page,
+    /// Whether the log is open below every page.
+    log_open: bool,
     clock: Clock,
     feeds: BTreeMap<Feed, Timing>,
     /// Since when the server does not answer.
@@ -40,6 +43,8 @@ pub struct Console {
     pub machine: Machine,
     /// Who is watching.
     pub activity: Option<PlaybackActivity>,
+    /// What was watched.
+    pub viewing: ViewingDesk,
     /// Devices that have played something, the last seen first.
     pub devices: Option<Vec<PlaybackDevice>>,
     /// How the library would play on the device that is looked at.
@@ -101,7 +106,7 @@ impl Feed {
     ];
 
     /// How often to ask, in milliseconds, while a page is open.
-    fn every(self, page: Page) -> Option<i64> {
+    fn every(self, page: Page, log: bool) -> Option<i64> {
         let watched = matches!(page, Page::Overview | Page::Activity);
         Some(match self {
             Self::Health => 10_000,
@@ -113,7 +118,7 @@ impl Feed {
             Self::Devices if page == Page::Playback => 60_000,
             Self::Devices => return None,
             Self::Settings => 10_000,
-            Self::Log if page == Page::Log => 1_500,
+            Self::Log if log || page == Page::Log => 1_500,
             // The line at the bottom shows the latest.
             Self::Log => 5_000,
             Self::Backups if page == Page::Backups => 3_000,
@@ -180,11 +185,16 @@ impl Console {
         self.page = page;
         for feed in Feed::ALL {
             let timing = self.feeds.entry(feed).or_default();
-            if feed.every(page).is_some() {
+            if feed.every(page, self.log_open).is_some() {
                 timing.due_at = timing.due_at.min(self.clock.now_ms());
             }
         }
         self.due()
+    }
+
+    /// The log is open below every page, or no longer.
+    pub fn open_log(&mut self, open: bool) {
+        self.log_open = open;
     }
 
     /// Time goes on. Returns what to ask now.
@@ -200,9 +210,8 @@ impl Console {
         let now = self.clock.now_ms();
         let mut requests = Vec::new();
         for feed in Feed::ALL {
-            let Some(every) = feed.every(self.page) else {
-                continue;
-            };
+            let every = feed.every(self.page, self.log_open);
+            let Some(every) = every else { continue };
             if feed == Feed::Log && !self.log.is_followed() {
                 continue;
             }
@@ -246,6 +255,14 @@ impl Console {
             Ask::Backups => put(&mut self.backups, answer),
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
+            Ask::Viewing(number) => {
+                self.viewing.turn(*number, read::<History>(answer));
+                None
+            }
+            Ask::Statistics => {
+                self.viewing.add_up(read::<Statistics>(answer));
+                None
+            }
             Ask::Coverage(device) => {
                 match read(answer) {
                     Ok(coverage) => {
@@ -352,6 +369,15 @@ impl Console {
     fn look_again(&mut self) -> Vec<Request> {
         let looked_at = self.looked_at.take();
         looked_at.map_or_else(Vec::new, |key| self.look_at_setting(&key))
+    }
+
+    /// Asks what the viewings of the last days add up to.
+    pub fn add_up(&mut self, days: u32) -> Vec<Request> {
+        self.viewing.days = days;
+        self.viewing.trouble = None;
+        let ahead = self.clock.ahead_minutes();
+        let path = format!("{}?days={days}&ahead={ahead}", viewing::STATISTICS);
+        vec![get(Ask::Statistics, path)]
     }
 
     /// Asks how the library would play on a device.
@@ -513,6 +539,129 @@ fn refusals(body: &str) -> Vec<ferrex_settings::change::Refusal> {
     serde_json::from_str::<Unchanged>(body)
         .map(|unchanged| unchanged.data.refused)
         .unwrap_or_default()
+}
+
+/// What was watched, as somebody looks at it.
+#[derive(Debug, Default)]
+pub struct ViewingDesk {
+    person: Option<String>,
+    title: String,
+    viewings: Vec<Viewing>,
+    more: bool,
+    number: u64,
+    waiting: bool,
+    days: u32,
+    trouble: Option<String>,
+    statistics: Option<Statistics>,
+}
+
+impl ViewingDesk {
+    /// The viewings that fit, the latest first.
+    pub fn viewings(&self) -> &[Viewing] {
+        &self.viewings
+    }
+
+    /// Whether there are older ones to ask for.
+    pub fn has_more(&self) -> bool {
+        self.more
+    }
+
+    /// Whether an answer is on its way.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Whose viewings are shown, if not everybody's.
+    pub fn person(&self) -> Option<&str> {
+        self.person.as_deref()
+    }
+
+    /// The words that titles have to have.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// What the last days add up to.
+    pub fn statistics(&self) -> Option<&Statistics> {
+        self.statistics.as_ref()
+    }
+
+    /// Why the last question has no answer.
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// Over how many days the statistics go.
+    pub fn days(&self) -> u32 {
+        if self.days == 0 { 30 } else { self.days }
+    }
+
+    /// Shows the viewings of one person, or with these words in the title.
+    pub fn look_for(
+        &mut self,
+        person: Option<String>,
+        title: String,
+    ) -> Vec<Request> {
+        self.person = person;
+        self.title = title;
+        self.viewings.clear();
+        self.ask()
+    }
+
+    /// Goes further back.
+    pub fn go_back(&mut self) -> Vec<Request> {
+        if self.waiting || !self.more {
+            Vec::new()
+        } else {
+            self.ask()
+        }
+    }
+
+    fn ask(&mut self) -> Vec<Request> {
+        self.number += 1;
+        self.waiting = true;
+        self.trouble = None;
+        let before = self.viewings.last().map(|one| one.id.clone());
+        let title = Some(self.title.trim()).filter(|title| !title.is_empty());
+        let parts = [
+            ("before", before.as_deref()),
+            ("person", self.person.as_deref()),
+            ("title", title),
+        ];
+        let parts = parts.into_iter().filter_map(|(name, value)| {
+            Some(format!("{name}={}", crate::escape(value?)))
+        });
+        let query = parts.collect::<Vec<_>>().join("&");
+        let path = match query.as_str() {
+            "" => viewing::HISTORY.to_owned(),
+            query => format!("{}?{query}", viewing::HISTORY),
+        };
+        vec![get(Ask::Viewing(self.number), path)]
+    }
+
+    fn turn(&mut self, number: u64, history: Result<History, Trouble>) {
+        // Somebody already looks for something else.
+        if number != self.number {
+            return;
+        }
+        self.waiting = false;
+        match history {
+            Ok(history) => {
+                self.more = history.more;
+                self.viewings.extend(history.viewings);
+            }
+            Err(trouble) => self.trouble = Some(trouble.message),
+        }
+    }
+
+    fn add_up(&mut self, statistics: Result<Statistics, Trouble>) {
+        match statistics {
+            // Somebody already wants to know it for another time.
+            Ok(all) if all.days != self.days() => {}
+            Ok(all) => self.statistics = Some(all),
+            Err(trouble) => self.trouble = Some(trouble.message),
+        }
+    }
 }
 
 /// The log as somebody looks at it.
@@ -761,6 +910,50 @@ mod tests {
             parts: vec!["scan".into()],
         };
         serde_json::to_string(&page).unwrap()
+    }
+
+    #[test]
+    fn only_the_latest_question_about_viewings_counts() {
+        let mut console = Console::default();
+        console.tick(at(0));
+        let viewing = |id: &str| {
+            let text = r#"{"id":"ID","person":"Anna","device":null,
+                "platform":null,"title":"Arrival","episode":null,
+                "started_at":"","ended_at":"","seconds":60.0,"done":null,
+                "plays":"Original","converted":false,"why":null}"#;
+            text.replace("ID", id)
+        };
+        let page = |ids: &[&str], more: bool| {
+            let all: Vec<_> = ids.iter().map(|id| viewing(id)).collect();
+            format!(r#"{{"viewings":[{}],"more":{more}}}"#, all.join(","))
+        };
+        let look = |console: &mut Console, person: Option<&str>| {
+            let person = person.map(str::to_owned);
+            console
+                .viewing
+                .look_for(person, "Dark & light".into())
+                .remove(0)
+        };
+        let everybody = look(&mut console, None);
+        let anna = look(&mut console, Some("Anna"));
+        assert!(anna.path.ends_with("person=Anna&title=Dark%20%26%20light"));
+        console.answer(anna.ask, ok(&page(&["b", "a"], true)));
+        console.answer(everybody.ask, ok(&page(&["z"], false)));
+        assert_eq!(console.viewing.viewings().len(), 2, "the older is late");
+        let older = console.viewing.go_back().remove(0);
+        assert!(older.path.contains("before=a&"), "{}", older.path);
+        console.answer(older.ask, Ok((500, String::new())));
+        assert!(console.viewing.trouble().is_some());
+        assert_eq!(console.viewing.viewings().len(), 2, "what is known stays");
+
+        console.add_up(365);
+        let month = Statistics {
+            days: 30,
+            ..Statistics::default()
+        };
+        let month = serde_json::to_string(&month).unwrap();
+        console.answer(Ask::Statistics, ok(&month));
+        assert!(console.viewing.statistics().is_none(), "a year was asked");
     }
 
     #[test]

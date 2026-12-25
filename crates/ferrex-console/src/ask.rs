@@ -50,6 +50,10 @@ pub enum Ask {
     Machine,
     /// Who is watching.
     Activity,
+    /// What was watched. The number tells a new question from an older one.
+    Viewing(u64),
+    /// What the viewings add up to.
+    Statistics,
     /// Devices that have played something.
     Devices,
     /// How the library would play on one of them.

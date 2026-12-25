@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE playback_history v\n            SET ended_at = now(),\n                seconds = LEAST(\n                    v.seconds + CASE\n                        WHEN $4::float8 IS NULL OR v.position IS NULL\n                            THEN $5::float8\n                        -- Apps tell it every few seconds, so that one step\n                        -- may be shorter and the next one longer.\n                        WHEN $4 BETWEEN v.position AND v.position + 3 * $5\n                            THEN $4 - v.position\n                        -- They jumped, and it goes on from there.\n                        WHEN $4 <> v.position THEN $5\n                        ELSE 0\n                    END,\n                    -- Nobody has watched for longer than they were there.\n                    $5 + extract(epoch FROM now() - v.started_at)\n                ),\n                position = COALESCE($4, v.position),\n                duration = COALESCE($6, v.duration),\n                plays = $7, converted = v.converted OR $8,\n                why = COALESCE($9, v.why), bit_rate = $10\n            WHERE v.id = (\n                SELECT id FROM playback_history\n                WHERE user_id = $1 AND media_file_id = $2\n                  AND device_session_id IS NOT DISTINCT FROM $3\n                  AND ended_at > now() - make_interval(mins => $11)\n                ORDER BY ended_at DESC\n                LIMIT 1\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Text",
+        "Bool",
+        "Text",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d0b3c7de9c1f6ded4f3ce44a15b2410b572273605afdccba736f44698f9d9de"
+}

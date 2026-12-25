@@ -30,6 +30,7 @@ pub mod sync_sessions;
 pub mod transaction_retry;
 pub mod transcripts;
 pub mod users;
+pub mod viewings;
 pub mod watch_metrics;
 pub mod watch_status;
 

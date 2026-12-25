@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT v.id, u.display_name AS person, v.device, v.platform,\n                   v.title, v.season, v.episode, v.started_at, v.ended_at,\n                   v.seconds, v.position, v.duration, v.plays, v.converted,\n                   v.why\n            FROM playback_history v\n            JOIN users u ON u.id = v.user_id\n            WHERE ferrex.content_account_can_read_library($1, v.library_id)\n              AND ($2::uuid IS NULL OR (v.ended_at, v.id) < (\n                  SELECT b.ended_at, b.id FROM playback_history b\n                  WHERE b.id = $2\n              ))\n              AND ($3::text IS NULL OR u.display_name = $3)\n              AND ($4::text IS NULL OR v.title ILIKE $4)\n            ORDER BY v.ended_at DESC, v.id DESC\n            LIMIT $5\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "person",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "device",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "platform",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "season",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "episode",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "started_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "ended_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "seconds",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 10,
+        "name": "position",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 11,
+        "name": "duration",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 12,
+        "name": "plays",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "converted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "why",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "75364f6e9d8d5e9c107513a9fd7bbad58001048f571cac5ea9cd2ce6ac115589"
+}

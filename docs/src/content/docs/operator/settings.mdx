@@ -571,6 +571,22 @@ On or off. Default: `off`. Counts after a restart. Variable: `FERREX__REMOTE__PU
 
 The full path of a file. Counts after a restart. Cannot be changed in the console. Variable: `FERREX__REMOTE__IDENTITY` or `FERREX_DIRECT_KEY_FILE`.
 
+## Viewing history
+
+What the server remembers about who watched what.
+
+### `history.record`
+
+**Remember what is watched.** For the history and statistics that administrators see. Where people stopped in a film is kept either way.
+
+On or off. Default: `on`. Variable: `FERREX__HISTORY__RECORD`.
+
+### `history.keep`
+
+**Keep it for.** Older viewings are removed once a day. 0 keeps everything.
+
+A number from 0 to 3650 days. Default: `0`. Variable: `FERREX__HISTORY__KEEP`.
+
 ## Subtitle search
 
 Finds films by what is said in them. The text of the subtitles is stored for that.
