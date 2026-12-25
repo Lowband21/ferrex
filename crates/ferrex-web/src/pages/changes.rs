@@ -13,6 +13,7 @@ use ferrex_console::{
     capital,
     changes::{Area, differences, facts as known, who},
     desk::{Message, Subject, Tab},
+    people::PEOPLE,
 };
 
 const DETAILS: Seam = details_seam("changes.details");
@@ -26,14 +27,18 @@ const COLUMNS: [crate::table::Column; 4] = [
 pub fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
     let record = &desk.console.changes;
-    let accounts = desk.console.people.iter().flat_map(|all| &all.accounts);
-    let people = [(String::new(), "Everybody".to_owned())]
-        .into_iter()
-        .chain(accounts.map(|one| (one.username.clone(), one.name.clone())));
-    let person = record.person().unwrap_or_default();
-    let who = choice("Who", people, person, false, move |name| {
-        let name = Some(name).filter(|name| !name.is_empty());
-        bench.act(Message::ChangesOf(name));
+    // Not everybody who reads the record may see who has an account.
+    let who = desk.console.access.reads(PEOPLE).then(|| {
+        let accounts = desk.console.people.iter().flat_map(|all| &all.accounts);
+        let accounts =
+            accounts.map(|one| (one.username.clone(), one.name.clone()));
+        let everybody = (String::new(), "Everybody".to_owned());
+        let people = std::iter::once(everybody).chain(accounts);
+        let person = record.person().unwrap_or_default();
+        choice("Who", people, person, false, move |name| {
+            let name = Some(name).filter(|name| !name.is_empty());
+            bench.act(Message::ChangesOf(name));
+        })
     });
     let areas = Area::ALL.map(|area| area.title().to_owned());
     let areas = areas.map(|title| (title.clone(), title));

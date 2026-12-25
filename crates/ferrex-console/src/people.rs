@@ -19,6 +19,10 @@ pub const SIGN_OUT: &str = "/api/v1/admin/people/{id}/sign-out";
 /// One device of somebody. DELETE signs it out and forgets it.
 pub const DEVICE: &str = "/api/v1/admin/people/{id}/devices/{device}";
 
+/// What a new account is while somebody adds it who may not decide about it.
+pub const ORDINARY: &str =
+    "They start as somebody who only watches, and see every library.";
+
 /// Everybody, and what can be chosen for them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct People {
@@ -157,6 +161,13 @@ impl People {
     /// The account with this id.
     pub fn account(&self, id: Uuid) -> Option<&Account> {
         self.accounts.iter().find(|one| one.id == id)
+    }
+
+    /// Whether the account with this id may do everything.
+    pub fn is_administrator(&self, id: Uuid) -> bool {
+        let one = self.account(id);
+        let mut admins = self.roles.iter().filter(|role| role.is_admin());
+        one.is_some_and(|one| admins.any(|role| one.roles.contains(&role.id)))
     }
 
     /// `Administrator` or `Viewer, Curator`.
@@ -420,6 +431,20 @@ impl Draft {
             Some(one) => *one = new,
             None => all.push(new),
         }
+    }
+
+    /// Whether they may do something as it stands.
+    pub(crate) fn allows(&self, all: &People, right: &str) -> bool {
+        let roles = all.roles.iter();
+        let roles: Vec<_> =
+            roles.filter(|role| self.roles.contains(&role.id)).collect();
+        if roles.iter().any(|role| role.is_admin()) {
+            return true;
+        }
+        let gives = |role: &&Role| role.rights.iter().any(|one| one == right);
+        let mut decided = self.exceptions.iter();
+        let decided = decided.find(|one| one.right == right);
+        decided.map_or_else(|| roles.iter().any(gives), |one| one.allowed)
     }
 
     /// What they may do as it stands. A right stays in its place while

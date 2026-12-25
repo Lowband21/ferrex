@@ -53,7 +53,9 @@ pub fn App() -> Element {
         State::Unknown => rsx! {
             main { class: "alone", {loading("Asking the server")} }
         },
-        State::In(person) if person.looks_after => rsx! { Frame {} },
+        State::In(person) if person.access.looks_after() => {
+            rsx! { Frame {} }
+        }
         away => rsx! { SignIn { away } },
     }
 }

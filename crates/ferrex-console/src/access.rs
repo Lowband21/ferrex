@@ -1,0 +1,965 @@
+//! What somebody may do on the server, and what a console offers them.
+//!
+//! The server looks into [`needed`] before it answers an administrative
+//! request. Both consoles ask the same table what to show, so that nobody
+//! finds a button that is refused.
+
+use crate::{
+    ask::Method::{self, Delete, Get, Post, Put},
+    backup, day,
+    desk::{Desk, Message, Subject},
+    health::{self, Remedy},
+    jobs, libraries, log, machine,
+    page::{MENU, Page, Tab, Tile},
+    people::{self, Draft, Edit},
+    question::Question,
+    review,
+    rights::{self, Held},
+    viewing,
+};
+use ferrex_api_types::api::routes::v1::{
+    admin::{self, playback},
+    discovery,
+};
+use ferrex_settings::wire as settings;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// Some routes, and rights of which one is enough for them. The one that
+/// allows the least comes first, since people are told to ask for it. Where
+/// there is none, only administrators get through.
+type Row = (Method, &'static [&'static str], &'static [&'static str]);
+
+const TABLE: &[Row] = &[
+    (
+        Get,
+        &[
+            admin::USERS,
+            admin::USER_SESSIONS,
+            admin::USER_CONTENT_ACCESS,
+        ],
+        &["users:read"],
+    ),
+    // Nobody can look after accounts without seeing them.
+    (
+        Get,
+        &[people::PEOPLE],
+        &[
+            "users:read",
+            "users:create",
+            "users:update",
+            "users:delete",
+            "users:manage_roles",
+        ],
+    ),
+    (Post, &[admin::USERS, people::PEOPLE], &["users:create"]),
+    (Put, &[admin::USER_ITEM], &["users:update"]),
+    (
+        Delete,
+        &[admin::REVOKE_SESSION, people::DEVICE],
+        &["users:update"],
+    ),
+    (Post, &[people::SIGN_OUT], &["users:update"]),
+    // It asks again for what is different.
+    (
+        Put,
+        &[people::PERSON],
+        &["users:update", "users:manage_roles"],
+    ),
+    (
+        Delete,
+        &[admin::USER_ITEM, people::PERSON],
+        &["users:delete"],
+    ),
+    // Whoever decides what others may see can also widen their own view.
+    (
+        Put,
+        &[admin::USER_ROLES, admin::USER_CONTENT_ACCESS],
+        &["users:manage_roles"],
+    ),
+    (
+        Get,
+        &[
+            admin::STATS,
+            playback::ACTIVITY,
+            playback::DEVICES,
+            playback::COVERAGE,
+            admin::security::SETTINGS,
+            admin::demo::STATUS,
+            discovery::MODEL,
+            discovery::BUDGET,
+            settings::SETTINGS,
+            settings::HISTORY,
+            machine::MACHINE,
+            viewing::HISTORY,
+            viewing::STATISTICS,
+        ],
+        &["server:read_settings"],
+    ),
+    (Post, &[settings::CHECK], &["server:read_settings"]),
+    // Whoever starts jobs and backups has to see what became of them.
+    (
+        Get,
+        &[health::HEALTH, jobs::JOBS, day::DAY, backup::BACKUPS],
+        &["server:read_settings", "server:manage_tasks"],
+    ),
+    (
+        Put,
+        &[
+            playback::LIMITS,
+            admin::security::SETTINGS,
+            discovery::MODEL,
+            discovery::BUDGET,
+            settings::SETTINGS,
+        ],
+        &["server:update_settings"],
+    ),
+    (Post, &[settings::UNDO], &["server:update_settings"]),
+    (
+        Post,
+        &[
+            playback::TEST,
+            playback::STOP,
+            admin::demo::RESET,
+            admin::demo::RESIZE,
+            health::LOOK_AGAIN,
+            backup::BACKUPS,
+            jobs::TRY_AGAIN,
+            jobs::FORGET,
+            jobs::RUN,
+        ],
+        &["server:manage_tasks"],
+    ),
+    (
+        Get,
+        &[admin::CHANGES, log::LOG, log::REPORT],
+        &["server:read_logs"],
+    ),
+    // Everybody has libraries:read. This also tells where the files are, and
+    // who else sees them.
+    (
+        Get,
+        &[libraries::LIBRARIES],
+        &[
+            "libraries:scan",
+            "libraries:create",
+            "libraries:update",
+            "libraries:delete",
+        ],
+    ),
+    (Post, &[libraries::LIBRARIES], &["libraries:create"]),
+    (Put, &[libraries::LIBRARY], &["libraries:update"]),
+    (Delete, &[libraries::LIBRARY], &["libraries:delete"]),
+    (Post, &[libraries::RESET], &["libraries:delete"]),
+    (Post, &[libraries::SCAN], &["libraries:scan"]),
+    // To choose the folders of a library.
+    (
+        Get,
+        &[admin::MEDIA_ROOT_BROWSER, libraries::FOLDERS],
+        &["libraries:create", "libraries:update"],
+    ),
+    // Whoever has a library scanned has to see what came of it.
+    (
+        Get,
+        &[
+            review::REVIEW,
+            review::CASE,
+            review::SEARCH,
+            review::EFFECT,
+            review::ART,
+        ],
+        &["libraries:scan", "libraries:update"],
+    ),
+    (Post, &[review::DECIDE], &["libraries:update"]),
+    (Get, &[admin::dev::RESET_CHECK], &["server:reset_database"]),
+    (
+        Post,
+        &[admin::dev::RESET_DATABASE, backup::START_FROM_NOTHING],
+        &["server:reset_database"],
+    ),
+    // A backup holds everything there is, passwords and keys included. So
+    // only administrators take one away, bring one in, delete or restore one.
+    (Get, &[backup::BACKUP], &[]),
+    (Delete, &[backup::BACKUP], &[]),
+    (Post, &[backup::UPLOAD, backup::RESTORE], &[]),
+    (Post, &[admin::sessions::REGISTER], &[]),
+    (Delete, &[admin::sessions::REMOVE], &[]),
+];
+
+/// Rights of which one is enough for an administrative route, by the name
+/// that the server knows it by. Only administrators may use one that asks for
+/// none, or that is not in the table.
+pub fn needed(method: Method, route: &str) -> Option<&'static [&'static str]> {
+    look_up(method, |one| one == route)
+}
+
+/// The same for an address, such as `/people/7?all` of `/people/{id}`.
+pub(crate) fn needed_at(
+    method: Method,
+    address: &str,
+) -> Option<&'static [&'static str]> {
+    let path = address.split('?').next().unwrap_or_default();
+    // `/backups/upload` is not a backup with that name.
+    needed(method, path).or_else(|| look_up(method, |one| holds(one, path)))
+}
+
+fn look_up(
+    method: Method,
+    fits: impl Fn(&str) -> bool,
+) -> Option<&'static [&'static str]> {
+    let mut rows = TABLE.iter().filter(|(one, ..)| *one == method);
+    let row = rows.find(|(_, routes, _)| routes.iter().any(|one| fits(one)));
+    row.map(|(.., rights)| *rights)
+}
+
+/// Whether a path is one of those that a route stands for.
+fn holds(route: &str, path: &str) -> bool {
+    let (parts, names) = (|| route.split('/'), || path.split('/'));
+    let mut pairs = parts().zip(names());
+    parts().count() == names().count()
+        && pairs.all(|(part, name)| part == name || part.starts_with('{'))
+}
+
+/// Who can help somebody who may not do something.
+pub fn help(method: Method, route: &str) -> String {
+    let right = needed(method, route).and_then(|rights| rights.first());
+    match right.and_then(|right| rights::title(right)) {
+        Some(right) => format!(
+            "An administrator can give you the right \u{201c}{right}\u{201d}."
+        ),
+        None => "Only an administrator may do that.".into(),
+    }
+}
+
+/// What somebody may do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// Administrators may do everything, whatever else is decided for them.
+    everything: bool,
+    /// The names of the rights they have.
+    rights: BTreeSet<String>,
+}
+
+impl Access {
+    /// What an account may do with these rights.
+    pub fn new<'a>(
+        administrator: bool,
+        rights: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        Self {
+            everything: administrator,
+            rights: rights.into_iter().map(str::to_owned).collect(),
+        }
+    }
+
+    /// What an administrator may do.
+    pub fn all() -> Self {
+        Self::new(true, [])
+    }
+
+    /// Whether it is an administrator.
+    pub fn is_administrator(&self) -> bool {
+        self.everything
+    }
+
+    /// Whether they have a right.
+    pub fn has(&self, right: &str) -> bool {
+        self.everything || self.rights.contains(right)
+    }
+
+    /// Whether the server lets them do this at an address.
+    pub fn allows(&self, method: Method, address: &str) -> bool {
+        let needed = needed_at(method, address);
+        debug_assert!(needed.is_some(), "{address} is not in the table");
+        let mut enough = needed.unwrap_or_default().iter();
+        self.everything || enough.any(|right| self.has(right))
+    }
+
+    /// Whether they may see what is at an address.
+    pub fn reads(&self, address: &str) -> bool {
+        self.allows(Get, address)
+    }
+
+    /// Whether there is something for them on a page.
+    pub fn opens(&self, page: Page) -> bool {
+        page.reads().iter().any(|route| self.reads(route))
+    }
+
+    /// The parts of a page that they may see.
+    pub fn tabs(&self, page: Page) -> impl Iterator<Item = Tab> {
+        let tabs = page.tabs().iter().copied();
+        tabs.filter(move |tab| self.reads(tab.reads()))
+    }
+
+    /// Whether they see this part of the overview.
+    pub fn shows(&self, tile: Tile) -> bool {
+        self.reads(tile.reads())
+    }
+
+    /// The headings of the menu, each with the pages that open for them.
+    pub fn menu(&self) -> impl Iterator<Item = (&'static str, Vec<Page>)> {
+        let groups = MENU.iter().map(move |group| {
+            let pages = group.pages.iter().copied();
+            (
+                group.title,
+                pages.filter(|page| self.opens(*page)).collect(),
+            )
+        });
+        groups.filter(|(_, pages): &(_, Vec<_>)| !pages.is_empty())
+    }
+
+    /// Whether they look after the server, at least in part.
+    pub fn looks_after(&self) -> bool {
+        self.menu().next().is_some()
+    }
+}
+
+impl Desk {
+    /// Whether the account may do what this message leads to. What it may not
+    /// do is not offered.
+    pub fn may(&self, message: &Message) -> bool {
+        let access = &self.console.access;
+        let (method, route) = match message {
+            // Nothing is asked of the server, or it was offered before.
+            Message::Tick(_)
+            | Message::Answered(..)
+            | Message::Leave
+            | Message::Search(_)
+            | Message::Close
+            | Message::Shut
+            | Message::Reveal(_)
+            | Message::Discard
+            | Message::Copy(_)
+            | Message::AllRights(_)
+            | Message::Saved(_)
+            | Message::Brought(_)
+            | Message::Yes
+            | Message::No
+            | Message::Dismiss(_) => return true,
+            Message::Open(page) => return access.opens(*page),
+            Message::Tab(tab) => (Get, tab.reads()),
+            Message::Look(subject) => (Get, subject.route()),
+            Message::Section(_) => (Get, settings::SETTINGS),
+            Message::Type(key, _)
+            | Message::Choose(key, _)
+            | Message::Step(key, _)
+            | Message::Unset(key) => {
+                let settings = &self.console.settings;
+                let one = settings.setting(key);
+                return one.is_some_and(|one| settings.may_change(one));
+            }
+            Message::Apply => (Put, settings::SETTINGS),
+            Message::Undo(_) => (Post, settings::UNDO),
+            Message::WriteAccount(id) => return self.may_write(*id),
+            Message::EditAccount(edit) => return self.may_edit(edit),
+            Message::SaveAccount => {
+                let draft = self.account.as_ref();
+                return draft.is_some_and(|draft| self.may_write(draft.id));
+            }
+            Message::WriteLibrary(None) => (Post, libraries::LIBRARIES),
+            Message::WriteLibrary(Some(_)) => (Put, libraries::LIBRARY),
+            Message::EditLibrary(_) | Message::SaveLibrary => {
+                match &self.library {
+                    Some(draft) if draft.id.is_some() => {
+                        (Put, libraries::LIBRARY)
+                    }
+                    _ => (Post, libraries::LIBRARIES),
+                }
+            }
+            Message::LookInto(_) => (Get, libraries::FOLDERS),
+            Message::Scan(..) | Message::ScanAll => (Post, libraries::SCAN),
+            Message::Person(_)
+            | Message::Title(_)
+            | Message::OlderViewings
+            | Message::FindWatched(_) => (Get, viewing::HISTORY),
+            Message::Days(_) => (Get, viewing::STATISTICS),
+            Message::ReviewGroup(_)
+            | Message::ReviewLibrary(_)
+            | Message::OlderReview
+            | Message::Pick(_)
+            | Message::ChooseTitle(_) => (Get, review::REVIEW),
+            // Several are picked, and other titles searched for, to decide.
+            Message::Also(_)
+            | Message::TypeTitle(_)
+            | Message::FindTitle
+            | Message::Decide(_) => (Post, review::DECIDE),
+            Message::ChangesOf(_)
+            | Message::ChangesOn(_)
+            | Message::OlderChanges => (Get, admin::CHANGES),
+            Message::Remedy(remedy) => return self.may_help(remedy),
+            Message::FindLines(_)
+            | Message::LogLevel(_)
+            | Message::LogPart(_)
+            | Message::LogFind(_)
+            | Message::Follow(_)
+            | Message::LogBack => (Get, log::LOG),
+            Message::Save(file) => return access.reads(&file.path),
+            Message::BringBackup => (Post, backup::UPLOAD),
+            Message::TryAgain(_) => (Post, jobs::TRY_AGAIN),
+            Message::Forget(_) => (Post, jobs::FORGET),
+            Message::Run(_) => (Post, jobs::RUN),
+            Message::TryConverters => (Post, playback::TEST),
+            Message::BackUp => (Post, backup::BACKUPS),
+            Message::Ask(question) => return self.may_ask(question),
+        };
+        access.allows(method, route)
+    }
+
+    fn may_help(&self, remedy: &Remedy) -> bool {
+        let access = &self.console.access;
+        match remedy {
+            Remedy::OpenSetting { .. } => access.reads(settings::SETTINGS),
+            Remedy::OpenLibrary { id } if id.is_empty() => {
+                access.allows(Post, libraries::LIBRARIES)
+            }
+            Remedy::OpenLibrary { .. } => access.reads(libraries::LIBRARIES),
+            Remedy::OpenPlayback => access.opens(Page::Playback),
+            Remedy::OpenJobs => access.opens(Page::Jobs),
+            Remedy::OpenReview => access.opens(Page::Review),
+            Remedy::OpenConnections => access.opens(Page::Connections),
+            Remedy::LookAgain => access.allows(Post, health::LOOK_AGAIN),
+            Remedy::Unknown => false,
+        }
+    }
+
+    fn may_ask(&self, question: &Question) -> bool {
+        let (method, route) = match question {
+            Question::Stop { .. } => (Post, playback::STOP),
+            Question::Restore { .. } => (Post, backup::RESTORE),
+            Question::SignOut { .. } => (Post, people::SIGN_OUT),
+            Question::RemoveAccount { .. } => (Delete, people::PERSON),
+            Question::RemoveDevice { .. } => (Delete, people::DEVICE),
+            Question::RemoveLibrary { .. } => (Delete, libraries::LIBRARY),
+            Question::ResetLibrary { .. } => (Post, libraries::RESET),
+            Question::StartFromNothing => (Post, backup::START_FROM_NOTHING),
+            Question::RemoveBackup { .. } => (Delete, backup::BACKUP),
+        };
+        let theirs = match question {
+            // Nobody should lock themselves out by a slip.
+            Question::RemoveAccount { id, .. } => {
+                self.may_touch(*id) && !self.is_own(*id)
+            }
+            Question::SignOut { id, .. }
+            | Question::RemoveDevice { account: id, .. } => self.may_touch(*id),
+            _ => true,
+        };
+        theirs && self.console.access.allows(method, route)
+    }
+
+    /// Whether they may add an account, or change the one with this id.
+    fn may_write(&self, account: Option<Uuid>) -> bool {
+        let access = &self.console.access;
+        match account {
+            None => access.allows(Post, people::PEOPLE),
+            Some(id) => {
+                access.allows(Put, people::PERSON) && self.may_touch(id)
+            }
+        }
+    }
+
+    /// Only administrators change, delete or sign out an administrator.
+    fn may_touch(&self, account: Uuid) -> bool {
+        let people = self.console.people.as_ref();
+        self.console.access.is_administrator()
+            || people.is_some_and(|all| !all.is_administrator(account))
+    }
+
+    fn is_own(&self, account: Uuid) -> bool {
+        let people = self.console.people.as_ref();
+        let one = people.and_then(|all| all.account(account));
+        one.is_some_and(|one| one.you)
+    }
+
+    /// Whether they may decide what the account that they add or change may do
+    /// and see.
+    pub fn may_decide(&self) -> bool {
+        self.may_edit(&Edit::Everything(true))
+    }
+
+    /// What they can decide about a right of that account. How it is now is
+    /// always among it.
+    pub fn choices(
+        &self,
+        held: &Held<'_>,
+    ) -> Vec<(Option<bool>, &'static str)> {
+        let now = held.choice();
+        let mut choices = rights::CHOICES.to_vec();
+        choices.retain(|(choice, _)| {
+            let edit = Edit::Right(held.right.name.clone(), *choice);
+            *choice == now || self.may_edit(&edit)
+        });
+        choices
+    }
+
+    /// Whether they may change this about the account that they add or change.
+    /// The server refuses all that is sent if one thing in it is not theirs
+    /// to decide.
+    pub fn may_edit(&self, edit: &Edit) -> bool {
+        let access = &self.console.access;
+        let (Some(all), Some(draft)) = (&self.console.people, &self.account)
+        else {
+            return false;
+        };
+        if !self.may_write(draft.id) {
+            return false;
+        }
+        let known = draft.id.and_then(|id| all.account(id));
+        let own = known.is_some_and(|one| one.you);
+        let new = known.is_none();
+        // Whoever may add accounts may add those of viewers.
+        let before = known.map_or_else(|| Draft::new(all), Draft::of);
+        let mut after = draft.clone();
+        after.edit(edit.clone());
+        // Nobody gives a right that they do not have, or takes one from
+        // themselves.
+        let turns = |right: &str| match (
+            before.allows(all, right),
+            after.allows(all, right),
+        ) {
+            (false, true) => access.has(right),
+            (true, false) => !own,
+            _ => true,
+        };
+        let decides = access.has("users:manage_roles");
+        match edit {
+            Edit::Username(_) => new,
+            Edit::Name(_) => new || access.has("users:update"),
+            Edit::Active(_) => !own && (new || access.has("users:update")),
+            Edit::Password(_) => new || access.is_administrator(),
+            Edit::Everything(_) | Edit::Library(..) | Edit::Reason(..) => {
+                decides
+            }
+            Edit::Right(right, _) => decides && turns(right),
+            Edit::Role(id, _) => {
+                let has = |draft: &Draft| draft.roles.contains(id);
+                let role = all.roles.iter().find(|role| role.id == *id);
+                decides
+                    && match (has(&before), has(&after)) {
+                        (false, true) => role.is_some_and(|role| {
+                            role.rights.iter().all(|right| turns(right))
+                                && (access.is_administrator()
+                                    || !role.is_admin())
+                        }),
+                        (true, false) => !own,
+                        _ => true,
+                    }
+            }
+        }
+    }
+}
+
+impl Subject {
+    /// Where the server tells of it.
+    fn route(&self) -> &'static str {
+        match self {
+            Self::Setting(_) => settings::SETTINGS,
+            Self::Stream(_) => playback::ACTIVITY,
+            Self::Failure(_) => jobs::JOBS,
+            Self::Device(_) => playback::COVERAGE,
+            Self::Backup(_) => backup::BACKUPS,
+            Self::Line(_) => log::LOG,
+            Self::Account(_) => people::PEOPLE,
+            Self::Library(_) => libraries::LIBRARIES,
+            Self::Change(_) => admin::CHANGES,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        changes::Area,
+        clock::Clock,
+        desk::{Download, Effect, Place},
+        libraries::{Edit as Change, Order},
+        log::Level,
+        review::{Group, Verdict},
+        sample,
+    };
+    use ferrex_settings::Value;
+
+    const ANNA: Uuid = Uuid::from_u128(1);
+    const BEN: Uuid = Uuid::from_u128(2);
+    const CLARA: Uuid = Uuid::from_u128(3);
+
+    fn somebody(rights: &[&str]) -> Access {
+        Access::new(false, rights.iter().copied())
+    }
+
+    #[test]
+    fn a_route_has_one_row_and_its_rights_have_a_title() {
+        let mut seen = BTreeSet::new();
+        for (method, routes, rights) in TABLE {
+            for route in *routes {
+                assert!(seen.insert((method.name(), *route)), "{route}");
+            }
+            for right in *rights {
+                assert!(rights::title(right).is_some(), "{right}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_address_needs_what_its_route_needs() {
+        let root = "/api/v1/admin";
+        for (method, address, route) in [
+            (Get, "log?after=7", log::LOG),
+            (Get, "log/report", log::REPORT),
+            (Get, "backups/a.tar", backup::BACKUP),
+            (Post, "backups/a.tar/restore", backup::RESTORE),
+            (Post, "backups/upload", backup::UPLOAD),
+            (Get, "review/art/w342/a.jpg", review::ART),
+            (Delete, "people/7/devices/8", people::DEVICE),
+        ] {
+            let found = needed_at(method, &format!("{root}/{address}"));
+            assert!(found.is_some(), "{address}");
+            assert_eq!(found, needed(method, route), "{address}");
+        }
+        for address in ["backups/a.tar", "people/7", "backups/a/b/restore"] {
+            let found = needed_at(Post, &format!("{root}/{address}"));
+            assert_eq!(found, None, "{address}");
+        }
+    }
+
+    #[test]
+    fn the_menu_has_the_pages_that_open() {
+        let cases: [(&[&str], &[Page]); 5] = [
+            (&["media:stream", "libraries:read"], &[]),
+            (&["users:read"], &[Page::People]),
+            (
+                &["libraries:scan"],
+                &[Page::Overview, Page::Libraries, Page::Review],
+            ),
+            (
+                &["server:manage_tasks"],
+                &[Page::Overview, Page::Jobs, Page::Backups],
+            ),
+            (&["server:read_logs"], &[Page::Log, Page::People]),
+        ];
+        for (rights, pages) in cases {
+            let access = somebody(rights);
+            let menu = access.menu().flat_map(|(_, pages)| pages);
+            assert_eq!(menu.collect::<Vec<_>>(), pages, "{rights:?}");
+            assert_eq!(access.looks_after(), !pages.is_empty());
+            let desk = Desk::new(Place::default(), access);
+            if let Some(first) = pages.first() {
+                assert_eq!(desk.page(), *first, "{rights:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_opens_at_the_part_that_can_be_seen() {
+        let access = somebody(&["server:read_logs"]);
+        let mut desk = Desk::new(Place::default(), access);
+        desk.update(Message::Open(Page::People));
+        assert_eq!(desk.tab, Tab::Changes);
+        let access = somebody(&["server:read_settings"]);
+        let mut desk = Desk::new(Place::default(), access);
+        desk.update(Message::Open(Page::Libraries));
+        assert_eq!(desk.tab, Tab::Scanning);
+    }
+
+    /// One of everything that can be done in a console.
+    fn everything() -> Vec<Message> {
+        let mut all = vec![Message::Tick(Clock::new(sample::NOW, 60))];
+        for page in MENU.iter().flat_map(|group| group.pages) {
+            all.push(Message::Open(*page));
+            all.extend(page.tabs().iter().map(|tab| Message::Tab(*tab)));
+        }
+        let every = || "scanning.watch.every".to_owned();
+        let film = || "the-fall".to_owned();
+        let backup = || "a.tar".to_owned();
+        let which = || sample::jobs().failed[0].which.clone();
+        let folder = || "/mnt/media/Films".to_owned();
+        let library = Uuid::from_u128(21);
+        let words = || "dune".to_owned();
+        for subject in [
+            Subject::Setting(every()),
+            Subject::Stream(sample::key(1)),
+            Subject::Failure(which()),
+            Subject::Device(ANNA.to_string()),
+            Subject::Backup(backup()),
+            Subject::Line(7),
+            Subject::Account(BEN),
+            Subject::Library(library),
+            Subject::Change(ANNA),
+        ] {
+            all.push(Message::Look(subject));
+        }
+        for remedy in [
+            Remedy::OpenSetting { key: every() },
+            Remedy::OpenLibrary { id: String::new() },
+            Remedy::OpenLibrary {
+                id: library.to_string(),
+            },
+            Remedy::OpenPlayback,
+            Remedy::OpenJobs,
+            Remedy::OpenReview,
+            Remedy::OpenConnections,
+            Remedy::LookAgain,
+        ] {
+            all.push(Message::Remedy(remedy));
+        }
+        all.extend([
+            Message::Search(words()),
+            Message::Section("database".into()),
+            Message::Type(every(), "5".into()),
+            Message::Step(every(), 1),
+            Message::Choose(every(), Value::from("9m")),
+            Message::Apply,
+            Message::Unset(every()),
+            Message::Undo(7),
+            Message::Open(Page::People),
+            Message::WriteAccount(None),
+            Message::EditAccount(Edit::Name("Dora".into())),
+            Message::EditAccount(Edit::Password("secret words".into())),
+            Message::SaveAccount,
+            Message::WriteAccount(Some(BEN)),
+            Message::EditAccount(Edit::Active(false)),
+            Message::SaveAccount,
+            Message::Open(Page::Libraries),
+            Message::WriteLibrary(None),
+            Message::LookInto(Some(folder())),
+            Message::EditLibrary(Change::Take(folder())),
+            Message::SaveLibrary,
+            Message::WriteLibrary(Some(library)),
+            Message::LookInto(None),
+            Message::SaveLibrary,
+            Message::Scan(library, Order::Start),
+            Message::ScanAll,
+            Message::Person(Some("Ben".into())),
+            Message::Title(words()),
+            Message::OlderViewings,
+            Message::FindWatched(words()),
+            Message::Days(7),
+            Message::ReviewLibrary(Some(library)),
+            Message::ReviewGroup(Group::Doubtful),
+            Message::OlderReview,
+            Message::Pick(film()),
+            Message::ChooseTitle(652_004),
+            Message::TypeTitle(words()),
+            Message::FindTitle,
+            Message::Decide(Verdict::Ignore),
+            Message::Also("himmel".into()),
+            Message::ChangesOf(Some("anna".into())),
+            Message::ChangesOn(Area::Accounts),
+            Message::OlderChanges,
+            Message::FindLines(words()),
+            Message::LogLevel(Level::Warn),
+            Message::LogPart(Some("scan".into())),
+            Message::LogFind(words()),
+            Message::Follow(true),
+            Message::LogBack,
+            Message::BringBackup,
+            Message::TryAgain(which()),
+            Message::Forget(which()),
+            Message::Run("backup".into()),
+            Message::TryConverters,
+            Message::BackUp,
+        ]);
+        for path in [
+            log::REPORT.to_owned(),
+            backup::BACKUP.replace("{name}", &backup()),
+        ] {
+            let name = "file".into();
+            all.push(Message::Save(Download { path, name }));
+        }
+        let (name, made) = (|| "It".to_owned(), || "today".to_owned());
+        for question in [
+            Question::Stop {
+                key: sample::key(1),
+                person: name(),
+                title: name(),
+            },
+            Question::Restore {
+                name: backup(),
+                made: made(),
+            },
+            Question::SignOut {
+                id: BEN,
+                name: name(),
+            },
+            Question::RemoveAccount {
+                id: BEN,
+                name: name(),
+            },
+            Question::RemoveDevice {
+                account: BEN,
+                id: CLARA,
+                name: name(),
+            },
+            Question::RemoveLibrary {
+                id: library,
+                name: name(),
+            },
+            Question::ResetLibrary {
+                id: library,
+                name: name(),
+            },
+            Question::StartFromNothing,
+            Question::RemoveBackup {
+                name: backup(),
+                made: made(),
+            },
+        ] {
+            all.extend([Message::Ask(question), Message::Yes]);
+        }
+        all
+    }
+
+    /// Does all that somebody is offered. Returns the addresses that this
+    /// asked for.
+    fn walk(access: &Access) -> BTreeSet<(&'static str, String)> {
+        let mut desk = Desk::new(Place::default(), access.clone());
+        let mut asked = BTreeSet::new();
+        for message in everything() {
+            // An address in the browser opens any page.
+            let opens = matches!(message, Message::Open(_));
+            if !opens && !desk.may(&message) {
+                continue;
+            }
+            let effects = desk.update(message.clone());
+            for effect in &effects {
+                let (method, path) = match effect {
+                    Effect::Ask(request) => (request.method, &request.path),
+                    Effect::Save(file) => (Get, &file.path),
+                    Effect::Bring(path) => (Post, path),
+                    Effect::Picture(path) if path.contains("/admin/") => {
+                        (Get, path)
+                    }
+                    // Everybody with an account gets artwork.
+                    Effect::Picture(_)
+                    | Effect::Copy(_)
+                    | Effect::Show(_)
+                    | Effect::Leave => continue,
+                };
+                assert!(
+                    access.allows(method, path),
+                    "{message:?} asks for {path}, but {access:?}"
+                );
+                let path = path.split('?').next().unwrap_or_default();
+                asked.insert((method.name(), path.to_owned()));
+            }
+            sample::settle(&mut desk, effects);
+        }
+        asked
+    }
+
+    #[test]
+    fn nobody_is_offered_what_the_server_refuses() {
+        for right in rights::all() {
+            walk(&somebody(&[right.name.as_str()]));
+        }
+        for access in [sample::only_reads(), sample::only_people()] {
+            assert!(!walk(&access).is_empty());
+        }
+        let all = walk(&Access::all());
+        assert!(all.len() > 40, "{all:?}");
+    }
+
+    /// Somebody who looks after accounts, while they change one.
+    fn changing(you: Uuid, access: Access, account: Option<Uuid>) -> Desk {
+        let mut people = sample::people();
+        for one in &mut people.accounts {
+            one.you = one.id == you;
+        }
+        let mut desk = Desk::new(Place::default(), access);
+        desk.console.people = Some(people);
+        desk.update(Message::WriteAccount(account));
+        desk
+    }
+
+    fn right(name: &str, choice: Option<bool>) -> Edit {
+        Edit::Right(name.into(), choice)
+    }
+
+    const ADMIN: Uuid = Uuid::from_u128(10);
+    const VIEWER: Uuid = Uuid::from_u128(11);
+    const GUEST: Uuid = Uuid::from_u128(12);
+
+    #[test]
+    fn nobody_gives_more_than_they_have() {
+        let desk = changing(BEN, sample::only_people(), Some(CLARA));
+        for (edit, allowed) in [
+            (Edit::Name("Clara".into()), true),
+            (Edit::Active(false), true),
+            // It would let them sign in as somebody else.
+            (Edit::Password("secret words".into()), false),
+            (Edit::Everything(true), true),
+            (right("users:create", Some(true)), true),
+            (right("server:read_logs", Some(true)), false),
+            (right("media:stream", Some(false)), true),
+            // What was denied comes back with the role.
+            (right("sync:create", None), false),
+            (Edit::Role(ADMIN, true), false),
+            // She may do all that already.
+            (Edit::Role(GUEST, true), true),
+            (Edit::Role(VIEWER, false), true),
+        ] {
+            assert_eq!(desk.may_edit(&edit), allowed, "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn nobody_locks_themselves_out() {
+        for (you, access) in
+            [(ANNA, Access::all()), (BEN, sample::only_people())]
+        {
+            let desk = changing(you, access, Some(you));
+            assert!(desk.may_edit(&Edit::Name("Me".into())));
+            assert!(!desk.may_edit(&Edit::Active(false)));
+            let role = if you == ANNA { ADMIN } else { VIEWER };
+            assert!(!desk.may_edit(&Edit::Role(role, false)));
+            let name = String::new();
+            let remove = Question::RemoveAccount { id: you, name };
+            assert!(!desk.may(&Message::Ask(remove)));
+        }
+        let desk = changing(BEN, sample::only_people(), Some(BEN));
+        assert!(!desk.may_edit(&right("media:stream", Some(false))));
+    }
+
+    #[test]
+    fn only_administrators_touch_an_administrator() {
+        let touches = |id: Uuid| {
+            let name = String::new();
+            [
+                Message::WriteAccount(Some(id)),
+                Message::Ask(Question::SignOut {
+                    id,
+                    name: name.clone(),
+                }),
+                Message::Ask(Question::RemoveDevice {
+                    account: id,
+                    id,
+                    name,
+                }),
+            ]
+        };
+        let ben = changing(BEN, sample::only_people(), None);
+        let anna = changing(ANNA, Access::all(), None);
+        for message in touches(CLARA) {
+            assert!(ben.may(&message) && anna.may(&message), "{message:?}");
+        }
+        for message in touches(ANNA) {
+            assert!(!ben.may(&message), "{message:?}");
+            assert!(anna.may(&message), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn whoever_only_adds_accounts_adds_those_of_viewers() {
+        let access = || somebody(&["users:create"]);
+        let desk = changing(BEN, access(), None);
+        let password = Edit::Password("secret words".into());
+        assert!(desk.may_edit(&Edit::Name("Dora".into())));
+        assert!(desk.may_edit(&password));
+        assert!(!desk.may_edit(&Edit::Everything(false)));
+        assert!(!desk.may_edit(&Edit::Role(GUEST, true)));
+        let desk = changing(BEN, access(), Some(CLARA));
+        assert!(!desk.may_edit(&Edit::Name("Clara".into())));
+        assert!(!desk.may(&Message::SaveAccount));
+    }
+}

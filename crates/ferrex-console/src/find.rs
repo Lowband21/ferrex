@@ -1,10 +1,14 @@
 //! What the search at the top finds, apart from settings.
 
 use crate::{
+    access::Access,
     desk::{Desk, Message, Subject},
     libraries::Kind,
-    page::{MENU, Page},
+    log,
+    page::Page,
+    people, viewing,
 };
+use ferrex_settings::wire::SETTINGS;
 use uuid::Uuid;
 
 /// Something that leads somewhere.
@@ -58,14 +62,31 @@ impl Find {
     }
 }
 
+/// What somebody finds with the search, as in `Find a setting or person`.
+pub(crate) fn looks_for(access: &Access) -> String {
+    let all = [
+        ("setting", SETTINGS),
+        ("person", people::PEOPLE),
+        ("title", viewing::HISTORY),
+        ("log line", log::LOG),
+    ];
+    let some = all.into_iter().filter(|(_, route)| access.reads(route));
+    let mut some: Vec<_> = some.map(|(name, _)| name).collect();
+    let last = some.pop().unwrap_or("page");
+    match some.join(", ").as_str() {
+        "" => format!("Find a {last}"),
+        some => format!("Find a {some} or {last}"),
+    }
+}
+
 impl Desk {
     /// The pages, libraries and people that fit the search.
     pub fn found(&self) -> Vec<Find> {
         let wanted = self.search.trim().to_lowercase();
         let fits = |name: &str| name.to_lowercase().contains(&wanted);
-        let pages = MENU.iter().flat_map(|group| group.pages);
-        let pages = pages.filter(|page| page.is_ready() && fits(page.title()));
-        let mut found: Vec<_> = pages.copied().map(Find::Page).collect();
+        let pages = self.console.access.menu().flat_map(|(_, pages)| pages);
+        let pages = pages.filter(|page| fits(page.title()));
+        let mut found: Vec<_> = pages.map(Find::Page).collect();
         let libraries = self.console.libraries.iter().flat_map(|all| &all.all);
         let libraries = libraries.filter(|one| fits(&one.name));
         found.extend(
@@ -79,10 +100,21 @@ impl Desk {
         found
     }
 
+    /// What to try when nothing has the name that somebody looks for.
+    pub fn finds_nothing(&self) -> &'static str {
+        if self.console.access.reads(SETTINGS) {
+            "Try one word of what it does, or the name of a variable."
+        } else {
+            "Try fewer letters."
+        }
+    }
+
     /// Where else the same words can be looked for.
-    pub fn elsewhere(&self) -> [Find; 2] {
+    pub fn elsewhere(&self) -> Vec<Find> {
         let words = self.search.trim();
-        [Find::Watched(words.into()), Find::Lines(words.into())]
+        let all = [Find::Watched(words.into()), Find::Lines(words.into())];
+        let all = all.into_iter();
+        all.filter(|find| self.may(&find.message())).collect()
     }
 }
 
@@ -104,8 +136,23 @@ mod tests {
     }
 
     #[test]
+    fn the_search_says_what_it_finds() {
+        for (rights, words) in [
+            (&["users:read"][..], "Find a person"),
+            (&["libraries:scan"], "Find a page"),
+            (
+                &["server:read_settings", "server:read_logs"],
+                "Find a setting, title or log line",
+            ),
+        ] {
+            let access = Access::new(false, rights.iter().copied());
+            assert_eq!(looks_for(&access), words);
+        }
+    }
+
+    #[test]
     fn a_name_leads_to_the_person_and_words_to_the_log() {
-        let mut desk = Desk::new(Place::default());
+        let mut desk = Desk::new(Place::default(), Access::all());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         let effects = desk.update(Message::Search("an".into()));
         assert_eq!(paths(&effects), ["/api/v1/admin/people"], "who is there");
@@ -122,7 +169,7 @@ mod tests {
         assert_eq!((desk.page(), desk.search.as_str()), (Page::People, ""));
 
         desk.update(Message::Search(" Dune ".into()));
-        let [watched, lines] = desk.elsewhere();
+        let [watched, lines]: [Find; 2] = desk.elsewhere().try_into().unwrap();
         let effects = desk.update(watched.message());
         assert_eq!((desk.page(), desk.tab), (Page::Activity, Tab::History));
         let asked = paths(&effects);

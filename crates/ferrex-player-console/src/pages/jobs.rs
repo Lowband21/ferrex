@@ -1,7 +1,7 @@
 //! What works in the background: what runs and waits, what failed and why,
 //! and what happens every day.
 
-use super::{Parts, ink, known};
+use super::{Parts, ink, known, offered};
 use crate::window::Window;
 use ferrex_console::{
     clock::count,
@@ -120,11 +120,10 @@ fn regular<'a>(
     let line = Row::new()
         .push(words)
         .push(next.map(|next| label(kit, next).size(Type::Small).ink(Ink::Dim)))
-        .push(
-            action(kit, "Run now")
-                .busy(busy)
-                .on_press(Message::Run(one.task.clone())),
-        )
+        .push(desk.offer(
+            action(kit, "Run now").busy(busy),
+            Message::Run(one.task.clone()),
+        ))
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
     ruled(kit, line).height(62.0).into()
@@ -164,18 +163,19 @@ fn explained<'a>(
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);
     let busy = desk.console.is_busy("jobs");
-    let actions = [
-        action(kit, "Forget").on_press_maybe(
-            (!busy).then(|| Message::Forget(one.which.clone())),
+    let actions = offered([
+        desk.offer(
+            action(kit, "Forget").disabled(busy),
+            Message::Forget(one.which.clone()),
         ),
-        action(kit, "Try again")
-            .busy(busy)
-            .on_press(Message::TryAgain(one.which.clone())),
-    ];
-    let all = column![
-        bar(kit, one.title.as_str()),
-        scroll(kit, content),
-        footer(kit, actions),
-    ];
+        desk.offer(
+            action(kit, "Try again").busy(busy),
+            Message::TryAgain(one.which.clone()),
+        ),
+    ]);
+    let all = Column::new()
+        .push(bar(kit, one.title.as_str()))
+        .push(scroll(kit, content))
+        .push(actions.map(|all| footer(kit, all)));
     surface(Paint::fill(tone::RAISED), all).fill().into()
 }

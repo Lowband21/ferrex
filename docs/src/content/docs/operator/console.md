@@ -75,6 +75,7 @@ A change waits at the bottom of the page until you press **Apply**, so you can m
 | From NixOS | The system around the server declares it. You can still change it here. |
 | Set here | Somebody chose it in the console. It survives updates and a lost database. |
 | Locked | It cannot be changed here: an environment variable or `services.ferrex.locked` holds it. |
+| Read only | Your account may see the settings, but not change them. |
 
 Choose the name of a setting to see every value that could count, who changed it before, and how to write the same into a flake or a container. **Undo** takes back the latest change. **Return to** goes back to what the system or Ferrex would use.
 
@@ -88,6 +89,6 @@ If the server itself does not answer, the page says so and keeps showing what it
 
 ## Who may open it
 
-Administrators, and accounts whose role or own rights let them look after a part of the server: its settings, its log and jobs, its libraries or its people. They see the pages that these allow. Libraries that an account may not see are not named to it. Only the log and its report are complete, so whoever may read them is trusted with everything in them.
+Administrators, and accounts whose role or own rights let them look after a part of the server: its settings, its log and jobs, its libraries or its people. They see the pages that these allow, and only the buttons they may press. Libraries that an account may not see are not named to it. Only the log and its report are complete, so whoever may read them is trusted with everything in them.
 
 A browser stays signed in for 30 days after its last visit. **Sign out** ends that for this browser, and **People** for any device.

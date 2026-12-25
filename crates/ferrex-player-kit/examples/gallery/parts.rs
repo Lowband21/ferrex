@@ -356,7 +356,7 @@ fn rows(kit: &Kit) -> Element<'_, Message> {
         Source::Default,
         Source::Here,
         Source::Declared("NixOS".into()),
-        Source::Locked("NixOS".into()),
+        Source::Locked("Locked in NixOS".into()),
         Source::Pending,
     ];
     let sources = sources

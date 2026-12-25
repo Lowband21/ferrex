@@ -115,7 +115,7 @@ fn explained(bench: Bench, one: &Failure) -> Element {
     let forget = Message::Forget(one.which.clone());
     let again = Message::TryAgain(one.which.clone());
     let actions = [
-        action("Forget").on_press_maybe((!busy).then_some(forget)),
+        action("Forget").off(busy).on_press(forget),
         action("Try again").busy(busy).on_press(again),
     ];
     let more = one.more();

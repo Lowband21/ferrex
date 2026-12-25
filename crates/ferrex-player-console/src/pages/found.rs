@@ -22,8 +22,8 @@ pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     let found: Vec<_> =
         found.map(|one| settings::row(desk, kit, one)).collect();
     let nothing = (others.is_empty() && found.is_empty()).then(|| {
-        let words = "Try one word of what it does, or the name of a variable.";
-        statement(kit, "Nothing here has that name").note(words, Ink::Dim)
+        statement(kit, "Nothing here has that name")
+            .note(desk.finds_nothing(), Ink::Dim)
     });
     let note = match count {
         0 => String::new(),
@@ -44,12 +44,14 @@ pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
             .on_press(one.message())
             .into()
     };
+    let elsewhere = desk.elsewhere();
+    let more = !elsewhere.is_empty();
     let rows = Column::new()
         .push(nothing)
         .extend(others.iter().map(leads))
         .extend(found)
-        .push(statement(kit, "Look for it elsewhere"))
-        .extend(desk.elsewhere().iter().map(leads));
+        .push(more.then(|| statement(kit, "Look for it elsewhere")))
+        .extend(elsewhere.iter().map(leads));
     let list = column![bar(kit, "Found").note(note), scroll(kit, rows)];
     let list = above(panel(list), settings::bar_of(desk, kit));
     let view = desk.console.settings.view();

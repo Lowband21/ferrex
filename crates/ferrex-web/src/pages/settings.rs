@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 use ferrex_console::{
     desk::{Message, Subject},
     page::Page,
-    settings::{Mark, may_change, say, step, when},
+    settings::{Mark, say, step},
 };
 use ferrex_settings::{
     Origin, Value,
@@ -123,7 +123,7 @@ pub fn changes(bench: Bench) -> Element {
     };
     let discard = action("Discard").on_press(Message::Discard);
     let apply = action("Apply").lead().busy(settings.is_sending());
-    let apply = apply.on_press_maybe(bar.ready.then_some(Message::Apply));
+    let apply = apply.off(!bar.ready).on_press(Message::Apply);
     rsx! {
         div { class: "changes", role: "status",
             div { b { "{bar.title}" } p { "{bar.effect}" } }
@@ -183,7 +183,7 @@ fn look(mark: Mark) -> &'static str {
 fn control(bench: Bench, one: &SettingView) -> Element {
     let desk = bench.desk.read();
     let settings = &desk.console.settings;
-    let locked = !may_change(one);
+    let locked = !settings.may_change(one);
     let now = settings.value(&one.key);
     let key = one.key.clone();
     let choose = move |value: Value| {
@@ -290,7 +290,7 @@ fn explanation(bench: Bench, one: &SettingView) -> Element {
         {bar(&one.title, "", vec![])}
         div { class: "scroll",
             p { class: "help", "{one.help}" }
-            p { class: "help dim", "{when(one)}" }
+            p { class: "help dim", "{settings.when(one)}" }
             if settings.changed_elsewhere(&one.key) {
                 p { class: "help warn",
                     "Somebody else changed it in the meantime."

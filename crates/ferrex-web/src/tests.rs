@@ -4,41 +4,51 @@
 use crate::{bench::Bench, frame::Frame, seam::Panes, sign_in::State};
 use dioxus::prelude::*;
 use ferrex_console::{
+    access::Access,
     ask::Ask,
     browser::Person,
+    clock::Clock,
     desk::{Desk, Message, Place, Subject, Tab},
-    page::{MENU, Page},
+    page::Page,
     question::Question,
     sample::{
-        answer, changes, coverage, devices, history, jobs, key, libraries,
-        news, people, place, settle,
+        NOW, answer, changes, coverage, devices, history, jobs, key, libraries,
+        news, only_people, only_reads, people, place, settle,
     },
 };
 
-/// What happens before the console is drawn.
+/// What somebody may do, and what happens before the console is drawn.
 #[derive(Clone)]
-struct Happens(Vec<Message>);
+struct Happens(Access, Vec<Message>);
 
 /// Draws the console after some more has happened.
 fn draw(happens: Vec<Message>) -> String {
-    let mut dom = VirtualDom::new(stage).with_root_context(Happens(happens));
+    let happens = news().into_iter().chain(happens).collect();
+    draw_for(Access::all(), happens)
+}
+
+/// Draws the console of somebody.
+fn draw_for(access: Access, happens: Vec<Message>) -> String {
+    let happens = Happens(access, happens);
+    let mut dom = VirtualDom::new(stage).with_root_context(happens);
     dom.rebuild_in_place();
     dioxus_ssr::render(&dom)
 }
 
 fn stage() -> Element {
     use_context_provider(|| {
-        let Happens(happens) = consume_context();
+        let Happens(access, happens) = consume_context();
         let person = Person {
             name: "Anna".into(),
-            looks_after: true,
+            access: access.clone(),
         };
         let place = Place {
             server: "attic".into(),
             person: "Anna".into(),
         };
-        let mut desk = Desk::new(place);
-        for message in news().into_iter().chain(happens) {
+        let mut desk = Desk::new(place, access);
+        let begin = Message::Tick(Clock::new(NOW, 60));
+        for message in std::iter::once(begin).chain(happens) {
             // Whatever a page asks for is there when it is drawn.
             let effects = desk.update(message);
             settle(&mut desk, effects);
@@ -60,13 +70,28 @@ fn shows(page: &str, words: &[&str]) {
     }
 }
 
+/// The page has no button with one of these words.
+fn offers_none(page: &str, words: &[&str]) {
+    for one in words {
+        let button = format!("aria-label=\"{one}\"");
+        assert!(!page.contains(&button), "there is {one:?} in {page}");
+    }
+}
+
 #[test]
 fn every_page_is_drawn_and_none_says_less_than_its_name() {
-    for page in MENU.iter().flat_map(|group| group.pages) {
-        if page.is_ready() {
-            let drawn = draw(vec![Message::Open(*page)]);
-            shows(&drawn, &[page.title(), "Watch over", "attic"]);
-            assert!(!drawn.contains("Asking the server"), "{page:?} waits");
+    for access in [Access::all(), only_reads(), only_people()] {
+        for (heading, pages) in access.menu() {
+            for page in pages {
+                let tabs = access.tabs(page).map(Message::Tab);
+                for open in std::iter::once(Message::Open(page)).chain(tabs) {
+                    let happens = vec![Message::Open(page), open.clone()];
+                    let drawn = draw_for(access.clone(), happens);
+                    shows(&drawn, &[page.title(), heading, "attic"]);
+                    let waits = drawn.contains("Asking the server");
+                    assert!(!waits, "{open:?} waits for {access:?}");
+                }
+            }
         }
     }
     let overview = draw(vec![]);
@@ -187,6 +212,74 @@ fn what_somebody_may_do_is_told_and_decided() {
     let viewer = "Play films and series, host watch parties, join watch \
                   parties.";
     shows(&drawn, &[viewer]);
+}
+
+#[test]
+fn whoever_only_looks_finds_no_button_that_changes_something() {
+    let clara = people().accounts.remove(2).id;
+    let failed = jobs().failed.remove(0).which;
+    let backup = "ferrex-20261224-030000-schedule.tar".to_owned();
+    let every = "scanning.watch.every".to_owned();
+    for (page, subject, words, buttons) in [
+        (
+            Page::People,
+            Subject::Account(clara),
+            "Signed in from 192.168.1.24",
+            &["Add a person", "Delete", "Change"][..],
+        ),
+        (
+            Page::Activity,
+            Subject::Stream(key(2)),
+            "Why it is not the original",
+            &["Stop"],
+        ),
+        (
+            Page::Jobs,
+            Subject::Failure(failed),
+            "Every day",
+            &["Try again", "Forget", "Run now"],
+        ),
+        (
+            Page::Backups,
+            Subject::Backup(backup),
+            "When and where",
+            &["Bring one in", "Back up now", "Restore", "Delete"],
+        ),
+        (
+            Page::Libraries,
+            Subject::Setting(every),
+            "Your account may not change it.",
+            &["Add a library"],
+        ),
+    ] {
+        let happens = vec![Message::Open(page), Message::Look(subject)];
+        let drawn = draw_for(only_reads(), happens);
+        shows(&drawn, &["aria-label=\"Details\"", words]);
+        offers_none(&drawn, buttons);
+    }
+    let settings = draw_for(only_reads(), vec![Message::Open(Page::Network)]);
+    shows(&settings, &["Read only"]);
+    let overview = draw_for(only_reads(), vec![]);
+    shows(&overview, &["Spirited Away", "<h2>Last 24 hours</h2>"]);
+    assert!(!overview.contains("<h2>Storage</h2>"), "{overview}");
+}
+
+#[test]
+fn whoever_looks_after_people_decides_no_more_than_they_may() {
+    let everybody = people().accounts;
+    let [anna, clara] = [0, 2].map(|at| everybody[at].id);
+    let look = |id| Message::Look(Subject::Account(id));
+    let drawn = draw_for(only_people(), vec![look(clara)]);
+    shows(&drawn, &["aria-label=\"Delete\"", "aria-label=\"Change\""]);
+    let drawn = draw_for(only_people(), vec![look(anna)]);
+    shows(&drawn, &["aria-label=\"Details\"", "Administrator"]);
+    offers_none(&drawn, &["Delete", "Change"]);
+
+    let adds = Access::new(false, ["users:create"]);
+    let new = vec![Message::Open(Page::People), Message::WriteAccount(None)];
+    let drawn = draw_for(adds, new);
+    shows(&drawn, &["Signs in as", "somebody who only watches"]);
+    assert!(!drawn.contains("They are"), "{drawn}");
 }
 
 #[test]

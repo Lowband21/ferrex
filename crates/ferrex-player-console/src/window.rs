@@ -3,13 +3,14 @@
 
 use ferrex_api_types::api::types::playback::Watching;
 use ferrex_console::{
+    access::Access,
     activity,
     ask::Ask,
     day,
     desk::{self, Desk, Place},
     machine::Samples,
 };
-use ferrex_player_kit::{Change, Kit, Panes, workbench::STRIP};
+use ferrex_player_kit::{Change, Kit, Panes, action::Action, workbench::STRIP};
 use iced::{Element, widget::image::Handle};
 use std::{collections::BTreeMap, ops::Deref};
 
@@ -58,10 +59,11 @@ impl Deref for Window {
 }
 
 impl Window {
-    /// A window with the panes as this device remembers them.
-    pub fn new(place: Place, panes: Panes) -> Self {
+    /// A window for somebody who may do this, with the panes as this device
+    /// remembers them.
+    pub fn new(place: Place, access: Access, panes: Panes) -> Self {
         Self {
-            desk: Desk::new(place),
+            desk: Desk::new(place, access),
             panes,
             ..Self::default()
         }
@@ -109,6 +111,15 @@ impl Window {
 
     fn keep(&self) -> Effect {
         Effect::KeepPanes(self.panes.clone())
+    }
+
+    /// A button for what the account may do. There is none for anything else.
+    pub(crate) fn offer<'a>(
+        &self,
+        button: Action<'a, desk::Message>,
+        message: desk::Message,
+    ) -> Option<Action<'a, desk::Message>> {
+        self.desk.may(&message).then(|| button.on_press(message))
     }
 
     /// Draws all of it.

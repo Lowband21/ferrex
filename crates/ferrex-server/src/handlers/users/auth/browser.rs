@@ -19,8 +19,8 @@ use axum::{
 };
 use chrono::Utc;
 use ferrex_console::{
+    access::Access,
     browser::{GO_ON, Login, OURS, Person},
-    page::RIGHTS,
 };
 use ferrex_core::{
     api::types::ApiResponse,
@@ -164,8 +164,10 @@ pub async fn leave(
 fn person(user: &User, rights: &UserPermissions) -> Person {
     Person {
         name: user.display_name.clone(),
-        looks_after: rights.has_role("admin")
-            || rights.has_any_permission(&RIGHTS),
+        access: Access::new(
+            rights.has_role("admin"),
+            rights.granted_permissions(),
+        ),
     }
 }
 

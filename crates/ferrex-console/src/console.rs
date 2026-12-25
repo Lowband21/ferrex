@@ -5,6 +5,7 @@
 //! the answers to [`Console::answer`]. What to show is always here.
 
 use crate::{
+    access::Access,
     ask::{Answer, Ask, Method, Request, Trouble, done, read},
     backup::{self, Backups},
     changes::ChangesDesk,
@@ -13,7 +14,7 @@ use crate::{
     health::{self, Health},
     jobs::{self, Jobs},
     libraries::{self, Libraries, Library},
-    log::{Level, Line, Page as LogPage, Question},
+    log::{self, Level, Line, Page as LogPage, Question},
     machine::{self, Machine, Measurements},
     page::Page,
     people::{self, People},
@@ -32,6 +33,8 @@ use std::collections::BTreeMap;
 /// Everything the console knows and shows.
 #[derive(Debug, Default)]
 pub struct Console {
+    /// What the account may do here.
+    pub access: Access,
     page: Page,
     /// Whether the log is open below every page.
     log_open: bool,
@@ -129,20 +132,40 @@ impl Feed {
     ];
 
     fn of(ask: &Ask) -> Option<Self> {
-        Some(match ask {
-            Ask::Health => Self::Health,
-            Ask::Machine => Self::Machine,
-            Ask::Activity => Self::Activity,
-            Ask::Devices => Self::Devices,
-            Ask::Settings => Self::Settings,
-            Ask::LogNews => Self::Log,
-            Ask::Backups => Self::Backups,
-            Ask::People => Self::People,
-            Ask::Libraries => Self::Libraries,
-            Ask::Day => Self::Day,
-            Ask::Jobs => Self::Jobs,
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|feed| feed.ask() == *ask)
+    }
+
+    fn ask(self) -> Ask {
+        match self {
+            Self::Health => Ask::Health,
+            Self::Machine => Ask::Machine,
+            Self::Activity => Ask::Activity,
+            Self::Devices => Ask::Devices,
+            Self::Settings => Ask::Settings,
+            Self::Log => Ask::LogNews,
+            Self::Backups => Ask::Backups,
+            Self::Jobs => Ask::Jobs,
+            Self::People => Ask::People,
+            Self::Libraries => Ask::Libraries,
+            Self::Day => Ask::Day,
+        }
+    }
+
+    /// Where the server tells it.
+    fn route(self) -> &'static str {
+        match self {
+            Self::Health => health::HEALTH,
+            Self::Machine => machine::MACHINE,
+            Self::Activity => playback_routes::ACTIVITY,
+            Self::Devices => playback_routes::DEVICES,
+            Self::Settings => wire::SETTINGS,
+            Self::Log => log::LOG,
+            Self::Backups => backup::BACKUPS,
+            Self::Jobs => jobs::JOBS,
+            Self::People => people::PEOPLE,
+            Self::Libraries => libraries::LIBRARIES,
+            Self::Day => day::DAY,
+        }
     }
 }
 
@@ -172,6 +195,20 @@ pub struct Notice {
 const GOOD_NEWS: i64 = 5_000;
 
 impl Console {
+    /// A console for somebody who may do this. The first page of their menu
+    /// is open.
+    pub fn new(access: Access) -> Self {
+        let first = access.menu().find_map(|(_, pages)| pages.first().copied());
+        Self {
+            page: first.unwrap_or_default(),
+            settings: SettingsDesk::new(
+                access.allows(Method::Put, wire::SETTINGS),
+            ),
+            access,
+            ..Self::default()
+        }
+    }
+
     /// What is open.
     pub fn page(&self) -> Page {
         self.page
@@ -216,8 +253,12 @@ impl Console {
         self.due()
     }
 
-    /// How often to ask, in milliseconds, while the page is open.
+    /// How often to ask, in milliseconds, while the page is open. Nobody is
+    /// asked for what the account may not see.
     fn every(&self, feed: Feed) -> Option<i64> {
+        if !self.access.reads(feed.route()) {
+            return None;
+        }
         let (page, log) = (self.page, self.log_open);
         let watched = matches!(page, Page::Overview | Page::Activity);
         Some(match feed {
@@ -286,30 +327,15 @@ impl Console {
             // Whoever does not answer is asked less and less often.
             let pause = every << timing.failed.min(3);
             timing.due_at = now + pause.min(30_000.max(every));
-            let (ask, path) = match feed {
-                Feed::Health => (Ask::Health, health::HEALTH.to_owned()),
+            let path = match feed {
                 Feed::Machine => {
                     let after = self.machine.after();
-                    let path = format!("{}?after={after}", machine::MACHINE);
-                    (Ask::Machine, path)
+                    format!("{}?after={after}", feed.route())
                 }
-                Feed::Activity => {
-                    (Ask::Activity, playback_routes::ACTIVITY.to_owned())
-                }
-                Feed::Devices => {
-                    (Ask::Devices, playback_routes::DEVICES.to_owned())
-                }
-                Feed::Settings => (Ask::Settings, wire::SETTINGS.to_owned()),
-                Feed::Log => (Ask::LogNews, self.log.news().address()),
-                Feed::Backups => (Ask::Backups, backup::BACKUPS.to_owned()),
-                Feed::People => (Ask::People, people::PEOPLE.to_owned()),
-                Feed::Libraries => {
-                    (Ask::Libraries, libraries::LIBRARIES.to_owned())
-                }
-                Feed::Day => (Ask::Day, day::DAY.to_owned()),
-                Feed::Jobs => (Ask::Jobs, jobs::JOBS.to_owned()),
+                Feed::Log => self.log.news().address(),
+                _ => feed.route().to_owned(),
             };
-            requests.push(get(ask, path));
+            requests.push(get(feed.ask(), path));
         }
         requests
     }
@@ -430,7 +456,8 @@ impl Console {
         self.lost_at
     }
 
-    /// Whether this account may not see what a page is about.
+    /// Whether this account may not see what a page is about. Its rights may
+    /// have changed since the console was opened.
     pub fn is_denied(&self, page: Page) -> bool {
         let feed = match page {
             Page::Overview => Feed::Health,
@@ -442,7 +469,8 @@ impl Console {
             Page::Libraries => Feed::Libraries,
             _ => Feed::Settings,
         };
-        self.feeds.get(&feed).is_some_and(|timing| timing.denied)
+        let denied = self.feeds.get(&feed).is_some_and(|timing| timing.denied);
+        denied || !self.access.opens(page)
     }
 
     /// Looks at one setting, with what was changed about it earlier.
@@ -927,7 +955,7 @@ mod tests {
 
     #[test]
     fn only_what_the_page_shows_is_asked_for() {
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         let first = asks(&console.tick(at(0)));
         assert!(first.contains(&Ask::Machine), "the overview has it");
         assert!(!first.contains(&Ask::Backups));
@@ -938,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_server_that_is_gone_is_missed_after_the_second_time() {
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         console.tick(at(0));
         console.answer(Ask::Health, ok(WELL));
         for (seconds, lost) in [(10, false), (30, true)] {
@@ -954,7 +982,7 @@ mod tests {
 
     #[test]
     fn what_an_account_may_not_see_is_not_asked_for_again() {
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         console.tick(at(0));
         console.answer(Ask::Health, Ok((403, String::new())));
         assert!(console.is_denied(Page::Overview));
@@ -963,7 +991,7 @@ mod tests {
 
     #[test]
     fn a_button_is_busy_until_the_answer_comes() {
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         console.tick(at(0));
         let act = |console: &mut Console| {
             let path = "/somewhere".to_owned();
@@ -1007,7 +1035,7 @@ mod tests {
 
     #[test]
     fn only_the_latest_question_about_viewings_counts() {
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         console.tick(at(0));
         let viewing = |id: &str| {
             let text = r#"{"id":"ID","person":"Anna","device":null,
@@ -1051,7 +1079,7 @@ mod tests {
 
     #[test]
     fn the_log_is_followed_and_read_backwards() {
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         console.tick(at(0));
         console.answer(Ask::LogNews, ok(&page(10..13, true)));
         console.answer(Ask::LogNews, ok(&page(13..15, false)));

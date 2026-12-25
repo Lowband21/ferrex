@@ -8,11 +8,7 @@ use crate::{
     seam::{Line, RAIL, STRIP},
 };
 use dioxus::prelude::*;
-use ferrex_console::{
-    clock::Clock,
-    desk::Message,
-    page::{MENU, Page},
-};
+use ferrex_console::{clock::Clock, desk::Message, log::LOG, page::Page};
 
 /// The button that says yes to a question.
 pub const ANSWER: &str = "answer";
@@ -22,6 +18,7 @@ pub const ANSWER: &str = "answer";
 pub fn Frame() -> Element {
     let bench = use_context::<Bench>();
     let panes = bench.panes.read();
+    let logs = bench.desk.read().console.access.reads(LOG);
     let open = *bench.log.read();
     let asks = bench.desk.read().question.is_some();
     let rail = panes.length(RAIL);
@@ -41,18 +38,20 @@ pub fn Frame() -> Element {
                 Line { seam: RAIL }
                 {pages::view(bench)}
             }
-            footer { class: "foot",
-                {latest(bench)}
-                button {
-                    class: "action quiet",
-                    r#type: "button",
-                    "aria-expanded": "{open}",
-                    onclick: move |_| bench.flip_log(),
-                    {sign(if open { "chevron-down" } else { "chevron-up" })}
-                    span { "Log" }
+            if logs {
+                footer { class: "foot",
+                    {latest(bench)}
+                    button {
+                        class: "action quiet",
+                        r#type: "button",
+                        "aria-expanded": "{open}",
+                        onclick: move |_| bench.flip_log(),
+                        {sign(if open { "chevron-down" } else { "chevron-up" })}
+                        span { "Log" }
+                    }
                 }
             }
-            if open {
+            if logs && open {
                 Line { seam: STRIP, down: true, after: true }
                 section { class: "strip", height: "{strip}", {pages::log::strip(bench)} }
             }
@@ -82,8 +81,8 @@ fn Top() -> Element {
                 input {
                     id: "search",
                     r#type: "search",
-                    "aria-label": "Find a setting, person, title or log line",
-                    placeholder: "Find a setting, person, title or log line",
+                    "aria-label": "{desk.finds()}",
+                    placeholder: "{desk.finds()}",
                     autocomplete: "off",
                     spellcheck: "false",
                     value: "{text}",
@@ -169,10 +168,8 @@ fn notices(bench: Bench) -> Element {
 fn sections(bench: Bench) -> Element {
     let desk = bench.desk.read();
     let searching = !desk.search.trim().is_empty();
-    let groups = MENU.iter().map(|group| {
-        let pages = group.pages.iter().filter(|page| page.is_ready());
-        let pages = pages.map(|page| {
-            let page = *page;
+    let groups = desk.console.access.menu().map(|(title, pages)| {
+        let pages = pages.into_iter().map(|page| {
             let news = desk.news(page);
             let on = !searching && desk.page() == page;
             rsx! {
@@ -191,8 +188,8 @@ fn sections(bench: Bench) -> Element {
             }
         });
         rsx! {
-            div { key: "{group.title}", class: "pages",
-                h2 { "{group.title}" }
+            div { key: "{title}", class: "pages",
+                h2 { "{title}" }
                 {pages}
             }
         }

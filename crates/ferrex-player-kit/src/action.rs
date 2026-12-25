@@ -43,6 +43,7 @@ pub fn action<'a, Message: 'a>(
         on_press: None,
         id: None,
         busy: false,
+        disabled: false,
         width: Length::Shrink,
         place: Place::Below,
     }
@@ -59,6 +60,7 @@ pub struct Action<'a, Message> {
     on_press: Option<Message>,
     id: Option<Id>,
     busy: bool,
+    disabled: bool,
     width: Length,
     place: Place,
 }
@@ -144,6 +146,12 @@ impl<'a, Message> Action<'a, Message> {
         Self { busy, ..self }
     }
 
+    /// Shows that it cannot be pressed now.
+    #[must_use]
+    pub fn disabled(self, disabled: bool) -> Self {
+        Self { disabled, ..self }
+    }
+
     /// Names it, so that the keyboard can be sent here.
     #[must_use]
     pub fn id(self, id: impl Into<Id>) -> Self {
@@ -177,6 +185,7 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
     pub(crate) fn view(self, setting: Setting) -> Element<'a, Message> {
         let kit = self.kit;
         let (role, busy) = (self.role, self.busy);
+        let usable = !busy && !self.disabled;
         let sign = self.icon.map(|sign| icon(&kit, sign));
         let content: Element<'a, Message> = if self.only_icon {
             Row::new().push(sign).into()
@@ -225,7 +234,7 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
             Role::Lead => kit.ink(Ink::OnLead),
             _ => kit.mark(),
         }))
-        .on_press_maybe(self.on_press.filter(|_| !busy));
+        .on_press_maybe(self.on_press.filter(|_| usable));
         let control = match self.id {
             Some(id) => control.id(id),
             None => control,

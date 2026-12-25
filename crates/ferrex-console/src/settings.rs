@@ -1,11 +1,13 @@
 //! Looking at settings, changing them, and applying the changes together.
 
-use crate::clock::Clock;
+use crate::{access, ask::Method, clock::Clock};
 use ferrex_settings::{
     AUTOMATIC, Applies, Origin, Place, Value, catalog,
     change::{Change, Refusal},
     environment,
-    wire::{ChangeRequest, HistoryEntry, SettingView, SettingsView, Shape},
+    wire::{
+        ChangeRequest, HistoryEntry, SETTINGS, SettingView, SettingsView, Shape,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -20,6 +22,8 @@ pub struct SettingsDesk {
     /// What the field of every setting shows.
     fields: BTreeMap<String, Field>,
     sending: bool,
+    /// Whether the account may only look at them.
+    read_only: bool,
 }
 
 /// A value as something that can be typed, and the unit written beside it.
@@ -89,6 +93,37 @@ pub struct Layer {
 }
 
 impl SettingsDesk {
+    /// Settings that somebody may change, or only look at.
+    pub fn new(may_change: bool) -> Self {
+        Self {
+            read_only: !may_change,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this one can be changed from here.
+    pub fn may_change(&self, setting: &SettingView) -> bool {
+        !self.read_only
+            && !setting.locked
+            && setting.place == Place::Console
+            && setting.shape != Shape::Unknown
+    }
+
+    /// When a change of it counts, or why the account cannot make one.
+    pub fn when(&self, setting: &SettingView) -> String {
+        if self.read_only {
+            let help = access::help(Method::Put, SETTINGS);
+            return format!("Your account may not change it. {help}");
+        }
+        match setting.applies {
+            Applies::AtOnce => "A change counts at once.",
+            Applies::Restart => {
+                "A change counts after the server's next restart."
+            }
+        }
+        .into()
+    }
+
     /// Takes in what the server says. Drafts stay, except where the server
     /// already has what they want.
     pub fn show(&mut self, view: SettingsView) {
@@ -150,9 +185,14 @@ impl SettingsDesk {
         all.find(|setting| setting.key == key)
     }
 
+    /// The same, if it can be changed from here.
+    fn changeable(&self, key: &str) -> Option<&SettingView> {
+        self.setting(key).filter(|one| self.may_change(one))
+    }
+
     /// Someone typed into a field.
     pub fn type_text(&mut self, key: &str, text: String) {
-        let Some(setting) = self.setting(key).filter(|s| may_change(s)) else {
+        let Some(setting) = self.changeable(key) else {
             return;
         };
         let unit = self.fields.get(key).and_then(|field| field.unit.clone());
@@ -198,7 +238,7 @@ impl SettingsDesk {
 
     /// Someone chose a value.
     pub fn choose(&mut self, key: &str, value: Value) {
-        let Some(setting) = self.setting(key).filter(|s| may_change(s)) else {
+        let Some(setting) = self.changeable(key) else {
             return;
         };
         let checked = catalog::find(key)
@@ -213,7 +253,7 @@ impl SettingsDesk {
 
     /// Back to what the system declares, or to the default.
     pub fn unset(&mut self, key: &str) {
-        let Some(setting) = self.setting(key).filter(|s| may_change(s)) else {
+        let Some(setting) = self.changeable(key) else {
             return;
         };
         let from = setting.set.clone();
@@ -310,7 +350,7 @@ impl SettingsDesk {
             return Mark::Default;
         };
         match setting.origin {
-            _ if !may_change(setting) => Mark::Locked,
+            _ if !self.may_change(setting) => Mark::Locked,
             Origin::Default => Mark::Default,
             Origin::Declared => Mark::Declared,
             Origin::Set => Mark::Set,
@@ -320,15 +360,16 @@ impl SettingsDesk {
     /// The same in words.
     pub fn source(&self, key: &str) -> String {
         let by = self.declared_by();
-        let machine = self
-            .setting(key)
-            .is_some_and(|setting| setting.place == Place::Machine);
+        let setting = self.setting(key);
+        let machine = setting.is_some_and(|one| one.place == Place::Machine);
+        let locked = setting.is_some_and(|one| one.locked);
         match self.mark(key) {
             Mark::Default => "Default".into(),
             Mark::Declared => format!("From {by}"),
             Mark::Set => "Set here".into(),
             Mark::Locked if machine => "Only on the machine".into(),
-            Mark::Locked => format!("Locked by {by}"),
+            Mark::Locked if locked => format!("Locked by {by}"),
+            Mark::Locked => "Read only".into(),
             Mark::Draft => "Not applied yet".into(),
         }
     }
@@ -642,14 +683,6 @@ fn is_automatic(shape: &Shape) -> bool {
     )
 }
 
-/// When a change of a setting counts.
-pub fn when(setting: &SettingView) -> &'static str {
-    match setting.applies {
-        Applies::AtOnce => "A change counts at once.",
-        Applies::Restart => "A change counts after the server's next restart.",
-    }
-}
-
 /// What an earlier change did to a setting, who made it, and when.
 pub fn step(
     setting: &SettingView,
@@ -666,13 +699,6 @@ pub fn step(
         None => String::new(),
     };
     format!("{to}, by {} {}", entry.by, clock.say(&entry.at))
-}
-
-/// Whether this setting can be changed from here.
-pub fn may_change(setting: &SettingView) -> bool {
-    !setting.locked
-        && setting.place == Place::Console
-        && setting.shape != Shape::Unknown
 }
 
 /// Reads typed text the way the setting wants it.
@@ -922,6 +948,20 @@ mod tests {
         assert_eq!(desk.bar(), None);
         assert_eq!(desk.source("folders.media"), "Locked by NixOS");
         assert_eq!(desk.source("conversion.ffmpeg"), "Only on the machine");
+    }
+
+    #[test]
+    fn whoever_may_only_look_is_told_so() {
+        let mut desk = SettingsDesk::new(false);
+        desk.show(view(&[], 1));
+        desk.type_text(EVERY, "5m".into());
+        desk.choose(EVERY, "5m".into());
+        desk.step(EVERY, 1);
+        assert_eq!(desk.bar(), None);
+        assert_eq!(desk.source(EVERY), "Read only");
+        assert_eq!(desk.source("folders.media"), "Locked by NixOS");
+        let said = desk.when(desk.setting(EVERY).unwrap());
+        assert!(said.contains("\u{201c}Change settings\u{201d}"), "{said}");
     }
 
     #[test]

@@ -33,12 +33,13 @@ pub fn view(bench: Bench) -> Parts {
     let main = if all.all.is_empty() {
         let words = "Add one with your films or series. Ferrex only reads \
                      the files and never changes them.";
+        let words = desk.without_library(words);
         let add = add.lead().view(bench);
-        nothing_yet("library", "There is no library yet", words, add)
+        nothing_yet("library", "There is no library yet", &words, add)
     } else {
         let idle = all.idle().next().is_some();
-        let every = action("Scan all");
-        let every = every.on_press_maybe(idle.then_some(Message::ScanAll));
+        let every = action("Scan all").off(!idle);
+        let every = every.on_press(Message::ScanAll);
         let trail = rsx! {
             div { class: "group", {every.view(bench)} {add.view(bench)} }
         };

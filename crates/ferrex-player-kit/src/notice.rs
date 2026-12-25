@@ -54,8 +54,11 @@ crate::opaque_debug!(Attention);
 impl<'a, Message> Attention<'a, Message> {
     /// Adds a next step. The most useful one comes first.
     #[must_use]
-    pub fn action(mut self, action: Action<'a, Message>) -> Self {
-        self.actions.push(action);
+    pub fn action(
+        mut self,
+        action: impl Into<Option<Action<'a, Message>>>,
+    ) -> Self {
+        self.actions.extend(action.into());
         self
     }
 
@@ -224,8 +227,11 @@ crate::opaque_debug!(State);
 impl<'a, Message> State<'a, Message> {
     /// Adds a next step.
     #[must_use]
-    pub fn action(mut self, action: Action<'a, Message>) -> Self {
-        self.actions.push(action);
+    pub fn action(
+        mut self,
+        action: impl Into<Option<Action<'a, Message>>>,
+    ) -> Self {
+        self.actions.extend(action.into());
         self
     }
 }

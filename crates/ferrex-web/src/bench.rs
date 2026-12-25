@@ -64,12 +64,12 @@ impl Bench {
             return;
         }
         *self.visit.write() += 1;
-        if let State::In(Person { name, .. }) = &state {
-            let person = name.clone();
-            let mut desk = Desk::new(Place {
+        if let State::In(Person { name, access }) = &state {
+            let place = Place {
                 server: web::host(),
-                person,
-            });
+                person: name.clone(),
+            };
+            let mut desk = Desk::new(place, access.clone());
             desk.console.open_log(*self.log.peek());
             self.desk.set(desk);
             self.act(Message::Tick(web::now()));

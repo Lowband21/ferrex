@@ -62,12 +62,10 @@ async fn a_browser_signs_in_goes_on_and_leaves(pool: PgPool) -> Result<()> {
         .await;
     answer.assert_status_ok();
     assert!(!answer.text().contains("token"), "no script may see it");
-    let anna = Person {
-        name: "Anna".into(),
-        looks_after: true,
-    };
     let first = cookies(&answer);
-    assert_eq!(data::<Person>(answer.json()), anna);
+    let anna = data::<Person>(answer.json());
+    assert_eq!(anna.name, "Anna");
+    assert!(anna.access.is_administrator());
 
     let who = server.get(SESSION).add_header("cookie", &first).await;
     assert_eq!(data::<Person>(who.json()), anna);

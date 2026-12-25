@@ -130,11 +130,6 @@ impl UserPermissions {
         self.has_role(roles::ADMIN) || self.has_permission(permission)
     }
 
-    /// Check if the user has any of the specified permissions
-    pub fn has_any_permission(&self, permissions: &[&str]) -> bool {
-        permissions.iter().any(|p| self.has_permission(p))
-    }
-
     /// Check if the user has all of the specified permissions
     pub fn has_all_permissions(&self, permissions: &[&str]) -> bool {
         permissions.iter().all(|p| self.has_permission(p))
@@ -277,9 +272,6 @@ mod tests {
         assert!(user_perms.has_permission("users:read"));
         assert!(!user_perms.has_permission("unknown:permission"));
 
-        assert!(
-            user_perms.has_any_permission(&["media:stream", "media:delete"])
-        );
         assert!(
             !user_perms.has_all_permissions(&["media:stream", "media:delete"])
         );

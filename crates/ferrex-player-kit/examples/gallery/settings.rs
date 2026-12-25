@@ -208,7 +208,7 @@ fn rows(app: &Gallery, changed: bool) -> Element<'_, Message> {
             field::path(kit, "/mnt/media", Message::Nothing).locked(true),
         )
         .help("Where every library lives")
-        .source(Source::Locked("NixOS".into())),
+        .source(Source::Locked("Locked in NixOS".into())),
     ];
     let rows = rows.into_iter().enumerate().map(|(index, row)| {
         let row = row

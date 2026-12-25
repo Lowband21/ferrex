@@ -4,22 +4,25 @@
 //! Set `FERREX_CONSOLE_PICTURES` to a folder to keep what was drawn.
 
 use ferrex_console::{
+    access::Access,
     activity,
     ask::{Answer, Ask},
+    clock::Clock,
     desk::{self, Message as Do, Place, Subject, Tab},
     libraries::Edit as Change,
-    page::Page,
+    page::{MENU, Page},
     people::Edit,
     sample::{
-        answer, changes, coverage, devices, history, jobs, key, libraries,
-        news, people, place, poster, reply, settings, statistics,
+        NOW, answer, changes, coverage, devices, history, jobs, key, libraries,
+        news, only_people, only_reads, people, place, poster, reply, settings,
+        statistics,
     },
 };
 use ferrex_player_console::{Effect, Message, Window};
 use ferrex_player_kit::{Kit, Panes};
 use ferrex_settings::Value;
 use iced::{
-    Point, Rectangle, Size,
+    Event, Point, Rectangle, Size,
     advanced::widget::{Id, Operation, operation::Focusable},
     mouse,
     widget::image::Handle,
@@ -39,17 +42,24 @@ use uuid::Uuid;
 mod stage;
 use stage::Stage;
 
+const BACKUP: &str = "ferrex-20261224-030000-schedule.tar";
+
 fn ok(data: &impl Serialize) -> Answer {
     Ok((200, answer(data)))
 }
 
-/// A console that has heard from its server.
-fn desk() -> Window {
+/// A console that has not heard anything yet.
+fn window(access: Access) -> Window {
     let place = Place {
         server: "Attic".into(),
         person: "Anna".into(),
     };
-    let mut desk = Window::new(place, Panes::default());
+    Window::new(place, access, Panes::default())
+}
+
+/// A console that has heard from its server.
+fn desk() -> Window {
+    let mut desk = window(Access::all());
     for message in news() {
         act(&mut desk, message);
     }
@@ -77,16 +87,24 @@ fn act(window: &mut Window, message: Do) -> Vec<desk::Effect> {
 }
 
 /// Has the server answer what the desk asks, and what it asks because of
-/// that.
+/// that. It never asks for what the account may not do.
 fn settle(window: &mut Window, mut effects: Vec<desk::Effect>) {
     while let Some(effect) = effects.pop() {
         let desk::Effect::Ask(request) = effect else {
             continue;
         };
+        let (method, path) = (request.method, &request.path);
+        assert!(window.console.access.allows(method, path), "{path}");
         if let Some(answer) = reply(&request) {
             effects.extend(act(window, Do::Answered(request.ask, answer)));
         }
     }
+}
+
+/// Does something, and waits until the server has answered.
+fn go(window: &mut Window, message: Do) {
+    let effects = act(window, message);
+    settle(window, effects);
 }
 
 fn keep(name: &str, desk: &Window, kit: &Kit, size: Size) {
@@ -149,8 +167,7 @@ fn tour(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     show("log", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::Backups));
-    let backup = "ferrex-20261224-030000-schedule.tar";
-    act(&mut desk, Do::Look(Subject::Backup(backup.into())));
+    act(&mut desk, Do::Look(Subject::Backup(BACKUP.into())));
     show("backups", &desk, &kit, usual);
 
     let shelves = libraries().all;
@@ -238,9 +255,77 @@ fn tour(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     }
 }
 
+/// Something that a part of a page explains.
+fn something(page: Page, tab: Tab) -> Option<Subject> {
+    Some(match (page, tab) {
+        (Page::Activity, Tab::Now) => Subject::Stream(key(2)),
+        (Page::Jobs, _) => Subject::Failure(jobs().failed.remove(0).which),
+        (Page::Log, _) => Subject::Line(238),
+        (Page::Backups, _) => Subject::Backup(BACKUP.into()),
+        (Page::Playback, _) => Subject::Device(devices()[1].id.to_string()),
+        (Page::Libraries, Tab::Scanning) => {
+            Subject::Setting("scanning.watch.every".into())
+        }
+        (Page::People, Tab::Accounts) => {
+            Subject::Account(people().accounts.remove(2).id)
+        }
+        (Page::People, Tab::Changes) => {
+            Subject::Change(changes().changes.remove(0).id)
+        }
+        _ => return None,
+    })
+}
+
+/// What somebody finds who may do less: every part of the pages that open for
+/// them, with something explained, a page that does not open, and the forms
+/// that they may fill in.
+fn visit(
+    who: &str,
+    access: Access,
+    mut show: impl FnMut(&str, &Window, &Kit, Size),
+) {
+    let kit = Kit::new(1.0);
+    let mut desk = window(access.clone());
+    go(&mut desk, Do::Tick(Clock::new(NOW, 60)));
+    let all = || MENU.iter().flat_map(|group| group.pages).copied();
+    let open = all().filter(|page| access.opens(*page));
+    let closed = all().find(|page| !access.opens(*page));
+    for page in open.chain(closed) {
+        let tabs = access.tabs(page).skip(1).map(Do::Tab);
+        let steps = std::iter::once(Do::Open(page)).chain(tabs);
+        for (part, step) in steps.enumerate() {
+            go(&mut desk, step);
+            if let Some(subject) = something(page, desk.tab) {
+                go(&mut desk, Do::Look(subject));
+            }
+            let name = format!("{who}-{}-{part}", page.name());
+            show(&name, &desk, &kit, Size::new(1440.0, 900.0));
+        }
+    }
+    let clara = people().accounts.remove(2).id;
+    for (form, account) in [("change", Some(clara)), ("new", None)] {
+        go(&mut desk, Do::Open(Page::People));
+        let write = Do::WriteAccount(account);
+        if !desk.may(&write) {
+            continue;
+        }
+        go(&mut desk, write);
+        go(&mut desk, Do::AllRights(true));
+        let tall = Size::new(1440.0, 1800.0);
+        show(&format!("{who}-{form}"), &desk, &kit, tall);
+    }
+}
+
+/// What two people find who may do less.
+fn visits(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
+    visit("only-reads", only_reads(), &mut show);
+    visit("only-people", only_people(), &mut show);
+}
+
 #[test]
 fn every_page_can_be_drawn() {
     tour(keep);
+    visits(keep);
 }
 
 /// The places of everything that takes the keyboard.
@@ -266,7 +351,7 @@ impl Operation for Keyboard {
 fn the_keyboard_reaches_whatever_the_pointer_can_press() {
     let mut stage = Stage::new(1440.0, 900.0);
     let renderer = &mut stage.renderer;
-    tour(|page, desk, kit, size| {
+    let mut reach = |page: &str, desk: &Window, kit: &Kit, size: Size| {
         let mut view = UserInterface::build(
             desk.view(kit),
             size,
@@ -301,7 +386,92 @@ fn the_keyboard_reaches_whatever_the_pointer_can_press() {
                 assert!(reached, "{page}: only the pointer gets to {place:?}");
             }
         }
-        assert!(pressed > 100, "{page}: {pressed}");
+        // A page that does not open has little more than the menu.
+        let all = desk.console.access.is_administrator();
+        let enough = if all { 100 } else { 20 };
+        assert!(pressed > enough, "{page}: {pressed}");
+    };
+    tour(&mut reach);
+    visits(&mut reach);
+}
+
+#[test]
+fn whatever_can_be_pressed_is_allowed() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let renderer = &mut stage.renderer;
+    let mut offered = 0;
+    visits(|page, desk, kit, _| {
+        // All of a page fits into this.
+        let size = Size::new(1440.0, 2400.0);
+        let mut view = UserInterface::build(
+            desk.view(kit),
+            size,
+            Cache::default(),
+            renderer,
+        );
+        let mut keyboard = Keyboard::default();
+        view.operate(renderer, &mut keyboard);
+        let mut said = Vec::new();
+        for control in &keyboard.0 {
+            // Some have several choices beside each other.
+            for share in [0.2, 0.5, 0.8] {
+                let x = control.x + share * control.width;
+                let position = Point::new(x, control.center_y());
+                let button = mouse::Button::Left;
+                let press = [
+                    mouse::Event::CursorMoved { position },
+                    mouse::Event::ButtonPressed(button),
+                    mouse::Event::ButtonReleased(button),
+                ];
+                // The second press closes a list that the first one opened.
+                for _ in 0..2 {
+                    view.update(
+                        &press.map(Event::Mouse),
+                        mouse::Cursor::Available(position),
+                        renderer,
+                        &mut clipboard::Null,
+                        &mut said,
+                    );
+                }
+            }
+        }
+        for message in said {
+            let Message::Desk(message) = message else {
+                continue;
+            };
+            assert!(desk.may(&message), "{page}: {message:?}");
+            offered += 1;
+        }
+    });
+    assert!(offered > 100, "{offered}");
+}
+
+#[test]
+fn whoever_only_looks_finds_no_button_that_changes_something() {
+    let mut stage = Stage::new(1440.0, 1800.0);
+    visit("only-reads", only_reads(), |name, desk, kit, _| {
+        let mut has = |words: &str| stage.find(desk.view(kit), words).is_some();
+        let missing: &[&str] = match (desk.page(), desk.tab) {
+            // The disks belong to the libraries.
+            (Page::Overview, _) => &["Storage"],
+            (Page::Activity, _) => &["Stop"],
+            (Page::Jobs, _) => &["Run now", "Try again", "Forget"],
+            (Page::Playback, _) => &["Test hardware"],
+            (Page::Backups, _) => {
+                &["Bring one in", "Back up now", "Restore", "Delete"]
+            }
+            (Page::People, Tab::Accounts) => {
+                &["Add a person", "Sign out", "Change", "Delete"]
+            }
+            (Page::Network, _) => {
+                assert!(has("Read only"));
+                &[]
+            }
+            _ => &[],
+        };
+        for words in missing {
+            assert!(!has(words), "{name}: {words}");
+        }
     });
 }
 

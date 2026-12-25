@@ -7,7 +7,7 @@ use ferrex_console::{
     console::Console,
     desk::{Message, Subject},
     page::Page,
-    settings::{Mark, may_change, say, step, when},
+    settings::{Mark, say, step},
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Seam, Source, Type, above, action, attention, bar, changes,
@@ -170,14 +170,13 @@ pub(super) fn row<'a>(
 }
 
 fn source<'a>(console: &'a Console, one: &SettingView) -> Source<'a> {
-    let by = console.settings.view();
-    let by = by.and_then(|view| view.declared_by.as_deref());
-    let by = by.unwrap_or("the system");
-    match console.settings.mark(&one.key) {
+    let settings = &console.settings;
+    let by = settings.view().and_then(|view| view.declared_by.as_deref());
+    match settings.mark(&one.key) {
         Mark::Default => Source::Default,
-        Mark::Declared => Source::Declared(by.into()),
+        Mark::Declared => Source::Declared(by.unwrap_or("the system").into()),
         Mark::Set => Source::Here,
-        Mark::Locked => Source::Locked(by.into()),
+        Mark::Locked => Source::Locked(settings.source(&one.key).into()),
         Mark::Draft => Source::Pending,
     }
 }
@@ -188,7 +187,7 @@ fn control<'a>(
     one: &'a SettingView,
 ) -> Element<'a, Message> {
     let settings = &desk.console.settings;
-    let locked = !may_change(one);
+    let locked = !settings.may_change(one);
     let key = || one.key.clone();
     let text = settings.text(&one.key);
     let choose = {
@@ -290,7 +289,8 @@ fn explanation<'a>(
     let mut words = Column::new()
         .push(prose(kit, one.help.as_str(), Type::Small, Ink::Soft))
         .spacing(kit.px(space::SMALL));
-    words = words.push(prose(kit, when(one), Type::Small, Ink::Dim));
+    let when = settings.when(one);
+    words = words.push(prose(kit, when, Type::Small, Ink::Dim));
     if settings.changed_elsewhere(&one.key) {
         let words_ = "Somebody else changed it in the meantime.";
         words = words.push(prose(kit, words_, Type::Small, Ink::Attention));
@@ -380,11 +380,9 @@ fn earlier<'a>(
         let words = label(kit, words).size(Type::Small).ink(Ink::Soft).fill();
         // Only the latest change can be taken back without surprises.
         let undo = (i == 0 && entry.steps.iter().all(|step| !step.secret))
-            .then(|| {
-                action(kit, "Undo")
-                    .quiet()
-                    .on_press(Message::Undo(entry.id))
-            });
+            .then(|| action(kit, "Undo").quiet());
+        let undo =
+            undo.and_then(|undo| desk.offer(undo, Message::Undo(entry.id)));
         Row::new()
             .push(words)
             .push(undo)

@@ -11,7 +11,7 @@ use ferrex_console::{
     first::{self, Step},
     health::{Need, Remedy},
     libraries::{Library, size},
-    page::Page,
+    page::{Page, Tile},
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Seam, Shade, Type,
@@ -46,6 +46,9 @@ const WALL: Size = Size::new(860.0, 580.0);
 /// The least width of a stream, so that its title is readable.
 const TILE: f32 = 210.0;
 
+/// A part of the wall, if somebody may see it.
+type Shown<'a> = Option<Element<'a, window::Message>>;
+
 pub(super) fn view<'a>(
     desk: &'a Window,
     kit: &Kit,
@@ -53,31 +56,24 @@ pub(super) fn view<'a>(
     let kit = *kit;
     let wall = responsive(move |size| {
         let kit = &kit;
-        let [
-            watching,
-            needed,
-            machine,
-            converter,
-            storage,
-            libraries,
-            day,
-        ] = [
-            watching(desk, kit),
-            needed(desk, kit),
-            machine(desk, kit),
-            converter(desk, kit),
-            storage(desk, kit),
-            libraries(desk, kit),
-            day(desk, kit),
-        ]
-        .map(|part| part.map(window::Message::Desk));
+        let part =
+            |tile, draw: fn(&'a Window, &Kit) -> Element<'a, Message>| {
+                let shown = desk.console.access.shows(tile);
+                shown.then(|| draw(desk, kit).map(window::Message::Desk))
+            };
+        let watching = part(Tile::Watching, watching);
+        let needed = part(Tile::Needed, needed);
+        let machine = part(Tile::Machine, machine);
+        let converter = part(Tile::Conversion, converter);
+        let storage = part(Tile::Storage, storage);
+        let libraries = part(Tile::Libraries, libraries);
+        let day = part(Tile::Day, day);
         let room = size * (1.0 / kit.scale());
         if room.width < WALL.width || room.height < WALL.height {
-            let part = |content: Element<'a, window::Message>, units: f32| {
-                surface(Paint::none(), content)
-                    .width(Length::Fill)
-                    .height(kit.px(units))
-                    .into()
+            let part = |content: Shown<'a>, units: f32| -> Shown<'a> {
+                let part = surface(Paint::none(), content?);
+                let part = part.width(Length::Fill).height(kit.px(units));
+                Some(part.into())
             };
             // Up to three needs are there with their buttons.
             let health = desk.console.health.as_ref();
@@ -95,35 +91,52 @@ pub(super) fn view<'a>(
                 part(converter, 210.0),
                 part(day, 200.0),
             ];
+            let parts = parts.into_iter().flatten();
             let parts = Column::with_children(parts).spacing(kit.px(7.0));
             return scroll(kit, parts).into();
         }
-        let panes = &desk.panes;
-        let moved = window::Message::Moved;
-        let top =
-            split(kit, WATCHING, panes, watching, needed).on_change(moved);
-        let middle =
-            split(kit, CONVERSION, panes, converter, storage).on_change(moved);
-        let middle =
-            split(kit, MACHINE, panes, machine, middle).on_change(moved);
-        let bottom =
-            split(kit, LIBRARIES, panes, libraries, day).on_change(moved);
-        let below = split(kit, MIDDLE, panes, middle, bottom)
-            .down()
-            .on_change(moved);
-        split(kit, TOP, panes, top, below)
-            .down()
-            .on_change(moved)
-            .into()
+        let beside = |seam, first: Shown<'a>, second: Shown<'a>| {
+            both(first, second, |first, second| {
+                split(kit, seam, &desk.panes, first, second)
+                    .on_change(window::Message::Moved)
+                    .into()
+            })
+        };
+        let below = |seam, first: Shown<'a>, second: Shown<'a>| {
+            both(first, second, |first, second| {
+                split(kit, seam, &desk.panes, first, second)
+                    .down()
+                    .on_change(window::Message::Moved)
+                    .into()
+            })
+        };
+        let top = beside(WATCHING, watching, needed);
+        let middle = beside(CONVERSION, converter, storage);
+        let middle = beside(MACHINE, machine, middle);
+        let bottom = beside(LIBRARIES, libraries, day);
+        below(TOP, top, below(MIDDLE, middle, bottom))
+            .unwrap_or_else(|| Space::new().into())
     });
     Parts::new(wall)
+}
+
+/// Joins two parts, or takes the only one that there is.
+fn both<T>(
+    first: Option<T>,
+    second: Option<T>,
+    join: impl FnOnce(T, T) -> T,
+) -> Option<T> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(join(first, second)),
+        (one, other) => one.or(other),
+    }
 }
 
 /// Everyone who is watching, each on an image of what is playing.
 fn watching<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
     // Nobody can watch anything yet.
     if let Some(steps) = first::steps(&desk.console) {
-        return beginning(kit, steps);
+        return beginning(desk, kit, steps);
     }
     let head = bar(kit, "Watching now");
     let Some(now) = &desk.console.activity else {
@@ -162,7 +175,11 @@ fn watching<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
 }
 
 /// What leads to the first film. The next step stands out.
-fn beginning<'a>(kit: &Kit, steps: [Step; 3]) -> Element<'a, Message> {
+fn beginning<'a>(
+    desk: &Window,
+    kit: &Kit,
+    steps: [Step; 3],
+) -> Element<'a, Message> {
     let head = bar(kit, first::title(&steps));
     let next = steps.iter().position(|step| !step.done);
     let steps = steps.into_iter().enumerate().map(|(at, step)| {
@@ -190,7 +207,7 @@ fn beginning<'a>(kit: &Kit, steps: [Step; 3]) -> Element<'a, Message> {
         let remedy = step.remedy.and_then(|remedy| {
             let button = action(kit, remedy.word()?);
             let button = if leads { button.lead() } else { button };
-            Some(button.on_press(Message::Remedy(remedy)))
+            desk.offer(button, Message::Remedy(remedy))
         });
         let line = Row::new()
             .push(sign)
@@ -485,18 +502,18 @@ fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         return waiting(kit, "Libraries");
     };
     if all.all.is_empty() {
-        let words = "Add one with your films or series.";
-        let add = action(kit, "Add a library").on_press(Message::Remedy(
-            Remedy::OpenLibrary { id: String::new() },
-        ));
+        let words = desk.without_library("Add one with your films or series.");
+        let add = Remedy::OpenLibrary { id: String::new() };
+        let add =
+            desk.offer(action(kit, "Add a library"), Message::Remedy(add));
         let nothing =
             empty(kit, Icon::Library, "There is no library yet", words);
         let nothing = nothing.action(add);
         return panel(column![bar(kit, "Libraries"), nothing]).into();
     }
     let idle = all.idle().next().is_some();
-    let every = action(kit, "Scan all")
-        .on_press_maybe(idle.then_some(Message::ScanAll));
+    let every = action(kit, "Scan all").disabled(!idle);
+    let every = desk.offer(every, Message::ScanAll);
     let lines = all.all.iter().map(|one| line(desk, kit, one));
     let lines = scroll(kit, Column::with_children(lines));
     panel(column![bar(kit, "Libraries").action(every), lines]).into()
@@ -546,8 +563,8 @@ fn day<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
     let Some(day) = &desk.console.day else {
         return waiting(kit, "Last 24 hours");
     };
-    let head = bar(kit, "Last 24 hours")
-        .action(action(kit, "Jobs").on_press(Message::Open(Page::Jobs)));
+    let jobs = desk.offer(action(kit, "Jobs"), Message::Open(Page::Jobs));
+    let head = bar(kit, "Last 24 hours").action(jobs);
     let head = match day.failures() {
         Some(failures) => head.note(failures),
         None => head,

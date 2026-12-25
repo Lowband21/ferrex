@@ -751,8 +751,8 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
         ))
 }
 
-/// `admin_route_policy` says which permission each of them needs; add new ones
-/// there too.
+/// `ferrex_console::access` says which permission each of them needs; add new
+/// ones there too.
 pub(crate) fn admin_routes() -> Router<AppState> {
     let router = Router::new()
         .route(

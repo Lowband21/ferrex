@@ -1,8 +1,11 @@
 //! The way from an empty server to the first film.
 
 use crate::{
+    ask::Method,
     console::Console,
     health::{Remedy, number},
+    libraries::LIBRARIES,
+    people::PEOPLE,
 };
 
 /// Something that a new server needs.
@@ -19,16 +22,22 @@ pub struct Step {
 }
 
 /// What a server without a library still needs, in the order that helps most.
-/// One that has a library is past this.
+/// One that has a library is past this, and only somebody who may add one can
+/// get there.
 pub fn steps(console: &Console) -> Option<[Step; 3]> {
-    if !console.libraries.as_ref()?.all.is_empty() {
+    let may_add = |route| console.access.allows(Method::Post, route);
+    if !console.libraries.as_ref()?.all.is_empty() || !may_add(LIBRARIES) {
         return None;
     }
     let mut needs = console.health.as_ref()?.needs.iter();
     let key = needs.find(|need| need.key.starts_with("metadata:"));
+    let others = match may_add(PEOPLE) {
+        true => "You have one. The page People adds those of others.",
+        false => "You have one.",
+    };
     let account = Step {
         title: "An account",
-        words: "You have one. The page People adds those of others.".into(),
+        words: others.into(),
         done: true,
         remedy: None,
     };
@@ -65,6 +74,7 @@ pub fn title(steps: &[Step]) -> String {
 mod tests {
     use super::*;
     use crate::{
+        access::Access,
         health::{Health, Need, Weight},
         libraries::Libraries,
     };
@@ -84,7 +94,7 @@ mod tests {
             started_at: String::new(),
             needs,
         };
-        let mut console = Console::default();
+        let mut console = Console::new(Access::all());
         assert_eq!(steps(&console), None, "nothing is known yet");
         console.libraries = Some(Libraries::default());
         console.health = Some(health(vec![need]));

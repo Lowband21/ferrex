@@ -17,10 +17,11 @@ use ferrex_client_core::feature::{
     FeatureMethod, FeatureParameter, FeatureRequest,
 };
 use ferrex_console::{
+    access::Access,
     ask::{Answer, Method, Request, Trouble},
     clock::Clock,
     desk::{self, Download, Place},
-    page::{Page, RIGHTS},
+    page::Page,
 };
 use ferrex_player_console::{Effect, Window};
 use ferrex_player_kit::{Kit, Panes, focus};
@@ -40,9 +41,9 @@ const MOST: u32 = 16 << 20;
 #[derive(Debug, Default)]
 pub struct Console {
     window: Option<Window>,
-    /// The server and the account it was opened for. Another one gets a
-    /// console of its own.
-    owner: Option<(String, Uuid)>,
+    /// The server and the account it was opened for, and what the account may
+    /// do. Whenever one of them is another, a new console opens.
+    owner: Option<(String, Uuid, Access)>,
 }
 
 /// What happens to the console.
@@ -121,9 +122,14 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
 
 /// Whether the account may look after the server, at least in part.
 pub fn may_open(state: &State) -> bool {
+    access(state).looks_after()
+}
+
+/// What the account may do on the server.
+fn access(state: &State) -> Access {
     let rights = state.domains.auth.state.user_permissions.as_ref();
-    rights.is_some_and(|rights| {
-        rights.has_role("admin") || rights.has_any_permission(&RIGHTS)
+    rights.map_or_else(Access::default, |rights| {
+        Access::new(rights.has_role("admin"), rights.granted_permissions())
     })
 }
 
@@ -139,14 +145,15 @@ fn person(state: &State) -> String {
 fn open(state: &mut State, page: Option<Page>) -> Task<DomainMessage> {
     let rights = state.domains.auth.state.user_permissions.as_ref();
     let account = rights.map_or_else(Uuid::nil, |rights| rights.user_id);
-    let owner = Some((state.server_url.clone(), account));
+    let access = access(state);
+    let owner = Some((state.server_url.clone(), account, access.clone()));
     let known = &state.domains.console;
     if known.owner != owner || known.window.is_none() {
         let place = Place {
             server: host(&state.server_url),
             person: person(state),
         };
-        let window = Some(Window::new(place, stored_panes()));
+        let window = Some(Window::new(place, access, stored_panes()));
         state.domains.console = Console { window, owner };
     }
     let navigation =

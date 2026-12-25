@@ -1,6 +1,6 @@
 //! Backups: whether they are made, what is in them, and the way back.
 
-use super::{Parts, settings};
+use super::{Parts, offered, settings};
 use crate::window::Window;
 use ferrex_console::{
     backup::{BACKUP, Backup, NOTHING, PRIVATE},
@@ -26,15 +26,14 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     };
     let clock = desk.console.clock();
     let busy = known.busy.is_some() || desk.console.is_busy("backup");
-    let make = action(kit, "Back up now")
-        .lead()
-        .busy(busy)
-        .on_press(Message::BackUp);
-    let bring = action(kit, "Bring one in")
-        .busy(desk.is_bringing)
-        .on_press(Message::BringBackup);
-    let both = actions(kit, [bring, make]);
-    let head = statement(kit, known.summary(clock)).trail(both);
+    let make = action(kit, "Back up now").lead().busy(busy);
+    let bring = action(kit, "Bring one in").busy(desk.is_bringing);
+    let both = offered([
+        desk.offer(bring, Message::BringBackup),
+        desk.offer(make, Message::BackUp),
+    ]);
+    let head = statement(kit, known.summary(clock))
+        .trail(both.map(|both| actions(kit, both)));
     let head = match known.next(clock) {
         Some(next) => head.note(next, Ink::Soft),
         None => head,
@@ -82,12 +81,12 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
             .extend(settings::rows(desk, kit, section));
     }
     let nothing = Question::StartFromNothing;
-    let nothing = action(kit, "Start from nothing")
-        .danger()
-        .busy(desk.console.is_busy(&nothing.about()))
-        .on_press(Message::Ask(nothing));
-    let last = statement(kit, "Begin again").note(NOTHING, Ink::Dim);
-    all = all.push(last.trail(nothing));
+    let busy = desk.console.is_busy(&nothing.about());
+    let button = action(kit, "Start from nothing").danger().busy(busy);
+    if let Some(button) = desk.offer(button, Message::Ask(nothing)) {
+        let last = statement(kit, "Begin again").note(NOTHING, Ink::Dim);
+        all = all.push(last.trail(button));
+    }
     let list = above(panel(scroll(kit, all)), settings::bar_of(desk, kit));
     let section: Vec<_> = section.into_iter().collect();
     if let Some(details) = settings::details(desk, kit, &section) {
@@ -126,20 +125,21 @@ fn details<'a>(
         name: one.name.clone(),
         made,
     };
-    let may = one.problem.is_none();
-    let actions = [
-        action(kit, "Delete")
-            .danger()
-            .on_press(Message::Ask(remove)),
-        action(kit, "Download").on_press(Message::Save(Download {
-            path: BACKUP.replace("{name}", &one.name),
-            name: one.name.clone(),
-        })),
-        action(kit, "Restore")
-            .busy(desk.console.is_busy(&restore.about()))
-            .on_press_maybe(may.then_some(Message::Ask(restore))),
-    ];
-    let all =
-        column![bar(kit, "Backup"), scroll(kit, words), footer(kit, actions),];
+    let take = Download {
+        path: BACKUP.replace("{name}", &one.name),
+        name: one.name.clone(),
+    };
+    let back = action(kit, "Restore")
+        .busy(desk.console.is_busy(&restore.about()))
+        .disabled(one.problem.is_some());
+    let actions = offered([
+        desk.offer(action(kit, "Delete").danger(), Message::Ask(remove)),
+        desk.offer(action(kit, "Download"), Message::Save(take)),
+        desk.offer(back, Message::Ask(restore)),
+    ]);
+    let all = Column::new()
+        .push(bar(kit, "Backup"))
+        .push(scroll(kit, words))
+        .push(actions.map(|all| footer(kit, all)));
     surface(Paint::fill(tone::RAISED), all).fill().into()
 }

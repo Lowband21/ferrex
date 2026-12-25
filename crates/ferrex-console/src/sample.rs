@@ -2,6 +2,7 @@
 //! fails and backups are made.
 
 use crate::{
+    access::Access,
     activity,
     ask::{Answer, Ask, Method, Request},
     backup::{self, Backup, Backups, Holds, Why},
@@ -47,11 +48,24 @@ use ferrex_settings::{
     wire::{self, HistoryEntry, SettingsView},
 };
 use serde::Serialize;
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, sync::LazyLock};
 use uuid::Uuid;
 
 /// Friday, 25 December 2026, 19:58 in a place one hour ahead of UTC.
 pub const NOW: i64 = 1_798_225_080_000;
+
+/// What somebody may do who looks at a server and changes nothing.
+pub fn only_reads() -> Access {
+    let rights = ["server:read_settings", "server:read_logs", "users:read"];
+    Access::new(false, rights)
+}
+
+/// What somebody may do who only looks after accounts.
+pub fn only_people() -> Access {
+    let all = rights::all();
+    let names = all.iter().map(|right| right.name.as_str());
+    Access::new(false, names.filter(|name| name.starts_with("users:")))
+}
 
 /// The settings of a server whose machine declares some of them, with
 /// others set in the console.
@@ -993,18 +1007,22 @@ pub fn answer(data: &impl Serialize) -> String {
 
 /// What a server with this household answers when it is asked something.
 pub fn reply(request: &Request) -> Option<Answer> {
+    static ANSWERS: LazyLock<Vec<(String, String)>> = LazyLock::new(answers);
     let address = request.path.split('?').next()?;
-    let mut all = answers().into_iter();
+    let mut all = ANSWERS.iter();
     let (_, answer) = all.find(|(known, _)| known == address)?;
-    (request.method == Method::Get).then_some(Ok((200, answer)))
+    (request.method == Method::Get).then(|| Ok((200, answer.clone())))
 }
 
 /// Has that server answer what a desk asks, and what it asks because of that.
+/// It never asks for what the account may not do.
 pub fn settle(desk: &mut Desk, mut effects: Vec<desk::Effect>) {
     while let Some(effect) = effects.pop() {
         let desk::Effect::Ask(request) = effect else {
             continue;
         };
+        let (method, path) = (request.method, &request.path);
+        assert!(desk.console.access.allows(method, path), "{path}");
         if let Some(answer) = reply(&request) {
             effects.extend(desk.update(Message::Answered(request.ask, answer)));
         }
@@ -1038,7 +1056,7 @@ pub fn news() -> Vec<Message> {
 pub fn answers() -> Vec<(String, String)> {
     let anna = Person {
         name: "Anna".into(),
-        looks_after: true,
+        access: Access::all(),
     };
     let pages = [
         (browser::SESSION, answer(&anna)),

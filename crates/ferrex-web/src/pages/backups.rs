@@ -31,11 +31,10 @@ pub fn view(bench: Bench) -> Parts {
     let both = rsx! { div { class: "group", {bring} {make} } };
     let nothing = Question::StartFromNothing;
     let is_busy = desk.console.is_busy(&nothing.about());
-    let nothing = action("Start from nothing")
-        .danger()
-        .busy(is_busy)
-        .on_press(Message::Ask(nothing))
-        .view(bench);
+    let nothing = Message::Ask(nothing);
+    let begins = desk.may(&nothing);
+    let begin = action("Start from nothing").danger().busy(is_busy);
+    let begin = begin.on_press(nothing).view(bench);
     let next = known.next(clock);
     let trouble = known.trouble(clock);
     let rows = known.list.iter().map(|one| row(bench, one));
@@ -61,7 +60,9 @@ pub fn view(bench: Bench) -> Parts {
                 {statement("When and where", Some(&place), None)}
                 {settings::rows(bench, section)}
             }
-            {statement("Begin again", Some(NOTHING), Some(nothing))}
+            if begins {
+                {statement("Begin again", Some(NOTHING), Some(begin))}
+            }
         }
         {settings::changes(bench)}
     };
@@ -105,7 +106,7 @@ fn details(bench: Bench, one: &Backup) -> Element {
         made,
     };
     let busy = desk.console.is_busy(&restore.about());
-    let may = one.problem.is_none();
+    let broken = one.problem.is_some();
     let actions = [
         action("Delete").danger().on_press(Message::Ask(remove)),
         action("Download").on_press(Message::Save(Download {
@@ -114,7 +115,8 @@ fn details(bench: Bench, one: &Backup) -> Element {
         })),
         action("Restore")
             .busy(busy)
-            .on_press_maybe(may.then_some(Message::Ask(restore))),
+            .off(broken)
+            .on_press(Message::Ask(restore)),
     ];
     rsx! {
         {bar("Backup", "", vec![])}

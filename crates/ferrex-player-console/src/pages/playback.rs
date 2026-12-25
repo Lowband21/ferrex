@@ -34,7 +34,8 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         let free = now.conversions == 0 && !now.testing;
         let again = action(kit, "Test hardware")
             .busy(now.testing || console.is_busy("converters"))
-            .on_press_maybe(free.then_some(Message::TryConverters));
+            .disabled(!free);
+        let again = desk.offer(again, Message::TryConverters);
         let head = statement(kit, activity::converting(now))
             .note(activity::room(now), Ink::Soft)
             .trail(again);

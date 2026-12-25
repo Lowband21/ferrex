@@ -3,6 +3,7 @@
 //! The desktop app and the browser draw the same console with different
 //! tools. What they have in common lives here.
 
+pub mod access;
 pub mod activity;
 pub mod ask;
 pub mod backup;
@@ -24,7 +25,7 @@ pub mod people;
 pub mod question;
 pub mod review;
 pub mod rights;
-#[cfg(feature = "sample")]
+#[cfg(any(test, feature = "sample"))]
 pub mod sample;
 pub mod settings;
 pub mod viewing;

@@ -3,7 +3,10 @@
 
 use crate::{bench::Bench, signs};
 use dioxus::prelude::*;
-use ferrex_console::{Facts, Mood, desk::Message};
+use ferrex_console::{
+    Facts, Mood,
+    desk::{Desk, Message},
+};
 
 /// The colour of words about something that is so.
 pub fn ink(mood: Mood) -> &'static str {
@@ -34,11 +37,13 @@ pub struct Action {
     sign: Option<&'static str>,
     only_sign: bool,
     busy: bool,
+    off: bool,
     id: Option<&'static str>,
     message: Option<Message>,
 }
 
-/// A button with a word on it.
+/// A button with a word on it. It is only there for whoever may do what it
+/// stands for.
 pub fn action(word: impl Into<String>) -> Action {
     Action {
         word: word.into(),
@@ -46,6 +51,7 @@ pub fn action(word: impl Into<String>) -> Action {
         sign: None,
         only_sign: false,
         busy: false,
+        off: false,
         id: None,
         message: None,
     }
@@ -96,6 +102,11 @@ impl Action {
         Self { busy, ..self }
     }
 
+    /// Whether it cannot be pressed now.
+    pub fn off(self, off: bool) -> Self {
+        Self { off, ..self }
+    }
+
     /// Its name on the page, by which the keyboard gets there.
     pub fn id(self, id: &'static str) -> Self {
         Self {
@@ -112,17 +123,27 @@ impl Action {
         Self { message, ..self }
     }
 
+    fn is_offered(&self, desk: &Desk) -> bool {
+        self.message
+            .as_ref()
+            .is_none_or(|message| desk.may(message))
+    }
+
     pub fn view(self, bench: Bench) -> Element {
+        if !self.is_offered(&bench.desk.read()) {
+            return rsx! {};
+        }
         let Self {
             word,
             look,
             sign,
             only_sign,
             busy,
+            off,
             id,
             message,
         } = self;
-        let off = busy || message.is_none();
+        let off = off || busy || message.is_none();
         let hint = only_sign.then(|| word.clone());
         rsx! {
             button {
@@ -153,6 +174,12 @@ pub fn footer(
     bench: Bench,
     actions: impl IntoIterator<Item = Action>,
 ) -> Element {
+    let desk = bench.desk.read();
+    let actions = actions.into_iter().filter(|one| one.is_offered(&desk));
+    let actions: Vec<_> = actions.collect();
+    if actions.is_empty() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "footer",
             for action in actions { {action.view(bench)} }
@@ -285,7 +312,9 @@ impl Entry {
             }
             if let Some(done) = self.progress { {progress(done)} }
         };
-        let Some(message) = self.message else {
+        let desk = bench.desk.read();
+        let message = self.message.filter(|message| desk.may(message));
+        let Some(message) = message else {
             return rsx! { div { class: "entry", {content} } };
         };
         rsx! {

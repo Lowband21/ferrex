@@ -6,12 +6,14 @@
 //! is open.
 
 use crate::{
+    access::{self, Access},
     activity,
     ask::{Answer, Ask, Method, Request, done, read},
     backup,
     changes::Area,
     clock::Clock,
     console::Console,
+    find,
     health::{self, Need, Weight},
     jobs::{self, Which},
     libraries::{self, Order, Place as Folder},
@@ -109,6 +111,8 @@ pub struct Desk {
     pub is_bringing: bool,
     /// Where the artwork is that was asked for.
     pictures: BTreeSet<String>,
+    /// What to write into the search while it is empty.
+    finds: String,
 }
 
 /// A form that is on its way to the server. Whoever sent it may write another
@@ -294,10 +298,49 @@ pub enum Effect {
 
 impl Desk {
     /// A console that has not asked anything yet.
-    pub fn new(place: Place) -> Self {
+    pub fn new(place: Place, access: Access) -> Self {
+        let finds = find::looks_for(&access);
+        let console = Console::new(access);
+        let tab = console.access.tabs(console.page()).next();
         Self {
             place,
+            finds,
+            tab: tab.unwrap_or_default(),
+            console,
             ..Self::default()
+        }
+    }
+
+    /// What the search at the top looks for, as in `Find a person`.
+    pub fn finds(&self) -> &str {
+        &self.finds
+    }
+
+    /// Who can help somebody who may not see a page.
+    pub fn help_with(&self, page: Page) -> String {
+        let route = page.reads().first();
+        access::help(Method::Get, route.copied().unwrap_or_default())
+    }
+
+    /// What to say where streams appear, while nobody watches.
+    pub fn nobody_watches(&self) -> String {
+        let end = match self.console.access.allows(Method::Post, playback::STOP)
+        {
+            true => ", and can end it",
+            false => "",
+        };
+        format!(
+            "You see who watches what, how it is sent to them and why{end}."
+        )
+    }
+
+    /// What to say while there is no library: `words` to those who may add
+    /// one, and who can help to all others.
+    pub fn without_library(&self, words: &str) -> String {
+        if self.may(&Message::WriteLibrary(None)) {
+            words.into()
+        } else {
+            access::help(Method::Post, libraries::LIBRARIES)
         }
     }
 
@@ -602,8 +645,8 @@ impl Desk {
         needs.filter(|need| about.iter().any(|one| need.key.starts_with(one)))
     }
 
-    /// What can be done about something, with the word for it, unless that
-    /// only leads to the page that is open.
+    /// What the account can do about something, with the word for it, unless
+    /// that only leads to the page that is open.
     pub fn remedy(
         &self,
         need: &Need,
@@ -617,7 +660,8 @@ impl Desk {
             _ => None,
         };
         let word = remedy.word().filter(|_| there != Some(self.page()))?;
-        Some((remedy, word))
+        self.may(&Message::Remedy(remedy.clone()))
+            .then_some((remedy, word))
     }
 
     /// What the menu says about a page.
@@ -663,12 +707,15 @@ impl Desk {
         self.account = None;
         self.library = None;
         self.wanted = None;
-        self.tab = page.tabs().first().copied().unwrap_or_default();
+        let access = &self.console.access;
+        let opens = access.opens(page);
+        self.tab = access.tabs(page).next().unwrap_or_default();
         let mut requests = self.console.open(page);
-        if page == Page::Review {
+        if page == Page::Review && opens {
             let library = self.console.review.library();
             requests.extend(self.console.review.open_library(library));
         }
+        requests.extend(self.look_back());
         requests
     }
 
@@ -1024,7 +1071,7 @@ mod tests {
     }
 
     fn desk() -> Desk {
-        let mut desk = Desk::new(Place::default());
+        let mut desk = Desk::new(Place::default(), Access::all());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         desk
     }

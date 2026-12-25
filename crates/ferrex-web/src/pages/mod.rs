@@ -71,10 +71,9 @@ pub fn view(bench: Bench) -> Element {
     let (name, parts) = if !desk.search.trim().is_empty() {
         ("found", found::view(bench))
     } else if desk.console.is_denied(page) {
-        let words =
-            "An administrator can give your role the permission for it.";
         let title = "Your account may not see this";
-        (page.name(), Parts::new(empty("lock", title, words)))
+        let words = desk.help_with(page);
+        (page.name(), Parts::new(empty("lock", title, &words)))
     } else {
         (page.name(), with_tabs(page, bench))
     };
@@ -126,12 +125,13 @@ pub fn view(bench: Bench) -> Element {
 /// Pages with several parts have them named along the top.
 fn with_tabs(page: Page, bench: Bench) -> Parts {
     let parts = of(page, bench);
-    if page.tabs().is_empty() {
+    let desk = bench.desk.read();
+    let tabs: Vec<_> = desk.console.access.tabs(page).collect();
+    if tabs.len() < 2 {
         return parts;
     }
-    let open = bench.desk.read().tab;
-    let tabs = page.tabs().iter().map(|tab| {
-        let (tab, on) = (*tab, *tab == open);
+    let tabs = tabs.into_iter().map(|tab| {
+        let on = tab == desk.tab;
         rsx! {
             button {
                 key: "{tab.title()}",

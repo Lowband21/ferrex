@@ -31,7 +31,8 @@ pub enum Source<'a> {
     /// A file or a system declares it, but it can be changed here. Its name
     /// follows, such as "NixOS".
     Declared(Cow<'a, str>),
-    /// A file or a system fixes it. Its name follows.
+    /// It cannot be changed here. The words say why, such as "Locked in
+    /// NixOS".
     Locked(Cow<'a, str>),
     /// It was changed here and waits to be applied.
     Pending,
@@ -43,7 +44,7 @@ impl<'a> Source<'a> {
             Self::Default => "Default".into(),
             Self::Here => "Set here".into(),
             Self::Declared(name) => format!("From {name}").into(),
-            Self::Locked(name) => format!("Locked in {name}").into(),
+            Self::Locked(words) => words,
             Self::Pending => "Not applied yet".into(),
         }
     }

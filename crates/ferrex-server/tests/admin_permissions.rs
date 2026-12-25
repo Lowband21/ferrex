@@ -7,7 +7,8 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use ferrex_console::{
-    backup, day, health, jobs, libraries, log, machine, people, review, viewing,
+    backup, browser, day, health, jobs, libraries, log, machine, people,
+    review, rights, viewing,
 };
 use ferrex_core::{api::routes::v1, types::LibraryId};
 use ferrex_server::infra::{
@@ -168,6 +169,23 @@ async fn each_administrative_route_asks_for_its_own_permission(
         ferrex.person("scans", &["libraries:scan"]).await?,
         ferrex.person("resets", &["server:reset_database"]).await?,
     ];
+    // A browser is told the same, to offer nothing that is refused below.
+    let told = async |person: &Person| {
+        let told = ferrex.get(person, browser::SESSION).await;
+        let told = told.json::<Value>()["data"].clone();
+        serde_json::from_value::<browser::Person>(told).map(|one| one.access)
+    };
+    assert!(told(&admin).await?.is_administrator());
+    let everybody = told(&people[0]).await?;
+    for person in &people {
+        let access = told(person).await?;
+        assert!(!access.is_administrator(), "{}", person.name);
+        let mut own = rights::all();
+        own.retain(|one| access.has(&one.name) && !everybody.has(&one.name));
+        let own: Vec<_> = own.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(own, person.permissions, "{}", person.name);
+    }
+
     let id = Uuid::now_v7().to_string();
     let of = |route: &str| {
         let names = ["{id}", "{user_id}", "{session_id}", "{device}"];

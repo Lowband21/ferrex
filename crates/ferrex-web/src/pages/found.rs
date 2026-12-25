@@ -43,16 +43,15 @@ pub fn view(bench: Bench) -> Parts {
             if nothing {
                 {statement(
                     "Nothing here has that name",
-                    Some(
-                        "Try one word of what it does, or the name of a \
-                         variable.",
-                    ),
+                    Some(desk.finds_nothing()),
                     None,
                 )}
             }
             {others.iter().map(leads)}
             {rows}
-            {statement("Look for it elsewhere", None, None)}
+            if !elsewhere.is_empty() {
+                {statement("Look for it elsewhere", None, None)}
+            }
             {elsewhere.iter().map(leads)}
         }
         {settings::changes(bench)}

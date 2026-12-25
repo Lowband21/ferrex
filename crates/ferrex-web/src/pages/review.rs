@@ -108,8 +108,10 @@ fn libraries(bench: Bench) -> Option<Element> {
 
 /// One file or series, with a box to decide about several together.
 fn file(bench: Bench, item: &Item) -> Element {
-    let on = bench.desk.read().console.review.is_picked(&item.id);
-    let (pick, also) = (item.id.clone(), item.id.clone());
+    let desk = bench.desk.read();
+    let on = desk.console.review.is_picked(&item.id);
+    let (pick, also) = (item.id.clone(), Message::Also(item.id.clone()));
+    let ticks = desk.may(&also);
     rsx! {
         div {
             key: "{item.id}",
@@ -125,15 +127,17 @@ fn file(bench: Bench, item: &Item) -> Element {
                     span { class: if on { "warn" } else { "dim" }, "{item.why}" }
                 }
             }
-            button {
-                class: "tick",
-                r#type: "button",
-                role: "checkbox",
-                title: "Decide about several together",
-                "aria-label": "Also {item.name}",
-                "aria-checked": "{on}",
-                onclick: move |_| bench.act(Message::Also(also.clone())),
-                i { if on { {sign("check")} } }
+            if ticks {
+                button {
+                    class: "tick",
+                    r#type: "button",
+                    role: "checkbox",
+                    title: "Decide about several together",
+                    "aria-label": "Also {item.name}",
+                    "aria-checked": "{on}",
+                    onclick: move |_| bench.act(also.clone()),
+                    i { if on { {sign("check")} } }
+                }
             }
         }
     }
@@ -170,8 +174,7 @@ fn buttons(bench: Bench) -> Option<Element> {
     let review = &desk.console.review;
     let busy = review.is_deciding();
     let others = review.others().into_iter().map(|(word, verdict)| {
-        let verdict = (!busy).then_some(Message::Decide(verdict));
-        action(word).on_press_maybe(verdict)
+        action(word).off(busy).on_press(Message::Decide(verdict))
     });
     let lead = review.lead().map(|(word, verdict)| {
         action(word)
@@ -180,7 +183,7 @@ fn buttons(bench: Bench) -> Option<Element> {
             .on_press(Message::Decide(verdict))
     });
     let all: Vec<_> = others.chain(lead).collect();
-    if all.is_empty() {
+    if all.is_empty() || !desk.may(&Message::Decide(Verdict::Ignore)) {
         return None;
     }
     let words = match review.group() {
@@ -199,7 +202,8 @@ fn compared(bench: Bench, case: &Case) -> Element {
     let review = &desk.console.review;
     let titles = review.titles();
     // What is damaged or without its artwork has the right title already.
-    let asks = !matches!(case.item.group, Group::Unreadable | Group::Details);
+    let asks = !matches!(case.item.group, Group::Unreadable | Group::Details)
+        && desk.may(&Message::FindTitle);
     let width = NAMES + TITLE * (titles.len() + 1);
     let heads = titles.iter().map(|title| head(bench, title));
     let lines = case.lines(titles.iter());
@@ -332,8 +336,8 @@ fn search(bench: Bench) -> Element {
     let submit = Box::new(move || bench.act(Message::FindTitle));
     let field = field.view(typed, Some(submit), None);
     let some = !review.find().trim().is_empty();
-    let find = action("Search").busy(review.is_searching());
-    let find = find.on_press_maybe(some.then_some(Message::FindTitle));
+    let find = action("Search").busy(review.is_searching()).off(!some);
+    let find = find.on_press(Message::FindTitle);
     rsx! {
         div { class: "another",
             span { class: "dim", "Another title" }

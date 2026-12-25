@@ -267,8 +267,11 @@ impl<'a, Message> Bar<'a, Message> {
 
     /// Joins an action to the right end.
     #[must_use]
-    pub fn action(mut self, action: Action<'a, Message>) -> Self {
-        self.actions.push(action);
+    pub fn action(
+        mut self,
+        action: impl Into<Option<Action<'a, Message>>>,
+    ) -> Self {
+        self.actions.extend(action.into());
         self
     }
 

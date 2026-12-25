@@ -1,6 +1,6 @@
 //! Files whose match is missing or doubtful, beside the titles they could be.
 
-use super::Parts;
+use super::{Parts, offered};
 use crate::window::{Message, Window};
 use ferrex_console::{
     desk::Message as Do,
@@ -154,10 +154,11 @@ fn file<'a>(desk: &'a Window, kit: &Kit, item: &'a Item) -> Element<'a, Do> {
             .fill(),
     ]
     .width(Length::Fill);
+    let also = desk.may(&Do::Also(item.id.clone()));
     let line = Row::new()
         .push(artwork(kit, poster, "", size))
         .push(words)
-        .push(tick(kit, item, on))
+        .push(also.then(|| tick(kit, item, on)))
         .spacing(kit.px(14.0))
         .align_y(Alignment::Center);
     ruled(kit, line)
@@ -217,18 +218,14 @@ fn buttons<'a>(
 ) -> Option<Element<'a, Do>> {
     let review = &desk.console.review;
     let others = review.others().into_iter().map(|(word, verdict)| {
-        action(kit, word)
-            .id(format!("review:{word}"))
-            .on_press(Do::Decide(verdict))
+        let other = action(kit, word).id(format!("review:{word}"));
+        desk.offer(other, Do::Decide(verdict))
     });
     let lead = review.lead().map(|(word, verdict)| {
         let lead = action(kit, word).lead().id("review:lead");
-        lead.on_press(Do::Decide(verdict))
+        desk.offer(lead, Do::Decide(verdict))
     });
-    let all: Vec<_> = others.chain(lead).collect();
-    if all.is_empty() {
-        return None;
-    }
+    let all = offered(others.chain(lead))?;
     let words = match review.group() {
         // The buttons need the room.
         _ if narrow => "",
@@ -254,7 +251,8 @@ fn compared<'a>(
         None => head,
     };
     // What is damaged or without its artwork has the right title already.
-    let asks = !matches!(case.item.group, Group::Unreadable | Group::Details);
+    let asks = !matches!(case.item.group, Group::Unreadable | Group::Details)
+        && desk.may(&Do::FindTitle);
     let (taken, one) = (kit.px(NAMES + TITLE), kit.px(TITLE));
     let copy = *kit;
     let table = responsive(move |size| {
@@ -468,7 +466,8 @@ fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
         .push(
             action(kit, "Search")
                 .busy(review.is_searching())
-                .on_press_maybe(some.then_some(Do::FindTitle)),
+                .disabled(!some)
+                .on_press(Do::FindTitle),
         )
         .spacing(kit.px(10.0))
         .align_y(Alignment::Center);
@@ -616,10 +615,11 @@ fn explained<'a>(
 /// What does not decide anything.
 fn asides<'a>(desk: &'a Window, kit: &Kit, case: &'a Case) -> Element<'a, Do> {
     let again = case.can.contains(&Verdict::LookAgain).then(|| {
-        action(kit, "Look again")
-            .busy(desk.console.review.is_deciding())
-            .on_press(Do::Decide(Verdict::LookAgain))
+        let again = action(kit, "Look again");
+        again.busy(desk.console.review.is_deciding())
     });
+    let look = Do::Decide(Verdict::LookAgain);
+    let again = again.and_then(|again| desk.offer(again, look));
     let copy =
         action(kit, "Copy the path").on_press(Do::Copy(case.file.path.clone()));
     let all = footer(kit, again.into_iter().chain([copy]));

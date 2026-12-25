@@ -1,17 +1,18 @@
 //! Everybody with an account: what they may do and see, and their devices.
 
-use super::{Parts, device, known};
+use super::{Parts, device, known, offered};
 use crate::window::Window;
 use ferrex_console::{
     capital,
     desk::{Message, Subject},
-    people::{Account, Device, Draft, Edit, People},
+    people::{Account, Device, Draft, Edit, ORDINARY, People},
     question::Question,
-    rights::{CHOICES, Held, Rights},
+    rights::{Held, Rights},
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Type, action, attention, bar, entry, field, footer,
-    icon, label,
+    Icon, Ink, Kit, Seam, Type,
+    action::{Action, action},
+    attention, bar, entry, field, footer, icon, label,
     paint::{Paint, Side},
     panel, prose, ruled, scroll, segments, space, statement, surface, switch,
     tip, tone,
@@ -30,9 +31,8 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         return Parts::waiting(desk, kit);
     };
     let clock = desk.console.clock();
-    let add = action(kit, "Add a person")
-        .icon(Icon::Plus)
-        .on_press(Message::WriteAccount(None));
+    let add = action(kit, "Add a person").icon(Icon::Plus);
+    let add = desk.offer(add, Message::WriteAccount(None));
     let rows = all.accounts.iter().map(|one| {
         let subject = Subject::Account(one.id);
         let seen = one.seen_at.as_ref();
@@ -81,7 +81,7 @@ fn explained<'a>(
     // An older server does not tell.
     let told = (rights != Rights::default()).then(|| title("Rights"));
     let rights = rights_of(desk, kit, rights, space::EDGE, |held| {
-        explained_right(kit, held)
+        explained_right(kit, space::EDGE, held)
     });
     let none = one.devices.is_empty().then(|| {
         let words = "They have not signed in with an app yet.";
@@ -95,7 +95,9 @@ fn explained<'a>(
             name: used.name.clone(),
         };
         let busy = desk.console.is_busy(&ask.about());
-        owned(kit, used, used.seen(clock), busy, ask)
+        let out = action(kit, "Sign out").quiet().busy(busy);
+        let out = desk.offer(out, Message::Ask(ask));
+        owned(kit, used, used.seen(clock), out)
     });
     let content = Column::new()
         .push(
@@ -114,21 +116,17 @@ fn explained<'a>(
         name: name.clone(),
     };
     let leave = Question::SignOut { id, name };
-    let actions = [
-        // Nobody should lock themselves out by a slip.
-        action(kit, "Delete")
-            .danger()
-            .on_press_maybe((!one.you).then(|| Message::Ask(remove.clone()))),
-        action(kit, "Sign out")
-            .busy(desk.console.is_busy(&leave.about()))
-            .on_press(Message::Ask(leave)),
-        action(kit, "Change").on_press(Message::WriteAccount(Some(id))),
-    ];
-    let all = column![
-        bar(kit, one.name.as_str()),
-        scroll(kit, content),
-        footer(kit, actions),
-    ];
+    let out = desk.console.is_busy(&leave.about());
+    let out = action(kit, "Sign out").busy(out);
+    let actions = offered([
+        desk.offer(action(kit, "Delete").danger(), Message::Ask(remove)),
+        desk.offer(out, Message::Ask(leave)),
+        desk.offer(action(kit, "Change"), Message::WriteAccount(Some(id))),
+    ]);
+    let all = Column::new()
+        .push(bar(kit, one.name.as_str()))
+        .push(scroll(kit, content))
+        .push(actions.map(|all| footer(kit, all)));
     surface(Paint::fill(tone::RAISED), all).fill().into()
 }
 
@@ -171,7 +169,11 @@ fn rights_of<'a>(
 }
 
 /// Whether somebody may do something, and why.
-fn explained_right<'a>(kit: &Kit, held: Held<'a>) -> Element<'a, Message> {
+fn explained_right<'a>(
+    kit: &Kit,
+    inset: f32,
+    held: Held<'a>,
+) -> Element<'a, Message> {
     let (sign, ink) = match held.allowed {
         true => (Icon::Check, Ink::Good),
         false => (Icon::X, Ink::Dim),
@@ -188,14 +190,22 @@ fn explained_right<'a>(kit: &Kit, held: Held<'a>) -> Element<'a, Message> {
         .push(words)
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
-    let line = ruled(kit, line).padding(kit.pad(space::SMALL, space::EDGE));
+    let line = ruled(kit, line).padding(kit.pad(space::SMALL, inset));
     tip(kit, line, held.right.help.as_str()).into()
 }
 
 /// A right, and what is decided about it for one person.
-fn choose_right<'a>(kit: &Kit, held: Held<'a>) -> Element<'a, Message> {
+fn choose_right<'a>(
+    desk: &Window,
+    kit: &Kit,
+    held: Held<'a>,
+) -> Element<'a, Message> {
+    let choices = desk.choices(&held);
+    if choices.len() < 2 {
+        return explained_right(kit, 0.0, held);
+    }
     let name = held.right.name.as_str();
-    let choice = segments(kit, CHOICES, &held.choice(), move |choice| {
+    let choice = segments(kit, choices, &held.choice(), move |choice| {
         Message::EditAccount(Edit::Right(name.to_owned(), choice))
     });
     let why: Element<'a, Message> = match held.exception {
@@ -225,8 +235,7 @@ fn owned<'a>(
     kit: &Kit,
     used: &'a Device,
     seen: String,
-    busy: bool,
-    ask: Question,
+    out: Option<Action<'a, Message>>,
 ) -> Element<'a, Message> {
     let sign = device(Some(&used.name), used.platform.as_deref());
     let place = used
@@ -240,12 +249,7 @@ fn owned<'a>(
     let line = Row::new()
         .push(icon(kit, sign).ink(Ink::Dim))
         .push(words)
-        .push(
-            action(kit, "Sign out")
-                .quiet()
-                .busy(busy)
-                .on_press(Message::Ask(ask)),
-        )
+        .push(out)
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
     ruled(kit, line)
@@ -262,14 +266,18 @@ fn form<'a>(
     draft: &'a Draft,
 ) -> Element<'a, Message> {
     let new = draft.id.is_none();
+    let decides = desk.may_decide();
     let asked = |name: &'static str, control: Element<'a, Message>| {
         let name = label(kit, name).size(Type::Small).ink(Ink::Dim);
         column![name, control].spacing(kit.px(space::TINY))
     };
-    let name = field::text(kit, &draft.name)
-        .id("account:name")
-        .on_input(|text| Message::EditAccount(Edit::Name(text)))
-        .on_submit(Message::SaveAccount);
+    let name = desk.may_edit(&Edit::Name(String::new())).then(|| {
+        let field = field::text(kit, &draft.name)
+            .id("account:name")
+            .on_input(|text| Message::EditAccount(Edit::Name(text)))
+            .on_submit(Message::SaveAccount);
+        asked("Name", field.into())
+    });
     let username = new.then(|| {
         let field = field::text(kit, &draft.username)
             .id("account:username")
@@ -277,18 +285,23 @@ fn form<'a>(
             .on_submit(Message::SaveAccount);
         asked("Signs in as", field.into())
     });
-    let shown = desk.revealed.as_deref() == Some(PASSWORD);
-    let reveal = Message::Reveal(PASSWORD.into());
-    let password = field::secret(kit, &draft.password, shown, reveal)
-        .placeholder(if new { "" } else { "Stays as it is" })
-        .id(PASSWORD)
-        .on_input(|text| Message::EditAccount(Edit::Password(text)))
-        .on_submit(Message::SaveAccount);
+    let password = desk.may_edit(&Edit::Password(String::new())).then(|| {
+        let shown = desk.revealed.as_deref() == Some(PASSWORD);
+        let reveal = Message::Reveal(PASSWORD.into());
+        let field = field::secret(kit, &draft.password, shown, reveal)
+            .placeholder(if new { "" } else { "Stays as it is" })
+            .id(PASSWORD)
+            .on_input(|text| Message::EditAccount(Edit::Password(text)))
+            .on_submit(Message::SaveAccount);
+        asked("Password", field.into())
+    });
     let title =
         |text: &'static str| label(kit, text).size(Type::Small).strong();
-    let choice = |name: String, on, turn: fn(bool, uuid::Uuid) -> Edit, id| {
+    type Turn = fn(bool, uuid::Uuid) -> Edit;
+    let choice = |name: String, on: bool, turn: Turn, id| {
+        let usable = desk.may_edit(&turn(!on, id));
         let turn = move |on| Message::EditAccount(turn(on, id));
-        choose(kit, name, on, turn)
+        choose(kit, name, on, usable, turn)
     };
     let roles = all.roles.iter().flat_map(|role| {
         let on = draft.roles.contains(&role.id);
@@ -308,39 +321,39 @@ fn form<'a>(
     let some = some.map(|(name, on, id)| {
         choice(name, on, |on, id| Edit::Library(id, on), id)
     });
-    let turn =
-        |edit: fn(bool) -> Edit| move |on| Message::EditAccount(edit(on));
+    let signs_in = desk.may_edit(&Edit::Active(!draft.active)).then(|| {
+        let turn = |on| Message::EditAccount(Edit::Active(on));
+        choose(kit, "Sign in".into(), draft.active, true, turn)
+    });
     let wrong = draft.wrong.as_deref().map(|wrong| {
         attention(kit, "It is not saved yet", format!("{wrong}."))
     });
     let fields = Column::new()
-        .push(asked("Name", name.into()))
+        .push(name)
         .push(username)
-        .push(asked("Password", password.into()))
+        .push(password)
         .spacing(kit.px(space::GAP));
-    let content = Column::new()
-        .push(fields)
-        .push(title("They are"))
-        .extend(roles)
-        .push(title("They see"))
-        .push(choose(
-            kit,
-            "Everything".into(),
-            everything,
-            turn(Edit::Everything),
-        ))
-        .extend(some)
-        .push(title("They may"))
-        .push(choose(
-            kit,
-            "Sign in".into(),
-            draft.active,
-            turn(Edit::Active),
-        ))
-        .push(rights_of(desk, kit, draft.rights(all), 0.0, |held| {
-            choose_right(kit, held)
-        }))
-        .spacing(kit.px(space::SMALL));
+    let mut content = Column::new().push(fields);
+    if decides {
+        let turn = |on| Message::EditAccount(Edit::Everything(on));
+        content = content
+            .push(title("They are"))
+            .extend(roles)
+            .push(title("They see"))
+            .push(choose(kit, "Everything".into(), everything, true, turn))
+            .extend(some);
+    } else if new {
+        content = content.push(prose(kit, ORDINARY, Type::Small, Ink::Soft));
+    }
+    let may = decides || signs_in.is_some();
+    content = content.push(may.then(|| title("They may"))).push(signs_in);
+    if decides {
+        let rights = draft.rights(all);
+        content = content.push(rights_of(desk, kit, rights, 0.0, |held| {
+            choose_right(desk, kit, held)
+        }));
+    }
+    let content = content.spacing(kit.px(space::SMALL));
     let content = surface(Paint::none(), content)
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);
@@ -368,12 +381,13 @@ fn choose<'a>(
     kit: &Kit,
     name: String,
     on: bool,
+    usable: bool,
     turn: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
     let id = format!("account:{name}");
     Row::new()
         .push(label(kit, name).fill())
-        .push(switch(kit, on, turn).id(id))
+        .push(switch(kit, on, turn).disabled(!usable).id(id))
         .align_y(Alignment::Center)
         .height(kit.px(36.0))
         .into()

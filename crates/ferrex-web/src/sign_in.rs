@@ -258,6 +258,12 @@ pub fn SignIn(away: State) -> Element {
             main { class: "alone",
                 div { class: "sheet",
                     h1 { "{words}" }
+                    if !lost {
+                        p {
+                            "An administrator can change that on the page \
+                             People."
+                        }
+                    }
                     button {
                         class: "action lead",
                         r#type: "button",

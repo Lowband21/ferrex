@@ -18,7 +18,7 @@ use ferrex_console::{
     first::{self, Step},
     health::{Need, Remedy},
     libraries::Library,
-    page::Page,
+    page::{Page, Tile},
 };
 
 const TOP: Seam = share("overview.top", 43.0);
@@ -28,35 +28,70 @@ const MACHINE: Seam = share("overview.machine", 38.0);
 const CONVERSION: Seam = share("overview.conversion", 31.0);
 const LIBRARIES: Seam = share("overview.libraries", 40.0);
 
+/// A part of the wall, what draws it, and the seam to the one beside it.
+type Part = (Tile, fn(Bench) -> Element, Option<Seam>);
+
+/// The parts beside each other, and the seam to those below them.
+const WALL: [(&[Part], Option<Seam>); 3] = [
+    (
+        &[
+            (Tile::Watching, watching, Some(WATCHING)),
+            (Tile::Needed, needed, None),
+        ],
+        Some(TOP),
+    ),
+    (
+        &[
+            (Tile::Machine, machine, Some(MACHINE)),
+            (Tile::Conversion, converter, Some(CONVERSION)),
+            (Tile::Storage, storage, None),
+        ],
+        Some(MIDDLE),
+    ),
+    (
+        &[
+            (Tile::Libraries, libraries, Some(LIBRARIES)),
+            (Tile::Day, day, None),
+        ],
+        None,
+    ),
+];
+
 pub fn view(bench: Bench) -> Parts {
+    let desk = bench.desk.read();
+    let shows = |part: &&Part| desk.console.access.shows(part.0);
+    let thirds = WALL.iter().filter_map(|(parts, below)| {
+        let parts: Vec<_> = parts.iter().filter(shows).collect();
+        (!parts.is_empty()).then_some((parts, *below))
+    });
+    let thirds: Vec<_> = thirds.collect();
+    let count = thirds.len();
     let panes = bench.panes.read();
-    let length = |seam| panes.length(seam);
-    let [top, middle] = [TOP, MIDDLE].map(length);
-    let [watch, lanes, slots, shelves] =
-        [WATCHING, MACHINE, CONVERSION, LIBRARIES].map(length);
-    Parts::new(rsx! {
-        div { class: "wall",
-            div { class: "third", height: "{top}",
-                section { class: "pane", width: "{watch}", {watching(bench)} }
-                Line { seam: WATCHING }
-                section { class: "pane needs", {needed(bench)} }
+    let length = |seam: Option<Seam>| seam.map(|seam| panes.length(seam));
+    // The last one of each takes the room that is left.
+    let thirds = thirds.into_iter().enumerate().map(|(at, (parts, below))| {
+        let below = below.filter(|_| at + 1 < count);
+        let count = parts.len();
+        let parts = parts.into_iter().enumerate().map(|(at, part)| {
+            let (tile, draw, beside) = *part;
+            let beside = beside.filter(|_| at + 1 < count);
+            rsx! {
+                section {
+                    key: "{at}",
+                    class: "pane",
+                    class: if tile == Tile::Needed { "needs" },
+                    width: length(beside),
+                    {draw(bench)}
+                }
+                if let Some(seam) = beside { Line { seam } }
             }
-            Line { seam: TOP, down: true }
-            div { class: "third", height: "{middle}",
-                section { class: "pane", width: "{lanes}", {machine(bench)} }
-                Line { seam: MACHINE }
-                section { class: "pane", width: "{slots}", {converter(bench)} }
-                Line { seam: CONVERSION }
-                section { class: "pane", {storage(bench)} }
-            }
-            Line { seam: MIDDLE, down: true }
-            div { class: "third",
-                section { class: "pane", width: "{shelves}", {libraries(bench)} }
-                Line { seam: LIBRARIES }
-                section { class: "pane", {day(bench)} }
-            }
+        });
+        rsx! {
+            div { key: "{at}", class: "third", height: length(below), {parts} }
+            if let Some(seam) = below { Line { seam, down: true } }
         }
-    })
+    });
+    Parts::new(rsx! { div { class: "wall", {thirds} } })
 }
 
 /// Everyone who is watching, each on an image of what is playing.
@@ -262,17 +297,17 @@ fn libraries(bench: Bench) -> Element {
     if all.all.is_empty() {
         let add = Remedy::OpenLibrary { id: String::new() };
         let add = action("Add a library").on_press(Message::Remedy(add));
-        let words = "Add one with your films or series.";
+        let words = desk.without_library("Add one with your films or series.");
         let nothing = "There is no library yet";
         let add = add.view(bench);
         return rsx! {
             {bar(title, "", vec![])}
-            {crate::controls::nothing_yet("library", nothing, words, add)}
+            {crate::controls::nothing_yet("library", nothing, &words, add)}
         };
     }
     let idle = all.idle().next().is_some();
-    let every = action("Scan all").quiet();
-    let every = every.on_press_maybe(idle.then_some(Message::ScanAll));
+    let every = action("Scan all").quiet().off(!idle);
+    let every = every.on_press(Message::ScanAll);
     let lines = all.all.iter().map(|one| line(bench, one));
     rsx! {
         {bar(title, "", vec![every.view(bench)])}

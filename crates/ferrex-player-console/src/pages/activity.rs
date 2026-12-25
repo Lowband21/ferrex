@@ -48,14 +48,8 @@ fn now<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         None => head,
     };
     let rest: Element<'a, Message> = if now.watching.is_empty() {
-        empty(
-            kit,
-            Icon::Tv,
-            "Streams appear here",
-            "You see who watches what, how it is sent to them and why, and \
-             can end it.",
-        )
-        .into()
+        let words = desk.nobody_watches();
+        empty(kit, Icon::Tv, "Streams appear here", words).into()
     } else {
         let rows = now.watching.iter().map(|one| stream(desk, kit, one));
         scroll(kit, Column::with_children(rows)).into()
@@ -136,20 +130,17 @@ fn details<'a>(
     let words = surface(Paint::none(), words)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill);
-    let stop = one.key.map(|key| {
+    let stop = one.key.and_then(|key| {
         let question = Question::Stop {
             key,
             person: one.user.clone(),
             title: one.title.clone(),
         };
         let busy = desk.console.is_busy(&question.about());
-        let stop = action(kit, "Stop")
-            .danger()
-            .icon(Icon::Square)
-            .busy(busy)
-            .on_press(Message::Ask(question));
-        footer(kit, [stop])
+        let stop = action(kit, "Stop").danger().icon(Icon::Square);
+        desk.offer(stop.busy(busy), Message::Ask(question))
     });
+    let stop = stop.map(|stop| footer(kit, [stop]));
     let content = scroll(kit, column![head, words]);
     let all = Column::new().push(content).push(stop);
     surface(Paint::fill(tone::RAISED), all).fill().into()

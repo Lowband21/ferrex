@@ -4,6 +4,7 @@
 //! that no script can read, so that its pictures and downloads are allowed as
 //! well and a mistake in a page cannot give them away.
 
+use crate::access::Access;
 use serde::{Deserialize, Serialize};
 
 /// Signs in with a [`Login`]. The answer is a [`Person`].
@@ -42,6 +43,6 @@ impl std::fmt::Debug for Login {
 pub struct Person {
     /// What they are called.
     pub name: String,
-    /// Whether they may look after the server, at least in part.
-    pub looks_after: bool,
+    /// What they may do on the server.
+    pub access: Access,
 }

@@ -7,7 +7,8 @@ use ferrex_console::{
     clock::Clock,
     console::Notice,
     desk::{Message as Do, Subject},
-    page::{MENU, Page},
+    log,
+    page::Page,
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Room, action, cell, dialog, field, foot, header, height,
@@ -41,12 +42,14 @@ fn bench<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Message> {
         .push(lost(desk, kit))
         .extend(notices);
     let head = Element::from(head).map(Message::Desk);
-    let log = pages::log::strip(desk, kit).map(Message::Desk);
     let mut bench =
         workbench(kit, room, &desk.panes, Message::Moved, name, main)
             .header(head)
-            .rail(sections(desk, kit))
-            .strip(bottom(desk, kit), log);
+            .rail(sections(desk, kit));
+    if desk.console.access.reads(log::LOG) {
+        let log = pages::log::strip(desk, kit).map(Message::Desk);
+        bench = bench.strip(bottom(desk, kit), log);
+    }
     if let Some((seam, list)) = list {
         bench = bench.list(seam, list);
     }
@@ -78,14 +81,10 @@ fn top<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Do> {
         Some(version) if !room.signs => server.note(version, Ink::Dim),
         _ => server,
     };
-    let search = field::search(
-        kit,
-        &desk.search,
-        "Find a setting, person, title or log line",
-    )
-    .id("console:search")
-    .shortcut("Ctrl K")
-    .on_input(Do::Search);
+    let search = field::search(kit, &desk.search, desk.finds())
+        .id("console:search")
+        .shortcut("Ctrl K")
+        .on_input(Do::Search);
     let alarm = (needs > 0).then(|| {
         cell(kit, needs.to_string())
             .icon(Icon::TriangleAlert)
@@ -164,21 +163,21 @@ fn sections<'a>(
     kit: &Kit,
 ) -> ferrex_player_kit::workbench::Rail<'a, Message> {
     let searching = !desk.search.trim().is_empty();
-    MENU.iter().fold(rail(kit), |rail, group| {
-        let ready = group.pages.iter().filter(|page| page.is_ready());
+    let menu = desk.console.access.menu();
+    menu.fold(rail(kit), |rail, (title, pages)| {
         rail.group(
-            group.title,
-            ready.map(|page| {
-                let news = desk.news(*page);
-                let open = Message::Desk(Do::Open(*page));
-                let entry = section(pages::sign(*page), page.title(), open);
+            title,
+            pages.into_iter().map(|page| {
+                let news = desk.news(page);
+                let open = Message::Desk(Do::Open(page));
+                let entry = section(pages::sign(page), page.title(), open);
                 let entry = match news.count {
                     0 => entry,
                     count => entry.count(count),
                 };
                 entry
                     .attention(news.warns)
-                    .selected(!searching && desk.page() == *page)
+                    .selected(!searching && desk.page() == page)
             }),
         )
     })

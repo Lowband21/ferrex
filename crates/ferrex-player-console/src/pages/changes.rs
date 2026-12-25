@@ -7,6 +7,7 @@ use ferrex_console::{
     capital,
     changes::{Area, Difference, differences, facts, who},
     desk::{Message, Subject, Tab},
+    people::PEOPLE,
 };
 use ferrex_player_kit::{
     Elide, Icon, Ink, Kit, Seam, Type, action, bar, choice, empty, failed,
@@ -26,18 +27,21 @@ const DETAILS: Seam = inspector_seam("changes.details");
 
 pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     let record = &desk.console.changes;
-    let accounts = desk.console.people.iter().flat_map(|all| &all.accounts);
-    let people = std::iter::once((None, "Everybody")).chain(
-        accounts.map(|one| (Some(one.username.clone()), one.name.as_str())),
-    );
-    let people: Vec<_> = people.collect();
-    let person = record.person().map(str::to_owned);
+    // Not everybody who reads the record may see who has an account.
+    let person = desk.console.access.reads(PEOPLE).then(|| {
+        let accounts = desk.console.people.iter().flat_map(|all| &all.accounts);
+        let accounts =
+            accounts.map(|one| (Some(one.username.clone()), one.name.as_str()));
+        let people: Vec<_> = std::iter::once((None, "Everybody"))
+            .chain(accounts)
+            .collect();
+        let person = record.person().map(str::to_owned);
+        choice(kit, people, Some(&person), Message::ChangesOf)
+            .width(kit.px(190.0))
+    });
     let areas = Area::ALL.map(|area| (area, area.title()));
     let filters = Row::new()
-        .push(
-            choice(kit, people, Some(&person), Message::ChangesOf)
-                .width(kit.px(190.0)),
-        )
+        .push(person)
         .push(
             choice(kit, areas, Some(&record.area()), Message::ChangesOn)
                 .width(kit.px(190.0)),

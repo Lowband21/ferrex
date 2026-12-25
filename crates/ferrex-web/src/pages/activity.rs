@@ -36,16 +36,12 @@ fn now(bench: Bench) -> Parts {
         return Parts::waiting();
     };
     let note = activity::going_out(now);
+    let nobody = desk.nobody_watches();
     let rows = now.watching.iter().map(|one| stream(bench, one));
     let main = rsx! {
         {statement(&activity::summary(now), note.as_deref(), None)}
         if now.watching.is_empty() {
-            {empty(
-                "tv",
-                "Streams appear here",
-                "You see who watches what, how it is sent to them and why, \
-                 and can end it.",
-            )}
+            {empty("tv", "Streams appear here", &nobody)}
         }
         div { class: "scroll", {rows} }
     };

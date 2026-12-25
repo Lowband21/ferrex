@@ -27,9 +27,8 @@ pub fn view(bench: Bench) -> Parts {
         // Both would be slower than they are.
         let free = now.conversions == 0 && !now.testing;
         let busy = now.testing || console.is_busy("converters");
-        let again = action("Test hardware").busy(busy);
-        let again =
-            again.on_press_maybe(free.then_some(Message::TryConverters));
+        let again = action("Test hardware").busy(busy).off(!free);
+        let again = again.on_press(Message::TryConverters);
         let rows = now.converters.iter().map(|one| converter(bench, one));
         rsx! {
             {statement(

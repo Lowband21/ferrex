@@ -1,5 +1,11 @@
 //! The pages of the console and how they are arranged.
 
+use crate::{
+    backup, day, health, jobs, libraries, log, machine, people, review, viewing,
+};
+use ferrex_api_types::api::routes::v1::admin::{CHANGES, playback::ACTIVITY};
+use ferrex_settings::wire::SETTINGS;
+
 /// One page.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Page {
@@ -68,6 +74,62 @@ impl Tab {
             Self::Scanning => "Folders and scanning",
         }
     }
+
+    /// Where the server tells what is on it.
+    pub fn reads(self) -> &'static str {
+        match self {
+            Self::Now => ACTIVITY,
+            Self::History => viewing::HISTORY,
+            Self::Statistics => viewing::STATISTICS,
+            Self::Accounts => people::PEOPLE,
+            Self::Rules | Self::Scanning => SETTINGS,
+            Self::Changes => CHANGES,
+            Self::Libraries => libraries::LIBRARIES,
+        }
+    }
+}
+
+/// A part of the overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tile {
+    /// Everyone who is watching.
+    Watching,
+    /// What needs someone.
+    Needed,
+    /// What the machine is doing.
+    Machine,
+    /// Films that are being converted.
+    Conversion,
+    /// How full the disks are.
+    Storage,
+    /// Every library in one line.
+    Libraries,
+    /// What the server did since yesterday.
+    Day,
+}
+
+impl Tile {
+    /// All of them.
+    pub const ALL: [Self; 7] = [
+        Self::Watching,
+        Self::Needed,
+        Self::Machine,
+        Self::Conversion,
+        Self::Storage,
+        Self::Libraries,
+        Self::Day,
+    ];
+
+    /// Where the server tells what is on it.
+    pub fn reads(self) -> &'static str {
+        match self {
+            Self::Watching | Self::Conversion => ACTIVITY,
+            Self::Needed => health::HEALTH,
+            Self::Machine => machine::MACHINE,
+            Self::Storage | Self::Libraries => libraries::LIBRARIES,
+            Self::Day => day::DAY,
+        }
+    }
 }
 
 /// Pages that belong together.
@@ -106,23 +168,6 @@ pub const MENU: [Group; 3] = [
     },
 ];
 
-/// Rights to look after a part of the server. The console opens for whoever has
-/// one of them.
-pub const RIGHTS: [&str; 12] = [
-    "server:read_settings",
-    "server:read_logs",
-    "server:manage_tasks",
-    "users:read",
-    "users:create",
-    "users:update",
-    "users:delete",
-    "users:manage_roles",
-    "libraries:create",
-    "libraries:update",
-    "libraries:delete",
-    "libraries:scan",
-];
-
 impl Page {
     /// What the menu calls it.
     pub fn title(self) -> &'static str {
@@ -143,9 +188,33 @@ impl Page {
         }
     }
 
-    /// Whether there is something on it. An empty page is not in the menu.
-    pub fn is_ready(self) -> bool {
-        self != Self::Connections
+    /// Where the server tells what is on it. It opens for whoever may see
+    /// some of that.
+    pub fn reads(self) -> &'static [&'static str] {
+        match self {
+            Self::Overview => &[
+                health::HEALTH,
+                machine::MACHINE,
+                ACTIVITY,
+                libraries::LIBRARIES,
+                day::DAY,
+            ],
+            Self::Activity => {
+                &[ACTIVITY, viewing::HISTORY, viewing::STATISTICS]
+            }
+            Self::Jobs => &[jobs::JOBS],
+            Self::Log => &[log::LOG],
+            Self::Libraries => &[libraries::LIBRARIES, SETTINGS],
+            Self::Review => &[review::REVIEW],
+            Self::People => &[people::PEOPLE, SETTINGS, CHANGES],
+            Self::Backups => &[backup::BACKUPS],
+            Self::Playback
+            | Self::Metadata
+            | Self::Network
+            | Self::AllSettings => &[SETTINGS],
+            // There is nothing on it yet, so it opens for nobody.
+            Self::Connections => &[],
+        }
     }
 
     /// Its parts, if it has several. The first one opens with it.
@@ -245,6 +314,19 @@ mod tests {
         shown.sort_unstable();
         shown.dedup();
         assert_eq!(shown.len(), count, "a section is on two pages");
+    }
+
+    #[test]
+    fn whoever_may_see_a_part_of_a_page_can_open_it() {
+        for page in MENU.iter().flat_map(|group| group.pages) {
+            for tab in page.tabs() {
+                assert!(page.reads().contains(&tab.reads()), "{tab:?}");
+            }
+        }
+        for tile in Tile::ALL {
+            let known = Page::Overview.reads();
+            assert!(known.contains(&tile.reads()), "{tile:?}");
+        }
     }
 
     #[test]

@@ -85,6 +85,8 @@ class Server(ThreadingHTTPServer):
         self.signed_in = not new
         # The settings that somebody changed.
         self.set = {}
+        # What the account may do, if it is not everything.
+        self.rights = None
 
     @property
     def url(self):
@@ -138,6 +140,9 @@ class Handler(BaseHTTPRequestHandler):
             first_answer(path, answer["data"])
         if path == "/api/v1/admin/settings":
             apply(answer["data"], self.server.set)
+        if path == "/api/v1/auth/browser/session" and self.server.rights:
+            access = {"everything": False, "rights": self.server.rights}
+            answer["data"]["access"] = access
         self.answer(200, json.dumps(answer).encode())
 
     def change(self):
@@ -169,7 +174,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.signed_in:
                 wrong = {"error": {"message": "Invalid username or password"}}
                 return self.answer(401, json.dumps(wrong).encode())
-            return self.tell({"name": "Anna", "looks_after": True})
+            person = self.server.samples / "api/v1/auth/browser/session/answer.json"
+            return self.answer(200, person.read_bytes())
         if path == "/api/v1/admin/settings":
             self.server.set |= {one["key"]: one["value"] for one in body["changes"]}
             return self.do_GET()
@@ -530,6 +536,23 @@ def visit(page, server, pictures, engine):
     page.get_by_label("Password").fill("right")
     page.get_by_role("button", name="Sign in").click()
     expect(page.get_by_label("Pages")).to_be_visible()
+
+    # Whoever may do less finds only that.
+    sections = page.get_by_label("Pages").get_by_role("button")
+    for who, rights, absent in [
+        ("only-reads", ["server:read_settings", "server:read_logs", "users:read"], "Review"),
+        ("only-people", ["users:read", "users:create", "users:update"], "Overview"),
+    ]:
+        server.rights = rights
+        page.goto(f"{server.url}#{absent.lower()}")
+        page.reload()
+        expect(page.get_by_text("Your account may not see this")).to_be_visible()
+        expect(sections.filter(has_text=absent)).to_have_count(0)
+        for section in sections.all():
+            section.click()
+            page.wait_for_timeout(300)
+            keep(f"{who}-{page.evaluate('location.hash.slice(1)')}")
+        expect(page.get_by_text("Your account may not see this")).to_have_count(0)
 
 
 def main(console, samples, pictures, artwork=None):

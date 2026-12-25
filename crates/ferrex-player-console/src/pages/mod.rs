@@ -20,7 +20,8 @@ use ferrex_console::{
     page::Page,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Room, Seam, cell, empty, facts, loading, panel, tabs,
+    Icon, Ink, Kit, Room, Seam, action::Action, cell, empty, facts, loading,
+    panel, tabs,
 };
 use iced::{Element, widget::column};
 
@@ -88,9 +89,8 @@ pub(crate) fn view<'a>(
     let (name, parts) = if !desk.search.trim().is_empty() {
         ("found", found::view(desk, kit))
     } else if desk.console.is_denied(page) {
-        let words =
-            "An administrator can give your role the permission for it.";
         let title = "Your account may not see this";
+        let words = desk.help_with(page);
         (
             page.name(),
             Parts::new(panel(empty(kit, Icon::Lock, title, words))),
@@ -112,13 +112,14 @@ fn with_tabs<'a>(
     kit: &Kit,
 ) -> Parts<'a, Message> {
     let parts = of(page, desk, kit);
-    if page.tabs().is_empty() {
+    let tabs: Vec<_> = desk.console.access.tabs(page).collect();
+    if tabs.len() < 2 {
         return parts;
     }
-    let tabs = page.tabs().iter().map(|tab| {
+    let tabs = tabs.into_iter().map(|tab| {
         cell(kit, tab.title())
-            .selected(desk.tab == *tab)
-            .on_press(Message::Tab(*tab))
+            .selected(desk.tab == tab)
+            .on_press(Message::Tab(tab))
     });
     let main = panel(column![self::tabs(kit, tabs), parts.main]).into();
     Parts { main, ..parts }
@@ -139,6 +140,14 @@ fn of<'a>(page: Page, desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         Page::AllSettings => settings::all(desk, kit),
         page => settings::page(desk, kit, page),
     }
+}
+
+/// The actions that somebody is offered, unless there are none.
+fn offered<'a>(
+    all: impl IntoIterator<Item = Option<Action<'a, Message>>>,
+) -> Option<Vec<Action<'a, Message>>> {
+    let all: Vec<_> = all.into_iter().flatten().collect();
+    (!all.is_empty()).then_some(all)
 }
 
 /// The sign of a page in the menu.

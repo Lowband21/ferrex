@@ -1,6 +1,6 @@
 //! Libraries: what they hold, where their files are, and their scans.
 
-use super::{Parts, ink, known};
+use super::{Parts, ink, known, offered};
 use crate::window::Window;
 use ferrex_console::{
     capital,
@@ -12,8 +12,9 @@ use ferrex_console::{
     question::Question,
 };
 use ferrex_player_kit::{
-    Elide, Icon, Ink, Kit, Seam, Type, action, actions, attention, bar, empty,
-    entry, field, footer, icon,
+    Elide, Icon, Ink, Kit, Seam, Type,
+    action::{Action, action},
+    actions, attention, bar, empty, entry, field, footer, icon,
     instrument::{Part, capacity, legend, meter},
     label,
     paint::{Paint, Side},
@@ -36,22 +37,23 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     let Some(all) = &desk.console.libraries else {
         return Parts::waiting(desk, kit);
     };
-    let add = action(kit, "Add a library")
-        .icon(Icon::Plus)
-        .on_press(Message::WriteLibrary(None));
+    let add = action(kit, "Add a library").icon(Icon::Plus);
     let list: Element<'_, Message> = if all.all.is_empty() {
         let words = "Add one with your films or series. Ferrex only reads the \
                      files and never changes them.";
         let title = "There is no library yet";
-        empty(kit, Icon::Library, title, words)
-            .action(add.lead())
+        empty(kit, Icon::Library, title, desk.without_library(words))
+            .action(desk.offer(add.lead(), Message::WriteLibrary(None)))
             .into()
     } else {
         let idle = all.idle().next().is_some();
-        let every = action(kit, "Scan all")
-            .on_press_maybe(idle.then_some(Message::ScanAll));
-        let head =
-            statement(kit, all.summary()).trail(actions(kit, [every, add]));
+        let every = action(kit, "Scan all").disabled(!idle);
+        let both = offered([
+            desk.offer(every, Message::ScanAll),
+            desk.offer(add, Message::WriteLibrary(None)),
+        ]);
+        let head = statement(kit, all.summary())
+            .trail(both.map(|both| actions(kit, both)));
         let shelves = all.all.iter().map(|one| shelf(desk, kit, one));
         let disks = all.disks.iter().enumerate();
         let disks = disks.map(|(at, _)| disk(kit, all, at));
@@ -156,10 +158,6 @@ fn orders<'a>(
     one: &Library,
     small: bool,
 ) -> Option<Element<'a, Message>> {
-    // Nothing can be done about one that is switched off.
-    if one.orders().is_empty() {
-        return None;
-    }
     let busy = desk.console.is_busy(&format!("scan {}", one.id));
     let orders = one.orders().iter().map(|order| {
         let sign = match order {
@@ -170,15 +168,16 @@ fn orders<'a>(
         };
         let button = action(kit, order.word())
             .id(format!("scan:{}:{}", one.id, order.word()))
-            .busy(busy)
-            .on_press(Message::Scan(one.id, *order));
-        if small {
+            .busy(busy);
+        let button = if small {
             button.only_icon(sign)
         } else {
             button.icon(sign)
-        }
+        };
+        desk.offer(button, Message::Scan(one.id, *order))
     });
-    Some(actions(kit, orders).into())
+    // Nothing can be done about one that is switched off.
+    offered(orders).map(|orders| actions(kit, orders).into())
 }
 
 /// What is on a disk and how much more fits.
@@ -259,7 +258,7 @@ fn explained<'a>(
         let detail = "They are missing until that is solved.";
         let look = Message::ReviewLibrary(Some(one.id));
         attention(kit, words, detail)
-            .action(action(kit, "Look at them").on_press(look))
+            .action(desk.offer(action(kit, "Look at them"), look))
     });
     let facts = surface(Paint::none(), known(kit, one.facts()))
         .padding(kit.pad(space::GAP, space::EDGE))
@@ -289,21 +288,19 @@ fn explained<'a>(
         name: name.clone(),
     };
     let again = Question::ResetLibrary { id, name };
-    let actions = [
-        action(kit, "Delete")
-            .danger()
-            .busy(desk.console.is_busy(&remove.about()))
-            .on_press(Message::Ask(remove)),
-        action(kit, "Start over")
-            .busy(desk.console.is_busy(&again.about()))
-            .on_press(Message::Ask(again)),
-        action(kit, "Change").on_press(Message::WriteLibrary(Some(id))),
-    ];
-    let all = column![
-        bar(kit, one.name.as_str()),
-        scroll(kit, content),
-        footer(kit, actions),
-    ];
+    let ask = |button: Action<'a, Message>, question: Question| {
+        let busy = desk.console.is_busy(&question.about());
+        desk.offer(button.busy(busy), Message::Ask(question))
+    };
+    let actions = offered([
+        ask(action(kit, "Delete").danger(), remove),
+        ask(action(kit, "Start over"), again),
+        desk.offer(action(kit, "Change"), Message::WriteLibrary(Some(id))),
+    ]);
+    let all = Column::new()
+        .push(bar(kit, one.name.as_str()))
+        .push(scroll(kit, content))
+        .push(actions.map(|all| footer(kit, all)));
     surface(Paint::fill(tone::RAISED), all).fill().into()
 }
 
