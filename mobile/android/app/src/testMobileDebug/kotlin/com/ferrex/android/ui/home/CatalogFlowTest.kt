@@ -60,6 +60,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The real Compose rows drive the account-bound transport and Rust handles.
@@ -440,7 +441,9 @@ class CatalogFlowTest {
                     if (request.getHeader("Authorization") != "Bearer tester") return MockResponse().setResponseCode(401)
                     if (request.path == "/api/v1/users/$user/permissions") return MockResponse().setBody(
                         """{"status":"success","data":{"user_id":"$user","permissions":{"libraries:read":true,"libraries:scan":true,"libraries:create":true}}}""")
+                    // So late that the buttons of the page are there before the page is read.
                     if (request.path == "/api/v1/libraries") return MockResponse().setBody("""{"status":"success","data":[]}""")
+                        .setBodyDelay(200, TimeUnit.MILLISECONDS)
                     if (request.getHeader("x-ferrex-catalog-version") != "1") return MockResponse().setResponseCode(401)
                     val body = request.body.readUtf8()
                     val art = artworkRevision.get()

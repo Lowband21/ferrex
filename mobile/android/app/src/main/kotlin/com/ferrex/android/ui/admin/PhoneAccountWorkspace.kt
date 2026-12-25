@@ -259,7 +259,7 @@ internal fun PhoneAccountWorkspace(
                                 item {
                                     var query by rememberSaveable { mutableStateOf("") }
                                     Field("Find a user", query, { query = it; model.putDraft("user-search", AdminDraft(mapOf("query" to it))) })
-                                    if (model.allowed("users:create")) Button(onClick = { model.open("user:new") }, modifier = Modifier.fillMaxWidth()) { Text("Create user") }
+                                    if (model.allowed("users:create")) Button(onClick = { model.open("user:new") }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy) { Text("Create user") }
                                 }
                                 val query = model.draft("user-search").text("query")
                                 items(model.users.filter { (it.username + " " + it.display_name).contains(query, true) }, key = { it.id }) { user ->
@@ -350,7 +350,7 @@ internal fun PhoneAccountWorkspace(
                                 personalLibrarySettings(personal, model.busy)
                             }
                             model.route == "libraries" -> {
-                                if (model.allowed("libraries:create")) item { Button(onClick = { model.open("library:new") }, modifier = Modifier.fillMaxWidth()) { Text("Add library") } }
+                                if (model.allowed("libraries:create")) item { Button(onClick = { model.open("library:new") }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy) { Text("Add library") } }
                                 val owned = if (canManage && !model.busy) screen?.managed.orEmpty().filter { row ->
                                     model.libraries.none { it.id == row.id }
                                 } else emptyList()
