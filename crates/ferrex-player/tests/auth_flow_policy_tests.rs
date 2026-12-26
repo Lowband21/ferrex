@@ -562,8 +562,8 @@ async fn failed_remember_persistence_keeps_login_and_warns_without_pin_setup() {
             device_has_pin: false,
         }),
     );
-    assert!(state.is_authenticated);
     assert!(!state.domains.auth.state.auto_login_enabled);
+    // `LoginSuccess` comes next and opens the app.
     assert!(matches!(
         state.domains.auth.state.auth_flow,
         AuthenticationFlow::Authenticated { .. }

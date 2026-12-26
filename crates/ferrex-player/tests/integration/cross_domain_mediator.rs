@@ -14,10 +14,8 @@ use uuid::Uuid;
 /// Test that UserLoggedOut event clears authentication state
 #[tokio::test]
 async fn test_user_logout_clears_authentication() {
-    let mut state = State {
-        is_authenticated: true,
-        ..State::default()
-    };
+    let mut state = State::default();
+    state.is_authenticated = true;
 
     // Set up authenticated state
     state.domains.auth.state.is_authenticated = true;
