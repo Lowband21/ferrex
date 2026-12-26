@@ -31,6 +31,7 @@ class MediaSearchRepository(
     private val transport: MediaSearchTransport,
     private val cache: MediaSearchCache,
 ) {
+    internal val connections = ConnectionReader(transport)
     internal var discoveryReviewStore: DiscoveryReviewStore? = null
     internal fun reviewController(jobs: kotlinx.coroutines.CoroutineScope, current: (PhoneSearchBinding) -> Boolean) =
         discoveryReviewStore?.let { DiscoveryReviewController(jobs, transport, it, current) }

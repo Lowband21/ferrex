@@ -66,6 +66,7 @@ internal fun TvNavigationShell(
     modernTypography: Boolean = false,
     homeFocusRestorer: TvFocusRestorer? = null,
     onWatchParty: (() -> Unit)? = null,
+    onConnections: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     if (!enabled) {
@@ -75,6 +76,8 @@ internal fun TvNavigationShell(
     var more by remember { mutableStateOf(false) }
     var returnTo by remember { mutableStateOf<String?>(null) }
     var lastPaneFocus by remember(destination, visit) { mutableStateOf<FocusRequester?>(null) }
+    val connectionFocus = remember { FocusRequester() }
+    var restoreConnectionFocus by remember(destination, visit) { mutableStateOf(false) }
     val requesters = remember(headerFocus) {
         TvHomeHeaderItems.associateWith { if (it == "home") headerFocus else FocusRequester() }
     }
@@ -87,6 +90,14 @@ internal fun TvNavigationShell(
     val latestAllowed by rememberUpdatedState(allowed && home)
     LaunchedEffect(home, allowed, homeFocusRestorer) {
         if (!allowed) return@LaunchedEffect
+        if (restoreConnectionFocus) {
+            restoreConnectionFocus = false
+            if (onConnections != null) {
+                withFrameNanos { }
+                connectionFocus.requestFocus()
+                return@LaunchedEffect
+            }
+        }
         val target = returnTo
         if (target != null && target in availableKeys) {
             withFrameNanos { }
@@ -149,6 +160,15 @@ internal fun TvNavigationShell(
                             onFocused = { if (home) homeFocusRestorer?.record(TvHomeHeaderSurface, key) },
                             onSelect = { select(key) },
                         )
+                    }
+                    // Keep every permanent destination at its usual height.
+                    if (onConnections != null) {
+                        SidebarItem("connections", "Connections", selected = false, enabled = true,
+                            requester = connectionFocus, onFocused = {}, onSelect = {
+                                onNavigationInterrupted()
+                                restoreConnectionFocus = true
+                                onConnections()
+                            })
                     }
                 }
                 val recordPaneFocus: ((FocusRequester) -> Unit)? =

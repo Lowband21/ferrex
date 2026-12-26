@@ -377,7 +377,15 @@ internal fun TvHomeScreen(
     val deviceConnection = remember(connectedPlayback) { connectedPlayback?.let { com.ferrex.android.ui.companion.DeviceConnection(it) } }
     val watchParty = deviceConnection?.party
     val partyOpen by watchParty?.panel?.collectAsState() ?: remember { mutableStateOf(false) }
-    val modalVisible = partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
+    val connectionCaller = nav.caller
+    val connections = com.ferrex.android.ui.connections.rememberConnections(
+        scope, state.sessionKey, searchRepository, nav.view.top.id, (childScreen as? TvHomeChild.Detail)?.route,
+        collectionState.inspection?.collectionId?.takeIf { childScreen == TvHomeChild.Collections },
+        detailConnectionUi.networkActionsEnabled && !partyOpen && collectionState.layer == null &&
+            collectionActionId == null && playbackSession?.activeRoute == null,
+    ) { nav.isCurrent(connectionCaller) && nav.playback == null }
+    val connectionImages = connections?.images.orEmpty()
+    val modalVisible = connections?.visible == true || partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
     val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
@@ -716,10 +724,10 @@ internal fun TvHomeScreen(
         onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } }, includeContinueChannels = true)
     // Posters mode draws grid cells as posters alone, and TV Home draws backdrops only on its
     // Continue Watching rows; keys for artwork that is never drawn are not requested.
-    val imageKeys = remember(homeFeature, gridCardsForImages, browseMode, collectionCards, detailResult, watchState, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
+    val imageKeys = remember(homeFeature, gridCardsForImages, browseMode, collectionCards, detailResult, watchState, channelImageKeys, homeChannelImageKeys, artworkImageKeys, connectionImages) {
         HomeImageDemand.keys(homeFeature, includeStageCandidates = false) +
             BrowseViewportDemand.imageKeys(gridCardsForImages, includeBackdrops = browseMode == BrowseViewMode.Wide) +
-            BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult, watchState) + channelImageKeys + homeChannelImageKeys + artworkImageKeys
+            BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult, watchState) + channelImageKeys + homeChannelImageKeys + artworkImageKeys + connectionImages
     }
     val visibleImageState = rememberVisibleImageResolutionState(
         scope = scope,
@@ -727,6 +735,9 @@ internal fun TvHomeScreen(
         visibleKeys = imageKeys,
     )
     val imageResolutions = visibleImageState.resolutions
+    com.ferrex.android.ui.connections.ConnectionDialog(connections, true, imageResolutions, imageLoader) {
+        nav.openDetail(connectionCaller, it)
+    }
 
     suspend fun syncLibrary(library: LibraryInfo): LibraryRepositoryState? =
         when (library.kind) {
@@ -1418,6 +1429,7 @@ internal fun TvHomeScreen(
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> if (builderShown) "Build a collection" else "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
         enabled = true, modalVisible = modalVisible,
         headerFocus = headerFocus, onDestination = ::selectRoot,
+        onConnections = connections?.let { it::open },
         back = if (builderShown || childScreen is TvHomeChild.Detail || nav.collectionFrame() != null)
             TvSidebarBack(if (builderShown) "Back to Collections" else detailBackLabel(), sidebarBack) { handleBack(BackSource.EXPLICIT) } else null,
         visit = nav.view.top.id.takeIf { childScreen is TvHomeChild.Detail },

@@ -28,6 +28,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 interface MediaSearchTransport {
+    suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> =
+        ApiResult.ServerError("Connections unavailable")
+    suspend fun connectionInterest(scope: ServerCacheScope, change: ConnectionInterest): ApiResult<ConnectionInterest> =
+        ApiResult.ServerError("Connections unavailable")
     suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = ApiResult.ServerError("Discovery is unavailable")
@@ -165,6 +169,12 @@ class OkHttpMediaSearchTransport(
     override suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> = discoveryApi("/api/v1/discovery/runs", json.encodeToString(request))
     override suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = discoveryApi("/api/v1/discovery/proposals/$id", null)
     override suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = discoveryApi("/api/v1/discovery/proposals/$id/cancel", "{}")
+
+    override suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> =
+        scopedDiscoveryApi(scope, "/api/v1/discovery/connections", json.encodeToString(request), byteLimit = 1_048_576)
+
+    override suspend fun connectionInterest(scope: ServerCacheScope, change: ConnectionInterest): ApiResult<ConnectionInterest> =
+        scopedDiscoveryApi(scope, "/api/v1/discovery/interests", json.encodeToString(change), byteLimit = 16_384)
 
     override suspend fun checkBuilder(scope: ServerCacheScope): ApiResult<Boolean> {
         val probe = discoveryCapabilities()

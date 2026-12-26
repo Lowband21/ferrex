@@ -79,6 +79,7 @@ internal fun AuthenticatedPhoneShell(
     onDestinationSelected: (PhoneShellDestination) -> Unit,
     inspectionTitle: String? = null,
     onInspectionBack: () -> Unit = {},
+    onConnections: (() -> Unit)? = null,
     browseHeader: PhoneBrowseHeaderPresentation? = null,
     connection: AuthenticatedConnectionUi? = null,
     modalVisible: Boolean = false,
@@ -211,6 +212,8 @@ internal fun AuthenticatedPhoneShell(
                                             if (refresh) onRefreshCollections() else more = true
                                         }
                                         DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
+                                            if (inspectionTitle != null && onConnections != null)
+                                                DropdownMenuItem(text = { Text("Connections") }, onClick = { more = false; onConnections() })
                                             if (selectedDestination == PhoneShellDestination.Home && onManageHome != null && !nowPlayingSelected)
                                                 DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
                                             if (currentBrowse != null) {

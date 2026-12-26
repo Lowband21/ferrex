@@ -54,6 +54,7 @@ class PhoneDetailComposition(
     val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
     val actionNotice: PhoneDetailRecovery? = null,
     val listState: androidx.compose.foundation.lazy.LazyListState? = null,
+    val onConnections: (() -> Unit)? = null,
 )
 /** A control beside the page's Rust actions; [control] says which, so the bar places it. */
 class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
@@ -100,7 +101,15 @@ internal fun PhoneCompactDetail(
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 IconButton(onClick = composition.onBack, modifier = Modifier.size(48.dp).testTag("phone-detail-back")
                     .semantics { contentDescription = "Back to ${composition.callerLabel ?: "Home"}" }) { BrowseIcon("back") }
-                composition.callerLabel?.let { Text("Back to $it", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium) }
+                composition.callerLabel?.let { Text("Back to $it", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                composition.onConnections?.let { open ->
+                    TextButton(onClick = open, modifier = Modifier.testTag("phone-detail-connections")) {
+                        BrowseIcon("connections", tint = ModernBrowseTheme.Teal)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Connections", color = ModernBrowseTheme.Teal)
+                    }
+                }
             }
         }
         item(key = "identity") {

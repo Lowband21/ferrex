@@ -399,6 +399,13 @@ internal fun PhoneHomeScreen(
     var collectionActionRetry by remember(routePersistenceScope) { mutableStateOf<(() -> Unit)?>(null) }
     val homeConnectionUi = state.connectionRecoveryUi()
     val detailConnectionUi = state.connectionRecoveryUi()
+    val connectionCaller = routes.caller
+    val connections = com.ferrex.android.ui.connections.rememberConnections(
+        scope, state.sessionKey, searchRepository, routes.navigation.view.top.id,
+        selectedDetailRoute, collectionState.inspection?.collectionId,
+        !playerVisible && detailConnectionUi.networkActionsEnabled && collectionState.layer == null,
+    ) { routes.isCurrent(connectionCaller) && routes.activePlaybackContract == null && shell?.isAdmitted() != false }
+    val connectionImages = connections?.images.orEmpty()
     // The restorations already read back on this scope (D6 AuthorityRestored).
     val refreshed = remember(scope.directoryName) { longArrayOf(state.restorations) }
 
@@ -896,10 +903,10 @@ internal fun PhoneHomeScreen(
         if (selectedDestination == PhoneShellDestination.Libraries) gridDemandIndex.window(libraryGridVisibleKeys) else emptyList()
     }
     var stagedCollectionImageKeys by remember(collectionAuthoringBinding) { mutableStateOf<Set<ImageRequestKey>>(emptySet()) }
-    val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, watchState, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
+    val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, watchState, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys, artworkImageKeys, connectionImages) {
         // Phone Home draws backdrops only on Continue Watching cards and its theater-plate stage.
         (HomeImageDemand.keys(homeFeature, includeStageCandidates = true) + BrowseViewportDemand.imageKeys(activeGridCardsForImages) +
-            BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult, watchState) + channelImageKeys + homeChannelImageKeys + artworkImageKeys).toSet()
+            BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult, watchState) + channelImageKeys + homeChannelImageKeys + artworkImageKeys + connectionImages).toSet()
     }
     val visibleImageState = rememberVisibleImageResolutionState(
         scope = scope,
@@ -907,6 +914,9 @@ internal fun PhoneHomeScreen(
         visibleKeys = imageKeys,
     )
     val imageResolutions = visibleImageState.resolutions
+    com.ferrex.android.ui.connections.ConnectionDialog(connections, false, imageResolutions, imageLoader) {
+        routes.openDetail(it, connectionCaller)
+    }
 
     fun retryDetailCacheSync(route: MediaRouteArgs?) {
         if (route != null && routes.selectedDetailRoute == route && routes.activePlaybackContract == null &&
@@ -1564,6 +1574,7 @@ internal fun PhoneHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { routes.openDetail(it) },
+                onConnections = connections?.let { it::open },
                 callerLabel = callerRoute?.takeIf { parent ->
                     parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
                 }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
@@ -1615,9 +1626,10 @@ internal fun PhoneHomeScreen(
                 onDestinationSelected = ::selectRoot,
                 inspectionTitle = collectionState.inspection?.title,
                 onInspectionBack = ::closeCollection,
+                onConnections = connections?.let { it::open },
                 browseHeader = browseHeader,
                 connection = homeConnectionUi,
-                modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null ||
+                modalVisible = connections?.visible == true || approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null ||
                     collectionActionId != null || companionRoot.modalVisible ||
                     (browseVisible && (browseEditorOpen || browsePanels.open != null)),
                 onOpenNowPlaying = companionRoot.openNowPlaying,

@@ -88,6 +88,7 @@ internal fun PhoneDetailScreen(
     onOpenDiagnostics: () -> Unit = {},
     libraryFreshness: LibraryFreshness? = null,
     onOpenDetail: (MediaRouteArgs) -> Unit = {},
+    onConnections: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
     callerLabel: String? = null,
     manualWatch: GlobalWatchPresentation? = null,
@@ -231,6 +232,7 @@ internal fun PhoneDetailScreen(
                 val compactPhone = page.kind in setOf(DetailPageKind.Movie, DetailPageKind.Series, DetailPageKind.Season, DetailPageKind.Episode)
                 val phoneComposition = if (compactPhone) PhoneDetailComposition(
                     listState = listState,
+                    onConnections = onConnections,
                     callerLabel = callerLabel,
                     genres = when (detailResult) {
                         is DetailLoadResult.Movie -> detailResult.detail.genres
