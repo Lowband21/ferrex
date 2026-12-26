@@ -174,6 +174,21 @@ impl Action {
     }
 }
 
+/// Leads to a page outside the console, which opens beside it and does not
+/// learn where somebody came from.
+pub fn link(word: &str, address: &str) -> Element {
+    rsx! {
+        a {
+            class: "action",
+            href: "{address}",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            {sign("external-link")}
+            span { "{word}" }
+        }
+    }
+}
+
 /// Buttons beside each other along the bottom of a pane.
 pub fn footer(
     bench: Bench,

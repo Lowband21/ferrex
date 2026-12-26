@@ -159,8 +159,9 @@ impl Bench {
             Effect::Leave => {
                 spawn_forever(self.leave());
             }
-            // The page asks for them itself.
-            Effect::Picture(_) => {}
+            // The page asks for its pictures itself, and its links open by
+            // themselves.
+            Effect::Picture(_) | Effect::Browse(_) => {}
         }
     }
 

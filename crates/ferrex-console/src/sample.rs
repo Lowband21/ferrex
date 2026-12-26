@@ -165,13 +165,25 @@ pub fn activity() -> PlaybackActivity {
         ],
         conversions: 1,
         room: 4,
-        converters: vec![ConverterStatus {
-            name: "Intel UHD 630".into(),
-            about: String::new(),
-            works: true,
-            state: "in use".into(),
-            films: 1,
-        }],
+        converters: vec![
+            ConverterStatus {
+                name: "Intel UHD 630".into(),
+                about: String::new(),
+                works: true,
+                state: "in use".into(),
+                films: 1,
+            },
+            ConverterStatus {
+                name: "NVIDIA GeForce GTX 1050".into(),
+                about: "NVIDIA's video libraries are missing or too old. A \
+                        container needs the NVIDIA Container Toolkit with \
+                        the driver capability \"video\"."
+                    .into(),
+                works: false,
+                state: "off".into(),
+                films: 0,
+            },
+        ],
         testing: false,
         limits: ConversionLimits::default(),
     }

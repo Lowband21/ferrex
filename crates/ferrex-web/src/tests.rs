@@ -5,6 +5,7 @@ use crate::{bench::Bench, frame::Frame, seam::Panes, sign_in::State};
 use dioxus::prelude::*;
 use ferrex_console::{
     access::Access,
+    activity,
     ask::Ask,
     browser::Person,
     clock::Clock,
@@ -147,6 +148,13 @@ fn whatever_is_chosen_is_explained_beside_the_page() {
         look(Subject::Setting("scanning.watch.every".into())),
     ]);
     shows(&drawn, &["aria-label=\"Details\"", "Keep it in your flake"]);
+}
+
+#[test]
+fn a_converter_that_does_not_work_leads_to_the_documentation() {
+    let drawn = draw(vec![Message::Open(Page::Playback)]);
+    let link = format!("href=\"{}\"", activity::HELP);
+    shows(&drawn, &["GTX 1050 cannot be used", &link, "noreferrer"]);
 }
 
 #[test]

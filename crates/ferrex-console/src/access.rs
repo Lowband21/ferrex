@@ -366,6 +366,8 @@ impl Desk {
             | Message::Reveal(_)
             | Message::Discard
             | Message::Copy(_)
+            | Message::Read(_)
+            | Message::NoBrowser(_)
             | Message::AllRights(_)
             | Message::Saved(_)
             | Message::Brought(_)
@@ -632,6 +634,7 @@ impl Subject {
 mod tests {
     use super::*;
     use crate::{
+        activity,
         changes::Area,
         clock::Clock,
         connections::draft::{Blank, Edit as Fill, Way},
@@ -858,6 +861,7 @@ mod tests {
             Message::Forget(which()),
             Message::Run("backup".into()),
             Message::TryConverters,
+            Message::Read(activity::HELP),
             Message::BackUp,
             Message::GoOn,
             Message::SignOut,
@@ -946,6 +950,7 @@ mod tests {
                     // Everybody with an account gets artwork.
                     Effect::Picture(_)
                     | Effect::Copy(_)
+                    | Effect::Browse(_)
                     | Effect::Show(_)
                     | Effect::Leave => continue,
                 };

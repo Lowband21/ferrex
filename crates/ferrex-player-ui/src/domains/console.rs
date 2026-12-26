@@ -35,7 +35,7 @@ use iced::{
     keyboard::{self, Key},
     widget::image::Handle,
 };
-use std::{sync::Arc, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 /// The largest answer. A page of the log is the longest there is.
@@ -317,6 +317,15 @@ fn carry_out(
             })
         }
         desk::Effect::Copy(text) => iced::clipboard::write(text),
+        desk::Effect::Browse(address) => {
+            Task::perform(browse(address), move |opened| {
+                if opened {
+                    DomainMessage::NoOp
+                } else {
+                    answer(Desk(desk::Message::NoBrowser(address)), &[])
+                }
+            })
+        }
         desk::Effect::Show(key) => {
             reach(focus::inside(format!("setting:{key}")))
         }
@@ -457,6 +466,33 @@ async fn bring(api: Arc<dyn ApiService>, path: String) -> Option<Answer> {
             ..Trouble::unreachable()
         }),
     })
+}
+
+/// Opens a page in the browser, unless there is none.
+async fn browse(address: &'static str) -> bool {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg(address)
+        // The browser has its own libraries.
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let status = tokio::time::timeout(Duration::from_secs(5), command.status());
+    match status.await {
+        // Explorer reports a failure in any case.
+        Ok(Ok(status)) => status.success() || cfg!(windows),
+        Ok(Err(_)) => false,
+        // It is the browser itself.
+        Err(_) => true,
+    }
 }
 
 #[cfg(test)]

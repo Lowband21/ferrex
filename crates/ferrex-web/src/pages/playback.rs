@@ -5,7 +5,7 @@ use super::{Parts, device, settings};
 use crate::{
     bench::Bench,
     charts::parts,
-    controls::{action, bar, entry, loading, statement},
+    controls::{action, attention, bar, entry, link, loading, statement},
     seam::{Seam, details as details_seam},
 };
 use dioxus::prelude::*;
@@ -81,18 +81,18 @@ pub fn view(bench: Bench) -> Parts {
 }
 
 fn converter(bench: Bench, one: &ConverterStatus) -> Element {
+    if !one.works {
+        let title = format!("{} cannot be used", one.name);
+        let how = link("How to set it up", activity::HELP);
+        return attention(&title, &one.about, Some(how));
+    }
     let films = match one.films {
         0 => String::new(),
         films => many(films.into(), "film", "films"),
     };
-    let (name, ink) = if one.works {
-        ("cpu", "dim")
-    } else {
-        ("triangle-alert", "warn")
-    };
     entry(one.name.as_str())
-        .sign(name)
-        .detail(one.about.as_str(), ink)
+        .sign("cpu")
+        .detail(one.about.as_str(), "dim")
         .aside(one.state.as_str(), films)
         .view(bench)
 }

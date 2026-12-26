@@ -12,7 +12,7 @@ use ferrex_console::{
     desk::{Message, Subject},
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Type, above, action, bar, entry,
+    Icon, Ink, Kit, Seam, Type, above, action, attention, bar, entry,
     instrument::{Part, capacity, legend},
     label, loading,
     paint::{Paint, Side},
@@ -79,19 +79,20 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
 }
 
 fn converter<'a>(kit: &Kit, one: &'a ConverterStatus) -> Element<'a, Message> {
-    let ink = if one.works { Ink::Dim } else { Ink::Attention };
-    let sign = if one.works {
-        Icon::Cpu
-    } else {
-        Icon::TriangleAlert
-    };
+    if !one.works {
+        let title = format!("{} cannot be used", one.name);
+        let how = action(kit, "How to set it up")
+            .icon(Icon::ExternalLink)
+            .on_press(Message::Read(activity::HELP));
+        return attention(kit, title, one.about.as_str()).action(how).into();
+    }
     let films = match one.films {
         0 => String::new(),
         films => many(films.into(), "film", "films"),
     };
     entry(kit, one.name.as_str())
-        .icon(sign)
-        .detail(one.about.as_str(), ink)
+        .icon(Icon::Cpu)
+        .detail(one.about.as_str(), Ink::Dim)
         .aside(one.state.as_str(), films)
         .into()
 }

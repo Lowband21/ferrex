@@ -13,6 +13,10 @@ use ferrex_model::playback::plan::ReasonKind;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+/// Where people read how to give the server something to convert with, and
+/// what to do when it is not used.
+pub const HELP: &str = "https://docs.ferrexmedia.org/operator/conversion/";
+
 /// `Nobody is watching` or `3 people are watching`.
 pub fn summary(activity: &PlaybackActivity) -> String {
     let people = activity.watching.iter().map(|one| one.user.as_str());

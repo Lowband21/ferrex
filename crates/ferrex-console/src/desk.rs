@@ -181,6 +181,10 @@ pub enum Message {
     Undo(u64),
     /// Puts text on the clipboard.
     Copy(String),
+    /// Opens a page of the documentation.
+    Read(&'static str),
+    /// No browser took that page.
+    NoBrowser(&'static str),
     /// Opens a part of the page.
     Tab(Tab),
     /// Begins a new account, or a change of the one with this id.
@@ -323,6 +327,9 @@ pub enum Effect {
     Bring(String),
     /// Put this on the clipboard.
     Copy(String),
+    /// Open this address in a browser, or come back with
+    /// [`Message::NoBrowser`].
+    Browse(&'static str),
     /// Bring the row of this setting into view, and the keyboard to its
     /// control. The page that has it is open.
     Show(String),
@@ -584,6 +591,12 @@ impl Desk {
             Message::Apply => self.console.apply(),
             Message::Undo(id) => self.console.undo(id),
             Message::Copy(text) => return vec![Effect::Copy(text)],
+            Message::Read(page) => return vec![Effect::Browse(page)],
+            Message::NoBrowser(page) => {
+                let words = format!("Open {page} in a browser.");
+                self.console.tell(words, true);
+                Vec::new()
+            }
             Message::Tab(tab) => {
                 self.subject = None;
                 self.drop_drafts();
@@ -1637,6 +1650,18 @@ mod tests {
         desk.update(ask);
         let sent = asked(&desk.update(Message::Yes));
         assert_eq!(sent, [backup::START_FROM_NOTHING]);
+    }
+
+    #[test]
+    fn a_page_that_no_browser_opens_is_named() {
+        let mut desk = desk();
+        let effects = desk.update(Message::Read(activity::HELP));
+        assert_eq!(effects, [Effect::Browse(activity::HELP)]);
+        desk.update(Message::NoBrowser(activity::HELP));
+        let [notice] = desk.console.notices() else {
+            panic!("nobody hears of it");
+        };
+        assert!(notice.wrong && notice.text.contains(activity::HELP));
     }
 
     #[test]

@@ -237,7 +237,7 @@ impl ProblemCode {
                 "provider_key_refused",
                 Metadata,
                 "The provider does not accept the key",
-                "The metadata provider refused the key of this server. Check the key in the server settings, then scan again.",
+                "The metadata provider refused the key of this server. Correct it in the console under Metadata. Once it is accepted, the server looks again by itself.",
             ),
             Self::ProviderRateLimited => (
                 "provider_rate_limited",
@@ -261,7 +261,7 @@ impl ProblemCode {
                 "episode_order_not_configured",
                 Metadata,
                 "The order of the episodes needs a key",
-                "The episode order chosen for this series needs a provider key. Add the key in the server settings, then scan again.",
+                "The episode order chosen for this series comes from TheTVDB, which needs a key. Enter a valid TVDB token in the console under Metadata, then scan again.",
             ),
             Self::SidecarInvalid => (
                 "sidecar_invalid",
