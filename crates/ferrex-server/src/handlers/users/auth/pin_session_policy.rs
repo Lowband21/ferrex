@@ -67,6 +67,7 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::media::RESOLVE_REFERENCES
                 | v1::media::QUERY
                 | v1::media::SEARCH
+                | v1::discovery::CONNECTIONS
                 | v1::images::MANIFEST
                 | v1::watch::UPDATE_PROGRESS
                 | v1::watch::MOVIE_WATCHED
@@ -97,6 +98,13 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
 #[cfg(test)]
 mod scan_recovery_tests {
     use super::*;
+
+    #[test]
+    fn pin_sessions_can_read_connections_but_not_write_interests() {
+        assert!(permits(&Method::POST, v1::discovery::CONNECTIONS));
+        assert!(!permits(&Method::POST, v1::discovery::INTERESTS));
+        assert!(!permits(&Method::GET, v1::discovery::CONNECTIONS));
+    }
 
     #[test]
     fn pin_viewing_may_open_and_save_but_cannot_change_a_library() {

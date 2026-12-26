@@ -11,6 +11,8 @@ pub mod catalog;
 pub mod channels;
 /// Collection browsing, rule preview, and manual-editing handlers.
 pub mod collections;
+/// Account-scoped recommendations and verified credit paths.
+pub mod connections;
 /// Local-network discovery handler for client bootstrap.
 pub mod discovery;
 /// Websocket upgrade handler for realtime events.

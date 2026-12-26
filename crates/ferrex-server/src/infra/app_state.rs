@@ -48,6 +48,8 @@ pub struct AppState {
     inspector: Arc<Inspector>,
     playbacks: Arc<Playbacks>,
     context: Arc<AppContext>,
+    pub(crate) media_connections:
+        ferrex_core::database::repositories::connections::ConnectionRepository,
     pub(crate) discovery_model_settings_lock: Arc<Mutex<()>>,
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     local_discovery_runtime: Option<Arc<IntelligenceRunManager>>,
@@ -122,6 +124,7 @@ impl AppState {
             pool,
         ));
         Self {
+            media_connections: ferrex_core::database::repositories::connections::ConnectionRepository::new(context.postgres().pool().clone()),
             inspector,
             playbacks,
             context,

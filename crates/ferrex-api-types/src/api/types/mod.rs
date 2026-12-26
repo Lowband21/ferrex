@@ -8,6 +8,7 @@ pub mod catalog_indices;
 pub mod channels;
 mod collection_rule_validation;
 pub mod collections;
+pub mod connections;
 pub mod demo;
 pub mod discovery;
 pub mod discovery_settings;

@@ -26,7 +26,8 @@ use crate::handlers::users::{
     user_handlers, user_management, watch_status_handlers,
 };
 use crate::handlers::{
-    channels, collections, live_collections, semantic_discovery, sharing,
+    channels, collections, connections as media_connections, live_collections,
+    semantic_discovery, sharing,
 };
 use crate::{
     handlers::{
@@ -539,6 +540,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         // Query system
         .route(v1::media::QUERY, post(query_media_handler))
         .route(v1::media::SEARCH, post(global_search_handler))
+        .route(v1::discovery::CONNECTIONS, post(media_connections::explore))
+        .route(v1::discovery::INTERESTS, post(media_connections::interest))
         .route(v1::discovery::RUNS, post(semantic_discovery::start))
         .route(v1::discovery::REFINEMENTS, post(semantic_discovery::refine))
         .route(v1::discovery::COMPARISONS, post(semantic_discovery::compare))

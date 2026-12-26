@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Compare the complete vector. Concurrent transactions can allocate source\n-- revisions out of commit order, so a maximum is not a publication fence.\nWITH scope AS MATERIALIZED (\n    SELECT id, library_type FROM libraries\n    WHERE id=ANY($1::uuid[]) AND enabled AND library_type IN ('movies','tvshows')\n)\nSELECT ARRAY(SELECT id FROM scope ORDER BY id) AS \"libraries!\",\n       ARRAY(SELECT library_type::text FROM scope ORDER BY id) AS \"kinds!\",\n       ARRAY(SELECT p.source_revision FROM archive_publications p\n             JOIN scope s ON s.id=p.library_id\n             ORDER BY p.library_id,p.kind,p.archive_key) AS \"revisions!\",\n       -- A file can contain several episodes. Changes to the additional\n       -- memberships do not touch the ordinary archive publication.\n       ARRAY(SELECT e.id FROM episode_file_memberships m\n             JOIN episode_references e ON e.id=m.episode_id AND e.file_id=m.file_id\n             JOIN series t ON e.series_id=t.id JOIN scope s ON s.id=t.library_id\n             JOIN media_files f ON f.library_id=s.id AND f.id=m.file_id\n             WHERE f.media_id<>e.id ORDER BY e.id) AS \"additional!\",\n       ARRAY(SELECT DISTINCT e.id FROM episode_file_memberships m\n             JOIN episode_references e ON e.id=m.episode_id AND e.file_id<>m.file_id\n             JOIN series t ON e.series_id=t.id JOIN scope s ON s.id=t.library_id\n             JOIN media_files f ON f.library_id=s.id AND f.id=m.file_id\n             WHERE f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL\n             ORDER BY e.id) AS \"alternates!\"\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "libraries!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 1,
+        "name": "kinds!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 2,
+        "name": "revisions!",
+        "type_info": "Int8Array"
+      },
+      {
+        "ordinal": 3,
+        "name": "additional!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 4,
+        "name": "alternates!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "612f1249de19625cff223c1c2c0955ffcde3570f6dfa1090ea8c965326ebcb2f"
+}

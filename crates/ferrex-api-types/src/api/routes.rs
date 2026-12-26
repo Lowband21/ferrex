@@ -146,6 +146,8 @@ pub mod v1 {
     }
 
     pub mod discovery {
+        pub const CONNECTIONS: &str = v1_path!("/discovery/connections");
+        pub const INTERESTS: &str = v1_path!("/discovery/interests");
         pub const RUNS: &str = v1_path!("/discovery/runs");
         pub const REFINEMENTS: &str = v1_path!("/discovery/refinements");
         pub const COMPARISONS: &str = v1_path!("/discovery/comparisons");

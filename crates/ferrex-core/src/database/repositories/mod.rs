@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod channels;
 mod collection_rule_evaluator;
 pub mod collections;
+pub mod connections;
 pub mod file_watch;
 pub mod folder_inventory;
 mod fuzzy_title_search;

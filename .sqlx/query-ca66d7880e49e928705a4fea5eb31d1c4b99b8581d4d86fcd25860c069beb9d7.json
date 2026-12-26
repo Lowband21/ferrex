@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.connection_interests WHERE account_id=$1 AND topic=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ca66d7880e49e928705a4fea5eb31d1c4b99b8581d4d86fcd25860c069beb9d7"
+}

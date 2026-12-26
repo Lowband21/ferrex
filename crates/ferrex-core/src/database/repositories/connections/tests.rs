@@ -1,0 +1,658 @@
+use super::*;
+use ferrex_model::{EpisodeID, MovieID, SeriesID};
+use uuid::Uuid;
+
+fn film(n: u128) -> MediaID {
+    MediaID::Movie(MovieID(Uuid::from_u128(n)))
+}
+fn item(n: u128) -> Node {
+    Node::Work(film(n))
+}
+fn work(
+    n: u128,
+    title: &str,
+    credits: &[(i64, &str)],
+    keys: &[&str],
+    minutes: u16,
+) -> Source {
+    Source {
+        link: Link {
+            media_id: film(n),
+            library_id: Uuid::from_u128(99),
+            series_id: None,
+            season_id: None,
+            poster_iid: None,
+        },
+        identity: Some(format!("movie:{n}")),
+        title: title.into(),
+        year: Some(2015),
+        minutes: Some(minutes),
+        keywords: keys.iter().map(|s| s.to_string()).collect(),
+        genres: vec!["Drama".into()],
+        overview: String::new(),
+        franchise: None,
+        credits: credits
+            .iter()
+            .enumerate()
+            .map(|(index, &(person, job))| {
+                (
+                    person,
+                    format!("Person {person}"),
+                    job.into(),
+                    Some(index as i32),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn corpus() -> Vec<Source> {
+    vec![
+        work(
+            1,
+            "Signal",
+            &[(10, "Director"), (11, "Director of Photography")],
+            &["first contact"],
+            116,
+        ),
+        work(
+            2,
+            "Shift",
+            &[(12, "Cast"), (13, "Cast"), (14, "Director")],
+            &["night shift"],
+            100,
+        ),
+        work(3, "Two sides", &[(10, "Director"), (12, "Cast")], &[], 164),
+        work(
+            4,
+            "Detour",
+            &[
+                (11, "Director of Photography"),
+                (13, "Cast"),
+                (15, "Director"),
+            ],
+            &[],
+            125,
+        ),
+        work(
+            5,
+            "Radio",
+            &[(16, "Director")],
+            &["first contact", "night shift", "audio recording"],
+            91,
+        ),
+        work(
+            6,
+            "Far away",
+            &[(10, "Director"), (11, "Director of Photography")],
+            &["first contact"],
+            90,
+        ),
+        work(7, "Outside", &[(17, "Director")], &["audio recording"], 95),
+        work(8, "Camera", &[(11, "Cast"), (12, "Director")], &[], 94),
+        work(9, "Background", &[], &[], 89),
+    ]
+}
+
+fn suggestions(r: &Response, kind: Kind) -> Vec<String> {
+    r.groups
+        .iter()
+        .filter(|g| g.kind == kind)
+        .flat_map(|g| g.items.iter())
+        .map(|c| c.title.clone())
+        .collect()
+}
+
+#[test]
+fn bridges_require_independent_evidence_and_respect_constraints_on_the_result()
+{
+    let mut sources = corpus();
+    let mut copy = work(55, "Another copy", &[], &[], 85);
+    copy.identity = Some("movie:4".into());
+    sources.push(copy);
+    let graph = Catalog::build(sources);
+    let mut viewer = Viewer::default();
+    let mut r = Request::new(item(1));
+    r.other = Some(item(2));
+    let response = graph.explore(r.clone(), &viewer).unwrap();
+    assert_eq!(
+        suggestions(&response, Kind::Credits),
+        ["Two sides", "Detour"]
+    );
+    assert_eq!(suggestions(&response, Kind::Similarity), ["Radio"]);
+    assert_eq!(response.coverage.movies, 9);
+    r.filters.other_directors = true;
+    let response = graph.explore(r.clone(), &viewer).unwrap();
+    assert_eq!(suggestions(&response, Kind::Credits), ["Detour"]);
+    r.filters.other_directors = false;
+    r.filters.max_minutes = Some(130);
+    let response = graph.explore(r.clone(), &viewer).unwrap();
+    assert_eq!(suggestions(&response, Kind::Credits), ["Detour"]);
+    r.filters.hide_watched = true;
+    viewer.watched.extend([film(55), film(1)]);
+    let response = graph.explore(r.clone(), &viewer).unwrap();
+    assert!(suggestions(&response, Kind::Credits).is_empty());
+    assert_eq!(suggestions(&response, Kind::Similarity), ["Radio"]);
+    r.filters.max_minutes = Some(85);
+    let response = graph.explore(r, &viewer).unwrap();
+    assert!(response.groups.is_empty());
+    assert!(response.notice.unwrap().contains("No film"));
+}
+
+#[test]
+fn shared_reason_is_a_separate_choice_and_a_theme_cannot_become_a_path() {
+    let graph = Catalog::build(corpus());
+    let mut r = Request::new(item(1));
+    r.other = Some(item(6));
+    let response = graph.explore(r.clone(), &Viewer::default()).unwrap();
+    assert!(suggestions(&response, Kind::Shared).contains(&"Radio".into()));
+    r.other = Some(item(5));
+    r.view = View::Trace;
+    assert!(
+        graph
+            .explore(r, &Viewer::default())
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+}
+
+#[test]
+fn paths_match_an_independent_all_pairs_oracle_and_allow_skipping_a_link() {
+    let graph = Catalog::build(corpus());
+    let viewer = Viewer::default();
+    let mut nodes = graph.works.iter().map(Work::node).collect::<Vec<_>>();
+    nodes.extend(graph.people.keys().copied().map(Node::Person));
+    let n = nodes.len();
+    let mut d = vec![vec![999usize; n]; n];
+    for (i, node) in nodes.iter().enumerate() {
+        d[i][i] = 0;
+        if let Node::Work(id) = node {
+            for c in &graph.works[graph.ids[id]].credits {
+                let j = nodes
+                    .iter()
+                    .position(|p| *p == Node::Person(c.person))
+                    .unwrap();
+                d[i][j] = 1;
+                d[j][i] = 1;
+            }
+        }
+    }
+    for k in 0..n {
+        for i in 0..n {
+            for j in 0..n {
+                d[i][j] = d[i][j].min(d[i][k] + d[k][j]);
+            }
+        }
+    }
+    for (i, &start) in nodes.iter().enumerate() {
+        for (j, &end) in nodes.iter().enumerate().skip(i + 1) {
+            let mut r = Request::new(start);
+            r.other = Some(end);
+            r.view = View::Trace;
+            let response = graph.explore(r, &viewer).unwrap();
+            let distance =
+                response.groups.first().map_or(999, |g| g.items.len() - 1);
+            assert_eq!(distance, d[i][j], "{start:?} to {end:?}");
+        }
+    }
+    let mut r = Request::new(item(1));
+    r.other = Some(item(2));
+    r.view = View::Trace;
+    let first = graph.explore(r, &viewer).unwrap();
+    let link = &first.groups[0].items[2];
+    let omit = link
+        .actions
+        .iter()
+        .find(|a| !a.request.omit.is_empty())
+        .unwrap();
+    let alternate = graph.explore(omit.request.clone(), &viewer).unwrap();
+    assert_eq!(alternate.groups[0].items.len(), 5);
+    assert_ne!(link.title, alternate.groups[0].items[2].title);
+}
+
+#[test]
+fn guest_and_cast_must_share_the_same_episode() {
+    let mut series = work(20, "Series", &[(1, "Cast"), (2, "Cast")], &[], 0);
+    series.link.media_id = MediaID::Series(SeriesID(Uuid::from_u128(20)));
+    let episode = |n, credits: &[(i64, &str)]| {
+        let mut e = work(n, &format!("Episode {n}"), credits, &[], 45);
+        e.link.media_id = MediaID::Episode(EpisodeID(Uuid::from_u128(n)));
+        e
+    };
+    let mut r = Request::new(Node::Person(1));
+    r.other = Some(Node::Person(2));
+    r.filters.first_role = Some("Cast".into());
+    let graph = Catalog::build(vec![
+        series,
+        episode(1, &[(1, "Cast")]),
+        episode(2, &[(2, "Cast")]),
+    ]);
+    let viewer = Viewer::default();
+    let direct = graph.explore(r.clone(), &viewer).unwrap();
+    assert_eq!(direct.groups.len(), 1);
+    assert_eq!(direct.groups[0].title, "On the same series");
+    let trace = step(&r, View::Trace);
+    assert!(
+        graph
+            .explore(trace.clone(), &viewer)
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+    let graph =
+        Catalog::build(vec![episode(3, &[(1, "Guest cast"), (2, "Cast")])]);
+    let path = graph.explore(trace, &viewer).unwrap();
+    assert_eq!(path.groups[0].items.len(), 3);
+    assert!(path.groups[0].items[1].reasons[0].contains("Guest cast"));
+    r.filters.first_role = Some("Director".into());
+    assert!(graph.explore(r, &viewer).unwrap().groups.is_empty());
+}
+
+#[test]
+fn selectable_jobs_find_other_films_and_can_be_changed() {
+    let graph = Catalog::build(vec![
+        work(1, "A", &[(1, "Cast"), (2, "Director")], &[], 90),
+        work(2, "B", &[(1, "Cast"), (2, "Director")], &[], 90),
+        work(3, "C", &[(2, "Cast"), (1, "Director")], &[], 90),
+    ]);
+    let viewer = Viewer::default();
+    let get = |req: &Request| graph.explore(req.clone(), &viewer).unwrap();
+    let credits = get(&step(&Request::new(item(1)), View::Credits));
+    let actor = credits.groups[0]
+        .items
+        .iter()
+        .find(|i| i.subtitle == "Cast")
+        .unwrap();
+    let second = get(&actor.actions[0].request);
+    let request = &second.groups[0].items[0].actions[0].request;
+    let shared = get(request);
+    assert_eq!(suggestions(&shared, Kind::Credits), ["B"]);
+    let restore = shared
+        .actions
+        .iter()
+        .find(|a| a.label == "Include starting work")
+        .unwrap();
+    assert_eq!(
+        suggestions(&get(&restore.request), Kind::Credits),
+        ["A", "B"]
+    );
+    let mut reversed = request.clone();
+    std::mem::swap(
+        &mut reversed.filters.first_role,
+        &mut reversed.filters.second_role,
+    );
+    assert_eq!(suggestions(&get(&reversed), Kind::Credits), ["C"]);
+}
+
+#[test]
+fn pattern_uses_multiple_works_and_keeps_a_cross_genre_departure() {
+    let mut sources = corpus();
+    sources[0].keywords.push("audio recording".into());
+    sources[6].genres = vec!["Thriller".into()];
+    let graph = Catalog::build(sources);
+    let viewer = Viewer {
+        shelf: Some(("A shelf".into(), vec![film(1), film(5), film(2)])),
+        ..Default::default()
+    };
+    let mut r = Request::new(Node::Collection(Uuid::nil()));
+    r.filters.outside_genres = true;
+    let result = graph.explore(r.clone(), &viewer).unwrap();
+    let g = &result.groups[0];
+    assert_eq!(g.title, "Listening for clues");
+    assert!(g.detail.starts_with("2 of 3 here · 1 of 6 elsewhere"));
+    assert!(g.detail.contains("Radio") && g.detail.contains("Signal"));
+    assert_eq!(g.items[0].title, "Outside");
+    let mut viewer = viewer;
+    viewer
+        .following
+        .insert(g.interest.as_ref().unwrap().topic.clone());
+    let following = graph.explore(step(&r, View::Following), &viewer).unwrap();
+    assert!(!following.groups[0].interest.as_ref().unwrap().follow);
+    let more = graph
+        .explore(following.groups[0].actions[0].request.clone(), &viewer)
+        .unwrap();
+    assert_eq!(more.groups[0].items[0].title, "Outside");
+}
+
+#[test]
+fn stable_results_and_fail_closed_on_stale_and_oversized_queries() {
+    let mut rows = corpus();
+    rows.reverse();
+    let graph = Catalog::build(rows);
+    let viewer = Viewer::default();
+    let mut r = Request::new(item(1));
+    assert_eq!(
+        graph.explore(r.clone(), &viewer).unwrap(),
+        Catalog::build(corpus())
+            .explore(r.clone(), &viewer)
+            .unwrap()
+    );
+    r.other = Some(item(100));
+    assert!(matches!(
+        graph.explore(r.clone(), &viewer),
+        Err(MediaError::NotFound(_))
+    ));
+    r.omit = vec![item(7); 9];
+    assert!(matches!(
+        graph.explore(r, &viewer),
+        Err(MediaError::InvalidMedia(_))
+    ));
+}
+
+#[test]
+fn a_path_beyond_the_depth_limit_is_reported_as_incomplete() {
+    let graph = Catalog::build(
+        (1..=7)
+            .map(|n| {
+                work(
+                    n as u128,
+                    "Leg",
+                    &[(n, "Cast"), (n + 1, "Director")],
+                    &[],
+                    90,
+                )
+            })
+            .collect(),
+    );
+    let mut request = step(&Request::new(Node::Person(1)), View::Trace);
+    request.other = Some(Node::Person(7));
+    let page = graph.explore(request.clone(), &Viewer::default()).unwrap();
+    assert_eq!(page.groups[0].items.len(), 13);
+    request.other = Some(Node::Person(8));
+    let page = graph.explore(request, &Viewer::default()).unwrap();
+    assert!(page.groups.is_empty());
+    assert!(page.notice.unwrap().contains("limit"));
+}
+
+#[test]
+fn a_subject_pair_emerges_from_the_catalog_without_a_preset_theme() {
+    let mut works = vec![
+        work(1, "A", &[], &["alpine rescue", "lost letter"], 92),
+        work(2, "B", &[], &["lost letter", "alpine rescue"], 103),
+        work(3, "C", &[], &["lost letter", "alpine rescue"], 94),
+        work(4, "Just a rescue", &[], &["alpine rescue"], 102),
+        work(5, "Just a letter", &[], &["lost letter"], 89),
+    ];
+    works.extend((6..=20).map(|i| work(i, "Another", &[], &[], 96)));
+    let graph = Catalog::build(works);
+    let viewer = Viewer::default();
+    let page = graph.explore(Request::new(item(1)), &viewer).unwrap();
+    let pair = &page.groups[0];
+    assert_eq!(pair.kind, Kind::Similarity);
+    assert_eq!(pair.title, "Alpine rescue + Lost letter");
+    assert_eq!(pair.items.len(), 2);
+    let keep = pair
+        .actions
+        .iter()
+        .find(|a| a.label == "Keep Lost letter")
+        .unwrap();
+    let more = graph.explore(keep.request.clone(), &viewer).unwrap();
+    let movies = suggestions(&more, Kind::Similarity);
+    assert!(movies.iter().any(|title| title == "Just a letter"));
+    assert!(!movies.iter().any(|title| title == "Just a rescue"));
+}
+
+#[test]
+fn broad_similarity_alone_is_never_a_two_film_choice() {
+    let graph = Catalog::build(vec![
+        work(1, "First", &[], &[], 93),
+        work(2, "Second", &[], &[], 89),
+        work(3, "Unrelated", &[], &[], 88),
+    ]);
+    let mut r = Request::new(item(1));
+    r.other = Some(item(2));
+    let result = graph.explore(r, &Viewer::default()).unwrap();
+    assert!(result.groups.is_empty());
+}
+
+fn team_fixture() -> Vec<Source> {
+    let mut works = vec![
+        work(1, "First", &[(1, "Director"), (2, "Cast")], &[], 92),
+        work(2, "Second", &[(1, "Director"), (2, "Cast")], &[], 103),
+        work(3, "Third", &[(1, "Director"), (2, "Cast")], &[], 94),
+        work(4, "Solo", &[(1, "Director")], &[], 102),
+        work(5, "A different team", &[(2, "Cast")], &[], 89),
+    ];
+    works.extend(
+        (6..=20).map(|i| work(i, &format!("Another {i}"), &[], &[], 96)),
+    );
+    works
+}
+
+#[test]
+fn a_recurring_pair_is_selectable_skippable_and_resolves_after_a_rescan() {
+    let graph = Catalog::build(team_fixture());
+    let r = Request::new(item(1));
+    let mut viewer = Viewer::default();
+    let display = graph.explore(r.clone(), &viewer).unwrap();
+    let pair = &display.groups[0];
+    assert!(pair.detail.starts_with("Recurring team"));
+    assert_eq!(pair.items.len(), 2);
+    let key = pair.interest.as_ref().unwrap().topic.clone();
+    let skip = pair
+        .actions
+        .iter()
+        .find(|a| a.label == "Skip this reason")
+        .unwrap();
+    let single = graph.explore(skip.request.clone(), &viewer).unwrap();
+    let titles = suggestions(&single, Kind::Credits);
+    assert!(!titles.iter().any(|t| t == "Second" || t == "Third"));
+    assert!(titles.iter().any(|t| t == "Solo"));
+    let only = pair
+        .actions
+        .iter()
+        .find(|a| a.label.contains("Director"))
+        .unwrap();
+    let matches = graph.explore(only.request.clone(), &viewer).unwrap();
+    assert_eq!(suggestions(&matches, Kind::Credits).len(), 3);
+    viewer.following.insert(key);
+    let mut next = team_fixture();
+    next.push(work(
+        21,
+        "Just in",
+        &[(1, "Director"), (2, "Cast")],
+        &[],
+        97,
+    ));
+    next.reverse();
+    let new = Catalog::build(next);
+    let followed = new.explore(step(&r, View::Following), &viewer).unwrap();
+    let more = new
+        .explore(followed.groups[0].actions[0].request.clone(), &viewer)
+        .unwrap();
+    assert!(
+        suggestions(&more, Kind::Credits)
+            .iter()
+            .any(|t| t == "Just in")
+    );
+    assert!(new.pattern("pair:1:é").is_none());
+    assert!(new.pattern("pair:18446744073709551615:bad").is_none());
+}
+
+#[test]
+fn franchise_runs_do_not_masquerade_as_teams_and_episodes_do_not_pad_frequency()
+{
+    let mut rows = team_fixture();
+    for row in &mut rows[..3] {
+        row.franchise = Some("collection:1".into());
+    }
+    let mut r = Request::new(item(1));
+    let viewer = Viewer::default();
+    let graph = Catalog::build(rows);
+    let response = graph.explore(r.clone(), &viewer).unwrap();
+    assert!(
+        !response
+            .groups
+            .iter()
+            .any(|g| g.detail.starts_with("Recurring team"))
+    );
+    r.filters.other_franchises = true;
+    let response = graph.explore(r, &viewer).unwrap();
+    let titles = suggestions(&response, Kind::Credits);
+    assert!(titles.iter().any(|t| t == "Solo"));
+    assert!(!titles.iter().any(|t| t == "Second" || t == "Third"));
+
+    let mut rows = team_fixture();
+    let viewer = Viewer {
+        shelf: Some(("Pair".into(), vec![film(1), film(2)])),
+        ..Viewer::default()
+    };
+    let req = Request::new(Node::Collection(Uuid::from_u128(82)));
+    let initial = Catalog::build(team_fixture())
+        .explore(req.clone(), &viewer)
+        .unwrap();
+    assert!(
+        initial.groups[0]
+            .detail
+            .contains("2 of 2 here · 1 of 18 elsewhere")
+    );
+    for n in 100..400 {
+        let mut ep = work(n, "An episode", &[(2, "Cast")], &[], 43);
+        ep.link.media_id = MediaID::Episode(EpisodeID(Uuid::from_u128(n)));
+        rows.push(ep);
+    }
+    let updated = Catalog::build(rows).explore(req, &viewer).unwrap();
+    assert_eq!(initial.groups, updated.groups);
+    assert_eq!(updated.coverage.episodes_with_credits, 300);
+}
+
+#[test]
+fn a_credit_can_bridge_to_a_subject_and_its_reason_survives_swapping_sides() {
+    let graph = Catalog::build(vec![
+        work(1, "Window", &[(1, "Cast")], &[], 90),
+        work(2, "Key", &[], &["lost luggage"], 90),
+        work(3, "Somewhere", &[(1, "Cast")], &["lost luggage"], 103),
+        work(4, "Anywhere", &[(1, "Cast")], &[], 110),
+    ]);
+    let mut r = Request::new(item(1));
+    r.other = Some(item(2));
+    for _ in 0..2 {
+        let page = graph.explore(r.clone(), &Viewer::default()).unwrap();
+        assert_eq!(suggestions(&page, Kind::Similarity), ["Somewhere"]);
+        let reasons = &page.groups[0].items[0].reasons;
+        assert!(reasons.iter().any(|s| s == "Window · Person 1 · Cast"));
+        assert!(reasons.iter().any(|s| s == "Key · Lost luggage"));
+        let start = r.source;
+        r.source = r.other.unwrap();
+        r.other = Some(start);
+    }
+}
+
+#[test]
+fn one_person_in_two_roles_cannot_supply_both_sides_but_a_second_person_can() {
+    let graph = Catalog::build(vec![
+        work(1, "First", &[(1, "Director"), (2, "Editor")], &[], 90),
+        work(2, "Second", &[(1, "Cast")], &[], 90),
+        work(3, "One person", &[(1, "Director"), (1, "Cast")], &[], 90),
+        work(
+            4,
+            "Two people",
+            &[(1, "Director"), (1, "Cast"), (2, "Editor")],
+            &[],
+            90,
+        ),
+    ]);
+    let mut r = Request::new(item(1));
+    r.other = Some(item(2));
+    let page = graph.explore(r, &Viewer::default()).unwrap();
+    let choices = page
+        .groups
+        .iter()
+        .find(|g| g.title == "Between the two")
+        .unwrap();
+    assert_eq!(choices.items.len(), 1);
+    assert_eq!(choices.items[0].title, "Two people");
+    assert!(choices.items[0].reasons[0].contains("Person 2"));
+}
+
+#[test]
+fn choose_an_unrelated_person_then_change_a_path_role_without_resetting_exclusions()
+ {
+    let graph = Catalog::build(vec![
+        work(1, "Origin", &[], &[], 90),
+        work(2, "Pair", &[(1, "Cast"), (2, "Director")], &[], 90),
+        work(3, "Return", &[(1, "Director"), (2, "Cast")], &[], 90),
+    ]);
+    let get =
+        |r: &Request| graph.explore(r.clone(), &Viewer::default()).unwrap();
+    let mut choose = step(&Request::new(item(1)), View::Choose);
+    choose.text = "person 1".into();
+    let picker = get(&choose);
+    let origin = picker.groups[0].items[0]
+        .actions
+        .iter()
+        .find(|a| a.label == "Start with this person")
+        .unwrap();
+    assert_eq!(origin.request.source, Node::Person(1));
+    let mut r = step(&origin.request, View::Trace);
+    r.other = Some(Node::Person(2));
+    r.omit.push(item(2));
+    let trace = get(&r);
+    let roles = get(&trace.actions[0].request);
+    let director = &roles.groups[0]
+        .actions
+        .iter()
+        .find(|a| a.label == "Director")
+        .unwrap()
+        .request;
+    assert_eq!(director.omit, [item(2)]);
+    assert_eq!(director.view, View::Trace);
+    assert_eq!(get(director).groups[0].items[1].title, "Return");
+    let cast = &roles.groups[0]
+        .actions
+        .iter()
+        .find(|a| a.label == "Cast")
+        .unwrap()
+        .request;
+    assert!(get(cast).groups.is_empty());
+}
+
+#[test]
+fn a_shared_name_never_merges_people_and_picker_labels_keep_their_credits_apart()
+ {
+    let mut a = work(1, "Northern town", &[(41, "Cast")], &[], 90);
+    let mut b = work(2, "Summer", &[(42, "Director")], &[], 100);
+    a.credits[0].1 = "Álex James".into();
+    b.credits[0].1 = "Álex James".into();
+    let graph = Catalog::build(vec![a, b]);
+    let mut choose = step(&Request::new(item(1)), View::Choose);
+    choose.text = "alex james".into();
+    let page = graph.explore(choose, &Viewer::default()).unwrap();
+    let labels = &page.groups[0].items;
+    assert_eq!(labels.len(), 2);
+    assert_ne!(labels[0].subtitle, labels[1].subtitle);
+    let mut path = step(&Request::new(item(1)), View::Trace);
+    path.other = Some(item(2));
+    assert!(
+        graph
+            .explore(path, &Viewer::default())
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+}
+
+#[test]
+fn two_details_can_support_a_theme_across_genres_without_creating_a_credit() {
+    let mut a = work(1, "Switchboard", &[], &["switchboard operator"], 90);
+    a.overview = "It all happens in one night.".into();
+    let mut b = work(2, "Overtime", &[], &["night shift"], 90);
+    b.genres = vec!["Comedy".into()];
+    let noise = work(3, "Evening", &[], &["night"], 90);
+    let graph = Catalog::build(vec![a, b, noise]);
+    let mut q = Request::new(item(1));
+    q.filters.outside_genres = true;
+    let page = graph.explore(q.clone(), &Viewer::default()).unwrap();
+    assert_eq!(page.groups[0].title, "Working through the night");
+    assert_eq!(suggestions(&page, Kind::Similarity), ["Overtime"]);
+    q.view = View::Trace;
+    q.other = Some(item(2));
+    assert!(
+        graph
+            .explore(q, &Viewer::default())
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+}
