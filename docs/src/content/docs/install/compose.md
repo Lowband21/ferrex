@@ -43,7 +43,7 @@ docker compose up -d
 Older three-container installations used `/app/cache` and a separate database. Keep the database and the existing cache mount. If you already updated the image without a `/config` mount, copy the settings, keys and backups out **before recreating the container**. Use its actual name and an empty destination.
 
 ```sh
-docker cp ferrex_media_server:/config ./config
+docker cp ferrex_media_server:/config/. ./config
 ```
 
 Add this mount under `volumes` in the `ferrex` service. Check write permissions and run `docker compose up -d`.

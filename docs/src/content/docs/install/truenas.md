@@ -7,9 +7,9 @@ sidebar:
 
 Use an x86-64 system with Docker-based Apps (TrueNAS 24.10 or later). Choose an apps pool before starting.
 
-1. Under **Datasets**, add a dataset for Ferrex, such as `tank/ferrex`, with the **Generic** preset. Give the app account write access there.
+1. Under **Datasets**, add a dataset for Ferrex, such as `tank/ferrex`, with the **Generic** preset. Ferrex takes ownership of it when it starts.
 2. Let the user `apps` read the dataset with your films and series. Under **Permissions → Edit**, grant read and directory traversal access. The example uses UID and GID `568`. Check both on your NAS.
-3. Under **Apps → Discover Apps**, choose [Install via YAML](https://apps.truenas.com/managing-apps/installing-custom-apps/). Call the app `ferrex` and paste this configuration with your own dataset paths and time zone.
+3. Under **Apps → Discover Apps**, open the menu with three dots and choose [Install via YAML](https://apps.truenas.com/managing-apps/installing-custom-apps/). Call the app `ferrex` and paste this configuration with your own dataset paths and time zone.
 
    ```yaml
    services:

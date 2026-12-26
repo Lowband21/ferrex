@@ -12,7 +12,7 @@ def build():
 
 with subtest("Folders"):
     guide.says("make a folder `ferrex` with a folder `config` in it.")
-    guide.says("Run `id` as that user to find the numeric user and group IDs.")
+    guide.says("run `id NAME` to find the numeric user and group IDs.")
     server.succeed(
         # Shared folders let everybody in, and leave the rest to their ACLs.
         "install -d -m 777 /volume1/docker /volume1/video",
@@ -36,6 +36,7 @@ with subtest("Update"):
     publish(NEXT_IMAGE)
     guide.says("press **Action → Stop** and then **Action → Build**. It gets")
     server.succeed(f"{COMPOSE} stop")
+    guide.says("the latest image and starts the project.")
     build()
     assert version() == "next"
     everything_is_there()

@@ -31,6 +31,7 @@ with subtest("Datasets"):
 
 with subtest("Install via YAML"):
     publish(IMAGE)
+    guide.says("open the menu with three dots and choose [Install via YAML]")
     guide.says("Call the app `ferrex` and paste this")
     server.succeed(f"mkdir -p {APP}")
     # The datasets are those that it names.
@@ -40,6 +41,7 @@ with subtest("Install via YAML"):
     guide.says("Once the app is running, its log under **Workloads** shows")
     first_evening(code_in(logs(app)))
     all_is_well()
+    guide.says("Ferrex takes ownership of it when it starts.")
     assert owners("/mnt/tank/ferrex") == ["568:568"]
 
 with subtest("Update"):

@@ -33,11 +33,13 @@ Add Ferrex to your system flake. This example names the host `server`. Replace i
 }
 ```
 
-Grant the `ferrex` user read access to `mediaRoot`. Apply the configuration to start Ferrex and PostgreSQL. The first build from source can take over an hour. The last line in the terminal shows what's building.
+Apply the configuration to start Ferrex and PostgreSQL. The first build from source can take over an hour. The last line in the terminal shows what's building.
 
 ```bash
 sudo nixos-rebuild switch --flake /etc/nixos#server
 ```
+
+This creates the `ferrex` user. Grant it read access to `mediaRoot`.
 
 By default, NixOS generates a setup token for the first account. Read it on the server and keep it private.
 

@@ -8,7 +8,7 @@ sidebar:
 Use an x86-64 Synology NAS with DSM 7.2 or later and **Container Manager** installed.
 
 1. In File Station, open the `docker` share and make a folder `ferrex` with a folder `config` in it.
-2. Choose a user with read access to your videos and write access to `config`. Run `id` as that user to find the numeric user and group IDs. The example uses `1026` and `100`.
+2. Choose a user with read access to your videos and write access to `config`. Turn on SSH under **Control Panel → Terminal & SNMP**, sign in as an administrator and run `id NAME` to find the numeric user and group IDs. The example uses `1026` and `100`.
 3. In **Container Manager → Project → Create**, name the project `ferrex` and choose `docker/ferrex` as its path. Select **Create docker-compose.yml** and paste this with your own IDs, folders and time zone.
 
    ```yaml
@@ -35,7 +35,7 @@ Use an x86-64 Synology NAS with DSM 7.2 or later and **Container Manager** insta
 
 ## Update
 
-Open the [project](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project), press **Action → Stop** and then **Action → Build**. It gets the latest image. Start the project and check **Overview**.
+Open the [project](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project), press **Action → Stop** and then **Action → Build**. It gets the latest image and starts the project. Check **Overview**.
 
 ## Back up
 

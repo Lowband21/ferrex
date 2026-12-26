@@ -53,6 +53,9 @@ with subtest("From an empty folder to the first evening"):
     code = code_in(reads_the_log(start, "ferrex"))
     guide.says("Open `http://localhost:3000` on the host or use its LAN address.")
     server.wait_until_succeeds("curl -fsS http://localhost:3000")
+    health = f"{COMPOSE} exec ferrex ferrex-server health"
+    guide.says(f"run `{COMPOSE} ps` and `{health}`.")
+    types(f"{COMPOSE} ps\n{health} < /dev/null", "ferrex")
     first_evening(code)
     all_is_well()
     assert owners(f"{HOME}/ferrex/config") == ["1000:100"]
@@ -170,7 +173,7 @@ with subtest("Podman without root"):
     types(f"echo {end} >> docker-compose.yml", "podman")
     guide.says("Allow TCP port 3000 from your network.")
     server.succeed("iptables -I nixos-fw -p tcp --dport 3000 -j ACCEPT")
-    types(f"{podman} compose up -d", "podman")
+    types(f"{podman}-compose up -d", "podman")
     opens()
     first_evening(code_in(types(f"{podman} logs ferrex")))
     all_is_well()
@@ -178,12 +181,12 @@ with subtest("Podman without root"):
     assert owners(f"{HOME}/podman/config") == ["1000:100"]
     publish(NEXT_IMAGE)
     guide.says("run `podman-compose pull` and then `podman-compose up -d --force-recreate`.")
-    types(f"{podman} compose pull", "podman")
-    types(f"{podman} compose up -d --force-recreate", "podman")
+    types(f"{podman}-compose pull", "podman")
+    types(f"{podman}-compose up -d --force-recreate", "podman")
     label = types(f"{podman} inspect -f '{VERSION}' ferrex", "podman")
     assert label.split()[-1] == "next", label
     everything_is_there()
-    types(f"{podman} compose down", "podman")
+    types(f"{podman}-compose down", "podman")
 
     guide.says("or pass `--userns keep-id` to `podman run`")
     types("mkdir alone")

@@ -71,7 +71,7 @@ Use `docker exec ferrex ferrexctl hardware` to check the standard container. For
 
 ## Unraid
 
-Load the host's graphics driver before editing the Ferrex container.
+Load the host's graphics driver before editing the Ferrex container. For Intel or AMD, the **Intel GPU TOP** or **Radeon TOP** plugin from Community Applications does that.
 
 - **Intel and AMD** require a `/dev/dri` device. Select **Add another Path, Port, Variable, Label or Device**, choose **Device** and enter `/dev/dri`.
 - For **NVIDIA**, check the Nvidia-Driver plugin, enable advanced view, add `--runtime=nvidia` to **Extra Parameters** and set `NVIDIA_VISIBLE_DEVICES` to `all`.

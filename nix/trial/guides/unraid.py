@@ -165,8 +165,10 @@ with subtest("From an older version"):
         "Mode": "rw",
         "Default": APPDATA,
     }
-    guide.says("Then remove **Cache Path**")
-    guide.says("and the obsolete **Redis URL**.")
+    apply(older, chosen, [path])
+    guide.says("Verify the artwork, settings and backups. Then remove")
+    everything_is_there()
+    guide.says("**Cache Path** and the obsolete **Redis URL**.")
     chosen |= {"Cache Path": None, "Redis URL": None}
     apply(older, chosen, [path])
     everything_is_there()
