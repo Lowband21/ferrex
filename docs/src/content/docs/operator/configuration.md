@@ -24,7 +24,7 @@ Back up `.env` if you keep long‑lived credentials. The generator creates stron
 
 ## Core Environment Variables
 
-These are the most commonly used variables. See `.env.example` for the authoritative list.
+These are the most commonly used variables. [Settings](/operator/settings/) lists those of every setting, and `.env.example` what the development containers need.
 
 - `TMDB_API_KEY` – Required for metadata lookups.
 - `SERVER_HOST` / `SERVER_PORT` – Bind address and port (defaults: `0.0.0.0` / `3000`).

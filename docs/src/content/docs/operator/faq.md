@@ -119,11 +119,15 @@ Ferrex does not follow symbolic links, because one could show somebody files of 
 
 ## What’s the default server port?
 
-`3000` (HTTP). Configure via `SERVER_PORT` (and `SERVER_HOST`) in `.env`. See [Configuration](/operator/configuration/) for more.
+`3000` (HTTP). In a container, change the port on the left of the mapping, such as `8080:3000`. On NixOS, set `services.ferrex.port`. Elsewhere, change **Port** on the page **Network** of [the console](/operator/console/).
+
+A server that runs from source reads `SERVER_PORT` and `SERVER_HOST` from `.env`. See [Configuration](/operator/configuration/) for more.
 
 ## Where do I configure environment variables?
 
-`.env`. Generate or refresh it with `just config` or `just start`. A reference lives at `.env.example`.
+A server that you installed needs none, because you change its settings in [the console](/operator/console/). In a container, every setting also has [a variable of its own](/operator/settings/), which the console then shows but cannot change.
+
+A server that runs from source reads `.env`. Generate or refresh it with `just config` or `just start`. A reference lives at `.env.example`.
 
 ## Why is compilation failing with hundreds of sqlx errors?
 
@@ -135,7 +139,9 @@ For example, run `export SQLX_OFFLINE=true` to add to your current session or en
 
 ## How do I adjust server logging verbosity?
 
-Use `--rust-log` when starting the stack, e.g.:
+In the console, open **All settings** and choose **Detail** under **Log**. It counts at once.
+
+For a server that runs from source, use `--rust-log` when starting the stack, e.g.:
 
 ```bash
 just start --rust-log 'sqlx=trace,ferrex=debug'

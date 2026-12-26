@@ -44,6 +44,8 @@ Ferrex is for people who host their own libraries and want responsive browsing a
 - Keyboard driven and animated UI navigation/scrolling.
 - Vulkan playback on Linux with AMD RADV under Wayland or X11, and on Apple silicon via MoltenVK.
 - Watch progress and resume positions synchronized with your server.
+- A [server console](https://ferrexmedia.org/operator/console/) in the desktop app and in any browser: who is watching, scans, doubtful titles, people, backups and every setting.
+- Settings, libraries and accounts kept in files, so a lost database comes back by itself.
 
 ## Quickstart
 
@@ -131,7 +133,7 @@ See [Architecture](https://ferrexmedia.org/developer/architecture/) for the diag
 
 ## Configuration
 
-See [Configuration](https://ferrexmedia.org/operator/configuration/) for options and workflows, and [`.env.example`](.env.example) for the authoritative reference of environment variables.
+An installed server is configured in its [console](https://ferrexmedia.org/operator/console/) or in one file. [Settings](https://ferrexmedia.org/operator/settings/) lists every setting, with the environment variable that sets it. To run a server from source, see [Configuration](https://ferrexmedia.org/operator/configuration/) and [`.env.example`](.env.example).
 
 ## FAQ
 
