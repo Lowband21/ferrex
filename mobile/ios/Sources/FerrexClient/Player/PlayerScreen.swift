@@ -230,16 +230,23 @@ struct PlayerScreen: View {
                         ProgressView("Checking Story…").tint(.white)
                     }
                 }
-            transport
-                .disabled(controller.channel?.changing == true)
+            if channelGuest {
+                Label("The host controls playback", systemImage: "person.2")
+                    .font(.callout.weight(.medium))
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                transport
+                    .disabled(controller.channel?.changing == true)
+            }
             Spacer(minLength: 0)
             if controller.engine != nil {
                 VStack(spacing: 0) {
                     if panel == .quality, let scale = film?.scale { QualityScale(film: scale, choose: choose) }
                     PlayerTimeline(controller: controller, scrubbing: $scrubbing, interacted: show)
                         .id(controller.playbackGeneration)
-                        .allowsHitTesting(controller.channel?.changing != true)
-                        .disabled(controller.channel?.changing == true)
+                        .allowsHitTesting(!channelGuest && controller.channel?.changing != true)
+                        .disabled(channelGuest || controller.channel?.changing == true)
                     actions
                 }
                 .padding(.horizontal, 14)
@@ -255,13 +262,26 @@ struct PlayerScreen: View {
         .foregroundStyle(.white)
     }
 
+    private var channelGuest: Bool {
+        guard let room = controller.party?.room, room.programme?.live != nil else { return false }
+        return !room.shared
+    }
+
+    private var closeLabel: String {
+        guard let programme = controller.party?.room?.programme else { return "Close player" }
+        return programme.live == nil ? "Browse and stay in the party" : "Leave channel playback"
+    }
+
     private var header: some View {
         HStack(spacing: 4) {
-            button("xmark", controller.party?.room?.programme == nil ? "Close player" : "Browse and stay in the party",
-                   action: controller.close)
+            button("xmark", closeLabel, action: controller.close)
             VStack(alignment: .leading, spacing: 2) {
                 if let session = controller.channel {
-                    Text(session.title).font(.caption).foregroundStyle(GuideInk.accent).lineLimit(1)
+                    let guests = controller.party?.state.channelViewers ?? 0
+                    Text(guests == 0 ? session.title : "\(session.title) · Hosting · \(guests + 1) watching")
+                        .font(.caption).foregroundStyle(GuideInk.accent).lineLimit(1)
+                } else if let programme = controller.party?.room?.programme, programme.live != nil {
+                    Text(programme.channel ?? "Channel").font(.caption).foregroundStyle(GuideInk.accent).lineLimit(1)
                 }
                 Text(controller.title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
@@ -318,7 +338,9 @@ struct PlayerScreen: View {
     private var transport: some View {
         let queue = controller.canChangePlayback ? controller.episodes : nil
         let session = controller.channel
-        let hasNeighbours = session?.view?.canPrevious == true || session?.view?.canNext == true
+        let live = controller.party?.room?.programme?.live
+        let hasNeighbours = session?.view?.canPrevious == true || session?.view?.canNext == true ||
+            live?.previous == true || live?.next == true
         let generation = controller.playbackGeneration
         return HStack(spacing: 0) {
             if let queue {
@@ -331,6 +353,11 @@ struct PlayerScreen: View {
                     controller.changeProgramme(.previous, generation: generation)
                 }
                 .disabled(!session.allows(.previous))
+            } else if let live, hasNeighbours {
+                button("backward.end.fill", "Previous for everyone", size: 48) {
+                    controller.party?.channelStep(previous: true)
+                }
+                .disabled(!live.previous)
             }
             if controller.engine != nil {
                 Spacer(minLength: 4)
@@ -357,6 +384,11 @@ struct PlayerScreen: View {
                     controller.changeProgramme(.next, generation: generation)
                 }
                 .disabled(!session.allows(.next))
+            } else if let live, hasNeighbours {
+                button("forward.end.fill", "Next for everyone", size: 48) {
+                    controller.party?.channelStep(previous: false)
+                }
+                .disabled(!live.next)
             }
         }
         .frame(maxWidth: queue == nil && !hasNeighbours ? 310 : 420)
@@ -413,8 +445,9 @@ struct PlayerScreen: View {
                 }
             } else if let party = controller.party, party.room?.programme != nil {
                 Spacer(minLength: 0)
-                button("list.number", "Watch party queue") {
-                    party.panel = .queue
+                let live = party.room?.programme?.live != nil
+                button(live ? "person.2" : "list.number", live ? "Watching together" : "Watch party queue") {
+                    party.panel = live ? .people : .queue
                     party.open()
                 }
                 .disabled(party.checking || party.state.reconnecting)

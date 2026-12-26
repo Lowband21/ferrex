@@ -125,6 +125,8 @@ impl Fence {
 #[derive(Debug, Clone)]
 struct Begin {
     request: BeginOrdinaryViewingRequest,
+    channel_occurrence: Option<Uuid>,
+    require_identified: bool,
     start: Start,
     fence: Fence,
     api: PersonalChannelApi,
@@ -432,10 +434,14 @@ fn start(
     let Some(fence) = Fence::capture(state) else {
         return Task::batch(tasks);
     };
+    // A channel's library policy is bound to the identified delivery at
+    // Begin. Legacy progress writes would bypass it, also in TV mode.
+    let channel_occurrence = crate::remote::party::channel_occurrence(state);
+    let require_identified = recovery.is_some() || channel_occurrence.is_some();
     let api = match capture_api(state) {
         Ok(api) => api,
         Err(error)
-            if recovery.is_none()
+            if !require_identified
                 && error.code == PersonalChannelCode::Unsupported
                 && !pending_samples(state) =>
         {
@@ -460,6 +466,8 @@ fn start(
         None
     };
     state.ordinary_playback.begin = Some(Begin {
+        require_identified,
+        channel_occurrence,
         request: BeginOrdinaryViewingRequest {
             intent: if start.replay {
                 OrdinaryViewingStartIntent::ReplayFromBeginning
@@ -549,18 +557,18 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
     }
     let media_id = begin.request.media_id;
     let tenfoot = state.interface_mode.is_tenfoot();
-    let recovery = begin.request.resume_viewing_id.is_some();
+    let require_identified = begin.require_identified;
     let auth = state.domains.auth.state.auth_service.clone();
     Task::perform(
         async move {
             // Both implementation support and this account's ready global-watch
             // projection are required. Capability alone never enables fresh writes.
-            if tenfoot && !recovery {
+            if tenfoot && !require_identified {
                 return Ok(None);
             }
             let capabilities = match api.capabilities().await {
                 Err(error)
-                    if !recovery
+                    if !require_identified
                         && (known_legacy_account(&error)
                             || error.delivery
                                 == PersonalDelivery::ReadOnly
@@ -575,14 +583,16 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
                 .is_none_or(|c| !c.identified_ordinary_viewings
                     || c.version != ferrex_core::api::types::channels::PERSONAL_CHANNELS_VERSION)
             {
-                return if recovery {
+                return if require_identified {
                     Err(PersonalChannelError::unsupported())
                 } else {
                     Ok(None)
                 };
             }
             let global = match api.global_watch(vec![media_id]).await {
-                Err(error) if !recovery && known_legacy_account(&error) => {
+                Err(error)
+                    if !require_identified && known_legacy_account(&error) =>
+                {
                     return Ok(None);
                 }
                 value => value?,
@@ -726,11 +736,24 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             if !begin.fence.is_current(state) || !begin.deliver {
                 return result(Task::batch([housekeeping, drain(state)]));
             }
+            // Preflight has no uncertain mutation to recover. A new Play
+            // must re-check the audience and current title.
+            if let Some(id) = begin.channel_occurrence
+                && !matches!(&value, Ok(Some(_)))
+            {
+                return result(Task::batch([
+                    housekeeping,
+                    crate::remote::party::channel_launch_failed(state, id),
+                ]));
+            }
             match value {
                 Ok(None) => install(state, begin.start, None),
                 Ok(Some(device)) => {
                     begin.device = Some(device);
-                    match begin.api.prepare_ordinary_viewing(&begin.request) {
+                    match begin.api.prepare_viewing(
+                        &begin.request,
+                        begin.channel_occurrence,
+                    ) {
                         Ok(prepared) => {
                             begin.prepared = Some(prepared);
                             state.ordinary_playback.begin = Some(begin);
@@ -775,6 +798,16 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     let error = value.err().unwrap_or_else(|| {
                         invalid(PersonalDelivery::Uncertain)
                     });
+                    if let Some(id) = begin.channel_occurrence
+                        && error.delivery == PersonalDelivery::Rejected
+                    {
+                        return result(Task::batch([
+                            housekeeping,
+                            crate::remote::party::channel_launch_failed(
+                                state, id,
+                            ),
+                        ]));
+                    }
                     state.ordinary_playback.begin = Some(begin);
                     failed(state, error)
                 }

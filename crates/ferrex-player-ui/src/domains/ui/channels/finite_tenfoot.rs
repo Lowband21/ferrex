@@ -8,7 +8,7 @@ use crate::{
     domains::ui::{
         channels::{
             ChannelEntry, ChannelSessionStatus, ChannelsMessage, ChannelsState,
-            authoring, lineup, selected_session,
+            authoring, lineup, selected_session, tuning,
         },
         messages::UiMessage,
         views::components::primitives::couch_helper,
@@ -132,59 +132,29 @@ pub fn finite_tenfoot_actions(
         && s.archive_request.is_none()
         && s.preview_request.is_none()
         && s.refresh_request.is_none();
-    let session = selected_session(s);
-    if let Some(definition) = s
-        .definitions
-        .iter()
-        .find(|definition| Some(definition.id) == s.selected)
+    if s.available
+        && let Some(definition) = s
+            .definitions
+            .iter()
+            .find(|definition| Some(definition.id) == s.selected)
     {
-        if let Some(command) = lineup::takeover(s) {
+        for (key, choice) in super::playback_controls(
+            s,
+            definition,
+            idle && !s.device_id.is_nil(),
+        ) {
             actions.push(action(
                 s,
-                "takeover",
-                "Move playback here",
-                command,
-                idle,
-                true,
+                key,
+                choice.title,
+                choice.message,
+                choice.enabled,
+                choice.primary,
             ));
         }
-        let resumable = session.is_some_and(|session| {
-            session.has_started
-                && session.status != ChannelSessionStatus::Exhausted
-                && !session.lineup.entries.is_empty()
-        });
-        let order = s.saved_order();
-        if s.available
-            && !definition.archived
-            && (resumable || order.is_none())
-            && (resumable || !definition.preview.entries.is_empty())
-        {
-            let (name, title, message) = if s
-                .mode
-                .mode
-                .active_channel_id
-                .is_some()
-                && s.mode.mode.active_channel_id != s.selected
-            {
-                ("switch", "Switch channel", ChannelsMessage::Switch)
-            } else if resumable {
-                ("resume", "Resume channel", ChannelsMessage::Resume)
-            } else {
-                ("start", super::start_label(session), ChannelsMessage::Start)
-            };
-            actions.push(action(
-                s,
-                name,
-                title,
-                message,
-                idle && !s.device_id.is_nil(),
-                true,
-            ));
-        }
-        if s.available
-            && !definition.archived
+        if !definition.archived
             && s.draft.is_none()
-            && session.is_some_and(
+            && s.displayed_session().is_some_and(
                 crate::domains::ui::channels::has_editable_upcoming,
             )
         {
@@ -200,40 +170,6 @@ pub fn finite_tenfoot_actions(
                 .helps(Icon::ListOrdered),
             );
         }
-        if let Some(order) = order {
-            actions.push(action(
-                s,
-                "review-updated",
-                "Review updated lineup",
-                ChannelsMessage::SavedOrder(lineup::OrderAction::Review(order)),
-                idle,
-                !resumable,
-            ));
-        }
-    }
-    if s.selected.is_some() && s.mode.mode.active_channel_id == s.selected {
-        if let (Some(label), Some(delivery)) =
-            (super::skip_label(session), s.guide_delivery())
-        {
-            actions.push(action(
-                s,
-                "next",
-                label,
-                ChannelsMessage::GuideNext(lineup::GuideAdvance::Request(
-                    delivery,
-                )),
-                idle,
-                false,
-            ));
-        }
-        actions.push(action(
-            s,
-            "exit",
-            "Exit channel",
-            ChannelsMessage::Exit,
-            idle,
-            false,
-        ));
     }
     if let Some(request) = &s.commands.pending {
         actions.push(action(
@@ -487,6 +423,10 @@ pub fn finite_tenfoot_view<'a>(
         .width(Length::Fill),
     );
     let mut content = column![heading].spacing(c.scale(18.));
+    if let Some(mode) = definition.and_then(|d| s.personal.guide.progress(d.id))
+    {
+        content = content.push(c.muted(tuning::description(mode), 23.));
+    }
     if lineup::takeover(s).is_some() {
         content=content.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",23.));
     }
@@ -601,6 +541,13 @@ pub fn finite_tenfoot_view<'a>(
                 content = content.push(c.muted(warning, 22.));
             }
         }
+    } else if let Some(bookmark) =
+        definition.and_then(|d| s.personal.guide.shared_bookmark(d.id))
+    {
+        content = content.push(
+            c.label(format!("{bookmark} · Stops at the end"), 26.)
+                .color(p.accent),
+        );
     } else if let Some(definition) = definition {
         let viewing_status = match session
             .filter(|session| session.has_started && !definition.archived)

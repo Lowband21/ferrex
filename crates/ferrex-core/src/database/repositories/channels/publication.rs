@@ -1,5 +1,5 @@
-//! Only the programme crosses accounts. Build a clean initial session from
-//! the definition, then let the ordinary per-account playback reducer own it.
+//! Publish a clean programme without the author's session or watch history.
+//! The same template seeds a group run or an individual reader's session.
 use super::*;
 use crate::application::channels::reconcile_personal_round;
 use sqlx::PgConnection;
@@ -70,7 +70,7 @@ pub(super) async fn require_author(
 /// A preview, directory, Home, or session read needs no writes. Create the
 /// requesting account's row on the first command, before any watch/cursor FK.
 /// The author's row lock serializes that first start with audience changes.
-pub(super) async fn prepare_playback(
+pub(in crate::database::repositories) async fn prepare_playback(
     connection: &mut PgConnection,
     account: Uuid,
     id: Uuid,
@@ -201,24 +201,50 @@ pub(super) async fn check_receipt(
 }
 
 impl PostgresChannelRepository {
-    /// Recheck the response's channel IDs in one query after collecting its
-    /// programmes. Keep access metadata out of immutable definition versions.
+    /// Recheck the audience and resolve saved shared titles in one snapshot.
+    /// Keep access metadata out of immutable definition versions.
     pub async fn access_for(
         &self,
         reader: Uuid,
         ids: &[Uuid],
     ) -> Result<HashMap<Uuid, ChannelAccess>> {
+        use super::super::{
+            collections::channel_source::corpus_on,
+            watch_status::programme_identities_on,
+        };
+        let mut tx = self.source_transaction().await?;
         let records=sqlx::query!(
-            r#"SELECT id AS "id!", visibility AS "visibility!", published_by IS NULL AS "owned!"
+            r#"SELECT id AS "id!", visibility AS "visibility!", published_by IS NULL AS "owned!",
+                    channel_shares_progress(id) AS "shared_progress!"
                 FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)"#,
             reader,ids
-        ).fetch_all(&self.pool).await?;
+        ).fetch_all(&mut *tx).await?;
+        let group_ids = records
+            .iter()
+            .filter(|r| r.shared_progress)
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
+        let snapshots =
+            shared::snapshot_on(&mut tx, reader, &group_ids).await?;
+        let media = snapshots
+            .values()
+            .filter_map(|s| s.current.map(|item| item.media))
+            .collect::<Vec<_>>();
+        let programmes = if media.is_empty() {
+            HashMap::new()
+        } else {
+            let corpus = corpus_on(&mut tx, reader).await?;
+            programme_identities_on(&mut tx, &corpus, &media).await?
+        };
+        tx.commit().await?;
         records
             .into_iter()
             .map(|row| {
                 Ok((
                     row.id,
                     ChannelAccess {
+                        shared_bookmark: snapshots.get(&row.id).and_then(|s|s.bookmark(&programmes)),
+                        channel_progress: Some(crate::api::types::sharing::ChannelProgress::from_shared(row.shared_progress)),
                         visibility: super::super::sharing::visibility(
                             &row.visibility,
                         )?,

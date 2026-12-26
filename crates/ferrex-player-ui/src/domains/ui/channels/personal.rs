@@ -34,6 +34,8 @@ pub mod home;
 #[cfg(test)]
 #[path = "personal_m2_tests.rs"]
 mod m2_tests;
+#[path = "personal/playback.rs"]
+pub mod playback;
 #[path = "personal/programme.rs"]
 pub mod programme;
 #[path = "personal/selection.rs"]
@@ -312,6 +314,7 @@ pub enum Message {
         result: PersonalResult<WriteResponse>,
     },
     Play(Uuid),
+    PlayAlone(Uuid),
     Resume(Uuid),
     TakeOver(Uuid),
     NextTurn(Uuid),
@@ -575,7 +578,7 @@ impl PersonalState {
                 .values()
                 .any(|hint| *hint == InitializationHint::RequiresChoice)
             {
-                "Choose where channel progress begins before saving."
+                "Choose a starting point for each independent source before saving."
             } else {
                 "Refresh the preview before saving."
             },
@@ -931,19 +934,22 @@ impl PersonalState {
         }]
     }
     pub fn takeover_offered(&self, channel: Uuid) -> bool {
-        self.playback_pending.is_none() && self.playback_error_for==Some(channel)
-            && self.playback_error.as_ref().is_some_and(|error|matches!(&error.code,
-                ferrex_player_api::channels::PersonalChannelCode::OtherServer(code)
-                if code=="channel_playback_owned_by_another_device"))
+        self.playback_pending.is_none()
+            && self.playback_error_for == Some(channel)
+            && self
+                .playback_error_for(channel)
+                .is_some_and(PersonalChannelError::owned_by_another_device)
     }
 
     pub fn playback_error_for(
         &self,
         channel: Uuid,
     ) -> Option<&PersonalChannelError> {
-        self.playback_error.as_ref().filter(|_| {
+        self.playback_error.as_ref().filter(|error| {
             self.playback_pending.is_some()
-                || self.playback_error_for.is_none_or(|id| id == channel)
+                || (self.playback_error_for.is_none_or(|id| id == channel)
+                    && !(self.guide.shared(channel)
+                        && error.owned_by_another_device()))
         })
     }
 
@@ -1568,9 +1574,13 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             command_id,
             result,
         } => write_completed(state, authority, command_id, result),
+        Message::PlayAlone(_) => Vec::new(), // Consumed by the admission adapter.
         Message::Play(id) => state.playback(PlaybackIntent::Play(id)),
         Message::Resume(id) => state.playback(PlaybackIntent::Resume(id)),
-        Message::TakeOver(id) => state.playback(PlaybackIntent::TakeOver(id)),
+        Message::TakeOver(id) if state.takeover_offered(id) => {
+            state.playback(PlaybackIntent::TakeOver(id))
+        }
+        Message::TakeOver(_) => Vec::new(),
         Message::NextTurn(id) => state.playback(PlaybackIntent::NextTurn(id)),
         Message::Exit(id) => state.playback(PlaybackIntent::Exit(id)),
         Message::RetryCurrent(id) => state.playback(PlaybackIntent::Retry(id)),

@@ -71,7 +71,7 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
             if (choices.isNotEmpty() || edits.isNotEmpty()) item("episode-choices") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Included episodes", style = MaterialTheme.typography.titleMedium)
-                    Text("Choose seasons or ranges for series using separate progress.", color = ChannelPhoneColors.Muted)
+                    Text("Choose seasons or ranges for series with independent watch history.", color = ChannelPhoneColors.Muted)
                     if (edits.isNotEmpty()) ChannelTextButton({ episodes.preview(null, null) }, enabled = !previewing && !sending) {
                         Text("Undo all episode changes")
                     }

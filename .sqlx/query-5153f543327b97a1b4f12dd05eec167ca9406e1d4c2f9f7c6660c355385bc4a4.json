@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, c.shared_position_ms,\n                  (c.shared_run->>'occurrence')::uuid AS \"occurrence?\",\n                  c.shared_run->'items'->((c.shared_run->>'index')::int) AS \"current_item?\",\n                  c.shared_run->'items'->((c.shared_run->>'index')::int + 1) AS \"next_item?\"\n           FROM channels c\n           WHERE c.published_by IS NULL AND c.shared_progress AND c.id=ANY($2)\n             AND EXISTS (SELECT 1 FROM readable_channels v WHERE v.id=c.id AND v.owner_id=$1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "shared_position_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "occurrence?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "current_item?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "next_item?",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5153f543327b97a1b4f12dd05eec167ca9406e1d4c2f9f7c6660c355385bc4a4"
+}

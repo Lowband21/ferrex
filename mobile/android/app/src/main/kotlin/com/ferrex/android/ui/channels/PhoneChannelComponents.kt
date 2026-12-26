@@ -197,10 +197,10 @@ internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean
 internal fun channelPartialTurnLabel(atPreviewLimit: Boolean): String = if (atPreviewLimit)
     "This turn may continue beyond the preview." else "Fewer episodes are available for this turn."
 
-internal fun ProgressPolicy.phoneLabel() = if (this == ProgressPolicy.Ordinary) "Normal viewing progress" else "Keep channel progress"
+internal fun ProgressPolicy.phoneLabel() = if (this == ProgressPolicy.Ordinary) "Library history" else "Independent"
 internal fun SourceOrder.phoneLabel() = if (this == SourceOrder.Ordered) "In order" else "Shuffled rounds"
 internal fun CollectionProcessing.phoneLabel() = when (this) { CollectionProcessing.AfterEpisode -> "After each episode"; CollectionProcessing.AfterTurn -> "After each turn"; CollectionProcessing.AfterSeries -> "After each series" }
-internal fun IndependentStart.phoneLabel() = if (this == IndependentStart.FromOrdinary) "From normal viewing progress" else "From the beginning"
+internal fun IndependentStart.phoneLabel() = if (this == IndependentStart.FromOrdinary) "From my place in the library" else "From the beginning"
 internal fun CaughtUp.phoneLabel() = if (this == CaughtUp.Wait) "Wait for new episodes" else "Repeat"
 internal fun channelTime(ms: Long): String {
     val seconds = ms.coerceAtLeast(0) / 1000

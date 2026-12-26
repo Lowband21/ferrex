@@ -80,5 +80,23 @@ pub async fn set_channel(
         require_sharing(&permissions)?;
     }
     let repo = SharingRepository::new(state.postgres().pool(), &permissions);
-    Ok(private(repo.set_channel(id, request).await?))
+    let settings = repo.set_channel(id, request).await?;
+    let audience =
+        (settings.visibility != SharingVisibility::Public).then(|| {
+            let mut readers = settings.shared_user_ids.clone();
+            readers.push(permissions.user_id);
+            readers
+        });
+    let shared = settings.visibility != SharingVisibility::Private
+        && settings.channel_progress == Some(ChannelProgress::Shared);
+    state
+        .context()
+        .remote()
+        .event(ferrex_remote_core::hub::Event::ChannelChanged {
+            channel: id,
+            shared,
+            audience,
+        })
+        .await;
+    Ok(private(settings))
 }

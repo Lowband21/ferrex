@@ -46,7 +46,7 @@ import java.util.concurrent.TimeUnit
 
 /** Real resolver -> admission -> captured HTTP binding -> remote adapter -> host. Only native output is fake. */
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [28])
+@Config(manifest = Config.NONE, sdk = [28], application = android.app.Application::class)
 class PlaybackAdmissionIntegrationTest {
     private val dispatcher = StandardTestDispatcher()
     private val fixtures = mutableListOf<Fixture>()

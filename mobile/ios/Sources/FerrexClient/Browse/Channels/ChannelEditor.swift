@@ -185,11 +185,11 @@ struct ChannelEditor: View {
             Text("Sources · \(model.sources.count)")
         } footer: {
             if directory.client.extras().episodes {
-                Text("To choose episodes for a series, use separate progress and review your lineup.")
+                Text("To choose episodes, set Watch history to Independent for the series and review your lineup.")
             }
             Text(model.sources.isEmpty && model.replacing != nil
                 ? "Removing all sources keeps your current turn and saved progress."
-                : "Choose a source to change its progress or repeats. Add a source again for another turn.")
+                : "Choose a source to change its watch history or repeats. Add a source again for another turn.")
         }
         Section {
             if model.options.ordered && model.options.shuffled {
@@ -378,7 +378,7 @@ struct ChannelEditor: View {
             }
         }
         if view.needsChoice, !view.notices.contains(where: { if case .startingPoint = $0 { true } else { false } }) {
-            Text("Choose a starting point for each new source with separate progress.")
+            Text("Choose a starting point for each new source with independent watch history.")
         }
     }
 

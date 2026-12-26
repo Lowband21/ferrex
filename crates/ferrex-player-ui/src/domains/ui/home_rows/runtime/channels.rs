@@ -2068,7 +2068,7 @@ fn restore_focus(state: &mut State) -> Task<DomainMessage> {
 }
 
 fn unresolved(state: &State) -> bool {
-    !crate::domains::ui::channels::personal_playback::home_action_available(
+    crate::remote::party::tuning_channel(state) || !crate::domains::ui::channels::personal_playback::home_action_available(
         state,
     )
 }
@@ -2189,34 +2189,27 @@ fn prepared(
         return Task::none();
     }
     let bound = crate::domains::ui::channels::personal_root::synchronize(state);
-    data_mut(state).submitted = Some(action.projection);
     state.domains.ui.state.channels.personal.item_navigation =
         prepared.item_navigation;
-    match (prepared.definition, prepared.session) {
-        (
-            ChannelDocument::Personal(_),
-            ChannelSessionDocument::Personal(session),
-        ) => {
-            state.domains.ui.state.channels.personal.limits =
-                Some(prepared.limits);
-            Task::batch([bound, crate::domains::ui::channels::personal_playback::home_play_or_resume(state, prepared.mode, session, prepared.device, caller)])
-        }
-        (
-            ChannelDocument::Finite(definition),
-            ChannelSessionDocument::Finite(session),
-        ) => Task::batch([
-            bound,
-            crate::domains::ui::channels::home_play_or_resume(
-                state,
-                prepared.mode,
-                definition,
-                session,
-                prepared.device,
-                caller,
-            ),
-        ]),
-        _ => Task::none(),
+    if matches!(&prepared.definition, ChannelDocument::Personal(_)) {
+        state.domains.ui.state.channels.personal.limits = Some(prepared.limits);
     }
+    let tuning = crate::domains::ui::channels::tuning::from_home(
+        state,
+        prepared.mode,
+        prepared.definition,
+        prepared.session,
+        prepared.device,
+        caller,
+    );
+    Task::batch([bound, tuning])
+}
+
+/// A failed group lookup leaves the same card available for retry.
+/// Only the retained local command consumes its presentation.
+pub(crate) fn local_submission(state: &mut State) {
+    let d = data_mut(state);
+    d.submitted = d.published;
 }
 impl Prepared {
     fn matches(&self, key: ChannelKey) -> bool {

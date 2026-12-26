@@ -54,6 +54,7 @@ impl std::fmt::Debug for Editor {
 
 struct Draft {
     settings: SharingSettings,
+    progress: Option<ChannelProgress>,
     visibility: SharingVisibility,
     selected: BTreeSet<Uuid>,
     users: Option<Vec<SharingUser>>,
@@ -62,6 +63,7 @@ struct Draft {
 impl Draft {
     fn new(settings: SharingSettings) -> Self {
         Self {
+            progress: settings.channel_progress,
             visibility: settings.visibility,
             selected: settings.shared_user_ids.iter().copied().collect(),
             settings,
@@ -113,6 +115,19 @@ impl Draft {
         }
     }
 
+    fn channel_progress(&self) -> Option<ChannelProgress> {
+        self.progress.filter(|_| self.visibility != Private)
+    }
+
+    fn progress_warning(&self) -> Option<&'static str> {
+        let choice = self.channel_progress()?;
+        (self.settings.visibility != Private
+            && self.settings.channel_progress != Some(choice))
+        .then_some(
+            "Changing progress ends the current group. Saved places are kept.",
+        )
+    }
+
     fn request(&self) -> Option<SetVisibilityRequest> {
         if !self.settings.is_owner {
             return None;
@@ -128,7 +143,10 @@ impl Draft {
         } else {
             Vec::new()
         };
+        let progress = self.channel_progress();
         if self.visibility == self.settings.visibility
+            && (self.visibility == Private
+                || progress == self.settings.channel_progress)
             && (self.visibility != Shared
                 || self.selected
                     == self.settings.shared_user_ids.iter().copied().collect())
@@ -136,6 +154,7 @@ impl Draft {
             return None;
         }
         Some(SetVisibilityRequest {
+            channel_progress: progress,
             visibility: self.visibility,
             expected_revision: self.settings.revision,
             shared_user_ids: ids,
@@ -148,6 +167,7 @@ pub enum Message {
     Open(SharingTarget, String),
     Loaded(Uuid, Result<SharingSettings, HistoryError>),
     Choose(SharingVisibility),
+    Progress(ChannelProgress),
     Search(String),
     Toggle(Uuid, bool),
     Users(Uuid, Result<Vec<SharingUser>, HistoryError>),
@@ -369,11 +389,36 @@ pub(super) fn update(
                                 .personal
                                 .guide;
                             if let Some(facts) = guide.facts.get_mut(&id) {
+                                let progress =
+                                    settings.channel_progress.map(|p| {
+                                        if settings.visibility == Private {
+                                            ChannelProgress::Individual
+                                        } else {
+                                            p
+                                        }
+                                    });
+                                if progress
+                                    != facts.access.as_ref().and_then(
+                                        |access| access.channel_progress,
+                                    )
+                                {
+                                    facts.title = None;
+                                    facts.episode = None;
+                                    facts.position = 0;
+                                    facts.duration = None;
+                                    facts.note = None;
+                                    facts.selected = false;
+                                }
                                 facts.access = Some(ChannelAccess {
+                                    shared_bookmark: None,
+                                    channel_progress: progress,
                                     visibility: settings.visibility,
                                     is_owner: settings.is_owner,
                                 });
                             }
+                            work = super::channels::personal_root::invalidate(
+                                state,
+                            );
                         }
                     }
                 }
@@ -389,6 +434,15 @@ pub(super) fn update(
                 .is_some_and(|d| d.set_visibility(choice))
             {
                 work = editor.people();
+            }
+        }
+        Message::Progress(value) => {
+            if let Some(draft) = &mut editor.draft
+                && draft.settings.is_owner
+                && draft.visibility != Private
+                && draft.progress.is_some()
+            {
+                draft.progress = Some(value);
             }
         }
         Message::Toggle(id, value) => {
@@ -426,6 +480,27 @@ pub(crate) fn label(value: SharingVisibility) -> &'static str {
     }
 }
 
+fn choice_style(selected: bool) -> theme::Button {
+    if selected {
+        theme::Button::Chosen
+    } else {
+        theme::Button::Secondary
+    }
+}
+
+fn action_id(message: &Message, name: &str) -> iced::widget::Id {
+    // Both rows can have a button named “Shared” at the same time.
+    match message {
+        Message::Progress(ChannelProgress::Shared) => {
+            iced::widget::Id::new("sharing-progress-shared")
+        }
+        Message::Progress(ChannelProgress::Individual) => {
+            iced::widget::Id::new("sharing-progress-individual")
+        }
+        _ => iced::widget::Id::from(format!("sharing-{name}")),
+    }
+}
+
 fn action<'a>(
     state: &State,
     name: &str,
@@ -435,7 +510,7 @@ fn action<'a>(
 ) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let scale = sizes.scale;
-    let id = iced::widget::Id::from(format!("sharing-{name}"));
+    let id = action_id(&message, name);
     let event: UiMessage = message.into();
     let style = if enabled {
         look
@@ -468,7 +543,7 @@ pub fn channel_entry<'a>(
         .guide
         .facts
         .get(&id)
-        .and_then(|f| f.access);
+        .and_then(|f| f.access.as_ref());
     let visibility = access.map(|a| a.visibility);
     if let Some(access) = access
         && !access.is_owner
@@ -562,10 +637,15 @@ fn help(target: SharingTarget) -> &'static str {
             "Library access still applies. Each viewer sees their own watch progress."
         }
         Channel(_) => {
-            "Viewers get the lineup and watch independently. Live sources require access to their collections and libraries."
+            "Viewers need access to the libraries and live collections. Library history updates for each viewer. Independent titles leave it unchanged."
         }
     }
 }
+
+const PROGRESS_CHOICES: [(ChannelProgress, &str); 2] = [
+    (ChannelProgress::Shared, "Shared"),
+    (ChannelProgress::Individual, "Individual"),
+];
 
 const NOT_ALLOWED: &str = "An administrator must allow sharing with specific users before you can choose people.";
 
@@ -605,6 +685,18 @@ fn desktop<'a>(state: &'a State, editor: &'a Editor) -> Dialog<'a, UiMessage> {
         panel.say(format!("{visibility} · Only the owner can make changes."))
     };
     panel = panel.say(audience(draft.visibility));
+    if let Some(progress) = draft.channel_progress() {
+        panel = panel.push(line(kit, "Channel progress").strong());
+        if owner {
+            let choose = |value| UiMessage::from(Message::Progress(value));
+            let choices = segments(kit, PROGRESS_CHOICES, &progress, choose);
+            panel = panel.push(choices.id("sharing-progress").disabled(!idle));
+        }
+        panel = panel.say(super::channels::tuning::description(progress));
+        if let Some(warning) = draft.progress_warning() {
+            panel = panel.say(warning);
+        }
+    }
     if owner && !with_people {
         panel = panel.push(prose(kit, NOT_ALLOWED, Type::Small, Ink::Dim));
     }
@@ -720,11 +812,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     label(value),
                     Message::Choose(value),
                     enabled,
-                    if draft.visibility == value {
-                        theme::Button::Chosen
-                    } else {
-                        theme::Button::Secondary
-                    },
+                    choice_style(draft.visibility == value),
                 ));
             }
             content = content.push(options.wrap());
@@ -738,6 +826,27 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
             );
         }
         content = content.push(text(audience(draft.visibility)).size(words));
+        if let Some(progress) = draft.channel_progress() {
+            content = content.push(text("Channel progress").size(words));
+            if draft.settings.is_owner {
+                let mut choices = row![].spacing(8. * scale);
+                for (choice, title) in PROGRESS_CHOICES {
+                    choices = choices.push(action(
+                        state,
+                        title,
+                        Message::Progress(choice),
+                        idle,
+                        choice_style(progress == choice),
+                    ));
+                }
+                content = content.push(choices.wrap());
+            }
+            let explanation = super::channels::tuning::description(progress);
+            content = content.push(text(explanation).size(notes).color(muted));
+            if let Some(warning) = draft.progress_warning() {
+                content = content.push(text(warning).size(notes));
+            }
+        }
         if draft.settings.is_owner && !draft.settings.can_share_with_users {
             let notice = text(NOT_ALLOWED).size(notes).color(muted);
             content = content.push(notice);
@@ -851,12 +960,41 @@ mod tests {
 
     fn owner(visibility: SharingVisibility) -> SharingSettings {
         SharingSettings {
+            channel_progress: None,
             visibility,
             revision: 7,
             is_owner: true,
             can_share_with_users: true,
             shared_user_ids: vec![],
         }
+    }
+
+    #[test]
+    fn shared_visibility_and_progress_have_distinct_keyboard_targets() {
+        assert_ne!(
+            action_id(&Message::Choose(Shared), "Shared"),
+            action_id(&Message::Progress(ChannelProgress::Shared), "Shared")
+        );
+    }
+
+    #[test]
+    fn progress_is_a_channel_only_change_and_private_has_no_mode() {
+        let mut draft = Draft::new(SharingSettings {
+            channel_progress: Some(ChannelProgress::Shared),
+            ..owner(Public)
+        });
+        assert!(draft.request().is_none());
+        draft.progress = Some(ChannelProgress::Individual);
+        assert_eq!(draft.request().unwrap().channel_progress, draft.progress);
+        assert!(draft.progress_warning().is_some());
+        draft.set_visibility(Private);
+        assert_eq!(draft.request().unwrap().channel_progress, None);
+        assert!(draft.progress_warning().is_none());
+        draft.set_visibility(Public);
+        assert_eq!(
+            draft.request().unwrap().channel_progress,
+            Some(ChannelProgress::Individual)
+        );
     }
 
     fn people() -> Vec<SharingUser> {
@@ -1022,6 +1160,59 @@ mod tests {
             Message::Users(asked, Ok(users.clone()))
         });
         (state, users)
+    }
+
+    #[tokio::test]
+    async fn desktop_channel_owner_can_change_progress_without_changing_the_audience()
+     {
+        let mut state = Box::new(
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await,
+        );
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let id = Uuid::now_v7();
+        let ui = &mut state.domains.ui.state;
+        ui.view = ViewState::Channels;
+        ui.channels.personal_finite = true;
+        ui.channels.selected = Some(id);
+        drop(update(
+            &mut state,
+            Message::Open(Channel(id), "Weeknights".into()),
+        ));
+        let asked = state
+            .domains
+            .ui
+            .state
+            .sharing
+            .as_ref()
+            .unwrap()
+            .pending
+            .unwrap();
+        let settings = SharingSettings {
+            channel_progress: Some(ChannelProgress::Shared),
+            ..owner(Public)
+        };
+        drop(update(&mut state, Message::Loaded(asked, Ok(settings))));
+        let mut window = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(900., 760.),
+            editor_view(&state).unwrap(),
+        );
+        window.click("Individual").unwrap();
+        let mut messages = window.into_messages();
+        let Some(UiMessage::Sharing(Message::Progress(progress))) =
+            messages.next()
+        else {
+            panic!("the progress control did not select a mode")
+        };
+        assert_eq!(progress, ChannelProgress::Individual);
+        assert!(messages.next().is_none());
+        drop(messages);
+        drop(update(&mut state, Message::Progress(progress)));
+        let editor = state.domains.ui.state.sharing.as_ref().unwrap();
+        let request = editor.draft.as_ref().unwrap().request().unwrap();
+        assert_eq!(request.visibility, Public);
+        assert_eq!(request.channel_progress, Some(progress));
     }
 
     #[tokio::test]

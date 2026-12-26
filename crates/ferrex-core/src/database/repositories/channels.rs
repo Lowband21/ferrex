@@ -1,4 +1,6 @@
-//! Channel programmes with independent, account-scoped switches and watch writes.
+//! Channel definitions, published programmes and account-scoped playback.
+//! Each viewing keeps its own watch policy, even when screens share a clock.
+mod access;
 mod activity;
 mod collection_source;
 #[cfg(test)]
@@ -9,6 +11,11 @@ mod independent_selection;
 mod personal;
 mod personal_source;
 pub(super) mod publication;
+mod read;
+mod screening;
+pub use screening::ChannelProgramme;
+mod shared;
+pub use shared::{ChannelScreen, SharedChannelChange, SharedChannelPlan};
 mod standard_desktop;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
 use crate::database::repository_ports::content_access::ContentAccessRepository;

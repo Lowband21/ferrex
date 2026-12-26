@@ -60,6 +60,7 @@ async fn ready(
             link: registration.link,
             check,
             grant: Some(Box::new(PartyGrant {
+                live: None,
                 media: Some(media.clone()),
                 page: None,
                 channel: None,

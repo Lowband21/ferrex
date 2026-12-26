@@ -2,6 +2,7 @@
 //! independently. Only the pure hub knows whether a result is still current.
 mod catalog;
 mod channels;
+mod live;
 
 use crate::infra::app_state::AppState;
 use ferrex_core::{
@@ -38,7 +39,7 @@ async fn viewer(state: &AppState, account: Uuid) -> Option<Viewer> {
     let rights = uow.rbac.get_user_permissions(account).await.ok()?;
     let can_host = rights.allows(permissions::SYNC_CREATE);
     let can_join = rights.allows(permissions::SYNC_JOIN);
-    if !rights.allows(permissions::MEDIA_STREAM) || !(can_host || can_join) {
+    if !rights.allows(permissions::MEDIA_STREAM) {
         return None;
     }
     Some(Viewer {
@@ -167,8 +168,21 @@ pub(super) async fn authorize(
     check: &PartyCheck,
 ) -> Option<Access> {
     let user = viewer(state, key.account_id).await?;
+    if !(user.can_host
+        || user.can_join
+        || matches!(
+            check.lookup.as_ref(),
+            PartyLookup::Channel {
+                action: ferrex_remote_core::hub::ChannelCheck::Tune { .. },
+                ..
+            }
+        ))
+    {
+        return None;
+    }
     let corpus = &user.corpus;
     let mut grant = Box::new(PartyGrant {
+        live: None,
         can_host: user.can_host,
         can_join: user.can_join,
         media: None,
@@ -183,6 +197,9 @@ pub(super) async fn authorize(
     });
     let mut existing = None;
     match check.lookup.as_ref() {
+        PartyLookup::Channel { .. } => {
+            grant.live = Some(live::authorize(state, key, &user, check).await?)
+        }
         PartyLookup::Admission {
             target,
             creating,

@@ -5,6 +5,7 @@ use crate::domains::search::keyboard::{
     QueryEdit, TenFootKeyboardAction, TenFootKeyboardKey, TenFootKeyboardState,
 };
 use ferrex_core::api::types::channels as wire;
+use ferrex_core::api::types::sharing::ChannelProgress;
 use ferrex_model::MediaID;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -74,7 +75,7 @@ impl Facts {
         let mut facts = Self::new(entry.revision, entry.count);
         facts.selected = entry.selected;
         facts.artwork = entry.artwork.clone();
-        facts.access = entry.access;
+        facts.access = entry.access.clone();
         facts.note = match &entry.state {
             Waiting => Some("Waiting for new episodes"),
             Exhausted => Some("Lineup finished"),
@@ -254,10 +255,34 @@ impl Guide {
         result
     }
 
+    pub fn progress(&self, id: Uuid) -> Option<ChannelProgress> {
+        self.facts.get(&id)?.access.as_ref()?.channel_progress
+    }
+
+    pub fn shared(&self, id: Uuid) -> bool {
+        self.progress(id) == Some(ChannelProgress::Shared)
+    }
+
+    /// Group progress comes from the guide. Keep the viewer's own turn
+    /// available for switching back to individual progress.
+    pub fn shared_bookmark(&self, id: Uuid) -> Option<String> {
+        if !self.shared(id) {
+            return None;
+        }
+        let facts = self.facts.get(&id)?;
+        Some(match facts.title.as_deref() {
+            Some(title) if facts.position >= 1000 => {
+                format!("{title}  ·  {}", super::guide_clock(facts.position))
+            }
+            Some(title) => title.to_owned(),
+            None => facts.note.unwrap_or("Ready to play").to_owned(),
+        })
+    }
+
     pub fn can_edit(&self, id: Uuid) -> bool {
         self.facts
             .get(&id)
-            .and_then(|f| f.access)
+            .and_then(|f| f.access.as_ref())
             .is_none_or(|a| a.is_owner)
     }
 
@@ -670,6 +695,8 @@ mod tests {
         update(&mut s, Action::Ask(offered));
         s.guide.facts.get_mut(&id).unwrap().access =
             Some(wire::ChannelAccess {
+                shared_bookmark: None,
+                channel_progress: None,
                 visibility:
                     ferrex_core::api::types::sharing::SharingVisibility::Shared,
                 is_owner: false,

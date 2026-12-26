@@ -72,6 +72,7 @@ impl HubCore {
                     .membership
                     .get(&key)
                     .and_then(|id| self.parties.rooms.get(id))
+                    .filter(|room| room.live.is_none())
                     .and_then(|room| {
                         let seat =
                             room.screens.iter().find(|s| s.key == key)?;
@@ -126,6 +127,15 @@ impl HubCore {
         ) else {
             return false;
         };
+        if [route.from, route.to].iter().any(|k| {
+            self.parties
+                .membership
+                .get(k)
+                .and_then(|id| self.parties.rooms.get(id))
+                .is_some_and(|r| r.live.is_some())
+        }) {
+            return false;
+        }
         if c.party_version < DEVICES_VERSION {
             return false;
         }

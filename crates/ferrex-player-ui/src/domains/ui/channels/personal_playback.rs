@@ -49,6 +49,7 @@ enum Transition {
     },
     Finite(ChannelCommand, Option<Uuid>),
     Ordinary(crate::domains::ui::playback_ui::PlaybackMessage),
+    Party(Uuid),
 }
 #[derive(Debug, Clone)]
 struct ContinuationFence {
@@ -228,6 +229,17 @@ impl Controller {
             || self.finite_exit_id.is_some()
             || self.failed_control.is_some()
     }
+    pub(super) fn recovery_message(&self) -> &'static str {
+        match self.error.as_ref().map(|err| &err.delivery) {
+            Some(
+                PersonalDelivery::ReadOnly | PersonalDelivery::NotDispatched,
+            ) => "Couldn’t prepare this channel action.",
+            Some(PersonalDelivery::Rejected) => {
+                "The server declined this channel action."
+            }
+            _ => "Waiting for confirmation of the channel action.",
+        }
+    }
     pub(super) fn recovery_needs_retry(&self) -> bool {
         self.pending
             .as_ref()
@@ -326,7 +338,7 @@ pub(crate) fn home_action_available(state: &State) -> bool {
 /// Home's captured read supplies current mode/session and the registered
 /// device. Existing control still obtains fresh context before preparing its
 /// command, including after an ordinary or finite exit has acknowledged.
-pub(crate) fn home_play_or_resume(
+pub(super) fn local_home(
     state: &mut State,
     mode: NegotiatedChannelModeResponse,
     session: PersonalChannelSessionV2,
@@ -341,7 +353,7 @@ pub(crate) fn home_play_or_resume(
     {
         return Task::none();
     }
-    if crate::remote::party::continuous(state) {
+    if crate::remote::party::invitation(state) {
         let id = session.channel_id;
         let title = state
             .domains
@@ -366,6 +378,7 @@ pub(crate) fn home_play_or_resume(
     let Some(origin) = caller.for_admission(state, key) else {
         return Task::none();
     };
+    super::super::home_rows::runtime::channels::local_submission(state);
     state
         .domains
         .ui
@@ -392,7 +405,7 @@ pub(crate) fn home_play_or_resume(
     };
     channels.device_id = device;
     channels.personal_playback.context_valid = false;
-    let task = super::personal_root::update(state, message);
+    let task = super::personal_root::update_local(state, message);
     let c = &mut state.domains.ui.state.channels.personal_playback;
     // A model refusal never reached the original control operation.
     if c.home_playback
@@ -748,6 +761,35 @@ pub(super) fn finite_received(
     }
 }
 
+/// The mode covers both kinds. The finite projection drops personal sessions
+/// and a pause or a restart can also leave us without a renderer ticket. Use
+/// that projection only for the current device. Exit reads the full mode and
+/// verifies the session and its revision before replacing the selection.
+pub(super) fn selected_for_switch(state: &State) -> Option<Uuid> {
+    if let Some(ticket) = bridge::retained_ticket(state) {
+        return Some(ticket.ticket.channel_id);
+    }
+    let channels = &state.domains.ui.state.channels;
+    let personal = &channels.personal_playback;
+    let mode = authoritative_mode(channels);
+    let id = mode.active_channel_id?;
+    let device = if personal.mode.revision > channels.mode.mode.revision {
+        personal.device_id
+    } else {
+        channels.device_id
+    };
+    let selected = if mode == &channels.mode.mode {
+        !channels.mode.sessions.iter().any(|s| s.channel_id == id)
+    } else {
+        personal.sessions.contains_key(&id)
+    };
+    (personal.api.is_some()
+        && selected
+        && !device.is_nil()
+        && mode.device_id == Some(device))
+    .then_some(id)
+}
+
 pub(super) fn start_finite(
     state: &mut State,
     command: ChannelCommand,
@@ -763,7 +805,7 @@ pub(super) fn start_finite_with_id(
     {
         return Task::none();
     }
-    let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+    let Some(outgoing) = selected_for_switch(state) else {
         super::retire_home_transition(state, &command);
         return Task::none();
     };
@@ -784,6 +826,15 @@ pub(super) fn start_finite_with_id(
     {
         return update(state, Message::Retry);
     }
+    if bridge::retained_ticket(state).is_none() {
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .context_valid = false;
+    }
     state.domains.ui.state.channels.personal_playback.transition =
         Some(Transition::Finite(command.clone(), command_id));
     super::install_home_transition(state, &command);
@@ -791,7 +842,7 @@ pub(super) fn start_finite_with_id(
         state,
         authority,
         Uuid::new_v4(),
-        personal::PlaybackIntent::Exit(ticket.ticket.channel_id),
+        personal::PlaybackIntent::Exit(outgoing),
     );
     state
         .domains
@@ -823,6 +874,21 @@ pub(crate) fn start_ordinary(
     state: &mut State,
     message: crate::domains::ui::playback_ui::PlaybackMessage,
 ) -> Task<DomainMessage> {
+    continue_after_exit(state, Transition::Ordinary(message))
+}
+
+pub(crate) fn exit_for_party(
+    state: &mut State,
+    token: Uuid,
+) -> Option<Task<DomainMessage>> {
+    bridge::retained_ticket(state)?;
+    Some(continue_after_exit(state, Transition::Party(token)))
+}
+
+fn continue_after_exit(
+    state: &mut State,
+    transition: Transition,
+) -> Task<DomainMessage> {
     let Some(ticket) = bridge::retained_ticket(state).cloned() else {
         return Task::none();
     };
@@ -843,7 +909,7 @@ pub(crate) fn start_ordinary(
         return update(state, Message::Retry);
     }
     state.domains.ui.state.channels.personal_playback.transition =
-        Some(Transition::Ordinary(message));
+        Some(transition);
     let task = control(
         state,
         authority,
@@ -1236,6 +1302,10 @@ pub(crate) fn update(
             let pending = match capture.prepare(
                 runtime,
                 bridge::Context {
+                    active_personal: c
+                        .mode
+                        .active_channel_id
+                        .filter(|id| c.sessions.contains_key(id)),
                     device_id: context.device_id,
                     mode: c.mode.clone(),
                     session_revision,
@@ -1869,7 +1939,11 @@ fn complete(
                     .personal_playback
                     .transition
                     .take();
-                if let Some(Transition::Finite(command, _)) = cancelled {
+                if let Some(Transition::Party(token)) = cancelled {
+                    tasks.push(crate::remote::party::resume_after_channel(
+                        state, token, false,
+                    ));
+                } else if let Some(Transition::Finite(command, _)) = cancelled {
                     super::retire_home_transition(state, &command);
                 }
                 state
@@ -1924,6 +1998,12 @@ fn complete(
                     }
                     Some(Transition::Ordinary(message)) => {
                         Some(DomainMessage::Ui(message.into()))
+                    }
+                    Some(Transition::Party(token)) => {
+                        tasks.push(crate::remote::party::resume_after_channel(
+                            state, token, true,
+                        ));
+                        None
                     }
                     transition => {
                         state
@@ -2066,6 +2146,7 @@ fn freeze_connected(
         s.id == ticket.ticket.session_id && s.ticket.as_ref() == Some(&ticket)
     })?;
     let input = bridge::Context {
+        active_personal: Some(ticket.ticket.channel_id),
         device_id: c.device_id,
         mode: c.mode.clone(),
         session_revision: Some(session.revision),

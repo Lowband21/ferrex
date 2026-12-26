@@ -15,7 +15,7 @@ import org.junit.Assert.*
 import java.util.UUID
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(manifest=org.robolectric.annotation.Config.NONE,sdk=[28])
+@org.robolectric.annotation.Config(manifest = org.robolectric.annotation.Config.NONE, sdk = [28], application = android.app.Application::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteAdapterCancellationTest {
     private val dispatcher=StandardTestDispatcher()
@@ -648,6 +648,81 @@ class RemoteAdapterCancellationTest {
         PartyMember(id(), "Host", "Desktop", PartyHealth.READY, true, false, false),
         PartyMember(id(), "Guest", "Android", PartyHealth.LOADING, false, false, true),
     )
+
+    @Test fun openingAChannelWaitsForWelcomeThenJoinsTheExactSceneAndRespectsControls() = runTest(dispatcher) {
+        for (shared in listOf(false, true)) {
+            val host = host(backgroundScope, native = true)
+            val sent = mutableListOf<ClientFrame.Intent>()
+            val channel = id()
+            val occurrence = id()
+            val media = PartyMedia(id(), id(), false, "Movie", 60_000_000u)
+            val programme = PartyProgramme(occurrence, "Lineup", 1u, emptyList(), false,
+                ChannelLink(channel, false, shared))
+            val room = PartySnapshot(id(), media, programme, null, screens(), shared, false,
+                PlaybackTimeline(boot, 0u, 18_000_000u, 0), 1u, 1u)
+            val adapter = adapter(host, backgroundScope) { error("Unexpected handoff") }
+            val party = WatchParty(host, backgroundScope, { null }, { 0L }, playerPort(host) {
+                PlaybackRouteContract(it.file, it.item, BrowseMediaType.Movie, 2.0, false, "synthetic")
+            }, { sent.add(it as ClientFrame.Intent) }, adapter)
+            adapter.party = party
+            host.partyControl = party::intercept
+            try {
+                assertTrue(party.tune(channel, false, { true }) { error("Joined screens must leave the saved lineup alone") })
+                assertTrue(sent.isEmpty())
+                party.welcome(boot, 4u)
+                val request = sent.single()
+                assertEquals(PartyRequest.WatchChannel(channel, false), (request.intent as Intent.Party).request)
+                party.receive(PartyEvent.Joined(request.id, room))
+                runCurrent()
+                assertFalse(party.panel.value)
+                assertTrue(party.watching)
+                assertEquals(18.0, host.activeRoute!!.startPositionSeconds!!, 0.001)
+                assertEquals(occurrence, host.activeRoute!!.channelOccurrence)
+                assertFalse(party.invitation)
+                party.find(PartyCatalog.Channels)
+                party.choose(PartyChoice.Item(PartyTarget(media.item, media.file, media.episode)), false)
+                assertFalse(sent.any {
+                    val command = (it.intent as Intent.Party).request
+                    command is PartyRequest.Find || command is PartyRequest.Choose
+                })
+                assertFalse(host.dispatchControl(PlaybackControl.Previous))
+                assertEquals(shared, host.dispatchControl(PlaybackControl.Next))
+                val requests = sent.map { (it.intent as Intent.Party).request }
+                assertEquals(if (shared) 1 else 0, requests.count { it is PartyRequest.ChannelStep })
+                assertFalse(requests.any { it is PartyRequest.Join })
+                party.browse()
+                assertFalse(party.active)
+                assertNull(host.channelControls)
+                assertEquals(PartyRequest.Leave(room.room), (sent.last().intent as Intent.Party).request)
+            } finally { party.close() }
+        }
+    }
+
+    @Test fun onlyACurrentChannelDecisionCanStartMyOwnLineupOnce() = runTest(dispatcher) {
+        val host = host(backgroundScope)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val party = WatchParty(host, backgroundScope, { null }, { 0L }, null,
+            { sent.add(it as ClientFrame.Intent) }, adapter(host, backgroundScope) { error("Unexpected handoff") })
+        try {
+            party.welcome(boot, 4u)
+            var launches = 0
+            val channel = id()
+            var current = true
+            assertTrue(party.tune(channel, true, { current }) { launches++ })
+            val old = sent.single()
+            assertEquals(PartyRequest.WatchChannel(channel, true), (old.intent as Intent.Party).request)
+            current = false
+            party.receive(PartyEvent.ChannelReady(old.id, channel, false))
+            assertEquals(0, launches)
+            assertTrue(party.tune(channel, true, { true }) { launches++ })
+            val fresh = PartyEvent.ChannelReady(sent.last().id, channel, false)
+            assertEquals(0, launches)
+            party.receive(fresh)
+            party.receive(fresh)
+            assertEquals(1, launches)
+            assertNull(party.state.value.publishing)
+        } finally { party.close() }
+    }
 
     @Test fun addedScreenHonorsTheLivePlayerAndOnlyStopsForItsOwnRemoval() = runTest(dispatcher) {
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }

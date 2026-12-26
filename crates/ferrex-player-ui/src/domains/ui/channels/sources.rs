@@ -572,24 +572,31 @@ fn source_settings<'a>(
     };
     let mut settings = column![
         c.label(&source.title, 22.0),
-        c.label("Progress", 18.0),
+        c.label("Watch history", 18.0),
         c.choice(
-            "Follow my usual viewing",
+            visual::progress_label(Progress::Ordinary),
             source.progress == Progress::Ordinary,
             Message::SetProgress(id, Progress::Ordinary),
             true
         ),
         c.choice(
-            "Keep progress for this channel",
+            visual::progress_label(Progress::Independent),
             source.progress == Progress::Independent,
             Message::SetProgress(id, Progress::Independent),
             true
+        ),
+        c.muted(
+            match source.progress {
+                Progress::Ordinary => "Library history updates for everyone who watches. With shared progress, the group keeps one saved place.",
+                Progress::Independent => "Only the channel remembers where you stop. Everyone’s library history stays unchanged.",
+            },
+            15.0
         ),
     ]
     .spacing(c.scale(12.0));
     if source.progress == Progress::Independent {
         if source.start.is_none() && state.preset_seed.as_ref().is_some_and(|seed| seed.preset == ferrex_player_api::channels::ChannelPresetV1::FavoriteReruns) {
-            settings = settings.push(c.muted("Beginning is suggested for reruns. Choose it or your current viewing position explicitly; existing channel progress is kept.", 15.0));
+            settings = settings.push(c.muted("Choose the beginning for reruns. Existing saved places are kept.", 15.0));
         }
         if state
             .preview
@@ -607,9 +614,9 @@ fn source_settings<'a>(
                 .push(c.muted("Uses this channel’s existing place", 15.0));
         }
         settings = settings
-            .push(c.label("Starting point", 18.0))
+            .push(c.label("Individual starting point", 18.0))
             .push(c.choice(
-                "Use my current viewing position",
+                "Use my place in the library",
                 source.start == Some(StartAt::FromOrdinary),
                 Message::SetStart(id, StartAt::FromOrdinary),
                 true,

@@ -119,7 +119,7 @@ struct PlaybackDevices: View {
                         if party.state.browsing && room.media != nil {
                             Button(action: party.watch) { PlaybackLabel(title: "Watch here", icon: "play.rectangle") }
                         }
-                        if room.programme != nil {
+                        if party.hasQueue {
                             Button {
                                 party.open()
                                 party.panel = .queue

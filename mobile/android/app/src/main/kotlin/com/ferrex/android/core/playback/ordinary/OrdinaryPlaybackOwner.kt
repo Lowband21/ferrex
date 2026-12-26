@@ -217,7 +217,7 @@ internal class OrdinaryPlaybackOwner(
                 record = intent; pendingStart = record
             }
             dispatched = true
-            val result = withContext(NonCancellable) { transport.begin(record.beginBody) }
+            val result = withContext(NonCancellable) { transport.begin(record.beginBody, route.channelOccurrence?.let(::WireUuid)) }
             if (result is OrdinaryHttpResult.Failure) {
                 val next = record.copy(phase = if (result.delivery == CompanionDelivery.Rejected) OrdinaryJournalPhase.Rejected else OrdinaryJournalPhase.Uncertain)
                 store.write(next); record = next; mutable.value = record

@@ -1,5 +1,5 @@
 //! One revisioned canonical selector across independent source overlaps.
-use super::personal_source::resolve_sources_on;
+use super::personal_source::{SourceRead, resolve_sources_on};
 use super::*;
 use crate::application::channels::PersonalProgrammingSource;
 use crate::{
@@ -399,7 +399,7 @@ impl PostgresChannelRepository {
             &mut tx,
             &corpus,
             &stored.definition.sources,
-            false,
+            SourceRead::IndividualWithNotices,
         )
         .await?;
         let members = membership(&sources);

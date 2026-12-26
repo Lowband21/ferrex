@@ -1,6 +1,7 @@
 package com.ferrex.android.core.channels
 
 import com.ferrex.android.core.companion.CompanionStartTarget
+import com.ferrex.android.core.collections.ChannelProgress
 import com.ferrex.android.core.collections.CollectionArtwork
 
 internal enum class ChannelProgramKind { Finite, Personal }
@@ -63,7 +64,7 @@ internal data class ChannelDirectoryItem(val id: String, val revision: Long, val
 internal data class ChannelDirectoryReadModel(val items: List<ChannelDirectoryItem>, val loading: Boolean,
     val failure: ChannelFailure?, val canCreateFinite: Boolean, val canCreatePersonal: Boolean,
     val archived: List<ChannelDirectoryItem> = emptyList())
-internal enum class ChannelLocalPlayAction { Start, Resume, TakeOver, Switch, RetryCurrent, RetryRefusedLaunch }
+internal enum class ChannelLocalPlayAction { Together, Start, Resume, TakeOver, Switch, RetryCurrent, RetryRefusedLaunch }
 internal data class ChannelLocalPlayPlan(val action: ChannelLocalPlayAction?, val reason: String? = null)
 /** Actual service ownership is injected. A server ticket in a read response does not establish it. */
 internal data class ChannelRuntimeReadState(val localDestinationSelected: Boolean, val ownedContext: ChannelPlaybackContext? = null,
@@ -84,6 +85,7 @@ internal data class UpdatedChannelLineup(
 internal fun ChannelFeatureState.updatedLineup(): UpdatedChannelLineup? {
     val owner = binding ?: return null
     val saved = (selected as? ChannelDocument.Finite) ?: return null
+    if (saved.access?.channel_progress == ChannelProgress.Shared) return null
     val run = (session as? ChannelSessionDocument.Finite)?.session ?: return null
     val selection = mode ?: return null
     if (!actionsReady() || status != ChannelFeatureStatus.Ready || capabilities?.finiteSupported != true ||
@@ -232,7 +234,8 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
             is ChannelPlaybackContext.Personal -> owned.ticket.ticket.channel_id == presentation.channelId && (state.session as? ChannelSessionDocument.Personal)?.session?.ticket == owned.ticket
             null -> false
         }
-        val canAdvance = ready && !checking && runtime.localDestinationSelected && (runtime.ownedContext == null || owns) &&
+        val canAdvance = presentation.access?.channel_progress != ChannelProgress.Shared &&
+            ready && !checking && runtime.localDestinationSelected && (runtime.ownedContext == null || owns) &&
             state.mode?.active_channel_id == presentation.channelId && state.mode.device_id == binding.deviceId
         when (val definition = state.selected) {
             is ChannelDocument.Finite -> {
@@ -297,6 +300,10 @@ private fun localPlayPlan(state: ChannelFeatureState, runtime: ChannelRuntimeRea
     if (!state.actionsReady()) return ChannelLocalPlayPlan(null, "channel_recovery_required")
     val document = state.selected ?: return ChannelLocalPlayPlan(null, "channel_target_unavailable")
     if (document.archived || document.unavailable) return ChannelLocalPlayPlan(null, "channel_target_unavailable")
+    // This request enters Sync Play. A saved individual run on this or
+    // another device cannot change the action or authorize a native command.
+    if (document.access?.channel_progress == ChannelProgress.Shared)
+        return ChannelLocalPlayPlan(ChannelLocalPlayAction.Together)
     val mode = state.mode ?: return ChannelLocalPlayPlan(null, "channel_mode_unavailable")
     if (mode.active_channel_id != null && mode.device_id != binding.deviceId) return ChannelLocalPlayPlan(ChannelLocalPlayAction.TakeOver, "channel_playback_owned_by_another_device")
     // Only a real launchRejected callback can supply this context; a GET cannot create retry.

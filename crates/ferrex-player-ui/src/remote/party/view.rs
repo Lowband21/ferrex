@@ -67,6 +67,9 @@ pub(super) fn status_detail(health: PartyHealth) -> &'static str {
 
 pub(in crate::remote) fn problem(reason: PartyProblem) -> &'static str {
     match reason {
+        PartyProblem::NoProgramme => {
+            "There’s nothing to play in this channel yet. Check again when more titles are available."
+        }
         PartyProblem::Unavailable => {
             "Check the code, your watch party permissions and access to this title on the same server."
         }
@@ -93,6 +96,27 @@ pub(in crate::remote) fn problem(reason: PartyProblem) -> &'static str {
         PartyProblem::Disconnected => {
             "The server didn’t respond. Check your connection and try again."
         }
+    }
+}
+
+pub(super) fn leave_label(room: &PartySnapshot) -> &'static str {
+    if room.live().is_some() {
+        "Leave channel playback"
+    } else {
+        "Leave party"
+    }
+}
+
+pub(super) fn controls_description(room: &PartySnapshot) -> &'static str {
+    match (room.live().is_some(), room.shared) {
+        (true, true) => {
+            "Shared progress · Everyone can pause, seek or change titles."
+        }
+        (true, false) => {
+            "Individual progress · You’re following the host. Your own place stays saved."
+        }
+        (false, true) => "Everyone can play, pause and seek.",
+        (false, false) => "Only the host can control playback.",
     }
 }
 
@@ -512,38 +536,41 @@ fn in_room<'a>(
     let running = room.timeline.rate_ppm > 0;
     let disconnected = view(state).reconnecting;
     if let Some(programme) = &room.programme
+        && programme.live.is_none()
         && !matches!(state.remote.party.page, Page::People | Page::Queue)
     {
         return choices(state, room, programme, style, body);
     }
     if let Some(p) = &room.programme {
-        let people = matches!(state.remote.party.page, Page::People);
-        body = body.push(
-            row![
-                style.action(
-                    format!("People · {}", room.members.len()),
-                    Input::People,
-                    "party-people",
-                    if people {
-                        Button::Primary
-                    } else {
-                        Button::Secondary
-                    }
-                ),
-                style.action(
-                    format!("Queue · {}", p.queue.len()),
-                    Input::Queue,
-                    "party-queue",
-                    if !people {
-                        Button::Primary
-                    } else {
-                        Button::Secondary
-                    }
-                ),
-            ]
-            .spacing(gap)
-            .wrap(),
-        );
+        if p.live.is_none() {
+            let people = matches!(state.remote.party.page, Page::People);
+            body = body.push(
+                row![
+                    style.action(
+                        format!("People · {}", room.members.len()),
+                        Input::People,
+                        "party-people",
+                        if people {
+                            Button::Primary
+                        } else {
+                            Button::Secondary
+                        }
+                    ),
+                    style.action(
+                        format!("Queue · {}", p.queue.len()),
+                        Input::Queue,
+                        "party-queue",
+                        if !people {
+                            Button::Primary
+                        } else {
+                            Button::Secondary
+                        }
+                    ),
+                ]
+                .spacing(gap)
+                .wrap(),
+            );
+        }
         if let Some(name) = &p.channel {
             body =
                 body.push(style.detail(format!("Channel · {}", name.as_str())));
@@ -590,7 +617,27 @@ fn in_room<'a>(
                 Button::Primary,
             ));
         }
-        if room.host() && room.programme.is_some() {
+        if let Some(channel) = room.live()
+            && room.shared
+        {
+            if channel.previous {
+                transport.push(style.action(
+                    "Previous title",
+                    Input::ChannelStep(true),
+                    "channel-previous",
+                    Button::Secondary,
+                ));
+            }
+            if channel.next {
+                transport.push(style.action(
+                    "Next title",
+                    Input::ChannelStep(false),
+                    "channel-next",
+                    Button::Secondary,
+                ));
+            }
+        }
+        if room.can_stop() {
             transport.push(style.action(
                 "Stop for everyone",
                 Input::Stop,
@@ -662,12 +709,8 @@ fn in_room<'a>(
         };
         body = body.push(style.card(code, Length::Fill, false));
     }
-    let access = style.detail(if room.shared {
-        "Everyone can play, pause and seek."
-    } else {
-        "Only the host can control playback."
-    });
-    if room.host() && !disconnected {
+    let access = style.detail(controls_description(room));
+    if room.host() && room.live().is_none() && !disconnected {
         let share = style.action(
             if room.shared {
                 "Switch to host only"
@@ -748,6 +791,7 @@ fn in_room<'a>(
         if !m.yours
             && m.can_host
             && room.host()
+            && room.live().is_none()
             && m.health != PartyHealth::Reconnecting
             && !disconnected
         {
@@ -802,7 +846,7 @@ fn in_room<'a>(
     if let Some(leaving) = others(room) {
         body = body.push(style.detail(leaving));
     }
-    if room.host() && !disconnected {
+    if room.code.is_some() && !disconnected {
         body = body.push(style.action(
             "End for everyone…",
             Input::End,
@@ -901,12 +945,12 @@ pub(in crate::remote) fn panel<'a>(
                 Button::Text,
             ));
         }
-        if v.current.is_some()
+        if let Some(room) = v.current.as_ref()
             && !admitting(state)
             && matches!(party.page, Page::People)
         {
             footer = footer.push(style.action(
-                "Leave party",
+                leave_label(room),
                 Input::Leave,
                 "party-leave",
                 Button::Text,
@@ -962,10 +1006,24 @@ pub(in crate::remote) fn indicator<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
+    let v = view(state);
+    if v.channel_viewers > 0
+        && state.domains.player.state.controls
+        && !active(state)
+    {
+        let badge = text(format!(
+            "You’re hosting  ·  {} watching",
+            v.channel_viewers + 1
+        ));
+        return widget::stack![
+            content,
+            container(badge).center_x(Length::Fill).padding(14)
+        ]
+        .into();
+    }
     let Some(room) = current(state) else {
         return content;
     };
-    let v = view(state);
     let p = &state.domains.player.state;
     if v.browsing {
         return content;
@@ -984,8 +1042,12 @@ pub(in crate::remote) fn indicator<'a>(
             .find(|m| m.yours)
             .map_or("Opening…", |m| health(m.health))
     };
-    let words =
-        format!("Watch party  ·  {}  ·  {}", room.members.len(), status);
+    let title = match (room.live().is_some(), room.shared) {
+        (true, true) => "Shared progress",
+        (true, false) => "Following host",
+        (false, _) => "Watch party",
+    };
+    let words = format!("{title}  ·  {}  ·  {}", room.members.len(), status);
     let sizes = surface::panel_sizes(state);
     let badge = if state.interface_mode.is_tenfoot() {
         Style::new(state).action(

@@ -1392,7 +1392,8 @@ async fn editor_parent_prefix_survives_repeated_board_editor_cycles_and_real_bac
                 Route::Directory,
                 "Editor-added frames must not return to the same Board"
             );
-            assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
+            // The opener is A even if the directory's last model focus was B.
+            assert_eq!(p.presentation.focus, Some(FocusKey::Channel(a)));
             assert_eq!(p.presentation.board_scroll, 239.5);
             personal::update(p, personal::Message::Open(a));
         }
@@ -1471,7 +1472,7 @@ async fn editor_parent_prefix_keeps_new_and_retained_nested_draft_and_ancestors(
         );
         personal::update(p, personal::Message::Back);
         assert_eq!(p.presentation.route, Route::Directory);
-        assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
+        assert_eq!(p.presentation.focus, Some(FocusKey::Channel(a)));
         assert_eq!(p.presentation.board_scroll, 213.0);
         let draft = p.draft.as_ref().unwrap();
         assert_eq!(
@@ -1515,7 +1516,22 @@ async fn editor_parent_prefix_after_committed_save_does_not_pop_directory_twice(
     assert!(tenfoot::editor_active(&state));
     let p = &mut state.domains.ui.state.channels.personal;
     let draft = p.draft.clone().unwrap();
-    p.preview = Some(Preview {
+    // The test API can't dispatch the editor's initial preview. Refresh
+    // through the reducer and deliver a matching response before saving.
+    let target = ReadTarget::Preview(draft.id);
+    assert!(!p.save_enabled());
+    let key = personal::update(p, personal::Message::Refresh)
+        .into_iter()
+        .find_map(|effect| match effect {
+            personal::Effect::Read { key, .. } if key.target == target => {
+                Some(key)
+            }
+            _ => None,
+        })
+        .expect("current editor preview");
+    assert!(p.reads.in_flight(&target));
+    assert!(!p.save_enabled());
+    let preview = Preview {
         id: Uuid::new_v4(),
         expires_at: i64::MAX,
         content_hash: "accepted".into(),
@@ -1523,7 +1539,15 @@ async fn editor_parent_prefix_after_committed_save_does_not_pop_directory_twice(
         generation: draft.generation,
         initialization: Default::default(),
         forecast: ForecastView::default(),
-    });
+    };
+    personal::update(
+        p,
+        personal::Message::ReadCompleted {
+            key,
+            result: Ok(personal::ReadResponse::Preview(preview)),
+        },
+    );
+    assert_eq!(p.save_blocked_reason(), None);
     let save = personal::update(p, personal::Message::Save);
     let [
         personal::Effect::Write {
@@ -1559,7 +1583,7 @@ async fn editor_parent_prefix_after_committed_save_does_not_pop_directory_twice(
     assert_eq!(p.writes[&command].phase, WritePhase::Committed);
     personal::update(p, personal::Message::Back);
     assert_eq!(p.presentation.route, Route::Directory);
-    assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
+    assert_eq!(p.presentation.focus, Some(FocusKey::Channel(a)));
     assert_eq!(p.presentation.board_scroll, 198.0);
 }
 

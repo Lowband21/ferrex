@@ -23,7 +23,7 @@ through the titles. **Keep draft** lets you leave and come back.
 
 ## Choose episodes
 
-For a series with independent progress, open **Included episodes** in the preview. Enter just the season for a whole season, a first episode for a single episode, or both endpoints for a range. Preview again to check your choices.
+For a series, set **Watch history** to **Independent** and open **Included episodes** in the preview. Enter just the season for a whole season, a first episode for a single episode, or both endpoints for a range. Preview again to check your choices.
 
 On iPhone, use **Choose episodes** in the preview. If a series changes
 while you're picking episodes, use **Undo episode changes** for that

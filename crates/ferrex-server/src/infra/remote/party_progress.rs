@@ -2,6 +2,7 @@
 //! delivery. The ledger still verifies every request, including old receipts.
 //! The hub never writes progress and never decides whether playback finished.
 use ferrex_core::{
+    database::repositories::channels::ChannelScreen,
     domain::watch::{OrdinaryViewingBinding, OrdinaryViewingTerminal},
     types::{EpisodeID, MediaID, MovieID},
 };
@@ -17,6 +18,8 @@ type Delivery = (Uuid, Uuid);
 
 #[derive(Clone, Copy, Debug)]
 struct Participation {
+    channel: Option<ChannelScreen>,
+    checkpoint: bool,
     // Identifies one play of the exact cut, including repeat plays.
     occurrence: Uuid,
     media: MediaID,
@@ -69,9 +72,17 @@ impl PartyProgress {
                         .filter(|(id, _)| *id == occurrence)
                         .map(|(_, ids)| ids)
                 };
+            let channel = hub.channel_screen(key);
             groups.active.insert(
                 key,
                 Participation {
+                    checkpoint: channel.is_some_and(|s| s.checkpoint),
+                    channel: channel.map(|s| ChannelScreen {
+                        channel: s.channel,
+                        shared: s.shared,
+                        record_history: s.record_history,
+                        occurrence,
+                    }),
                     occurrence,
                     media,
                     delivery,
@@ -83,6 +94,18 @@ impl PartyProgress {
                 groups.departed.insert((key, ids), (group, now + DRAIN));
             }
         }
+        // A late Stop from a former owner must not rewind the succeeding
+        // renderer, including when the same occurrence resumes in a new room.
+        let Groups { active, departed } = &mut *groups;
+        for (old, _) in departed.values_mut() {
+            if old.checkpoint
+                && active
+                    .values()
+                    .any(|seat| seat.occurrence == old.occurrence)
+            {
+                old.checkpoint = false;
+            }
+        }
     }
 
     /// Capture the play before the database transaction. A repeated title
@@ -92,7 +115,7 @@ impl PartyProgress {
         account: Uuid,
         device: Uuid,
         media: MediaID,
-    ) -> Option<Uuid> {
+    ) -> Option<(Uuid, Option<ChannelScreen>)> {
         let key = DeviceKey {
             account_id: account,
             client_device_id: device,
@@ -102,7 +125,7 @@ impl PartyProgress {
             .active
             .get(&key)
             .filter(|g| g.media == media)
-            .map(|g| g.occurrence)
+            .map(|g| (g.occurrence, g.channel))
     }
 
     /// Only a committed Begin for the same play may bind a joining screen.
@@ -150,15 +173,26 @@ impl PartyProgress {
             .get(&key)
             .filter(|g| g.media == binding.media_id);
         if let Some(current) = active.filter(|g| g.delivery == Some(ids)) {
-            return Some(current.occurrence);
+            return current.registration();
         }
         if let Some((old, until)) = groups.departed.get(&(key, ids))
             && *until > Instant::now()
             && old.media == binding.media_id
         {
             return (terminal != OrdinaryViewingTerminal::Heartbeat)
-                .then_some(old.occurrence);
+                .then(|| old.registration())
+                .flatten();
         }
         None
+    }
+}
+
+impl Participation {
+    fn registration(&self) -> Option<Uuid> {
+        // Channel deliveries already have their occurrence and history
+        // policy durably bound at Begin. Supplying the active group token
+        // additionally authorizes a shared bookmark write. Invitation
+        // parties continue to use it for completion deduplication.
+        (self.channel.is_none() || self.checkpoint).then_some(self.occurrence)
     }
 }

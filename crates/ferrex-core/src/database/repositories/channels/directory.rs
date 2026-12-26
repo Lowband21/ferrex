@@ -1,11 +1,6 @@
 //! One snapshot for the channel guide. Reading current progress must not
 //! acquire a device, generate programming, or advance any watch state.
-use super::{
-    standard_desktop::{
-        collect_source_ids, readable_sources_on, sources_visible,
-    },
-    *,
-};
+use super::*;
 use crate::database::repositories::{
     artwork::PostgresArtworkRepository, collections::channel_source::corpus_on,
     watch_status::programme_identities_on,
@@ -97,15 +92,7 @@ async fn directory_on(
     owner: Uuid,
 ) -> Result<(ChannelDirectoryV1, AuthorizedCorpus, Covers)> {
     let corpus = corpus_on(&mut **tx, owner).await?;
-    let mode: ChannelMode = sqlx::query_scalar!(
-        r#"SELECT document AS "document!" FROM channel_modes WHERE owner_id=$1"#,
-        owner,
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .map(serde_json::from_value)
-    .transpose()?
-    .unwrap_or_default();
+    let mode = read::mode_on(tx, owner).await?;
 
     // Apply the finite preview and lineup predicates before reading either.
     // Personal sessions belong to the reader. Authorize their sources
@@ -114,7 +101,8 @@ async fn directory_on(
         r#"SELECT id AS "id!", document->>'kind' AS "kind?",
                document->'definition' AS "definition!",
                document->'session' AS "session!", artwork AS "artwork!",
-               visibility AS "visibility!", published_by IS NULL AS "owned!"
+               visibility AS "visibility!", published_by IS NULL AS "owned!",
+               channel_shares_progress(id) AS "shared_progress!"
            FROM readable_channels WHERE owner_id=$1 AND CASE
                WHEN document->>'kind'='personal' THEN true
                ELSE COALESCE(document->>'kind','finite')='finite'
@@ -126,12 +114,23 @@ async fn directory_on(
     ).fetch_all(&mut **tx).await?;
     let mut entries = Vec::with_capacity(records.len());
     let mut covers = Covers::default();
+    let shared_ids: Vec<_> = records
+        .iter()
+        .filter(|r| r.shared_progress)
+        .map(|r| r.id)
+        .collect();
+    let shared = shared::snapshot_on(tx, owner, &shared_ids).await?;
     let mut finite = Vec::new();
     let mut personal = Vec::new();
-    let mut series = HashSet::new();
-    let mut collections = HashSet::new();
+    let mut query = read::SourceQuery::default();
     for record in records {
         let access = ChannelAccess {
+            shared_bookmark: None,
+            channel_progress: Some(
+                crate::api::types::sharing::ChannelProgress::from_shared(
+                    record.shared_progress,
+                ),
+            ),
             visibility: super::super::sharing::visibility(&record.visibility)?,
             is_owner: record.owned,
         };
@@ -143,11 +142,7 @@ async fn directory_on(
             if definition.id != record.id || session.channel_id != record.id {
                 return Err(invalid("channel_directory_document_invalid"));
             }
-            collect_source_ids(
-                &definition.sources,
-                &mut series,
-                &mut collections,
-            )?;
+            query.include(&definition.sources).map_err(contract_error)?;
             personal.push((definition, session, record.artwork, access));
         } else {
             let definition: ChannelDefinition =
@@ -162,13 +157,12 @@ async fn directory_on(
                 &definition.preview,
             )?;
             if let Some(id) = source {
-                collections.insert(id.0);
+                query.add_collection(id.0);
             }
             finite.push((definition, session, source, record.artwork, access));
         }
     }
-    let (series, collections) =
-        readable_sources_on(tx, &corpus, series, collections).await?;
+    let readable = query.readable_on(tx, &corpus).await?;
 
     // Preserve the existing list order: finite first, then personal, each in
     // creation order. A removed collection disables its retained finite lineup.
@@ -184,7 +178,7 @@ async fn directory_on(
                     .flat_map(|e| [e.media_id, e.source_media_id]),
             );
         }
-        let state = if source.is_some_and(|id| !collections.contains(&id.0)) {
+        let state = if source.is_some_and(|id| !readable.has_collection(id.0)) {
             DisplayState::CollectionUnavailable
         } else {
             finite_state(&session)
@@ -202,13 +196,16 @@ async fn directory_on(
             artwork: None,
         });
     }
-    personal.retain(|(d, _, _, _)| {
-        sources_visible(&d.sources, &series, &collections)
-    });
+    personal.retain(|(d, _, _, _)| readable.includes(&d.sources));
     let media = personal
         .iter()
         .filter_map(|(_, s, _, _)| current(s))
         .map(|item| item.media_id)
+        .chain(
+            shared
+                .values()
+                .filter_map(|row| row.current.map(|item| item.media)),
+        )
         .filter(|media| {
             matches!(media, MediaID::Movie(_) | MediaID::Episode(_))
         })
@@ -279,6 +276,29 @@ async fn directory_on(
             state,
             artwork: None,
         });
+    }
+    for entry in &mut entries {
+        if let Some(snapshot) = shared.get(&entry.id) {
+            entry.selected = false;
+            let bookmark = snapshot.bookmark(&programmes);
+            if let Some(access) = &mut entry.access {
+                access.shared_bookmark = bookmark.clone();
+            }
+            entry.state = match snapshot.current {
+                Some(item) => match bookmark {
+                    Some(bookmark) => DisplayState::Current {
+                        media_id: item.media,
+                        title: bookmark.title,
+                        position_ms: bookmark.position_ms,
+                        duration_ms: None,
+                    },
+                    None => DisplayState::NeedsAttention,
+                },
+                None if snapshot.occurrence.is_none() => DisplayState::Ready,
+                None if entry.kind == Kind::Finite => DisplayState::Exhausted,
+                None => DisplayState::Waiting,
+            };
+        }
     }
     Ok((
         ChannelDirectoryV1 {

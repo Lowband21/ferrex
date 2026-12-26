@@ -16,6 +16,7 @@ struct ViewingEvent: Codable, Sendable {
     let positionMS: Int64
     let durationMS: Int64?
     let terminal: ViewingTerminal
+    var channelOccurrence: UUID? = nil
 
     func operation(id: UUID, previous: UUID?) throws -> JournalOperation {
         guard beginID.isJournalID, beginID != id, sequence > 0, (sequence == 1) == (previous == nil), generation > 0,
@@ -163,7 +164,10 @@ struct OrdinaryViewing: JournalFamily {
         } else {
             body = try JournalOperation.encode(start)
         }
-        let request = WatchWire.request(.post, "watch/viewings", body: body)
+        var request = WatchWire.request(.post, "watch/viewings", body: body)
+        if let occurrence = event.channelOccurrence {
+            request.query = [.init("channel_occurrence", occurrence.uuidString.lowercased())]
+        }
         return .send(JournalExchange(request: request, checkpoint: try JournalOperation.encode(Checkpoint.begin(body))) { response in
             guard response.isSuccess else { return WatchWire.failure(response) }
             let binding = try JournalWire.answer(ViewingBinding.self, response)

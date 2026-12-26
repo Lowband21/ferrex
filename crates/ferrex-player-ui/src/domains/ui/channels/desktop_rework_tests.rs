@@ -477,7 +477,7 @@ async fn definite_finite_resume_rejection_admits_exactly_one_explicit_takeover()
             .error
             .as_ref()
             .unwrap()
-            .contains("Play this channel here")
+            .contains("Moving playback here will stop it there")
     );
     let task = update(
         &mut state,

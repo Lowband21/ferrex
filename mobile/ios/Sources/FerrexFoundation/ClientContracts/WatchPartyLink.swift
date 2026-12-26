@@ -202,7 +202,7 @@ public final class WatchPartyLink {
         }
         // Participation is opt-in. This endpoint does not accept arbitrary
         // remote launches, queue replacements or external volume commands.
-        send(.hello(Hello(protocol: remoteProtocol(), partyVersion: 3, run: run, roles: [.controller], platform: "ios",
+        send(.hello(Hello(protocol: remoteProtocol(), partyVersion: 4, run: run, roles: [.controller], platform: "ios",
                           caps: Caps(video: true, audio: false), state: state)))
     }
 

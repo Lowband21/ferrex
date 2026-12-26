@@ -120,6 +120,7 @@ impl Party {
             link: link(account),
             check,
             grant: Some(Box::new(PartyGrant {
+                live: None,
                 can_host: true,
                 can_join: true,
                 member: id(300 + account),

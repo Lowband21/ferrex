@@ -31,7 +31,7 @@ pub(crate) fn offer_playback(
     state: &mut State,
     input: &PlaybackMessage,
 ) -> Option<Task<DomainMessage>> {
-    if !continuous(state) {
+    if !invitation(state) {
         return None;
     }
     let id = match *input {
@@ -146,6 +146,11 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
     let Some(p) = snapshot.programme.as_ref() else {
         return Task::none();
     };
+    // A stale device or search action must never open an invitation
+    // queue over a live channel.
+    if p.live.is_some() {
+        return Task::none();
+    }
     let queue_revision = p.queue_revision;
     match input {
         Input::People => {

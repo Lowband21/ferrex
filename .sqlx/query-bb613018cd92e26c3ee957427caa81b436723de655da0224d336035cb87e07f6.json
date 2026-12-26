@@ -1,95 +1,100 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE",
+  "query": "SELECT channel_screen,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "channel_screen",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
         "name": "viewing_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "canonical_media_key",
         "type_info": "Text"
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "media_id",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "progress_policy",
         "type_info": "Text"
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "channel_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "cursor_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "cursor_cycle",
         "type_info": "Int8"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "device_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "delivery_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "delivery_revision",
         "type_info": "Int8"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "server_generation",
         "type_info": "Int8"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "local_engine_generation",
         "type_info": "Int8"
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "event_sequence",
         "type_info": "Int8"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "revision",
         "type_info": "Int8"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "position_ms",
         "type_info": "Int8"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "duration_ms",
         "type_info": "Int8"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "completion_recorded",
         "type_info": "Bool"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "playback_closed",
         "type_info": "Bool"
       }
@@ -101,6 +106,7 @@
       ]
     },
     "nullable": [
+      true,
       false,
       false,
       false,
@@ -121,5 +127,5 @@
       false
     ]
   },
-  "hash": "f7548a03b95962f529c50d6ca3d3c5cb09b8b34094bbfad568335c53d775b68f"
+  "hash": "bb613018cd92e26c3ee957427caa81b436723de655da0224d336035cb87e07f6"
 }

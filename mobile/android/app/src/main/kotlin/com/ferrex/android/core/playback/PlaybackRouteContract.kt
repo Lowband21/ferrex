@@ -17,6 +17,8 @@ data class PlaybackRouteContract(
     val startPositionSeconds: Double?,
     val startOver: Boolean,
     val sourceDetailRoute: String,
+    /** Only a screen admitted to this exact channel play may begin it. */
+    val channelOccurrence: String? = null,
 ) {
     /**
      * Where this route starts, by the shared Rust start rule. A route resolved by

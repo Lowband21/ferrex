@@ -41,6 +41,27 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testSharedProgressNeverWaitsForThePrivateSavedLineup() async throws {
+        let fixture = CorpusDataFixture()
+        var directory = try await load(fixture)
+        let card = directory.cards[0]
+        let path = root + "/" + card.id
+        XCTAssertTrue(directory.mode?.sessions.contains { $0.channelId == card.id } == true)
+        directory.access[card.id] = SharingAccess(visibility: .shared, isOwner: false, progress: .shared,
+            bookmark: .init(title: "Together", position: 21_000))
+        fixture.json.answer(path, try document(0))
+        fixture.json.answer(resolve, corpus: ClientCoreCorpus.movieReference)
+        let choice = try await fixture.data.features.channel(card, from: directory)
+        XCTAssertNotNil(choice)
+        XCTAssertNil(choice?.programme)
+        XCTAssertNil(choice?.playback)
+        XCTAssertTrue(choice?.editable.isEmpty == true)
+        XCTAssertEqual(fixture.json.count(path + "/session"), 0)
+        let titles = try await fixture.data.features.currentChannelTitles(from: directory)
+        XCTAssertEqual(titles[card.id], "Together")
+    }
+
+    @MainActor
     func testReceivedChannelCanOpenButCannotSendAnArchiveCommand() async throws {
         let fixture = CorpusDataFixture()
         await fixture.ready()

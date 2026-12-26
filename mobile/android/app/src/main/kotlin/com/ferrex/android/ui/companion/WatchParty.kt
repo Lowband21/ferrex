@@ -50,6 +50,7 @@ internal fun PartyHealth.label() = when (this) {
 }
 
 internal fun PartyProblem.label() = when (this) {
+    PartyProblem.NO_PROGRAMME -> "There’s nothing to play in this channel yet. Check again when more titles are available."
     PartyProblem.UNAVAILABLE -> "Check the code, your watch party permissions and access to this title on the same server."
     PartyProblem.BUSY -> "Finish the current device transfer or leave your other party first."
     PartyProblem.QUEUE_FULL -> "The queue is full. Remove an item before adding another."
@@ -74,8 +75,11 @@ internal fun WatchPartyEntry(party: WatchParty, current: () -> Boolean = { true 
         BrowseIcon("party", size = 24.dp, tint = T.Teal)
         Column(Modifier.weight(1f)) {
             Text("Watch party", color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-            val detail = if (room == null) "Start or join on this screen" else
-                "${room.members.size} screens  ·  " + (room.media?.title ?: "Nothing playing")
+            val detail = when {
+                room != null -> "${room.members.size} screens  ·  " + (room.media?.title ?: "Nothing playing")
+                state.channelViewers > 0u -> "Hosting channel  ·  ${state.channelViewers + 1u} watching"
+                else -> "Start or join on this screen"
+            }
             if (!compact) Text(detail, color = T.Muted, fontSize = 14.sp)
         }
     }
@@ -198,7 +202,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                                     else -> "close"
                                 }, onClick = cancel)
                         }
-                        if (room?.programme != null && !opening && confirm == null &&
+                        if (room?.programme != null && room.programme?.live == null && !opening && confirm == null &&
                             pages.page in listOf(PartyPanel.People, PartyPanel.Queue)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 PartyAction("People · ${room.members.size}", Modifier.weight(1f).testTag("party-people"),
@@ -222,7 +226,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                                         Text(it, color = T.Text, fontSize = 16.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                                     }
                                     if (opening) Text(if (state.reconnecting) "Reconnecting…" else "Opening this title on your screen…", color = T.Muted)
-                                    else if (room != null && pages.page != PartyPanel.People && room.programme != null) {
+                                    else if (room != null && pages.page != PartyPanel.People && room.programme != null && room.programme?.live == null) {
                                         Programme(party, state, room, pages, tv, pageFocus)
                                     }
                                     else if (room != null) Room(party, room, state, tv, returnTo, restore) { confirm = it }
@@ -234,7 +238,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                         }
                         if (room != null && pages.page == PartyPanel.People && !opening && confirm == null) {
                             HorizontalDivider(color = T.Muted.copy(alpha = .25f))
-                            PartyAction("Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave"), icon = "exit") {
+                            PartyAction(if (room.programme?.live != null) "Leave channel playback" else "Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave"), icon = "exit") {
                                 if (room.code != null && room.members.size > 1 && !room.hasSuccessor() && !state.reconnecting) {
                                     confirm = Confirmation("End this party and pause playback on every screen?", "End party") { party.end(room.room) }
                                 } else party.leave()
@@ -401,8 +405,12 @@ private fun RoomOverview(party: WatchParty, room: PartySnapshot, state: PartyVie
                     primary = true, modifier = Modifier.testTag("party-toggle"),
                     icon = if (playing && !room.waiting) "pause" else "play", onClick = party::toggle)
             }
-            if (room.programme != null && code != null)
+            if (room.programme != null && (code != null || room.programme?.live != null && room.shared))
                 PartyAction("Stop for everyone", Modifier.testTag("party-stop"), icon = "stop", onClick = party::stop)
+            room.programme?.live?.takeIf { room.shared }?.let { live ->
+                if (live.previous) PartyAction("Previous for all") { party.channelStep(true) }
+                if (live.next) PartyAction("Next for all") { party.channelStep(false) }
+            }
         }
     }
     val permission: @Composable (Modifier) -> Unit = { modifier ->

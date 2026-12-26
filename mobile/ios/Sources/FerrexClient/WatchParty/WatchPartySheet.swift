@@ -80,7 +80,7 @@ private struct WatchPartySheet: View {
                         }
                     }
                 } else if let room = party.room {
-                    if let programme = room.programme {
+                    if let programme = room.programme, programme.live == nil {
                         if party.panel == .people || party.panel == .queue {
                             Section {
                                 Picker("Watch party", selection: Binding(get: { party.panel == .queue },
@@ -147,7 +147,8 @@ private struct WatchPartySheet: View {
                             confirmation = .end(room.room)
                         } else { party.leave() }
                     } label: {
-                        footerLabel("Leave party", icon: "rectangle.portrait.and.arrow.right")
+                        footerLabel(room.programme?.live == nil ? "Leave party" : "Leave channel playback",
+                                    icon: "rectangle.portrait.and.arrow.right")
                     }
                     .background(.bar)
                 }
@@ -265,10 +266,14 @@ private struct WatchPartySheet: View {
                           systemImage: playing ? "pause.fill" : "play.fill")
                 }
                 .accessibilityIdentifier("party-toggle")
+                if let live = room.programme?.live, room.shared {
+                    if live.previous { Button("Previous for all", systemImage: "back.end.fill") { party.channelStep(previous: true) } }
+                    if live.next { Button("Next for all", systemImage: "forward.end.fill") { party.channelStep(previous: false) } }
+                }
             }
-            if room.code != nil && room.programme != nil && room.media != nil && !party.state.reconnecting {
+            if party.canStopForEveryone {
                 Button(action: party.stopForEveryone) { Label("Stop for everyone", systemImage: "stop.fill") }
-                    .accessibilityHint("Keeps the party and its queue open")
+                    .accessibilityHint(room.programme?.live == nil ? "Keeps the party and its queue open" : "Closes this channel on every screen")
                     .accessibilityIdentifier("party-stop")
             }
         }
@@ -404,6 +409,7 @@ private extension PartyProblem {
         case .busy: "Finish the current device transfer or leave your other party first."
         case .queueFull: "The queue is full. Remove an item before adding another."
         case .cannotShare: "Every screen needs access. Check the channel or try another title."
+        case .noProgramme: "There’s nothing to play in this channel yet. Check again when more titles are available."
         case .full: "This party already has ten screens."
         case .tooManyAttempts: "Too many tries. Wait a minute and try again."
         case .hostOnly: "Only the host can change playback right now."

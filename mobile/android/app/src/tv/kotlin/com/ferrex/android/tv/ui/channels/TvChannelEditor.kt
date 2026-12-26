@@ -93,7 +93,7 @@ internal fun TvChannelEditor(
                 step.episodeEditor != null -> "Use a season number alone for a whole season."
                 step.reviewing -> "Check the order. Save when it looks right."
                 step.picker != null -> "Choose a library or collection, then select a title."
-                step.sourceEditor != null || step.pickedSource != null -> "Choose how this source uses your progress."
+                step.sourceEditor != null || step.pickedSource != null -> "Choose whether these titles update each viewer’s library history."
                 model is ChannelAuthoringReadModel.Personal -> "Name the channel, add sources and choose how long each turn lasts."
                 (form.draft as? ChannelAuthoringDraft.Finite)?.replacing != null ->
                     "Choose new titles or filters. Restore the original selection any time before saving."

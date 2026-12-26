@@ -67,6 +67,19 @@ internal class PlaybackSessionHost(
     var onOrdinaryDiscontinuity: () -> Unit = {}
     /** A room owns transport only. null delegates local tracks and volume to the ordinary player. */
     internal var partyControl: ((PlaybackControl) -> Boolean?)? = null
+    internal var channelControls: ChannelControls? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (activeRoute?.channelOccurrence != null) {
+                refreshQueueCommands()
+                onPlaybackChanged()
+            }
+        }
+
+    private fun screenChannelControls() = activeRoute?.channelOccurrence?.let { id ->
+        channelControls?.takeIf { it.occurrence == id } ?: ChannelControls(id, false)
+    }
     internal var storyConnection: (PlaybackRouteContract) -> StoryConnection? = { null }
     internal var storySourcePin = StorySourcePin()
         private set
@@ -856,7 +869,8 @@ internal class PlaybackSessionHost(
             dispatch = { control -> dispatchControl(control, stillCurrent = {
             currentSource() && (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump || accepts(session.id))
         }) }, replay = { if (currentSource()) requestReplay(session.id, actual) else false },
-            queueEnabled = { queueBinding?.canSubmit(it) == true },
+            channelControls = ::screenChannelControls,
+            queueEnabled = { screenChannelControls()?.allows(it) ?: (queueBinding?.canSubmit(it) == true) },
             queueCurrent = { currentSource() && queueStartCurrent(session) })
     }
 
@@ -903,6 +917,7 @@ internal class PlaybackSessionHost(
 
     /** An ended service viewing cannot be revived by a native seek: Replay needs its own fresh Begin. */
     internal fun requestReplay(id: Long = launchId, expectedPlayer: Player? = player): Boolean {
+        if (activeRoute?.channelOccurrence != null) return false
         val session = live?.takeIf { it.id == id && it.player?.media3 === expectedPlayer } ?: return false
         val actual = expectedPlayer ?: return false
         val request = session.dependencies.replay ?: return false
@@ -932,14 +947,20 @@ internal class PlaybackSessionHost(
     fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
         origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {},
         beforeEffect: () -> Unit = {}): Boolean {
+        if (origin == PlaybackInputOrigin.Local && screenChannelControls()?.allows(control) == false) {
+            completed(PlaybackControlResult.Rejected)
+            return false
+        }
         if (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump) {
             val original = live ?: run { completed(PlaybackControlResult.Rejected); return false }
             val mutation = localMutationSequence
             val current = { nativeGeneration == expectedGeneration && localMutationSequence == mutation && live === original && queueStartCurrent(original) && stillCurrent() }
             if (!current()) { completed(PlaybackControlResult.Rejected); return false }
-            if (origin == PlaybackInputOrigin.Local && partyControl?.invoke(control) != null) {
-                completed(PlaybackControlResult.Rejected)
-                return false
+            if (origin == PlaybackInputOrigin.Local) {
+                partyControl?.invoke(control)?.let { accepted ->
+                    completed(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+                    return accepted
+                }
             }
             return queueBinding?.submit(control, current, completed) ?: run { completed(PlaybackControlResult.Rejected); false }
         }

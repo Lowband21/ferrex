@@ -4,10 +4,10 @@ import FerrexConnectFfi
 extension ScheduleProgress {
     var channelLabel: String {
         switch self {
-        case .ordinary: "Normal viewing progress"
-        case .retain: "Keep existing channel progress"
-        case .beginning: "Separate · from the beginning"
-        case .fromOrdinary: "Separate · from normal progress"
+        case .ordinary: "Library history"
+        case .retain: "Independent · keep saved place"
+        case .beginning: "Independent · from the beginning"
+        case .fromOrdinary: "Independent · from the library"
         }
     }
 }
@@ -46,20 +46,20 @@ struct SourceSettings: View {
                     .font(.title2.bold())
             }
             Section {
-                Picker("Progress", selection: $progress) {
-                    Text("Normal viewing progress").tag(ScheduleProgress.ordinary)
+                Picker("Watch history", selection: $progress) {
+                    Text("Library history").tag(ScheduleProgress.ordinary)
                     if model.retained.contains(source.sourceId) {
-                        Text("Keep channel progress").tag(ScheduleProgress.retain)
+                        Text("Independent · keep saved place").tag(ScheduleProgress.retain)
                     } else if progress == .retain {
                         Text("Choose a starting point").tag(ScheduleProgress.retain)
                     }
-                    Text("Separate from the beginning").tag(ScheduleProgress.beginning)
-                    Text("Separate from normal progress").tag(ScheduleProgress.fromOrdinary)
+                    Text("Independent · from the beginning").tag(ScheduleProgress.beginning)
+                    Text("Independent · from the library").tag(ScheduleProgress.fromOrdinary)
                 }.pickerStyle(.inline)
             } footer: {
                 Text(progress == .ordinary
-                    ? "Use Continue Watching and update your usual viewing history."
-                    : "Only this channel remembers where you stop. Existing channel progress stays in place.")
+                    ? "Library history updates for everyone who watches. With shared progress, the group keeps one saved place."
+                    : "Only the channel remembers where you stop. Everyone’s library history stays unchanged. Starting points apply to individual playback.")
             }
             if source.kind == .collection {
                 Section("Move to the next series") {
@@ -73,7 +73,7 @@ struct SourceSettings: View {
                     Toggle("Repeat when caught up", isOn: $rerun)
                         .disabled(progress == .ordinary)
                 } footer: {
-                    Text(progress == .ordinary ? "Choose separate progress for reruns."
+                    Text(progress == .ordinary ? "Choose Independent for reruns."
                         : "Turn this off to wait for new episodes after the last one plays.")
                 }
             }

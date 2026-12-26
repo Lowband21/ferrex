@@ -22,7 +22,7 @@ internal sealed interface OrdinaryHttpResult<out T> {
 internal interface OrdinaryViewingTransport {
     val scope: ReceiverEndpointIdentity
     fun current(): Boolean
-    suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding>
+    suspend fun begin(body: String, channelOccurrence: WireUuid? = null): OrdinaryHttpResult<OrdinaryViewingBinding>
     suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt>
 }
 /** Captured actual Full-session/device/origin. No mutable interceptor, redirect or transparent retry. */
@@ -50,7 +50,10 @@ internal class OrdinaryViewingHttpTransport(
         followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
     }.build()
     override fun current() = binding.current()
-    override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = post("/api/v1/watch/viewings", body)
+    override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> {
+        val query = channelOccurrence?.let { "?channel_occurrence=${it.value}" }.orEmpty()
+        return post("/api/v1/watch/viewings$query", body)
+    }
     override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> =
         post("/api/v1/watch/viewings/${viewingId.value}/observations", body)
     private suspend inline fun <reified T> post(path: String, body: String): OrdinaryHttpResult<T> = withContext(io) {

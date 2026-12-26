@@ -261,7 +261,7 @@ fn schedule<'a>(
                 turns.push(fact(Icon::RefreshCw, rotation));
             }
             let mut rules = match source.independent_start {
-                None => vec![fact(Icon::Library, "Use watch history")],
+                None => vec![visual::progress_fact(Progress::Ordinary)],
                 Some(start) => {
                     let point = match start {
                         IndependentStart::Beginning => "Start at episode one",
@@ -271,7 +271,7 @@ fn schedule<'a>(
                     };
                     vec![
                         fact(Icon::Play, point),
-                        fact(Icon::History, "Separate progress"),
+                        visual::progress_fact(Progress::Independent),
                     ]
                 }
             };

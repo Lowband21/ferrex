@@ -95,6 +95,9 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     /// Channel playback reports through its own receipt chain. It must never
     /// create a parallel ordinary viewing or overwrite a local file bookmark.
     public var channelLaunchID: UUID? = nil
+    /// Sync Play renders an ordinary file. Its first journal write is
+    /// conditional on the same channel play still being authorized.
+    public var channelOccurrence: UUID? = nil
     /// Rust's launch intent. Starting at zero alone does not mean replay.
     public var intent: ServerIntent
     /// What library sync knows of the file, for `choosePlaybackEngine`.

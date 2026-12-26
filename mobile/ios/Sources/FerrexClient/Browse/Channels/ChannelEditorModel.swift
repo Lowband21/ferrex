@@ -250,7 +250,7 @@ final class ChannelEditorModel {
             if replacing == nil && sources.isEmpty { return support.collections ? "Add a series or collection." : "Add a series." }
             if sources.count > Int(options.maxSources) { return "Remove a source to fit the server’s limit." }
             if sources.contains(where: { $0.progress == .retain && !retained.contains($0.sourceId) }) {
-                return "Choose where to start each new source with separate progress."
+                return "Choose where to start each new source with independent watch history."
             }
             if !turnOptions.contains(turn) { return "Choose an available turn length." }
             if turn == .duration && durationMS == nil { return "Enter a positive time with seconds below 60." }

@@ -673,11 +673,19 @@ pub async fn bulk_watch_handler(
     Ok(Json(ApiResponse::success(response)))
 }
 
+/// A channel renderer pins the play seen at admission. The hint never
+/// supplies audience, history policy or permission to update the channel.
+#[derive(Debug, Deserialize)]
+pub struct ViewingOrigin {
+    channel_occurrence: Option<Uuid>,
+}
+
 pub async fn ordinary_viewing_begin_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(device_session_id): Extension<Option<Uuid>>,
+    Query(origin): Query<ViewingOrigin>,
     Json(request): Json<
         ferrex_core::domain::watch::BeginOrdinaryViewingRequest,
     >,
@@ -693,11 +701,28 @@ pub async fn ordinary_viewing_begin_handler(
     .await?;
     let groups = state.context().remote().party_progress;
     let occurrence = groups.starting(user.id, device, request.media_id);
-    let binding = state
-        .postgres()
-        .begin_ordinary_viewing_authorized(&corpus, device, &request)
-        .await?;
-    if let Some(occurrence) = occurrence {
+    if origin.channel_occurrence
+        != occurrence.and_then(|(_, screen)| screen.map(|s| s.occurrence))
+    {
+        // In particular, a phone can replay a journal after the group
+        // has ended. Never turn that start into a library viewing.
+        return Err(crate::infra::errors::AppError::conflict(
+            "watch_channel_play_changed",
+        )
+        .into());
+    }
+    let binding = if let Some((_, Some(screen))) = occurrence {
+        state
+            .postgres()
+            .begin_channel_screen_authorized(&corpus, device, &request, screen)
+            .await?
+    } else {
+        state
+            .postgres()
+            .begin_ordinary_viewing_authorized(&corpus, device, &request)
+            .await?
+    };
+    if let Some((occurrence, _)) = occurrence {
         groups.issued(user.id, &binding, occurrence);
     }
     Ok(Json(ApiResponse::success(binding)))

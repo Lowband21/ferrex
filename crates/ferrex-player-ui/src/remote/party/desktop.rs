@@ -218,6 +218,9 @@ fn in_room<'a>(
     room: &'a PartySnapshot,
 ) -> Dialog<'a, DomainMessage> {
     let page = page(state, kit);
+    if room.live().is_some() {
+        return people(state, kit, room, page);
+    }
     let Some(programme) = &room.programme else {
         return people(state, kit, room, page);
     };
@@ -310,7 +313,25 @@ fn playing<'a>(
                     step(kit, "Watch here", Input::Watch, "party-return");
                 steps.push(watch.icon(Icon::MonitorPlay));
             }
-            if room.host() {
+            if let Some(channel) = room.live().filter(|_| room.shared) {
+                if channel.previous {
+                    steps.push(step(
+                        kit,
+                        "Previous title",
+                        Input::ChannelStep(true),
+                        "channel-previous",
+                    ));
+                }
+                if channel.next {
+                    steps.push(step(
+                        kit,
+                        "Next title",
+                        Input::ChannelStep(false),
+                        "channel-next",
+                    ));
+                }
+            }
+            if room.can_stop() {
                 let stop =
                     step(kit, "Stop for everyone", Input::Stop, "party-stop");
                 steps.push(stop.icon(Icon::Square));
@@ -363,7 +384,7 @@ fn people<'a>(
         let words = "For people on your server.";
         page = page.push(fact(kit, "Invite code", words, control));
     }
-    page = if room.host() && connected {
+    page = if room.host() && room.live().is_none() && connected {
         let share = switch(kit, room.shared, |_| msg(Input::Share));
         page.push(fact(
             kit,
@@ -372,11 +393,7 @@ fn people<'a>(
             share.id("party-share"),
         ))
     } else {
-        let words = if room.shared {
-            "Everyone can play, pause and seek."
-        } else {
-            "Only the host can control playback."
-        };
+        let words = view::controls_description(room);
         page.push(line(kit, remark(kit, Icon::Info, words)))
     };
     if connected && room.media.is_some() && party.bound.is_some() {
@@ -401,8 +418,13 @@ fn people<'a>(
     };
     page = page
         .push(line(kit, prose(kit, words, Type::Small, Ink::Dim)))
-        .action(step(kit, "Leave party", Input::Leave, "party-leave"));
-    if room.host() && connected {
+        .action(step(
+            kit,
+            view::leave_label(room),
+            Input::Leave,
+            "party-leave",
+        ));
+    if room.host() && room.live().is_none() && connected {
         let end = step(kit, "End for everyone…", Input::End, "party-end");
         page = page.action(end.danger());
     }
@@ -429,6 +451,7 @@ fn screen<'a>(
     let transfer = !member.yours
         && member.can_host
         && room.host()
+        && room.live().is_none()
         && member.health != PartyHealth::Reconnecting
         && !view(state).reconnecting;
     let detail = format!(

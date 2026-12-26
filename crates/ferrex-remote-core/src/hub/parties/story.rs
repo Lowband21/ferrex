@@ -68,6 +68,7 @@ impl HubCore {
             || room.timeline.clock_id != self.boot_id
             || room.screens.len() < 2
             || room.channel.is_some()
+            || room.live.is_some()
             || room.blocked
             || self.parties.advances.contains_key(id)
             || occurrence.is_nil()

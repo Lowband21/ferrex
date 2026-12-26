@@ -1753,6 +1753,12 @@ internal fun PhoneHomeScreen(
                                     if (!channelPlayLocal(capture)) channelPlayerRequest = null
                                 } },
                                 onNextTurn = { capture -> if (channelCallerCurrent(capture)) channelNextLocal(capture) },
+                                onPlayAlone = connectedPlayback?.let { playback -> { capture ->
+                                    if (channelCallerCurrent(capture)) {
+                                        channelPlayerRequest = capture
+                                        if (!playback.playChannelAlone(capture)) channelPlayerRequest = null
+                                    }
+                                } },
                                 onUpdated = { choice ->
                                     if (!channelCallerCurrent(choice.fence)) false else {
                                         channelPlayerRequest = choice.fence

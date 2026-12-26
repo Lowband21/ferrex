@@ -41,6 +41,11 @@ pub struct PartyViewer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartyLookup {
+    Channel {
+        channel: Uuid,
+        action: ChannelCheck,
+        viewers: Vec<PartyViewer>,
+    },
     Admission {
         target: Option<PartyTarget>,
         creating: bool,
@@ -100,7 +105,12 @@ impl Room {
         let seat = self.screens.iter().find(|s| s.key == key)?;
         Some(PartyProgramme {
             occurrence: self.occurrence,
-            channel: self.channel.as_ref().map(|c| c.title.clone()),
+            live: self.live.as_ref().map(|c| c.link),
+            channel: self
+                .live
+                .as_ref()
+                .map(|c| c.title.clone())
+                .or_else(|| self.channel.as_ref().map(|c| c.title.clone())),
             queue_revision: self.queue_revision,
             queue: self
                 .queue
@@ -121,7 +131,7 @@ impl Room {
         })
     }
 
-    fn viewers(&self) -> Vec<PartyViewer> {
+    pub(super) fn viewers(&self) -> Vec<PartyViewer> {
         let mut viewers = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
             let viewer = PartyViewer {
@@ -135,7 +145,7 @@ impl Room {
         viewers
     }
 
-    fn replace(
+    pub(super) fn replace(
         &mut self,
         now: Now,
         occurrence: Option<Uuid>,
@@ -221,7 +231,12 @@ impl Room {
     /// An output reports actual EOF, never a watch-history threshold. A
     /// restricted viewer cannot skip a playing host. If the host has closed
     /// the renderer the remaining screens can carry the programme forward.
-    fn accepts_finish(&self, key: DeviceKey, revision: u64, now: Now) -> bool {
+    pub(super) fn accepts_finish(
+        &self,
+        key: DeviceKey,
+        revision: u64,
+        now: Now,
+    ) -> bool {
         if self.revision != revision
             || !self
                 .screens

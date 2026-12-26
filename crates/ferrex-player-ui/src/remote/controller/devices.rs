@@ -433,7 +433,7 @@ fn playback<'a>(
             ));
             available = true;
         }
-        if room.programme.is_some() {
+        if room.programme.is_some() && room.live().is_none() {
             actions = actions.push(ui.action(
                 Icon::ListVideo,
                 "Queue",

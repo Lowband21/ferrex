@@ -1062,6 +1062,7 @@ async fn channel_visibility_is_owner_only_and_readers_never_see_the_audience(
         .assert_status(StatusCode::NOT_FOUND);
     let initial = get(&settings, &author).await.json::<Value>();
     assert_eq!(initial["data"]["visibility"], "private");
+    assert_eq!(initial["data"]["channel_progress"], "shared");
     let selected = json!({"visibility":"shared","expected_revision":1,"shared_user_ids":[viewer.user_id]});
     change(&author, selected.clone())
         .await
@@ -1077,7 +1078,7 @@ async fn channel_visibility_is_owner_only_and_readers_never_see_the_audience(
     let shared = get(&item, &viewer).await.json::<Value>();
     assert_eq!(
         shared["data"]["access"],
-        json!({"is_owner":false,"visibility":"shared"})
+        json!({"is_owner":false,"visibility":"shared","channel_progress":"shared"})
     );
     let list=get("/api/v1/channels?personal_channels_version=1&collection_source_version=1",&viewer).await.json::<Value>();
     assert_eq!(
@@ -1104,10 +1105,30 @@ async fn channel_visibility_is_owner_only_and_readers_never_see_the_audience(
         .await
         .assert_status(StatusCode::NOT_FOUND);
     change(&author, public).await.assert_status_ok();
-    get(&item, &other).await.assert_status_ok();
+    let public = get(&item, &other).await;
+    public.assert_status_ok();
+    assert_eq!(
+        public.json::<Value>()["data"]["access"]["channel_progress"],
+        "shared"
+    );
+    change(&author, json!({
+        "visibility":"public","expected_revision":3,"channel_progress":"individual"
+    })).await.assert_status_ok();
+    // Older clients can edit the audience without changing who controls playback.
+    change(&author, json!({
+        "visibility":"shared","expected_revision":4,"shared_user_ids":[viewer.user_id]
+    })).await.assert_status_ok();
+    let individual = get(&item, &viewer).await.json::<Value>();
+    assert_eq!(
+        individual["data"]["access"]["channel_progress"],
+        "individual"
+    );
+    get(&item, &other)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
     change(
         &author,
-        json!({"visibility":"private","expected_revision":3}),
+        json!({"visibility":"private","expected_revision":5}),
     )
     .await
     .assert_status_ok();

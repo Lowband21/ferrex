@@ -95,6 +95,17 @@ fn action<'a>(
         .style(controls.button(role, ControlState::default()))
 }
 
+fn lineup_status(
+    s: &super::ChannelsState,
+    d: &ChannelDefinition,
+) -> &'static str {
+    if !d.archived && s.personal.guide.shared(d.id) {
+        "Shared progress"
+    } else {
+        status(d, s.mode.sessions.iter().find(|v| v.channel_id == d.id))
+    }
+}
+
 fn status(
     definition: &ChannelDefinition,
     session: Option<&ChannelSession>,
@@ -154,6 +165,106 @@ fn skip_label(session: Option<&ChannelSession>) -> Option<&'static str> {
     )
 }
 
+/// The same playback choices drive every finite lineup layout. The key keeps
+/// controller focus stable while availability, labels and positions change.
+fn playback_controls(
+    s: &super::ChannelsState,
+    d: &ChannelDefinition,
+    idle: bool,
+) -> Vec<(&'static str, FiniteControl)> {
+    use ferrex_core::api::types::sharing::ChannelProgress;
+    let mut controls = Vec::new();
+    let mut add = |key, title, message, enabled, primary| {
+        controls
+            .push((key, FiniteControl::new(title, message, enabled, primary)));
+    };
+    if d.archived {
+        return controls;
+    }
+    let mode = s.personal.guide.progress(d.id);
+    if mode == Some(ChannelProgress::Shared) {
+        add(
+            "together",
+            "Play together",
+            ChannelsMessage::Resume,
+            idle,
+            true,
+        );
+        return controls;
+    }
+    let takeover = lineup::takeover(s);
+    if let Some(command) = takeover.clone() {
+        if mode == Some(ChannelProgress::Individual) {
+            add("join", "Join playback", ChannelsMessage::Resume, idle, true);
+        }
+        add(
+            "takeover",
+            "Move playback here",
+            command,
+            idle,
+            mode.is_none(),
+        );
+    }
+    let session = selected_session(s);
+    let resumable = session.is_some_and(|v| {
+        v.has_started
+            && v.status != ChannelSessionStatus::Exhausted
+            && !v.lineup.entries.is_empty()
+    });
+    let update = s.saved_order();
+    let reviewing_first = !resumable && update.is_some();
+    if takeover.is_none()
+        && !reviewing_first
+        && (resumable || !d.preview.entries.is_empty())
+    {
+        let (key, title, message) = if s.mode.mode.active_channel_id.is_some()
+            && s.mode.mode.active_channel_id != s.selected
+        {
+            ("switch", "Switch channel", ChannelsMessage::Switch)
+        } else if resumable {
+            ("resume", "Resume channel", ChannelsMessage::Resume)
+        } else {
+            ("start", start_label(session), ChannelsMessage::Start)
+        };
+        add(key, title, message, idle, true);
+        if mode == Some(ChannelProgress::Individual) {
+            add(
+                "solo",
+                "Play on my own",
+                ChannelsMessage::PlayAlone,
+                idle,
+                false,
+            );
+        }
+    }
+    if s.mode.mode.active_channel_id == s.selected {
+        if let (Some(label), Some(delivery)) =
+            (skip_label(session), s.guide_delivery())
+        {
+            add(
+                "next",
+                label,
+                ChannelsMessage::GuideNext(lineup::GuideAdvance::Request(
+                    delivery,
+                )),
+                idle,
+                false,
+            );
+        }
+        add("exit", "Exit channel", ChannelsMessage::Exit, idle, false);
+    }
+    if let Some(order) = update {
+        add(
+            "review-updated",
+            "Review updated lineup",
+            ChannelsMessage::SavedOrder(lineup::OrderAction::Review(order)),
+            idle,
+            reviewing_first && takeover.is_none(),
+        );
+    }
+    controls
+}
+
 fn board_controls(
     s: &super::ChannelsState,
     d: &ChannelDefinition,
@@ -166,71 +277,10 @@ fn board_controls(
         && s.archive_request.is_none();
     let idle =
         !s.busy && s.commands.pending.is_none() && s.save_attempt.is_none();
-    // One inventory owns message, order, enablement and contextual role in
-    // both the roomy controls and the short-height Actions menu.
-    let mut controls = Vec::new();
-    if let Some(command) = lineup::takeover(s) {
-        controls.push(FiniteControl::new(
-            "Move playback here",
-            command,
-            idle,
-            true,
-        ));
-    }
-    if !d.archived
-        && (!d.preview.entries.is_empty()
-            || session.is_some_and(|v| {
-                v.has_started
-                    && v.status != ChannelSessionStatus::Exhausted
-                    && !v.lineup.entries.is_empty()
-            }))
-    {
-        let (title, message) = if s.mode.mode.active_channel_id.is_some()
-            && s.mode.mode.active_channel_id != s.selected
-        {
-            ("Switch channel", ChannelsMessage::Switch)
-        } else if session.is_some_and(|v| {
-            v.status != ChannelSessionStatus::Exhausted && v.has_started
-        }) {
-            ("Resume channel", ChannelsMessage::Resume)
-        } else {
-            (start_label(session), ChannelsMessage::Start)
-        };
-        let update = s.saved_order();
-        let reviewing_first =
-            matches!(message, ChannelsMessage::Start) && update.is_some();
-        if !reviewing_first && lineup::takeover(s).is_none() {
-            controls.push(FiniteControl::new(title, message, idle, true));
-        }
-        if s.mode.mode.active_channel_id == s.selected {
-            if let (Some(label), Some(delivery)) =
-                (skip_label(session), s.guide_delivery())
-            {
-                controls.push(FiniteControl::new(
-                    label,
-                    ChannelsMessage::GuideNext(lineup::GuideAdvance::Request(
-                        delivery,
-                    )),
-                    idle,
-                    false,
-                ));
-            }
-            controls.push(FiniteControl::new(
-                "Exit channel",
-                ChannelsMessage::Exit,
-                idle,
-                false,
-            ));
-        }
-        if let Some(order) = update {
-            controls.push(FiniteControl::new(
-                "Review updated lineup",
-                ChannelsMessage::SavedOrder(lineup::OrderAction::Review(order)),
-                idle,
-                reviewing_first,
-            ));
-        }
-    }
+    let mut controls = playback_controls(s, d, idle)
+        .into_iter()
+        .map(|(_, control)| control)
+        .collect::<Vec<_>>();
     if s.personal.guide.can_edit(d.id) {
         controls.push(FiniteControl::new(
             "Edit saved lineup",
@@ -247,7 +297,10 @@ fn board_controls(
             ));
         }
     }
-    if session.is_some_and(super::has_editable_upcoming) && !d.archived {
+    if !s.selected_shares_progress()
+        && session.is_some_and(super::has_editable_upcoming)
+        && !d.archived
+    {
         controls.push(FiniteControl::new(
             "Edit upcoming",
             ChannelsMessage::BeginTailEdit,
@@ -544,7 +597,10 @@ fn desktop_button(
             short("Replay").icon(Icon::RotateCcw)
         }
         ChannelsMessage::Start => short("Play").icon(Icon::Play),
-        ChannelsMessage::Resume => short("Resume").icon(Icon::Play),
+        ChannelsMessage::Resume if control.title == "Resume channel" => {
+            short("Resume").icon(Icon::Play)
+        }
+        ChannelsMessage::Resume => plain.icon(Icon::Play),
         ChannelsMessage::Switch => short("Switch").icon(Icon::Play),
         ChannelsMessage::GuideNext(_) if control.title == "Next title" => {
             plain.only_icon(Icon::SkipForward).quiet()
@@ -767,7 +823,6 @@ fn surface<'a>(
         );
     }
     for d in &s.definitions {
-        let session = s.mode.sessions.iter().find(|v| v.channel_id == d.id);
         let selected = !reviewing && s.selected == Some(d.id);
         let probe = text_probe::enabled(s.text_probe_fixture);
         rail = rail.push(
@@ -783,7 +838,7 @@ fn surface<'a>(
                         probe,
                         d.id,
                         "status",
-                        label(state, status(d, session), 12.0).color(p.muted)
+                        label(state, lineup_status(s, d), 12.0).color(p.muted)
                     ),
                 ]
                 .spacing(4),
@@ -921,7 +976,7 @@ fn surface<'a>(
             &d.preview.request.title,
             [
                 fact(Icon::ListVideo, "Lineup").primary(),
-                fact(Icon::CircleDot, status(d, selected_session(s))).active(),
+                fact(Icon::CircleDot, lineup_status(s, d)).active(),
                 fact(Icon::CircleStop, "Stops at the end"),
             ],
         )
@@ -971,6 +1026,10 @@ fn surface<'a>(
                 &d.preview.request.title,
                 editable && s.personal.guide.can_edit(d.id),
             );
+            if let Some(progress) = s.personal.guide.progress(d.id) {
+                content = content
+                    .push(c.muted(super::tuning::description(progress), 15.));
+            }
             let mut tools = row![visibility, cover]
                 .align_y(Alignment::Center)
                 .spacing(c.scale(8.));
@@ -1244,7 +1303,12 @@ fn surface<'a>(
         inventory = controls;
     } else {
         let d = definition.unwrap();
-        let session = selected_session(s);
+        let group = s.personal.guide.shared_bookmark(d.id);
+        let session = s.displayed_session();
+        if let Some(bookmark) = &group {
+            content =
+                content.push(c.label(bookmark.clone(), 21.).color(p.accent));
+        }
         let entries = session
             .map(|s| s.lineup.entries.as_slice())
             .unwrap_or(&d.preview.entries);
@@ -1304,7 +1368,11 @@ fn surface<'a>(
         } else {
             status(d, session).to_owned()
         };
-        let clock = s.saved_status(d, &clock);
+        let clock = if group.is_some() {
+            "Shared progress".to_owned()
+        } else {
+            s.saved_status(d, &clock)
+        };
         footer = if short {
             let mut bar =
                 row![].spacing(sizes.scale(8.0)).align_y(Alignment::Center);

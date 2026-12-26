@@ -33,6 +33,7 @@ pub(crate) fn retained_ticket(
 /// destination definition. They are never refreshed on retry.
 #[derive(Debug, Clone)]
 pub(crate) struct Context {
+    pub active_personal: Option<Uuid>,
     pub device_id: Uuid,
     pub mode: ChannelMode,
     pub session_revision: Option<u64>,
@@ -529,6 +530,7 @@ impl Capture {
             self.ticket.clone()
         };
         let input = RuntimeInput {
+            active_personal: context.active_personal,
             device_id: context.device_id,
             mode: context.mode,
             session_revision: context.session_revision,

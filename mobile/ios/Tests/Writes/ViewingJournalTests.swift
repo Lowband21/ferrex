@@ -5,6 +5,20 @@ import XCTest
 
 @MainActor
 final class ViewingJournalTests: XCTestCase {
+    func testChannelBeginStillNamesTheAdmittedPlayAfterRestart() async throws {
+        let store = JournalFixture.store(self)
+        let scope = try WriteScope(JournalFixture.identity())
+        let occurrence = UUID()
+        var event = WatchFixture.event()
+        event.channelOccurrence = occurrence
+        try store.enqueue(event.operation(id: UUID(), previous: nil), in: scope)
+        for _ in 0..<2 {
+            let replay = JournalReplay(store: JournalStore(directory: store.directory), families: [OrdinaryViewing()])
+            let begin = try await WatchFixture.dispatch(replay, scope)
+            XCTAssertEqual(begin.exchange.request.query, [.init("channel_occurrence", occurrence.uuidString.lowercased())])
+        }
+    }
+
     func testRestartAfterEveryDispatchPreservesBeginBindingSequenceAndTerminalIntent() async throws {
         let store = JournalFixture.store(self)
         let scope = try WriteScope(JournalFixture.identity())

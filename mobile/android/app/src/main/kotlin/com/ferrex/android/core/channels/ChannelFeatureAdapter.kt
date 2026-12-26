@@ -462,7 +462,7 @@ internal class ChannelFeatureAdapter(
                     ChannelLocalPlayAction.Resume -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Resume(model.definition.id))
                     ChannelLocalPlayAction.Switch -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Switch(model.definition.id))
                     ChannelLocalPlayAction.RetryCurrent -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.RetryCurrent(it)) } ?: false
-                    ChannelLocalPlayAction.RetryRefusedLaunch, null -> false
+                    ChannelLocalPlayAction.Together, ChannelLocalPlayAction.RetryRefusedLaunch, null -> false
                 }
             }
         }

@@ -17,6 +17,7 @@ final class WatchPartyTests: XCTestCase {
         let room = UUID().uuidString.lowercased()
         var continuous = false
         var devices = false
+        var channels = false
         var frames: [ClientFrame] = []
         var playing = false
         private(set) var lastPing: UInt64?
@@ -31,16 +32,26 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
-                XCTAssertEqual(hello.partyVersion, 3)
+                XCTAssertEqual(hello.partyVersion, 4)
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
-                                         "boot_id": boot, "party_version": devices ? 3 : (continuous ? 2 : 1), "server_us": 1_000_000]])
+                                         "boot_id": boot, "party_version": channels ? 4 : (devices ? 3 : (continuous ? 2 : 1)), "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
                 lastPing = sent
             case .intent(let request, .party(.watching(_, _, true))):
                 try respond(["Party": ["Watching": ["request": request]]])
+            case .intent(let request, .party(.watchChannel(let channel, let alone))):
+                if alone {
+                    try respond(["Party": ["ChannelReady": ["request": request, "channel": channel, "publish": false] as [String: Any]]])
+                } else {
+                    var value = snapshot(1, shared: false)
+                    let link: [String: Any] = ["channel": channel, "previous": false, "next": false]
+                    value["programme"] = ["occurrence": LibraryFixtures.id(72), "channel": "Late show", "live": link,
+                                          "queue": [], "queue_revision": 1, "blocked": false] as [String: Any]
+                    try respond(["Party": ["Joined": ["request": request, "snapshot": value]]])
+                }
             case .intent(let request, .party(.open)):
                 try respond(["Party": ["Joined": ["request": request, "snapshot": continuousState(1, occurrence: nil)]]])
             case .intent(let request, .party(.join(let code))):
@@ -249,6 +260,53 @@ final class WatchPartyTests: XCTestCase {
     #endif
 
     @MainActor
+    func testChannelStartsAtTheHostClockWithoutOpeningTheCodeSheetOrClaimingTheLocalChannel() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.channels = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset() }
+        let channel = LibraryFixtures.id(71)
+        XCTAssertTrue(party.tune(channel, alone: false, from: PlayerHarness.caller) {
+            XCTFail("Joining should keep the personal channel session untouched")
+            return false
+        })
+        try await playerEventually { player.owner.plays.count == 1 }
+        let request = try XCTUnwrap(player.owner.plays.first)
+        XCTAssertEqual(request.startMS, 12_500)
+        XCTAssertEqual(request.channelOccurrence, UUID(uuidString: LibraryFixtures.id(72)))
+        XCTAssertNil(request.channelLaunchID)
+        XCTAssertFalse(party.showing)
+        XCTAssertFalse(party.canControl)
+        XCTAssertEqual(party.room?.programme?.live?.channel, channel)
+        XCTAssertFalse(party.hasQueue)
+        party.find(.channels)
+        XCTAssertEqual(party.panel, .people)
+        XCTAssertFalse(party.state.searching)
+        party.browse()
+        XCTAssertNil(party.room)
+    }
+
+    @MainActor
+    func testSeparateChannelPlaybackWaitsForAdmissionAndStartsTheLocalPlayerJustOnce() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.channels = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset() }
+        var starts = 0
+        XCTAssertTrue(party.tune(LibraryFixtures.id(71), alone: true, from: PlayerHarness.caller) {
+            starts += 1
+            return true
+        })
+        XCTAssertEqual(starts, 0)
+        try await playerEventually { starts == 1 }
+        XCTAssertNil(party.room)
+        XCTAssertNil(party.state.publishing)
+        XCTAssertTrue(player.owner.plays.isEmpty)
+    }
+
+    @MainActor
     func testCodeJoinInstallsExactFilePausedAndFollowsRoomAuthorityUntilLeave() async throws {
         let player = PlayerHarness()
         let peer = Peer()
@@ -305,6 +363,7 @@ final class WatchPartyTests: XCTestCase {
         try peer.change(2, occurrence: 101)
         try await playerEventually { player.owner.plays.count == 1 }
         XCTAssertEqual(party.room?.programme?.channel, "Late show")
+        XCTAssertTrue(party.hasQueue)
         player.controller.close()
         XCTAssertTrue(party.state.browsing)
         XCTAssertFalse(player.controller.presented)

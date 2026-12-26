@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision",
+  "query": "UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,channel_screen=$6,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision",
   "describe": {
     "columns": [
       {
@@ -20,7 +20,8 @@
         "Uuid",
         "Jsonb",
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Jsonb"
       ]
     },
     "nullable": [
@@ -28,5 +29,5 @@
       false
     ]
   },
-  "hash": "50b38b1f930f33de2461cbff42ce88165c1f17a9c9ac8eac9953ce4b12adc028"
+  "hash": "a702d9431ef9ba91070d9872502acf543ac40454db20317033f54dd5b8bf52e0"
 }

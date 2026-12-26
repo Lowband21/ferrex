@@ -36,6 +36,7 @@ class OrdinaryPlaybackOwnerTest {
         var playing = true
         lateinit var events: SessionPlayer.Events
         val beginBodies = mutableListOf<String>()
+        val channelStarts = mutableListOf<WireUuid?>()
         val observations = mutableListOf<OrdinaryViewingObservationRequest>()
         var loseBegin = false
         var loseObservation = false
@@ -46,8 +47,9 @@ class OrdinaryPlaybackOwnerTest {
         val transport = object : OrdinaryViewingTransport {
             override val scope get() = endpoint
             override fun current() = current
-            override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> {
+            override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> {
                 beginBodies += body
+                channelStarts.add(channelOccurrence)
                 if (loseBegin) { loseBegin = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
                 return OrdinaryHttpResult.Success(binding)
             }
@@ -617,7 +619,8 @@ class OrdinaryPlaybackOwnerTest {
         val f = Fixture(process)
         try {
             f.loseBegin = true
-            val refused = f.owner.begin(f.route) as OrdinaryStartResult.Refused
+            val occurrence = WireUuid(java.util.UUID.randomUUID().toString())
+            val refused = f.owner.begin(f.route.copy(channelOccurrence = occurrence.value)) as OrdinaryStartResult.Refused
             assertEquals(CompanionDelivery.Uncertain, refused.failure.delivery)
             val original = f.owner.state.value!!
             val cold = f.makeOwner(process)
@@ -626,6 +629,7 @@ class OrdinaryPlaybackOwnerTest {
             assertEquals(1, f.beginBodies.size)
             val issued = (f.owner.retryBegin(original.operationId) as OrdinaryStartResult.Issued).playback
             assertEquals(listOf(original.beginBody, original.beginBody), f.beginBodies)
+            assertEquals(listOf(occurrence, occurrence), f.channelStarts)
             assertEquals(0, f.preparations)
             assertTrue(f.owner.launch(issued)); runCurrent()
             assertEquals(1, f.preparations)

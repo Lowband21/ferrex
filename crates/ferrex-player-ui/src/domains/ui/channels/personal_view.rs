@@ -682,8 +682,8 @@ pub(crate) fn caught_up_fact(behavior: CaughtUp) -> Fact {
 
 pub fn progress_label(progress: Progress) -> &'static str {
     match progress {
-        Progress::Ordinary => "Library progress",
-        Progress::Independent => "Separate channel progress",
+        Progress::Ordinary => "Library history",
+        Progress::Independent => "Independent",
     }
 }
 pub fn order_label(order: SourceOrder) -> &'static str {

@@ -74,6 +74,11 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         source.storyStart = false
         return source
     }
+    var channelSource: NativePlaybackRequest? {
+        guard let channel, let launch = channel.launch, launch == launched?.channelLaunchID,
+              !channel.changing, !channel.done, status == .playing || status == .paused || status == .buffering else { return nil }
+        return launched
+    }
     @ObservationIgnored private var startPaused = false
     /// Bumped whenever a playback closes.
     let changes = PlaybackChanges()
@@ -479,6 +484,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                   item.mediaId == DetailKey.canonical(request.subject.media) else { fail(.failed); return }
             native.channelLaunchID = id
             native.startMS = confirmed.startMs
+        } else if let programme = party?.room?.programme, programme.live != nil {
+            guard let token = programme.occurrence, let id = UUID(uuidString: token) else { fail(.failed); return }
+            native.channelOccurrence = id
         }
         launched = native
         awaitingAdmission = true

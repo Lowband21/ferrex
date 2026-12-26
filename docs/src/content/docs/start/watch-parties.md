@@ -8,6 +8,8 @@ sidebar:
 
 A watch party plays a movie, episode or channel together on up to **10 screens**. Guests use their own accounts on the same server. Each needs permission to play the same copy of the title. For two screens on your own account, you can also [add a device](/start/devices/).
 
+If everyone already has access to a [shared or public channel](/start/channels/#watch-together), press **Play** on that channel to join the current group without a code. The channel owner chooses how the group saves progress and who has controls.
+
 ## Invite someone
 
 1. Open [Devices](/start/devices/) and choose **Watch party → Start a party**. If you're already watching, choose **Start a party here** in the player. Playback pauses at that scene.
@@ -22,7 +24,7 @@ If everyone has Story turned on, pause and [replay a scene together](/start/stor
 
 In **Queue**, use **Find a title** or **Channels**. Anyone can add an entry, up to 32 in all. The host can reorder or remove entries, transfer hosting in **People**, or start a title immediately with **Play for everyone**. An empty queue leaves the party open.
 
-A channel contributes a copy of its current lineup. For a personal channel, that's the current turn and the available forecast. The owner needs to stay in the party. Playing the copy leaves the channel's own position alone.
+Adding a channel to the queue contributes a copy of its current lineup. For a personal channel, that's the current turn and the available forecast. The owner needs to stay in the party. Playing the copy leaves the channel's own position alone.
 
 ## Leave or stop
 

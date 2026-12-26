@@ -46,6 +46,54 @@ const MEDIUM: iced::Font = iced::Font {
     ..STRONG
 };
 
+/// A channel screen has its own navigation and control rights. Keep these
+/// in the view so a local gesture cannot change what the synchronizer can do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Transport {
+    #[default]
+    Local,
+    Following,
+    Reconnecting,
+    Shared {
+        previous: bool,
+        next: bool,
+    },
+}
+
+impl Transport {
+    pub fn can_play(self) -> bool {
+        matches!(self, Self::Local | Self::Shared { .. })
+    }
+    pub fn can_seek(self, player: &PlayerDomainState) -> bool {
+        self.can_play() && player.seek_controls_enabled()
+    }
+    pub fn can_previous(self, player: &PlayerDomainState) -> bool {
+        match self {
+            Self::Local => {
+                player.queue.as_ref().is_some_and(|q| q.can_previous)
+            }
+            Self::Shared { previous, .. } => previous,
+            _ => false,
+        }
+    }
+    pub fn can_next(self, player: &PlayerDomainState) -> bool {
+        match self {
+            Self::Local => player.queue.as_ref().is_some_and(|q| q.can_next),
+            Self::Shared { next, .. } => next,
+            _ => false,
+        }
+    }
+    pub fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Following => {
+                Some("Following the host. Only the host controls playback.")
+            }
+            Self::Reconnecting => Some("Reconnecting to the channel…"),
+            _ => None,
+        }
+    }
+}
+
 /// Keep the player menu recognizable when switching from mouse to remote.
 /// The one that leads is on copper, where thin dark words are hard to read.
 pub fn story_choice<'a>(
@@ -380,6 +428,7 @@ impl PlayerDomainState {
             self.controls_overlay(
                 iced::Size::new(width.min(bounds.width), bounds.height),
                 1.,
+                Transport::Local,
             )
         })
         .into()
@@ -390,6 +439,7 @@ impl PlayerDomainState {
         &self,
         bounds: iced::Size,
         scale: f32,
+        controls: Transport,
     ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
         // Never strip periods from a title supplied by the library or source.
         let title = self
@@ -502,10 +552,13 @@ impl PlayerDomainState {
         let qualities_height = qualities
             .as_ref()
             .map_or(0., |_| SCALE_HEIGHT * scale + seek_gap);
-        let mut lower =
-            column![].push(qualities).push(self.build_seek_bar(scale));
-        if !self.seek_controls_enabled() {
-            let hint = if self.channel_suspended {
+        let mut lower = column![]
+            .push(qualities)
+            .push(self.build_seek_bar(scale, controls));
+        if !controls.can_seek(self) {
+            let hint = if let Some(hint) = controls.hint() {
+                hint
+            } else if self.channel_suspended {
                 "Playback paused while the channel updates."
             } else {
                 "Seeking is unavailable for this title."
@@ -520,7 +573,7 @@ impl PlayerDomainState {
         // One gradient per edge avoids a visible seam between the bar
         // and its fade when the display scale puts the join between pixels.
         let (buttons, button_height) =
-            self.build_control_buttons(available, scale);
+            self.build_control_buttons(available, scale, controls);
         let transport_height = qualities_height
             + button_height
             + inset
@@ -576,15 +629,16 @@ impl PlayerDomainState {
 
     /// Let the native widget own hit testing and drag coordinates, so seeking
     /// follows the actual laid-out bar at every viewport and application scale.
-    fn build_seek_bar(&self, scale: f32) -> Element<'_, PlayerMessage, Theme> {
+    fn build_seek_bar(
+        &self,
+        scale: f32,
+        controls: Transport,
+    ) -> Element<'_, PlayerMessage, Theme> {
         let duration = self
             .source_duration
             .unwrap_or(self.last_valid_duration)
             .max(0.0);
-        if duration.is_finite()
-            && duration > 0.0
-            && !self.seek_controls_enabled()
-        {
+        if duration.is_finite() && duration > 0.0 && !controls.can_seek(self) {
             let fraction =
                 (self.last_valid_position / duration).clamp(0., 1.) as f32;
             return progress_bar(0.0..=1.0, fraction)
@@ -771,6 +825,7 @@ impl PlayerDomainState {
         &self,
         width: f32,
         scale: f32,
+        controls: Transport,
     ) -> (Element<'_, PlayerMessage, Theme>, f32) {
         let time = text(if self.last_valid_duration > 0.0 {
             format!(
@@ -793,22 +848,31 @@ impl PlayerDomainState {
             .filter(|queue| queue.facts.source == QueueSource::Channel);
         // A movie also has a queue containing its one current entry.
         // Keep that entry accessible without disabled episode arrows.
-        let neighbors = self
-            .queue
-            .as_ref()
-            .is_some_and(|q| q.facts.source != QueueSource::OneOff);
+        let neighbors = match controls {
+            Transport::Local => self
+                .queue
+                .as_ref()
+                .is_some_and(|q| q.facts.source != QueueSource::OneOff),
+            _ => controls.can_previous(self) || controls.can_next(self),
+        };
         let play_size = player_controls::CONTROL_BUTTONS_HEIGHT * scale;
         let transport = row![
             if neighbors {
                 labelled_icon_button(
                     Icon::SkipBack,
-                    self.queue
-                        .as_ref()
-                        .is_some_and(|queue| queue.can_previous)
+                    controls
+                        .can_previous(self)
                         .then_some(PlayerMessage::PreviousEpisode),
                     scale,
                     channel.map_or_else(
-                        || "Previous episode".to_owned(),
+                        || {
+                            if controls == Transport::Local {
+                                "Previous episode"
+                            } else {
+                                "Previous title"
+                            }
+                            .to_owned()
+                        },
                         |queue| {
                             if queue.can_previous {
                                 queue.previous_label.clone()
@@ -823,11 +887,11 @@ impl PlayerDomainState {
             },
             icon_button(
                 Icon::Rewind,
-                self.seek_controls_enabled().then_some(
-                    PlayerMessage::SeekRelative(
+                controls
+                    .can_seek(self)
+                    .then_some(PlayerMessage::SeekRelative(
                         -self.seek_amounts.backward_coarse
-                    )
-                ),
+                    )),
                 scale
             ),
             hinted(
@@ -843,10 +907,14 @@ impl PlayerDomainState {
                     )
                     .center(play_size)
                 )
-                .on_press(PlayerMessage::PlayPause)
+                .on_press_maybe(
+                    controls.can_play().then_some(PlayerMessage::PlayPause)
+                )
                 .style(theme::button_play)
                 .padding(0),
-                if self.is_playing() {
+                if let Some(hint) = controls.hint() {
+                    hint
+                } else if self.is_playing() {
                     "Pause (Space)"
                 } else {
                     "Play (Space)"
@@ -856,23 +924,29 @@ impl PlayerDomainState {
             ),
             icon_button(
                 Icon::FastForward,
-                self.seek_controls_enabled().then_some(
-                    PlayerMessage::SeekRelative(
+                controls
+                    .can_seek(self)
+                    .then_some(PlayerMessage::SeekRelative(
                         self.seek_amounts.forward_coarse
-                    )
-                ),
+                    )),
                 scale
             ),
             if neighbors {
                 labelled_icon_button(
                     Icon::SkipForward,
-                    self.queue
-                        .as_ref()
-                        .is_some_and(|queue| queue.can_next)
+                    controls
+                        .can_next(self)
                         .then_some(PlayerMessage::NextEpisode),
                     scale,
                     channel.map_or_else(
-                        || "Next episode".to_owned(),
+                        || {
+                            if controls == Transport::Local {
+                                "Next episode"
+                            } else {
+                                "Next title"
+                            }
+                            .to_owned()
+                        },
                         |queue| {
                             queue
                                 .next_disabled_reason

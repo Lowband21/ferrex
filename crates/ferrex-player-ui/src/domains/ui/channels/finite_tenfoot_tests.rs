@@ -57,6 +57,141 @@ fn has(
     })
 }
 
+#[tokio::test]
+async fn second_device_primary_action_joins_even_after_a_previous_transfer_offer()
+ {
+    use ferrex_core::api::types::sharing::{
+        ChannelProgress, SharingVisibility,
+    };
+    for progress in [ChannelProgress::Shared, ChannelProgress::Individual] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        let mut lineup = ready();
+        let channel = lineup.selected.unwrap();
+        let other = Uuid::new_v4();
+        lineup.mode.mode.active_channel_id = Some(channel);
+        lineup.mode.mode.device_id = Some(other);
+        lineup.personal_finite = true;
+        lineup.takeover_offer = Some((channel, Uuid::new_v4()));
+        lineup
+            .personal
+            .guide
+            .facts
+            .entry(channel)
+            .or_default()
+            .access = Some(ChannelAccess {
+            visibility: SharingVisibility::Shared,
+            is_owner: true,
+            channel_progress: Some(progress),
+            shared_bookmark: None,
+        });
+        let focus = finite_tenfoot_preferred_focus(&lineup, None);
+        let Some(DomainMessage::Ui(UiMessage::Channels(message))) =
+            finite_tenfoot_actions(&lineup, None)
+                .into_iter()
+                .find(|a| a.id == focus && a.primary)
+                .and_then(|a| a.message)
+        else {
+            panic!("expected a focused channel action")
+        };
+        state.domains.ui.state.channels = lineup;
+        drop(crate::domains::ui::channels::update(&mut state, message));
+        crate::remote::party::expect_test_channel_join(&mut state, channel)
+            .await;
+        let channels = &state.domains.ui.state.channels;
+        assert!(channels.commands.pending.is_none());
+        assert_eq!(channels.mode.mode.device_id, Some(other));
+    }
+}
+
+#[test]
+fn shared_lineup_hides_the_stored_run_and_individual_progress_restores_it() {
+    use ferrex_core::api::types::sharing::{
+        ChannelProgress, SharingVisibility,
+    };
+    let mut state = ready();
+    let channel = state.selected.unwrap();
+    state.personal_finite = true;
+    let mut run = ferrex_core::application::channels::new_channel_session(
+        &state.definitions[0],
+    );
+    run.has_started = true;
+    run.position_ms = 27_000;
+    run.lineup.entries[0].title = "Earlier order".into();
+    state.mode.sessions.push(run);
+    state.definitions[0].revision += 1;
+    state.takeover_offer = Some((channel, Uuid::new_v4()));
+    let facts = state.personal.guide.facts.entry(channel).or_default();
+    facts.access = Some(ChannelAccess {
+        visibility: SharingVisibility::Public,
+        is_owner: false,
+        channel_progress: Some(ChannelProgress::Shared),
+        shared_bookmark: None,
+    });
+    facts.title = Some("Group programme".into());
+    let actions = finite_tenfoot_actions(&state, None);
+    assert_eq!(
+        finite_tenfoot_preferred_focus(&state, None),
+        id(Some(channel), "together")
+    );
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Resume
+    )));
+    assert!(!has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::PlayAlone
+            | ChannelsMessage::BeginTailEdit
+            | ChannelsMessage::MovePlaybackHere(..)
+            | ChannelsMessage::SavedOrder(_)
+    )));
+    assert!(state.displayed_session().is_none());
+    assert!(state.saved_order().is_none());
+    assert_eq!(
+        program(&state),
+        state.definitions[0].preview.entries.as_slice()
+    );
+    assert_eq!(
+        state.personal.guide.shared_bookmark(channel).as_deref(),
+        Some("Group programme")
+    );
+    state
+        .personal
+        .guide
+        .facts
+        .get_mut(&channel)
+        .unwrap()
+        .access
+        .as_mut()
+        .unwrap()
+        .channel_progress = Some(ChannelProgress::Individual);
+    assert_eq!(
+        finite_tenfoot_preferred_focus(&state, None),
+        id(Some(channel), "join")
+    );
+    assert!(has(
+        &finite_tenfoot_actions(&state, None),
+        |message| matches!(message, ChannelsMessage::MovePlaybackHere(..))
+    ));
+    state.takeover_offer = None;
+    assert_eq!(state.displayed_session().unwrap().position_ms, 27_000);
+    assert_eq!(program(&state)[0].title, "Earlier order");
+    let actions = finite_tenfoot_actions(&state, None);
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::PlayAlone
+    )));
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::SavedOrder(_)
+    )));
+    assert_eq!(
+        finite_tenfoot_preferred_focus(&state, None),
+        id(Some(channel), "resume")
+    );
+}
+
 #[test]
 fn finite_tenfoot_native_pending_keeps_original_retry_and_blocks_new_playback()
 {

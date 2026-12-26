@@ -262,13 +262,15 @@ class FerrexPlaybackService : MediaLibraryService() {
             builder.add(Player.COMMAND_SET_MEDIA_ITEM).add(Player.COMMAND_PREPARE).add(Player.COMMAND_PLAY_PAUSE)
         }
         if (current && owner != null) {
-            writeCommands.filter(player::isCommandAvailable).forEach { builder.add(it) }
             val queue = if (owner.remoteControlSelected) null else owner.screenPlayer
+            val controls = if (owner.activeRoute?.channelOccurrence != null && queue != null) queue else player
+            writeCommands.filter(controls::isCommandAvailable).forEach { builder.add(it) }
             queueCommands.filter { queue?.isCommandAvailable(it) == true }.forEach { builder.add(it) }
             if (owner.remoteControlSelected && owner.captureRemoteNext(owner.controlGeneration) != null) {
                 builder.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             }
-        } else if (canPause(player) && player.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) {
+        } else if (canPause(player) && player.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)
+            && (owner?.activeRoute?.channelOccurrence == null || owner.screenPlayer?.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) == true)) {
             builder.add(Player.COMMAND_PLAY_PAUSE)
         }
         return builder.build()

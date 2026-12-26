@@ -96,7 +96,7 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
                     else -> {
                         Column(Modifier.selectableGroup()) {
                             ItemVisibility.entries.forEach { mode ->
-                                val enabled = !saving && (mode != ItemVisibility.Shared || value.saved.canChoose)
+                                val enabled = !saving && value.saved.isOwner && (mode != ItemVisibility.Shared || value.saved.canChoose)
                                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
                                     .selectable(value.visibility == mode, enabled, Role.RadioButton) {
                                         search = ""
@@ -112,8 +112,31 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
                                 }
                             }
                         }
-                        if (!value.saved.canChoose) {
+                        if (value.saved.isOwner && !value.saved.canChoose) {
                             Text("An administrator must allow sharing with specific users before you can choose people.")
+                        }
+                        if (target.kind == SharingKind.Channel && value.progress != null && value.visibility != ItemVisibility.Private) {
+                            Text("Channel progress", style = MaterialTheme.typography.titleSmall)
+                            val editable = value.saved.isOwner && !saving
+                            Column(Modifier.selectableGroup()) {
+                                ChannelProgress.entries.forEach { mode ->
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                        .selectable(value.progress == mode, editable, Role.RadioButton) {
+                                            draft = value.copy(progress = mode)
+                                        }.padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        RadioButton(value.progress == mode, null, enabled = editable)
+                                        Column {
+                                            Text(mode.label, style = MaterialTheme.typography.titleSmall)
+                                            Text(mode.explanation, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                            Text("Titles that use library history update each viewer’s own record. Independent titles leave it unchanged.", style = MaterialTheme.typography.bodySmall)
+                            if (value.saved.visibility != ItemVisibility.Private && value.saved.progress != value.progress)
+                                Text("Changing progress ends the current group. Saved places are kept.", style = MaterialTheme.typography.bodyMedium)
                         }
                         if (value.needsPeople) {
                             val people = value.people
@@ -145,7 +168,7 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
                             }
                         }
                         Text(if (target.kind == SharingKind.Channel)
-                            "Viewers get the lineup and watch independently. Live sources require access to their collections and libraries."
+                            "Viewers need access to the libraries and live collections in this channel."
                             else "Each viewer keeps their own library access and watch progress.",
                             style = MaterialTheme.typography.bodySmall)
                     }

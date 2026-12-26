@@ -8,7 +8,8 @@ use ferrex_player_playback::{
     video::open_playback_session,
 };
 use ferrex_remote_core::{
-    Effect, Event, HubCore, LinkId, Now, hub::PartyGrant,
+    Effect, Event, HubCore, LinkId, Now,
+    hub::{ChannelCheck, ChannelGrant, LiveChannel, PartyGrant, PartyLookup},
 };
 mod stream;
 
@@ -92,6 +93,63 @@ impl Pair {
             },
         }
     }
+    async fn same_account() -> Self {
+        let item = MovieID::new_uuid();
+        let file = MediaFile::new(
+            MediaID::Movie(item),
+            std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA")
+                .unwrap()
+                .into(),
+            LibraryId(Uuid::new_v4()),
+        )
+        .unwrap();
+        let local = url::Url::from_file_path(&file.path).unwrap();
+        let devices = [
+            screen(&file, local.clone(), 0.34).await,
+            screen(&file, local, 0.76).await,
+        ];
+        Self::new(devices, item, &file, true)
+    }
+
+    // In the native fixture the library has one exact copy. Keep its
+    // screening stable across both admissions and access refreshes.
+    fn programme(&self, lookup: &PartyLookup) -> Option<ChannelGrant> {
+        const OCCURRENCE: Uuid = Uuid::from_u128(101);
+        match lookup {
+            PartyLookup::Admission {
+                target: Some(t), ..
+            } => {
+                assert_eq!(*t, self.media.target());
+                None
+            }
+            PartyLookup::Channel {
+                channel, action, ..
+            } if *action == (ChannelCheck::Tune { alone: false })
+                || *action
+                    == (ChannelCheck::Current {
+                        occurrence: OCCURRENCE,
+                    }) =>
+            {
+                Some(ChannelGrant::Programme {
+                    live: Box::new(LiveChannel {
+                        link: ChannelLink {
+                            channel: *channel,
+                            previous: false,
+                            next: false,
+                        },
+                        title: Text::new("Movie night").unwrap(),
+                        occurrence: OCCURRENCE,
+                        record_history: true,
+                        presenter: None,
+                    }),
+                    media: self.media.clone(),
+                    position_us: 2_000_000,
+                })
+            }
+            _ => panic!("unexpected access check {lookup:?}"),
+        }
+    }
+
     fn drive(&mut self) {
         let mut events = VecDeque::from([Event::Tick]);
         for i in 0..self.devices.len() {
@@ -144,14 +202,15 @@ impl Pair {
             ) {
                 match effect {
                     Effect::CheckParty { link, check } => {
-                        assert!(
-                            matches!(&*check.lookup, ferrex_remote_core::hub::PartyLookup::Admission {target:Some(t),..} if *t==self.media.target())
-                        );
+                        let live = self.programme(&check.lookup);
                         events.push_back(Event::PartyAccess {
                             link,
                             check,
                             grant: Some(Box::new(PartyGrant {
-                                media: Some(self.media.clone()),
+                                media: live
+                                    .is_none()
+                                    .then(|| self.media.clone()),
+                                live,
                                 page: None,
                                 visible: vec![],
                                 channel: None,
@@ -211,12 +270,17 @@ impl Pair {
 
     fn receive(&mut self, index: usize, frame: ServerFrame) {
         let state = &mut self.devices[index];
-        if index == 1
+        let loading = index == 1
+            || matches!(
+                &frame, ServerFrame::Party(PartyEvent::Joined { snapshot, .. })
+                    if snapshot.live().is_some()
+            );
+        if loading
             && current(state).is_none()
             && let ServerFrame::Party(event @ PartyEvent::Joined { .. }) = frame
         {
-            // The guest's disposable file is open already. Use
-            // the same guest admission and installation fence.
+            // The test file is already open. A channel's first screen
+            // gets the same load request as a guest joining later.
             let now = state.remote.us(Instant::now());
             let change = state
                 .remote
@@ -411,27 +475,67 @@ async fn watch_party_host_installs_the_selected_stream_on_the_first_attempt() {
     }
 }
 
+/// Channel selection has no handoff confirmation or caller-supplied code.
+/// The second output follows the first, then controls it and leaves.
+#[tokio::test]
+#[ignore = "requires libmpv, FERREX_TEST_NULL_OUTPUT=1 and at least 30 s of FERREX_TRANSFER_SMOKE_MEDIA"]
+async fn shared_channel_joins_two_native_screens_on_one_account() {
+    let mut pair = Pair::same_account().await;
+    let channel = Uuid::new_v4();
+    let tune = PartyRequest::WatchChannel {
+        channel,
+        alone: false,
+    };
+    let playing_position = |state: &State| {
+        let output = state.domains.player.state.playback_snapshot().unwrap();
+        assert_eq!(output.state, Native::Playing);
+        output.position
+    };
+    pair.run_for(Duration::from_millis(650)).await;
+    drop(request(&mut pair.devices[0], tune.clone()));
+    pair.run_for(Duration::from_secs(4)).await;
+    let first = current(&pair.devices[0]).expect("first channel screen");
+    let room = first.room;
+    assert_eq!(first.live().unwrap().channel, channel);
+    let before = playing_position(&pair.devices[0]);
+    assert!(before > Duration::from_secs(2));
+
+    drop(request(&mut pair.devices[1], tune));
+    pair.run_for(Duration::from_secs(6)).await;
+    for state in &pair.devices {
+        let joined = current(state).expect("same account joined");
+        assert_eq!(joined.room, room);
+        assert!(joined.can_control() && joined.code.is_none());
+        assert!(playing_position(state) > before + Duration::from_secs(4));
+        assert!(!controller::confirming(state));
+    }
+    pair.measure("channel_join", true).await;
+    drop(intercept(&mut pair.devices[1], &PlayerMessage::Pause).unwrap());
+    pair.run_for(Duration::from_secs(2)).await;
+    pair.measure("channel_pause", false).await;
+    drop(intercept(&mut pair.devices[1], &PlayerMessage::Play).unwrap());
+    pair.run_for(Duration::from_secs(4)).await;
+    pair.measure("channel_resume", true).await;
+
+    let before = playing_position(&pair.devices[0]);
+    drop(update(&mut pair.devices[1], Input::Leave));
+    pair.run_for(Duration::from_secs(2)).await;
+    assert!(current(&pair.devices[1]).is_none());
+    let remaining = current(&pair.devices[0]).unwrap();
+    assert_eq!(remaining.room, room);
+    assert_eq!(remaining.members.len(), 1);
+    assert!(
+        playing_position(&pair.devices[0]) > before + Duration::from_secs(1)
+    );
+}
+
 /// Two outputs on the same account, both with a decoder already open.
 /// The exact busy destination must be confirmed. Its decoder follows the
 /// existing movie, then removal leaves the source advancing on its own.
 #[tokio::test]
 #[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA"]
 async fn playback_devices_add_sync_and_remove_two_native_outputs() {
-    let item = MovieID::new_uuid();
-    let file = MediaFile::new(
-        MediaID::Movie(item),
-        std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA")
-            .unwrap()
-            .into(),
-        LibraryId(Uuid::new_v4()),
-    )
-    .unwrap();
-    let local = url::Url::from_file_path(&file.path).unwrap();
-    let devices = [
-        screen(&file, local.clone(), 0.34).await,
-        screen(&file, local, 0.76).await,
-    ];
-    let mut pair = Pair::new(devices, item, &file, true);
+    let mut pair = Pair::same_account().await;
     pair.devices[0]
         .domains
         .player

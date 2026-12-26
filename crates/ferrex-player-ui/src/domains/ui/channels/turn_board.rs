@@ -152,7 +152,8 @@ pub(super) fn view<'a>(
     match section {
         Section::Programme => {
             content = content.push(spotlight(state, c, board));
-            if let Some(turn) = &board.current {
+            let shared = state.guide.shared(id);
+            if let Some(turn) = board.current.as_ref().filter(|_| !shared) {
                 if turn.items.len() > board.item_index + 1 {
                     content = content.push(c.label(
                         if board.replaying {
@@ -180,7 +181,9 @@ pub(super) fn view<'a>(
                     }
                 }
             }
-            content = content.push(forecast(state, c, &board.future));
+            if !shared {
+                content = content.push(forecast(state, c, &board.future));
+            }
         }
         Section::Activity => content = content.push(history(state, c, id)),
         Section::Schedule => content = content.push(schedule(state, c, board)),
@@ -488,26 +491,61 @@ fn spotlight<'a>(
     let mut body = column![].width(Length::Fill).spacing(c.scale(10.));
     let mut controls = row![].spacing(c.scale(9.)).align_y(Alignment::Center);
     let mut poster = None;
+    use super::playback;
+    use crate::domains::ui::channels::tuning;
+    let mode = state.guide.progress(id);
+    let shared = state.guide.shared(id);
     let takeover = state.takeover_offered(id);
-    let play = |resume: bool| -> Element<'a, Message> {
-        let (name, message) = if resume {
-            ("Resume", Message::Resume(id))
-        } else {
-            ("Play channel", Message::Play(id))
-        };
+    let can_start =
+        !local && (board.current.is_some() || !board.sources.is_empty());
+    if shared
+        || takeover
+        || can_start
+        || board.status == PlaybackStatus::NeedsAttention
+    {
+        let play = playback::primary(state, board, retained);
         if c.root.interface_mode.is_tenfoot() {
-            return c.action(name, message, idle, true);
+            controls = controls.push(c.action(
+                play.label,
+                play.message,
+                play.enabled,
+                true,
+            ));
+        } else {
+            let kit = c.root.domains.ui.state.size_provider.kit();
+            let name = if play.label == "Play channel" {
+                "Play"
+            } else {
+                play.label
+            };
+            controls = controls.push(
+                ferrex_player_kit::action(&kit, name)
+                    .lead()
+                    .icon(Icon::Play)
+                    .named(play.label)
+                    .id(super::action_id(&play.message))
+                    .on_press_maybe(play.enabled.then_some(play.message)),
+            );
         }
-        let kit = c.root.domains.ui.state.size_provider.kit();
-        ferrex_player_kit::action(&kit, if resume { "Resume" } else { "Play" })
-            .lead()
-            .icon(Icon::Play)
-            .named(name)
-            .id(super::action_id(&message))
-            .on_press_maybe(idle.then_some(message))
-            .into()
-    };
-    if let Some(turn) = &board.current {
+    }
+    if let Some(next) = playback::next_turn(state, board, retained) {
+        controls = controls.push(c.tool(
+            if board.replaying {
+                "Next title"
+            } else {
+                "Next turn"
+            },
+            Icon::SkipForward,
+            next,
+            true,
+        ));
+    }
+    if shared {
+        body = body.push(c.label("Shared progress", 15.).color(p.accent));
+        if let Some(title) = state.guide.shared_bookmark(id) {
+            body = body.push(c.label(title, 23.));
+        }
+    } else if let Some(turn) = &board.current {
         let top = if local {
             "Playing here"
         } else if board.status == PlaybackStatus::NeedsAttention {
@@ -573,34 +611,6 @@ fn spotlight<'a>(
                 body = body.push(c.muted(note, 15.));
             }
         }
-        if !takeover {
-            if board.status == PlaybackStatus::NeedsAttention {
-                controls = controls.push(c.action(
-                    "Retry programme",
-                    if retained {
-                        Message::RetryCurrent(id)
-                    } else {
-                        Message::Resume(id)
-                    },
-                    idle,
-                    true,
-                ));
-            } else if !local {
-                controls = controls.push(play(board.has_started));
-            }
-            if retained && (!board.replaying || state.item_navigation) {
-                controls = controls.push(c.tool(
-                    if board.replaying {
-                        "Next title"
-                    } else {
-                        "Next turn"
-                    },
-                    Icon::SkipForward,
-                    Message::NextTurn(id),
-                    idle,
-                ));
-            }
-        }
         if let Some(item) = turn
             .items
             .get(board.item_index)
@@ -633,14 +643,6 @@ fn spotlight<'a>(
         body = body.push(c.label("All caught up", 22.)).push(
             c.muted("Checking starts playback if a new episode is ready.", 15.),
         );
-        if !takeover {
-            controls = controls.push(c.action(
-                "Check for episodes",
-                Message::Resume(id),
-                idle,
-                true,
-            ));
-        }
     } else {
         if let Some(first) = board
             .future
@@ -661,19 +663,24 @@ fn spotlight<'a>(
         body = body.push(
             c.muted("The first turn is chosen when you press Play.", 15.),
         );
-        if !takeover {
-            controls = controls.push(play(false));
+    }
+    if let Some(mode) = mode {
+        body = body.push(c.muted(tuning::description(mode), 15.));
+        if !local && let Some(separate) = playback::separate(state, board) {
+            controls = controls.push(c.action(
+                separate.label,
+                separate.message,
+                separate.enabled,
+                false,
+            ));
         }
     }
-    if takeover {
-        body=body.push(c.muted("Another device is using Channels. Playing here will stop playback there.",15.));
-        controls = controls.push(c.action(
-            "Move playback here",
-            Message::TakeOver(id),
-            idle,
-            true,
+    if takeover && !shared {
+        body = body.push(c.muted(
+            "Moving playback here will stop it on the other device.",
+            15.,
         ));
-    } else if selected || retained || local {
+    } else if !shared && (selected || retained || local) {
         controls = controls.push(c.action(
             "Exit channel",
             Message::Exit(id),

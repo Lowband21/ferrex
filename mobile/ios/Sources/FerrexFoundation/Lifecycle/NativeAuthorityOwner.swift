@@ -2175,7 +2175,8 @@ public final class NativeAuthorityOwner {
         if !continuing || channelPosition?.id != request.channelLaunchID { channelPosition = nil }
         progress.start(NativeWatchMedia(logical: request.logical, kind: request.kind),
                        binding: request.channelLaunchID == nil ? writes.viewingBinding : nil,
-                       replay: request.intent == .replayFromBeginning, continuing: continuing)
+                       replay: request.intent == .replayFromBeginning, continuing: continuing,
+                       channelOccurrence: request.channelOccurrence)
         currentTitle = request.title
         lastProgressUS = HostClock.sample().continuousUS
         activeEngine = engine
@@ -3007,7 +3008,10 @@ public final class NativeAuthorityOwner {
         publishPlayback()
         guard storyHold == nil else { return }
         if value.observedAtContinuousUS >= lastCheckpointUS + 5_000_000 { checkpoint() }
-        if value.playing, value.observedAtContinuousUS >= lastProgressUS + progressCadenceUS { reportProgress() }
+        if value.playing, value.observedAtContinuousUS >= lastProgressUS + progressCadenceUS
+            || (progress.needsChannelStart && pendingStartUS == nil && jump == nil && !transport.replacingItem) {
+            reportProgress()
+        }
     }
 
     private func reportProgress(_ terminal: ViewingTerminal = .heartbeat) {

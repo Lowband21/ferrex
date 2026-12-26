@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.visibility AS \"visibility!\",c.sharing_revision AS \"revision!\",\n                 channel_shares_progress(c.id) AS \"shared_progress!\",\n                 c.published_by IS NULL AS \"owned!\",\n                 CASE WHEN c.published_by IS NULL AND $3 AND c.visibility='shared'\n                    THEN ARRAY(SELECT r.user_id FROM channel_recipients r JOIN users u ON u.id=r.user_id\n                               WHERE r.channel_id=c.id AND u.is_active ORDER BY r.user_id)\n                    ELSE ARRAY[]::uuid[] END AS \"recipients!\"\n               FROM readable_channels c WHERE c.id=$1 AND c.owner_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "visibility!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "shared_progress!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "owned!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "recipients!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a18b23e5c127d30d883f67e96361e07b1e71b0f74ddf391d942c8dfb60ccb318"
+}

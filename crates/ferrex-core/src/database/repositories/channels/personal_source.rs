@@ -8,19 +8,32 @@ use ferrex_model::{MovieID, SeriesID};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Published programming checks the viewer's library access while keeping
+/// that account's completions, offsets and watch-derived durations out of
+/// the result. Personal forecasts can surface a missing source as a notice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceRead {
+    Individual,
+    IndividualWithNotices,
+    Shared,
+}
+
 pub(super) async fn resolve_sources_on(
     repo: &PostgresChannelRepository,
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
     entries: &[SourceEntry],
-    strict: bool,
+    read: SourceRead,
 ) -> Result<(Vec<PersonalProgrammingSource>, Vec<SourceNotice>)> {
     let mut sources = Vec::new();
     let mut notices = Vec::new();
+    let history = (read != SourceRead::Shared).then_some(corpus.account_id());
     for entry in entries {
-        match resolve_source_on(repo, tx, corpus, entry).await {
+        match resolve_source_on(repo, tx, corpus, entry, history).await {
             Ok(source) => sources.push(source),
-            Err(MediaError::NotFound(_)) if !strict => {
+            Err(MediaError::NotFound(_))
+                if read == SourceRead::IndividualWithNotices =>
+            {
                 notices.push(SourceNotice {
                     source_id: entry.source_id,
                     state: SourceReadiness::Unavailable,
@@ -38,6 +51,7 @@ async fn resolve_source_on(
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
     entry: &SourceEntry,
+    history: Option<Uuid>,
 ) -> Result<PersonalProgrammingSource> {
     let libraries = corpus
         .library_ids()
@@ -142,7 +156,7 @@ async fn resolve_source_on(
         LEFT JOIN user_watch_progress wp ON wp.user_id=$4 AND wp.media_uuid=er.id AND wp.media_type=3
         WHERE (er.series_id=ANY($1) AND er.season_number>0 OR er.id=ANY($2)) AND s.library_id=ANY($3)
           AND f.is_available AND f.tombstoned_at IS NULL
-        ORDER BY er.series_id,er.season_number,er.episode_number,er.id LIMIT $5"# ,&series_ids,&episode_ids,&libraries,corpus.account_id(),MAX_SOURCE_EXPANSION as i64+1).fetch_all(&mut **tx).await?;
+        ORDER BY er.series_id,er.season_number,er.episode_number,er.id LIMIT $5"# ,&series_ids,&episode_ids,&libraries,history,MAX_SOURCE_EXPANSION as i64+1).fetch_all(&mut **tx).await?;
     if rows.len() > MAX_SOURCE_EXPANSION {
         return Err(conflict("channel_source_too_large"));
     }
@@ -193,7 +207,7 @@ async fn resolve_source_on(
         FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'
         LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id
         LEFT JOIN user_watch_progress wp ON wp.user_id=$3 AND wp.media_uuid=mr.id AND wp.media_type=0
-        WHERE mr.id=ANY($1) AND mr.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL ORDER BY mr.id"# ,&movie_ids,&libraries,corpus.account_id()).fetch_all(&mut **tx).await?;
+        WHERE mr.id=ANY($1) AND mr.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL ORDER BY mr.id"# ,&movie_ids,&libraries,history).fetch_all(&mut **tx).await?;
     for row in rows {
         used_libraries.insert(row.library_id);
         let id: i64 = row.tmdb_id;
@@ -395,106 +409,4 @@ pub(super) async fn load_cursors_on(
         );
     }
     Ok(cursors)
-}
-/// Populate missing cursors on a simulation copy. The caller decides whether
-/// to persist them after explicit initialization checks; forecast never does.
-pub(super) fn initialize_cursors(
-    sources: &[PersonalProgrammingSource],
-    cursors: &mut BTreeMap<String, PersonalCursorSnapshot>,
-    allocate: bool,
-) -> Vec<CursorInitialization> {
-    let mut evidence = Vec::new();
-    let established = cursors.keys().cloned().collect::<BTreeSet<_>>();
-    for source in sources.iter().filter(|s| {
-        s.entry.progress_policy == ChannelProgressPolicy::Independent
-    }) {
-        for member in &source.members {
-            let existing = cursors.get(&member.canonical_key);
-            let retained = established.contains(&member.canonical_key);
-            let choice = if retained {
-                source.entry.independent_start
-            } else {
-                sources
-                    .iter()
-                    .filter(|s| {
-                        s.entry.progress_policy
-                            == ChannelProgressPolicy::Independent
-                            && s.members.iter().any(|m| {
-                                m.canonical_key == member.canonical_key
-                            })
-                    })
-                    .find_map(|s| s.entry.independent_start)
-            };
-            let series_key = member
-                .items
-                .first()
-                .and_then(|i| i.item.canonical_media_key.series_key())
-                .or(source.evidence.canonical_series_key);
-            let media_key = member.items.first().and_then(|i| {
-                matches!(
-                    i.item.canonical_media_key,
-                    CanonicalMediaKey::Movie { .. }
-                )
-                .then_some(i.item.canonical_media_key)
-            });
-            evidence.push(CursorInitialization {
-                source_id: source.entry.source_id,
-                canonical_series_key: series_key,
-                canonical_media_key: media_key,
-                disposition: if retained {
-                    InitializationDisposition::RetainExisting
-                } else if choice.is_some() {
-                    InitializationDisposition::Initialize
-                } else {
-                    InitializationDisposition::RequiresChoice
-                },
-                selected_start: choice,
-                cursor_id: retained
-                    .then(|| existing.map(|c| c.cursor_id))
-                    .flatten(),
-                cursor_revision: retained
-                    .then(|| existing.map(|c| c.revision))
-                    .flatten(),
-            });
-            if existing.is_none() {
-                let start = choice.unwrap_or(IndependentStart::Beginning);
-                let items = if start == IndependentStart::FromOrdinary {
-                    member
-                        .items
-                        .iter()
-                        .map(|i| {
-                            (
-                                i.item.canonical_media_key.storage_key(),
-                                PersonalItemProgress {
-                                    position_ms: i.item.resume_position_ms,
-                                    duration_ms: i.item.duration_ms,
-                                    completed: i.ordinary_completed,
-                                    viewing_id: None,
-                                    viewing_open: false,
-                                },
-                            )
-                        })
-                        .collect()
-                } else {
-                    BTreeMap::new()
-                };
-                cursors.insert(
-                    member.canonical_key.clone(),
-                    PersonalCursorSnapshot {
-                        cursor_id: if allocate {
-                            Uuid::now_v7()
-                        } else {
-                            Uuid::nil()
-                        },
-                        canonical_key: member.canonical_key.clone(),
-                        cycle: 0,
-                        revision: 0,
-                        initialized_from: start,
-                        items,
-                    },
-                );
-            }
-        }
-    }
-    evidence
 }

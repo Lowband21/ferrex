@@ -539,6 +539,11 @@ fn standard_v1<T: serde::de::DeserializeOwned>(
 }
 
 impl PersonalChannelError {
+    pub fn owned_by_another_device(&self) -> bool {
+        matches!(&self.code, PersonalChannelCode::OtherServer(code)
+            if code == "channel_playback_owned_by_another_device")
+    }
+
     pub fn unsupported() -> Self {
         Self {
             code: PersonalChannelCode::Unsupported,
@@ -740,7 +745,10 @@ impl std::fmt::Display for PersonalChannelError {
             Transport => "Couldn’t reach the server. Retry when connected.",
             OtherServer(ref code) if code == "watch_state_initialization_required" =>
                 "Channel playback needs watch-history setup for this account. Ask your server administrator to initialize it, then choose Play or Resume.",
-            OtherServer(ref code) if code == "channel_playback_owned_by_another_device" => "This channel is playing on another device. Choose Play this channel here to move it.",
+            OtherServer(ref code) if code == "watch_channel_play_changed" && self.delivery == PersonalDelivery::Rejected =>
+                "The group changed titles or stopped watching. Open the channel again to join the current playback.",
+            OtherServer(_) if self.owned_by_another_device() =>
+                "Another device has the saved session. Moving playback here will stop it there.",
             OtherServer(ref code) if code == "channel_stale_ticket" => "This channel moved or advanced. Refresh to continue.",
             OtherServer(ref code) if matches!(code.as_str(), "channel_mode_revision_changed" | "channel_session_revision_changed" | "channel_definition_changed") => "The channel changed. Refresh and try again.",
             OtherServer(ref code) if matches!(code.as_str(), "channel_retry" | "watch_retry") => "The server is busy. Retry this action.",
@@ -2238,19 +2246,29 @@ impl PersonalChannelApi {
     pub async fn following(&self) -> PersonalResult<FollowingResponse> {
         self.read("/api/v1/channels/following", true).await
     }
-    /// Shared ordinary reporter only. Channel observations use personal commands.
+    /// A standalone ordinary viewing. A channel's native host keeps using
+    /// its ticket, while joined screens bind to an occurrence below.
     pub fn prepare_ordinary_viewing(
         &self,
         request: &ferrex_core::domain::watch::BeginOrdinaryViewingRequest,
     ) -> PersonalResult<
         PreparedPersonal<ferrex_core::domain::watch::OrdinaryViewingBinding>,
     > {
-        self.prepare(
-            request.command_id,
-            reqwest::Method::POST,
-            "/api/v1/watch/viewings".into(),
-            request,
-        )
+        self.prepare_viewing(request, None)
+    }
+    /// Capture the occurrence in the prepared request, including retries.
+    pub fn prepare_viewing(
+        &self,
+        request: &ferrex_core::domain::watch::BeginOrdinaryViewingRequest,
+        channel_occurrence: Option<uuid::Uuid>,
+    ) -> PersonalResult<
+        PreparedPersonal<ferrex_core::domain::watch::OrdinaryViewingBinding>,
+    > {
+        let mut path = String::from("/api/v1/watch/viewings");
+        if let Some(id) = channel_occurrence {
+            path.push_str(&format!("?channel_occurrence={id}"));
+        }
+        self.prepare(request.command_id, reqwest::Method::POST, path, request)
     }
     pub fn prepare_ordinary_observation(
         &self,
@@ -2892,6 +2910,50 @@ mod standard_channel_tests {
             .await
             .expect("bounded fixture join")
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn channel_begin_sends_the_admitted_occurrence() {
+        use ferrex_core::domain::watch::{
+            BeginOrdinaryViewingRequest, OrdinaryViewingStartIntent,
+        };
+        let (_, api, server) = fixture(
+            409,
+            serde_json::json!({"error":{
+                "code":"watch_channel_play_changed",
+                "message":"watch_channel_play_changed",
+                "status":409,
+                "delivery":"rejected"
+            }}),
+        )
+        .await;
+        let occurrence = Uuid::new_v4();
+        let begin = BeginOrdinaryViewingRequest {
+            command_id: Uuid::new_v4(),
+            media_id: MediaID::Movie(MovieID(Uuid::new_v4())),
+            intent: OrdinaryViewingStartIntent::Resume,
+            resume_viewing_id: None,
+        };
+        let screen = api.prepare_viewing(&begin, Some(occurrence)).unwrap();
+        let plain = api.prepare_ordinary_viewing(&begin).unwrap();
+        assert_eq!(screen.body(), plain.body());
+        assert!(!plain.path.contains("channel_occurrence"));
+        let retry = screen.clone();
+        let error = api.execute(&retry).await.unwrap_err();
+        assert_eq!(error.status, Some(409));
+        assert_eq!(error.delivery, PersonalDelivery::Rejected);
+        assert!(error.to_string().contains("Open the channel again"));
+        let incomplete = PersonalChannelError::from_server_response(
+            409,
+            true,
+            br#"{"error":{"code":"watch_channel_play_changed"}}"#,
+        );
+        assert_eq!(incomplete.delivery, PersonalDelivery::Uncertain);
+        let bytes = received(server).await;
+        let line = String::from_utf8_lossy(&bytes);
+        let request = line.lines().next().unwrap();
+        assert!(request.starts_with("POST /api/v1/watch/viewings?"));
+        assert!(request.contains(&format!("channel_occurrence={occurrence}")));
     }
     fn summary() -> HomeChannelSummariesV1 {
         HomeChannelSummariesV1 {

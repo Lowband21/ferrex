@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.collections.ChannelProgress
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.theme.FerrexTheme
@@ -95,6 +96,33 @@ class PhoneChannelRenderTest {
             scope.cancel()
         }
     }
+    @Test fun playAddsThisPhoneWithoutAskingToMoveTheOtherScreensPlayback() {
+        for ((progress, label) in listOf(ChannelProgress.Shared to "Play together", ChannelProgress.Individual to "Join playback")) {
+            val binding = channelBinding()
+            val definition = ChannelDocument.Personal(personalDefinition().copy(access = ChannelAccess("shared", true, progress)))
+            val state = ChannelFeatureState(
+                binding = binding, scene = ChannelScene(1, ChannelSurface.TurnBoard, CH_CHANNEL),
+                status = ChannelFeatureStatus.Ready, selected = definition, definitions = listOf(definition),
+                session = ChannelSessionDocument.Personal(personalSession(binding)), recoveryRestored = true,
+                capabilities = channelCapabilities(), mode = ChannelMode(3, CH_CHANNEL, CH_SOURCE, 3),
+            )
+            val model = channelFeatureReadModel(state, null, emptyList(), ChannelRuntimeReadState(true),
+                { _, _, _ -> null }, 100)
+            var joins = 0
+            val screen = PhoneScreen(height = 2200) {
+                FerrexTheme {
+                    PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), {}, {}, { joins++ }, {}, {},
+                        artwork = { _, title, modifier -> ChannelCover(title.orEmpty(), modifier) },
+                        recovery = {}, currentFence = model.fence, onPlayAlone = { error("Unexpected transfer") })
+                }
+            }
+            screen.use {
+                it.tap(label)
+                assertEquals(1, joins)
+            }
+        }
+    }
+
     @Test fun directoryBoardAndLateReadPublicationsSurviveRepeatedCompositionEntryAtLargeText() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val binding = channelBinding(); val transport = FakeChannelTransport(); val effects = RecordingChannelEffects(); val store = MemoryChannelStore()
@@ -315,8 +343,8 @@ class PhoneChannelRenderTest {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
     }
     private fun captureScenes(scenes: List<String>) {
-        val target = File(requireNotNull(System.getenv("FERREX_CHANNEL_CAPTURE_DIR")))
-        target.mkdirs()
+        val target = System.getenv("FERREX_CHANNEL_CAPTURE_DIR")?.let(::File)
+        target?.mkdirs()
         for ((width, height, dpi, scale) in listOf(Profile(1080, 2400, 420, 1f), Profile(1440, 3120, 560, 1.3f))) {
             for (scene in scenes) {
                 if (scene == "turn-count-error" && scale == 1f) continue
@@ -343,7 +371,12 @@ class PhoneChannelRenderTest {
                 val colors = mutableSetOf<Int>()
                 for (y in 0 until height step 12) for (x in 0 until width step 12) colors += bitmap.getPixel(x, y)
                 assertTrue("Production leaf must paint content", colors.size > 20)
-                File(target, "$scene-${width}x$height-${dpi}dpi-${scale}x.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                if (target != null) {
+                    File(target, "$scene-${width}x$height-${dpi}dpi-${scale}x.png").outputStream().use {
+                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                }
+                bitmap.recycle()
                 controller.pause().stop().destroy()
             }
         }

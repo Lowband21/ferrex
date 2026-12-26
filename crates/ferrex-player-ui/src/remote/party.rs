@@ -12,11 +12,13 @@ use ferrex_remote_core::{
     party_client::{PartyClient, PartyEffect, PartyInput, PartyView},
 };
 
+mod channels;
 mod desktop;
 #[cfg(test)]
 mod load_tests;
 #[cfg(all(test, feature = "mpv"))]
 mod native_tests;
+pub(crate) use channels::{channel_unavailable, invitation, watch_channel};
 mod programme;
 mod view;
 pub(super) use view::{indicator, panel, problem};
@@ -45,6 +47,7 @@ pub enum Input {
     Join,
     JoinOwn(Uuid),
     Toggle,
+    ChannelStep(bool),
     Share,
     Transfer(Uuid),
     Details(Uuid),
@@ -132,6 +135,7 @@ pub(crate) fn advance_admission(
 
 pub(super) struct Party {
     client: PartyClient,
+    tuning: Option<Box<crate::domains::ui::channels::tuning::Pending>>,
     open: bool,
     code: String,
     page: Page,
@@ -157,6 +161,7 @@ impl Default for Party {
     fn default() -> Self {
         Self {
             client: PartyClient::new(Uuid::new_v4()),
+            tuning: None,
             open: false,
             code: String::new(),
             page: Page::People,
@@ -186,6 +191,16 @@ pub fn active(state: &State) -> bool {
 
 pub(crate) fn continuous(state: &State) -> bool {
     current(state).is_some_and(|s| s.programme.is_some())
+}
+
+pub(crate) fn channel_occurrence(state: &State) -> Option<Uuid> {
+    current(state)
+        .filter(|room| !view(state).browsing && room.live().is_some())
+        .and_then(PartySnapshot::occurrence)
+}
+
+pub(crate) fn tuning_channel(state: &State) -> bool {
+    state.remote.party.tuning.is_some()
 }
 
 fn owns_renderer(state: &State) -> bool {
@@ -345,6 +360,27 @@ fn current(state: &State) -> Option<&PartySnapshot> {
     view(state).current.as_ref()
 }
 
+pub(crate) fn transport(
+    state: &State,
+) -> ferrex_player_playback::controls::Transport {
+    use ferrex_player_playback::controls::Transport;
+    let Some((room, link)) =
+        current(state).and_then(|room| Some((room, room.live()?)))
+    else {
+        return Transport::Local;
+    };
+    if view(state).reconnecting {
+        Transport::Reconnecting
+    } else if room.shared && room.can_control() {
+        Transport::Shared {
+            previous: link.previous,
+            next: link.next,
+        }
+    } else {
+        Transport::Following
+    }
+}
+
 fn source(state: &State) -> Option<PartyTarget> {
     let p = &state.domains.player.state;
     let id = p.current_media_id?;
@@ -399,6 +435,9 @@ pub(crate) fn story_room(state: &State) -> Option<StoryRoom> {
     let room = current(state)?;
     let remote = &state.remote;
     let programme = room.programme.as_ref()?;
+    if programme.live.is_some() {
+        return None;
+    }
     if !remote.linked
         || view(state).reconnecting
         || view(state).browsing
@@ -492,6 +531,53 @@ pub(super) fn welcome(
     step(state, PartyInput::Welcome { boot, version })
 }
 
+/// Exercise the deferred frame on the same path as a fresh socket.
+#[cfg(test)]
+pub(crate) async fn expect_test_channel_join(
+    state: &mut State,
+    channel: Uuid,
+) -> Uuid {
+    assert!(tuning_channel(state));
+    drop(welcome(state, Uuid::new_v4(), Some(CHANNEL_VERSION)));
+    let frames = super::test_protocol_frames(state);
+    loop {
+        if let ClientFrame::Intent {
+            id,
+            intent:
+                Intent::Party {
+                    request:
+                        PartyRequest::WatchChannel {
+                            channel: target,
+                            alone: false,
+                        },
+                },
+        } = frames
+            .lock()
+            .await
+            .try_recv()
+            .expect("channel admission frame")
+        {
+            assert_eq!(target, channel);
+            return id;
+        }
+    }
+}
+
+/// Complete the correlated decision before checking a native command.
+#[cfg(test)]
+pub(crate) async fn admit_test_channel(state: &mut State, channel: Uuid) {
+    let request = expect_test_channel_join(state, channel).await;
+    drop(receive(
+        state,
+        PartyEvent::ChannelReady {
+            request,
+            channel,
+            publish: true,
+        },
+    ));
+    assert!(!tuning_channel(state));
+}
+
 pub(super) fn receive(
     state: &mut State,
     event: PartyEvent,
@@ -558,12 +644,23 @@ fn request(state: &mut State, request: PartyRequest) -> Task<DomainMessage> {
     step(state, PartyInput::Request { request })
 }
 
+pub(crate) fn channel_launch_failed(
+    state: &mut State,
+    occurrence: Uuid,
+) -> Task<DomainMessage> {
+    if channel_occurrence(state) != Some(occurrence) {
+        return Task::none();
+    }
+    fail_load(state)
+}
+
 fn fail_load(state: &mut State) -> Task<DomainMessage> {
+    let channel = channel_occurrence(state).is_some();
     let keep = continuous(state);
     let task = if keep {
         let owned = owns_renderer(state);
         let browse = exit_player(state, false);
-        if owned {
+        if owned && !channel {
             Task::batch([browse, stop(state)])
         } else {
             browse
@@ -573,7 +670,9 @@ fn fail_load(state: &mut State) -> Task<DomainMessage> {
     } else {
         withdraw(state)
     };
-    state.remote.party.notice = Some(if keep {
+    state.remote.party.notice = Some(if channel {
+        "Couldn’t open this channel’s current title. Refresh the guide and choose Play to join again."
+    } else if keep {
         "This screen couldn’t open this title. Check access and try Return to playback."
     } else {
         "This screen couldn’t open the party’s copy. Check access and try joining again."
@@ -615,6 +714,30 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         state.remote.send(frame);
     }
     let mut tasks = Vec::new();
+    if !update.view.joining
+        && let Some(start) = state.remote.party.tuning.take()
+    {
+        if let Some(channel) = update.local_channel {
+            if !start.current(state, channel) {
+                return step(state, PartyInput::CancelChannelStart);
+            }
+            if let Some(reason) = start.local_refusal(state) {
+                let cancel = step(state, PartyInput::CancelChannelStart);
+                let panel = open(state);
+                state.remote.party.notice = Some(reason);
+                return Task::batch([cancel, panel]);
+            }
+            return start.play(state);
+        } else if let Some(live) =
+            update.view.current.as_ref().and_then(PartySnapshot::live)
+        {
+            if !start.current(state, live.channel) {
+                return withdraw(state);
+            }
+        } else if update.view.problem.is_some() && !replacing {
+            return channel_unavailable(state);
+        }
+    }
     if chosen && !update.view.choosing {
         state.remote.party.page = Page::Queue;
         state.remote.party.return_focus = Some("party-find".into());
@@ -798,6 +921,32 @@ fn media_id(media: &PartyMedia) -> MediaID {
     }
 }
 
+/// Only the room that requested this exact transition may open the new
+/// decoder. A superseding channel, a leave or a replacement invalidates it.
+pub(crate) fn resume_after_channel(
+    state: &mut State,
+    token: Uuid,
+    exited: bool,
+) -> Task<DomainMessage> {
+    let Some(load) = state
+        .remote
+        .party
+        .loading
+        .as_ref()
+        .filter(|load| load.token == token && load.attempt.is_none())
+    else {
+        return Task::none();
+    };
+    let replacing = load.replacing;
+    if !exited || view(state).reconnecting || view(state).browsing {
+        return fail_load(state);
+    }
+    let Some(media) = current(state).and_then(|room| room.media.clone()) else {
+        return Task::none();
+    };
+    hydrate(state, &media, replacing)
+}
+
 fn hydrate(
     state: &mut State,
     media: &PartyMedia,
@@ -816,7 +965,6 @@ fn hydrate(
             authority: receipt,
             media_ids: vec![media_id(media)],
         };
-    let read = state.api_service.hydrate_media_references(request);
     let player = &state.domains.player.state;
     state.remote.party.loading = Some(Loading {
         token,
@@ -826,6 +974,17 @@ fn hydrate(
         replacing,
         attempt: None,
     });
+    // A native personal channel owns a ticket and must confirm its final
+    // observation before an ordinary party Begin. Keep the group load token
+    // through that acknowledgement instead of treating it as a failed launch.
+    if let Some(task) =
+        crate::domains::ui::channels::personal_playback::exit_for_party(
+            state, token,
+        )
+    {
+        return task;
+    }
+    let read = state.api_service.hydrate_media_references(request);
     let run = state.remote.run;
     Task::perform(async move { read.await.ok() }, move |response| {
         DomainMessage::Remote(Message::Transport {
@@ -947,6 +1106,7 @@ pub(super) fn needs_tick(state: &State) -> bool {
     let v = view(state);
     (!state.remote.linked && v.available)
         || v.joining
+        || v.publishing.is_some()
         || v.searching
         || v.choosing
         || v.routing.is_some()
@@ -964,6 +1124,7 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
     {
         tasks.push(step(state, PartyInput::Tick));
     }
+    channels::publish(state);
     if !active(state) || view(state).reconnecting || view(state).browsing {
         return;
     }
@@ -1172,6 +1333,12 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
     state.remote.party.notice = None;
     match input {
         Input::Open => return open(state),
+        Input::ChannelStep(previous) => return channels::next(state, previous),
+        Input::Queue
+            if current(state).and_then(PartySnapshot::live).is_some() =>
+        {
+            return open(state);
+        }
         Input::Queue if active(state) && !is_open(state) => {
             state.remote.party.open = true;
             return programme::update(state, Input::Queue);
@@ -1301,7 +1468,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
             let (id, revision) = (room.room, room.revision);
             match command {
                 Input::Watch => return step(state, PartyInput::Watch),
-                Input::Stop if room.host() => {
+                Input::Stop if room.can_stop() => {
                     return request(
                         state,
                         PartyRequest::Stop { room: id, revision },
@@ -1317,7 +1484,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                         },
                     );
                 }
-                Input::Share => {
+                Input::Share if room.code.is_some() => {
                     return request(
                         state,
                         PartyRequest::Share {
@@ -1332,7 +1499,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                         != Some(member))
                     .then_some(member);
                 }
-                Input::Transfer(member) => confirm(
+                Input::Transfer(member) if room.code.is_some() => confirm(
                     state,
                     Confirm::Transfer {
                         room: id,
@@ -1341,9 +1508,11 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                     },
                     format!("party-host-{member}"),
                 ),
-                Input::End => confirm(state, Confirm::End(id), "party-end"),
+                Input::End if room.code.is_some() => {
+                    confirm(state, Confirm::End(id), "party-end")
+                }
                 Input::Leave
-                    if room.host()
+                    if room.code.is_some()
                         && room.members.len() > 1
                         && !room
                             .members
@@ -1473,6 +1642,14 @@ pub fn intercept(
                 us: chapter.start.as_micros() as u64,
             }
         }
+        PlayerMessage::NextEpisode | PlayerMessage::PreviousEpisode
+            if room.live().is_some() =>
+        {
+            return Some(channels::next(
+                state,
+                matches!(input, PlayerMessage::PreviousEpisode),
+            ));
+        }
         PlayerMessage::SetPlaybackSpeed(_)
         | PlayerMessage::EditionSelected(_)
         | PlayerMessage::NextEpisode
@@ -1482,6 +1659,9 @@ pub fn intercept(
         | PlayerMessage::QueueJump(..)
         | PlayerMessage::ToggleShuffle
         | PlayerMessage::ToggleRepeat => {
+            if room.live().is_some() {
+                return Some(open(state));
+            }
             let task = open(state);
             state.remote.party.notice = Some(
                 "Choose titles in the party queue. Leave to change edition or speed.",

@@ -104,7 +104,7 @@ fn details(row: &ChannelRow, info: Option<&Facts>) -> Vec<Fact> {
             Icon::Film
         };
         items.push(fact(sign, format!("{} {label}", f.count)));
-        if let Some(access) = f.access {
+        if let Some(access) = &f.access {
             let icon = match access.visibility {
                 SharingVisibility::Private => Icon::Lock,
                 SharingVisibility::Shared => Icon::Users,
@@ -114,7 +114,16 @@ fn details(row: &ChannelRow, info: Option<&Facts>) -> Vec<Fact> {
                 icon,
                 crate::domains::ui::sharing::label(access.visibility),
             ));
-            if !access.is_owner {
+            if let Some(progress) = access.channel_progress
+                && access.visibility != SharingVisibility::Private
+            {
+                use ferrex_core::api::types::sharing::ChannelProgress;
+                let label = match progress {
+                    ChannelProgress::Shared => "Shared progress",
+                    ChannelProgress::Individual => "Individual progress",
+                };
+                items.push(fact(Icon::History, label));
+            } else if !access.is_owner {
                 items.push(fact(Icon::Eye, "View only"));
             }
         }
@@ -447,7 +456,7 @@ fn creation<'a>(
         choices = choices.push(starter(
             c,
             "Favorite reruns",
-            "Shuffle with separate progress.",
+            "Shuffle without changing library history.",
             Message::NewPreset(reruns),
             super::standard::available(state, reruns),
         ));

@@ -4995,10 +4995,22 @@ async fn watch_party_invitation_is_reachable_by_keyboard_and_couch_and_back_rest
 /// Hydration and both real players have a separate native exercise. This is a
 /// room in the measured shell with no authority over a local decoder.
 fn host_a_party(state: &mut State) -> uuid::Uuid {
+    party_screen(state, PartyScreen::Invitation)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartyScreen {
+    Invitation,
+    SharedHost,
+    SharedGuest,
+    Follower,
+}
+
+fn party_screen(state: &mut State, screen: PartyScreen) -> uuid::Uuid {
     use ferrex_remote_core::{
         party::{
-            PARTY_VERSION, PartyEvent, PartyHealth, PartyMedia, PartyMember,
-            PartyRequest, PartySnapshot,
+            CHANNEL_VERSION, PARTY_VERSION, PartyEvent, PartyHealth,
+            PartyMedia, PartyMember, PartyRequest, PartySnapshot,
         },
         party_client::PartyInput,
         wire::{ClientFrame, PlaybackTimeline, Text},
@@ -5006,11 +5018,16 @@ fn host_a_party(state: &mut State) -> uuid::Uuid {
     use uuid::Uuid;
     let boot = Uuid::new_v4();
     let room = Uuid::new_v4();
+    let invitation = screen == PartyScreen::Invitation;
     let client = crate::remote::party::test_client(state);
     client.step(
         PartyInput::Welcome {
             boot,
-            version: Some(PARTY_VERSION),
+            version: Some(if invitation {
+                PARTY_VERSION
+            } else {
+                CHANNEL_VERSION
+            }),
         },
         0,
     );
@@ -5021,40 +5038,53 @@ fn host_a_party(state: &mut State) -> uuid::Uuid {
         episode: false,
         duration_us: Some(6_000_000_000),
     };
-    let create = client.step(
-        PartyInput::Request {
-            request: PartyRequest::Create {
-                target: media.target(),
-                position_us: 12_000_000,
-                shared: true,
-            },
-        },
-        1,
-    );
+    let host =
+        matches!(screen, PartyScreen::Invitation | PartyScreen::SharedHost);
+    let channel = Uuid::new_v4();
+    let request = if invitation {
+        PartyRequest::Create {
+            target: media.target(),
+            position_us: 12_000_000,
+            shared: true,
+        }
+    } else {
+        PartyRequest::WatchChannel {
+            channel,
+            alone: false,
+        }
+    };
+    let create = client.step(PartyInput::Request { request }, 1);
     let ClientFrame::Intent { id, .. } = create.outgoing[0] else {
         panic!("missing create")
     };
-    let members: Vec<_> = (0..10)
+    let members: Vec<_> = (0..if invitation { 10 } else { 2 })
         .map(|i| PartyMember {
             id: Uuid::new_v4(),
             name: Text::new(format!("Viewer {}", i + 1)).unwrap(),
             platform: Text::new("TV").unwrap(),
             health: PartyHealth::Ready,
             host: i == 0,
-            yours: i == 0,
-            can_host: true,
+            yours: (i == 0) == host,
+            can_host: invitation || i == 0,
         })
         .collect();
     let last = members.last().unwrap().id;
     let snapshot = PartySnapshot {
         room,
-        code: Some(Text::new("ABC234").unwrap()),
+        code: invitation.then(|| Text::new("ABC234").unwrap()),
         programme: Some(ferrex_remote_core::party::PartyProgramme {
+            live: (!invitation).then_some(
+                ferrex_remote_core::party::ChannelLink {
+                    channel,
+                    previous: true,
+                    next: true,
+                },
+            ),
             occurrence: Some(room),
-            channel: None,
+            channel: (!invitation).then(|| Text::new("Cinema").unwrap()),
             queue_revision: 1,
             blocked: false,
-            queue: (1..=12)
+            queue: (1..=if invitation { 12 } else { 0 })
                 .map(|n| ferrex_remote_core::party::PartyEntry {
                     id: Uuid::from_u128(n),
                     title: Some(Text::new(format!("Episode {n}")).unwrap()),
@@ -5063,7 +5093,7 @@ fn host_a_party(state: &mut State) -> uuid::Uuid {
                 .collect(),
         }),
         media: Some(media),
-        shared: true,
+        shared: screen != PartyScreen::Follower,
         waiting: false,
         members,
         revision: 7,
@@ -5085,6 +5115,86 @@ fn host_a_party(state: &mut State) -> uuid::Uuid {
         2,
     );
     last
+}
+
+#[tokio::test]
+async fn channel_screen_controls_follow_progress_on_desktop_and_tv() {
+    use crate::{
+        remote::{self, Message as Remote},
+        state::InterfaceMode,
+    };
+    use ferrex_remote_core::{
+        party::PartyRequest,
+        wire::{ClientFrame, Intent},
+    };
+    load_party_capture_fonts();
+    for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+        for screen in [
+            PartyScreen::SharedHost,
+            PartyScreen::SharedGuest,
+            PartyScreen::Follower,
+        ] {
+            let mut state =
+                crate::domains::ui::home_rows::runtime::layout::tests::fixture(
+                )
+                .await;
+            state.interface_mode = mode;
+            let mut frame = Frame::new(Box::new(state)).await;
+            frame.size = Size::new(1440., 900.);
+            frame.state.window_size = frame.size;
+            let task = frame.output(DomainMessage::Remote(Remote::Connected));
+            frame.drain(task).await;
+            party_screen(&mut frame.state, screen);
+            let protocol = remote::test_protocol_frames(&frame.state);
+            let task =
+                frame.output(DomainMessage::Remote(Remote::OpenController));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            frame.click_input_control(Id::from("party-open")).await;
+            frame.layout_tick().await;
+            let nodes = frame.measurement().nodes;
+            let has = |id: &'static str| {
+                nodes.iter().any(|node| node.id == Id::from(id))
+            };
+            for id in [
+                "party-copy",
+                "party-share",
+                "party-end",
+                "party-queue",
+                "remote-up-next",
+            ] {
+                assert!(!has(id), "unexpected {id} on {screen:?}");
+            }
+            for id in [
+                "party-toggle",
+                "party-stop",
+                "channel-next",
+                "channel-previous",
+            ] {
+                assert_eq!(
+                    has(id),
+                    screen != PartyScreen::Follower,
+                    "{screen:?} {id}"
+                );
+            }
+            // A channel host can't end the group through an invitation-only
+            // confirmation, even when nobody else can take over the room.
+            frame.click_input_control(Id::from("party-leave")).await;
+            let mut frames = protocol.lock().await;
+            let mut left = false;
+            while let Ok(frame) = frames.try_recv() {
+                if let ClientFrame::Intent {
+                    intent: Intent::Party { request },
+                    ..
+                } = frame
+                {
+                    assert!(matches!(request, PartyRequest::Leave { .. }));
+                    left = true;
+                }
+            }
+            assert!(left, "no departure from {screen:?}");
+        }
+    }
 }
 
 #[tokio::test]

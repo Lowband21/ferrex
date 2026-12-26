@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT viewer_template,sharing_revision,shared_run,shared_position_ms FROM channels\n             WHERE id=$1 AND published_by IS NULL AND shared_progress AND document #>> '{definition,archived}'='false'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "viewer_template",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "sharing_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "shared_run",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "shared_position_ms",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "d1eb44ab1a0bb2a003104b9c1cded7dd22a918d687d3b1c33bf7499c89e3f3f3"
+}

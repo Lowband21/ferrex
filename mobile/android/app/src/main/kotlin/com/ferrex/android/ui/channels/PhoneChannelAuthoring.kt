@@ -477,18 +477,18 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
             }
             item("progress") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ChannelChoices("Progress", choices.progress, settings.progress, editable, { it.phoneLabel() }) { progress ->
+                    ChannelChoices("Watch history", choices.progress, settings.progress, editable, { it.phoneLabel() }) { progress ->
                         onChange(settings.copy(progress = progress, startingPoint = if (progress == ProgressPolicy.Ordinary) null else settings.startingPoint,
                             caughtUp = if (progress == ProgressPolicy.Ordinary) CaughtUp.Wait else settings.caughtUp))
                     }
-                    Text(if (settings.progress == ProgressPolicy.Independent) "Only this channel remembers where you stop. Continue Watching stays unchanged."
-                        else "Use Continue Watching and update your usual watched episodes as you go.", color = ChannelPhoneColors.Muted)
+                    Text(if (settings.progress == ProgressPolicy.Independent) "Only the channel remembers where you stop. Everyone’s library history stays unchanged."
+                        else "Library history updates for everyone who watches. With shared progress, the group keeps one saved place.", color = ChannelPhoneColors.Muted)
                 }
             }
             if (settings.progress == ProgressPolicy.Independent) item("starting") {
                 if (retained) {
-                    Text("Existing channel progress", style = MaterialTheme.typography.titleMedium)
-                } else ChannelChoices("Where should it begin?", choices.startingPoints, settings.startingPoint, editable, { it.phoneLabel() }) { onChange(settings.copy(startingPoint = it)) }
+                    Text("Keep the existing saved place", style = MaterialTheme.typography.titleMedium)
+                } else ChannelChoices("Individual starting point", choices.startingPoints, settings.startingPoint, editable, { it.phoneLabel() }) { onChange(settings.copy(startingPoint = it)) }
             }
             if (kind == "Collection source") item("processing") {
                 if (choices.processing.size == 1) {
@@ -498,7 +498,7 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
             }
             item("caught-up") {
                 if (settings.progress == ProgressPolicy.Ordinary) Text(if (CaughtUp.Repeat in choices.caughtUp && ProgressPolicy.Independent in choices.progress)
-                    "Wait for new episodes when caught up. Choose separate channel progress for reruns." else "Wait for new episodes when caught up.", color = ChannelPhoneColors.Muted)
+                    "Wait for new episodes when caught up. Choose Independent for reruns." else "Wait for new episodes when caught up.", color = ChannelPhoneColors.Muted)
                 else if (choices.caughtUp.size == 1) Text(choices.caughtUp.single().phoneLabel(), color = ChannelPhoneColors.Muted)
                 else ChannelChoices("When caught up", choices.caughtUp, settings.caughtUp, editable && settings.progress == ProgressPolicy.Independent, { it.phoneLabel() }) { onChange(settings.copy(caughtUp = it)) }
             }

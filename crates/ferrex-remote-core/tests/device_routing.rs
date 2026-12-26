@@ -158,6 +158,7 @@ fn media() -> PartyMedia {
 
 fn grant(n: u128) -> PartyGrant {
     PartyGrant {
+        live: None,
         can_host: true,
         can_join: true,
         member: uuid(300 + n),

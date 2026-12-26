@@ -7,8 +7,39 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(sdk = [35])
+@org.robolectric.annotation.Config(sdk = [35], application = android.app.Application::class)
 class FencedQueueControlTest {
+    @Test fun channelGuestsKeepLocalSettingsAndOnlySharedScreensOfferTransport() {
+        val nativeCommands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).add(Player.COMMAND_SET_SPEED_AND_PITCH)
+            .add(Player.COMMAND_SET_VOLUME).build()
+        val source = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            if (method.name == "getAvailableCommands") nativeCommands else null
+        } as Player
+        val routed = mutableListOf<PlaybackControl>()
+        var controls = ChannelControls("turn", shared = false)
+        val fenced = FencedPlaybackPlayer(source, { true }, { routed += it },
+            queueEnabled = { true }, channelControls = { controls })
+        assertFalse(fenced.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
+        assertFalse(fenced.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+        assertFalse(fenced.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+        assertTrue(fenced.isCommandAvailable(Player.COMMAND_SET_VOLUME))
+        fenced.play(); fenced.seekTo(200); fenced.seekToNext(); fenced.setVolume(.5f)
+        assertEquals(listOf(PlaybackControl.Volume(.5f)), routed)
+
+        controls = ChannelControls("turn", shared = true, next = true)
+        fenced.refreshQueueCommands()
+        assertTrue(fenced.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
+        assertTrue(fenced.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+        assertTrue(fenced.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+        assertFalse(fenced.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))
+        assertFalse(fenced.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH))
+        fenced.pause(); fenced.seekTo(400); fenced.seekToPrevious(); fenced.seekToNext(); fenced.setPlaybackSpeed(2f)
+        assertFalse(fenced.jumpToQueue("other"))
+        assertEquals(listOf(PlaybackControl.Volume(.5f), PlaybackControl.SetPlaying(false),
+            PlaybackControl.Seek(400), PlaybackControl.Next), routed)
+    }
+
     @Test fun everyMedia3NextPreviousVariantAndJumpUsesTheSameFenceWithoutNativePlaylistMutation() {
         var current = true
         var enabled = true

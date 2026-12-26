@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest=Config.NONE,sdk=[28])
+@Config(manifest = Config.NONE, sdk = [28], application = android.app.Application::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteRuntimeProjectionTest {
     private val dispatcher=StandardTestDispatcher()

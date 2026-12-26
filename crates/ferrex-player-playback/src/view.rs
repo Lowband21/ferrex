@@ -7,6 +7,7 @@ use super::film_panel::{NOTE_HEIGHT, SCALE_HEIGHT, film_note};
 use super::messages::PlayerMessage;
 use super::state::{PlayerDomainState, TrackNotification};
 use super::theme;
+use crate::controls::Transport;
 use crate::{
     constants::player_controls,
     contract::{
@@ -220,13 +221,22 @@ impl PlayerDomainState {
         native_host_window: Option<iced::window::Id>,
         scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
+        self.view_with_transport(native_host_window, scale, Transport::Local)
+    }
+
+    pub fn view_with_transport(
+        &self,
+        native_host_window: Option<iced::window::Id>,
+        scale: f32,
+        transport: Transport,
+    ) -> iced::Element<'_, PlayerMessage, Theme> {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
             1.0
         };
         responsive(move |size| {
-            self.view_at_size(native_host_window, size, scale)
+            self.view_at_size(native_host_window, size, scale, transport)
         })
         .into()
     }
@@ -236,6 +246,7 @@ impl PlayerDomainState {
         native_host_window: Option<iced::window::Id>,
         size: iced::Size,
         scale: f32,
+        transport: Transport,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
         let playback = self.playback_snapshot();
         log::trace!(
@@ -266,7 +277,7 @@ impl PlayerDomainState {
                 children.push(playback_status_overlay_at_scale(status, scale));
             }
             if self.controls && !menu_open {
-                children.push(self.controls_overlay(size, scale));
+                children.push(self.controls_overlay(size, scale, transport));
             } else if !menu_open && let Some(note) = self.new_film_note() {
                 children.push(note_overlay(note, scale));
             }
@@ -374,8 +385,9 @@ impl PlayerDomainState {
         &self,
         size: iced::Size,
         scale: f32,
+        transport: Transport,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
-        let controls = self.build_controls_at_scale(size, scale);
+        let controls = self.build_controls_at_scale(size, scale, transport);
         // Allow vertical scrolling only when the compact rows no longer fit.
         let mut min_height = if size.width < 390. * scale {
             400.

@@ -1099,9 +1099,10 @@ fn view_player(
     if state.interface_mode.is_tenfoot() {
         view_tenfoot_player(state, native_host_window)
     } else {
-        state.domains.player.state.view_with_scale(
+        state.domains.player.state.view_with_transport(
             native_host_window,
             state.domains.ui.state.size_provider.scale,
+            crate::remote::party::transport(state),
         )
     }
 }

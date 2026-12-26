@@ -29,11 +29,29 @@ enum SharingTarget: Equatable, Sendable {
     }
 }
 
+enum ChannelProgressMode: String, Codable, CaseIterable, Sendable {
+    case shared, individual
+
+    var explanation: String {
+        switch self {
+        case .shared: "One saved place. Play joins anyone already watching. Everyone can control playback."
+        case .individual: "Play joins the first viewer, who controls playback. Guests keep their own place and can play separately."
+        }
+    }
+}
+
 struct SharingAccess: Decodable, Sendable {
+    struct Bookmark: Decodable, Sendable {
+        let title: String
+        let position: UInt64
+        enum CodingKeys: String, CodingKey { case title, position = "position_ms" }
+    }
     let visibility: ItemVisibility
     let isOwner: Bool
+    var progress: ChannelProgressMode? = nil
+    var bookmark: Bookmark? = nil
     enum CodingKeys: String, CodingKey {
-        case visibility, isOwner = "is_owner"
+        case visibility, isOwner = "is_owner", progress = "channel_progress", bookmark = "shared_bookmark"
     }
 
     /// Supplement the verified channel cards from the same response. Earlier
@@ -65,8 +83,10 @@ struct SharingSettings: Decodable, Sendable {
     let isOwner: Bool
     let canChoose: Bool
     let selected: [UUID]?
+    var progress: ChannelProgressMode? = nil
     enum CodingKeys: String, CodingKey {
         case visibility, revision, isOwner = "is_owner"
+        case progress = "channel_progress"
         case canChoose = "can_share_with_users", selected = "shared_user_ids"
     }
 }
@@ -84,8 +104,10 @@ struct SharingChange: Encodable, Sendable {
     let visibility: ItemVisibility
     let expectedRevision: UInt64
     let selected: [UUID]
+    var progress: ChannelProgressMode? = nil
     enum CodingKeys: String, CodingKey {
         case visibility, expectedRevision = "expected_revision", selected = "shared_user_ids"
+        case progress = "channel_progress"
     }
 }
 
@@ -94,11 +116,13 @@ struct SharingDraft {
     var visibility: ItemVisibility
     var selected: Set<UUID>
     var people: [SharingPerson]?
+    var progress: ChannelProgressMode?
 
     init(_ settings: SharingSettings) {
         saved = settings
         visibility = settings.visibility
         selected = Set(settings.selected ?? [])
+        progress = settings.progress
     }
 
     var needsPeople: Bool { saved.isOwner && saved.canChoose && visibility == .shared }
@@ -111,8 +135,10 @@ struct SharingDraft {
                   selected.isSubset(of: Set(people.map(\.id))) else { return nil }
             ids = selected.sorted { $0.uuidString < $1.uuidString }
         }
-        guard visibility != saved.visibility || Set(ids) != Set(saved.selected ?? []) else { return nil }
-        return SharingChange(visibility: visibility, expectedRevision: saved.revision, selected: ids)
+        let mode = visibility == .owner || saved.progress == nil ? nil : progress
+        guard visibility != saved.visibility || Set(ids) != Set(saved.selected ?? []) ||
+                (mode != nil && mode != saved.progress) else { return nil }
+        return SharingChange(visibility: visibility, expectedRevision: saved.revision, selected: ids, progress: mode)
     }
 }
 

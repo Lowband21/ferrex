@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const PARTY_VERSION: u16 = 2;
+/// Version 4 adds direct channel admission. Invitations still use v2.
+pub const CHANNEL_VERSION: u16 = 4;
 pub const PARTY_QUEUE_LIMIT: usize = 32;
 pub const PARTY_PAGE_SIZE: usize = 12;
 pub const MAX_SCREENS: usize = 10;
@@ -13,6 +15,24 @@ pub const MAX_SCREENS: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyRequest {
+    WatchChannel {
+        channel: Uuid,
+        alone: bool,
+    },
+    ChannelPlayback {
+        output: Option<ChannelOutput>,
+    },
+    /// Recover an already playing native host after a socket interruption.
+    /// This can never start playback, join as a guest or displace a host.
+    ResumeChannel {
+        output: ChannelOutput,
+    },
+    ChannelStep {
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+        previous: bool,
+    },
     Discover,
     Route {
         route: crate::devices::DeviceRoute,
@@ -127,6 +147,28 @@ pub struct PartyTarget {
     pub episode: bool,
 }
 
+/// A sample from the actual channel renderer. A new launch is distinct
+/// even if a programme plays the same file twice in a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ChannelOutput {
+    pub channel: Uuid,
+    pub launch: Uuid,
+    pub target: PartyTarget,
+    pub position_us: u64,
+    pub playing: bool,
+}
+
+/// Present only for direct channel participants. The existing shared flag
+/// determines who can control playback. A copied party lineup has no link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ChannelLink {
+    pub channel: Uuid,
+    pub previous: bool,
+    pub next: bool,
+}
+
 /// Only the authenticated content resolver supplies these fields. The file
 /// identifies the exact cut. Each player still needs its own stream ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +252,9 @@ pub struct PartyProgramme {
     pub queue_revision: u64,
     pub queue: Vec<PartyEntry>,
     pub blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub live: Option<ChannelLink>,
 }
 
 /// Room-local identity, never an account or device UUID.
@@ -247,11 +292,21 @@ pub struct PartySnapshot {
 }
 
 impl PartySnapshot {
+    pub fn live(&self) -> Option<ChannelLink> {
+        self.programme.as_ref().and_then(|p| p.live)
+    }
     pub fn host(&self) -> bool {
         self.code.is_some()
+            || (self.live().is_some()
+                && self.members.iter().any(|s| s.yours && s.host))
     }
     pub fn can_control(&self) -> bool {
         self.media.is_some() && (self.host() || (self.shared && !self.waiting))
+    }
+    pub fn can_stop(&self) -> bool {
+        self.programme.is_some()
+            && self.media.is_some()
+            && (self.code.is_some() || (self.live().is_some() && self.shared))
     }
     pub fn occurrence(&self) -> Option<Uuid> {
         self.programme.as_ref().and_then(|p| p.occurrence)
@@ -282,11 +337,25 @@ pub enum PartyProblem {
     Disconnected,
     QueueFull,
     CannotShare,
+    NoProgramme,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyEvent {
+    /// Execute the original account-scoped play only after this reply.
+    ChannelReady {
+        request: Uuid,
+        channel: Uuid,
+        publish: bool,
+    },
+    ChannelDetached {
+        channel: Uuid,
+    },
+    ChannelAudience {
+        channel: Uuid,
+        viewers: u32,
+    },
     PrepareDevice {
         prompt: crate::devices::DevicePrompt,
     },

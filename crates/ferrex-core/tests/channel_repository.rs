@@ -1162,6 +1162,7 @@ async fn collection_dynamic_watch_changes_and_foreign_owner_are_fenced(
         .set_collection(
             source.0,
             ferrex_core::api::types::sharing::SetVisibilityRequest {
+                channel_progress: None,
                 expected_revision: settings.revision,
                 visibility:
                     ferrex_core::api::types::sharing::SharingVisibility::Public,
@@ -1455,12 +1456,30 @@ async fn collection_expansion_ceiling_and_timeout_leave_no_preview_or_receipt(
     for number in 2_i32..=6 {
         sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,$3,999,$4)").bind(Uuid::now_v7()).bind(series).bind(number).bind(library().0).execute(&pool).await?;
     }
-    sqlx::query(r#"WITH ids AS MATERIALIZED (SELECT uuidv7() mid,uuidv7() fid,n FROM generate_series(2,100001)n),
-        files AS(INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
-          SELECT fid,$1,mid,'episode','/fixture/'||fid::text,fid::text,10 FROM ids RETURNING id)
-        INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id)
-          SELECT mid,$2,s.id,fid,((n-1)/20000)+1,((n-1)%20000)+1,999 FROM ids JOIN files ON files.id=ids.fid
-          JOIN season_references s ON s.series_id=$2 AND s.season_number=((n-1)/20000)+1"#).bind(library().0).bind(series).execute(&pool).await?;
+    // Each row invalidates the same series archive. Commit small batches
+    // so PostgreSQL can prune old versions of that row during setup.
+    // The preview below still expands all 100,001 episodes at once.
+    for first in (2_i32..=100_001).step_by(1_000) {
+        let inserted = sqlx::query(
+            r#"WITH ids AS MATERIALIZED (
+                SELECT uuidv7() mid, uuidv7() fid, n
+                FROM generate_series($3::integer, $3::integer + 999) n
+            ), files AS (
+                INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
+                SELECT fid,$1,mid,'episode','/fixture/'||fid::text,fid::text,10 FROM ids RETURNING id
+            )
+            INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id)
+            SELECT mid,$2,s.id,fid,((n-1)/20000)+1,((n-1)%20000)+1,999
+            FROM ids JOIN files ON files.id=ids.fid
+            JOIN season_references s ON s.series_id=$2 AND s.season_number=((n-1)/20000)+1"#,
+        )
+        .bind(library().0)
+        .bind(series)
+        .bind(first)
+        .execute(&pool)
+        .await?;
+        assert_eq!(inserted.rows_affected(), 1_000);
+    }
     let source = collection_source(
         &pool,
         user,
@@ -2345,6 +2364,7 @@ async fn published_channels_isolate_playback_and_revoke_access_including_replays
     };
     let set =
         |visibility, expected_revision, shared_user_ids| SetVisibilityRequest {
+            channel_progress: None,
             visibility,
             expected_revision,
             shared_user_ids,
@@ -2477,5 +2497,198 @@ async fn published_channels_isolate_playback_and_revoke_access_including_replays
     publication.set_channel(id, set(Private, 4, vec![])).await?;
     assert!(channels.directory(other).await?.entries.is_empty());
     assert_eq!(channels.list(author).await?.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn group_position_and_individual_device_authority_do_not_leak_across_modes(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::sharing::{
+            ChannelProgress, SetVisibilityRequest, SharingVisibility::*,
+        },
+        database::{
+            repositories::{
+                channels::SharedChannelChange::*,
+                content_access::PostgresContentAccessRepository,
+                sharing::SharingRepository,
+            },
+            repository_ports::content_access::ContentAccessRepository,
+        },
+        domain::users::rbac::{UserPermissions, permissions::USERS_SHARE_WITH},
+    };
+    let author = owner(&pool).await?;
+    let guest = owner(&pool).await?;
+    let stranger = owner(&pool).await?;
+    let movie = media(&pool, false).await?;
+    let second = media(&pool, false).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let id = create(&repo, author, vec![movie, second]).await?.id;
+    let sharing = SharingRepository::new(
+        &pool,
+        &UserPermissions {
+            user_id: author,
+            permissions: [(USERS_SHARE_WITH.to_string(), true)].into(),
+            ..Default::default()
+        },
+    );
+    let set = |visibility, expected_revision, channel_progress| {
+        SetVisibilityRequest {
+            channel_progress,
+            visibility,
+            expected_revision,
+            shared_user_ids: if visibility == Shared {
+                vec![guest]
+            } else {
+                vec![]
+            },
+        }
+    };
+    let source = PostgresContentAccessRepository::new(pool.clone());
+    let host = source.resolve_corpus(author).await?;
+    let reader = source.resolve_corpus(guest).await?;
+    let other = source.resolve_corpus(stranger).await?;
+    let device = Uuid::now_v7();
+    let local = repo
+        .command(
+            author,
+            command(
+                &ChannelMode::default(),
+                &repo.session(author, id).await?,
+                device,
+                ChannelCommand::Start { channel_id: id },
+            ),
+        )
+        .await?;
+    let saved = local.session.unwrap();
+    assert!(
+        repo.channel_programme_for(&host, device, id, &reader)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        repo.channel_programme_for(&host, device, id, &host)
+            .await?
+            .unwrap()
+            .media_id,
+        movie
+    );
+    assert_eq!(
+        sharing
+            .set_channel(id, set(Shared, 1, None))
+            .await?
+            .channel_progress,
+        Some(ChannelProgress::Shared)
+    );
+    assert_eq!(
+        repo.channel_progress_for(&reader, id).await?,
+        ChannelProgress::Shared
+    );
+    assert!(
+        repo.channel_programme_for(&host, device, id, &reader)
+            .await?
+            .is_none()
+    );
+    assert!(repo.plan_shared_channel(&other, id, Start).await.is_err());
+    let first = repo.plan_shared_channel(&reader, id, Start).await?;
+    let simultaneous = repo.plan_shared_channel(&host, id, Start).await?;
+    let scene = first.current.as_ref().unwrap();
+    assert_eq!(scene.media_id, movie);
+    assert!(scene.record_history && !first.previous && first.next);
+    assert!(repo.commit_shared_channel(&first).await?);
+    assert!(!repo.commit_shared_channel(&simultaneous).await?);
+    let metadata = repo.access_for(guest, &[id]).await?;
+    let bookmark = metadata[&id].shared_bookmark.as_ref().unwrap();
+    assert_eq!(bookmark.position_ms, 0);
+    assert!(!bookmark.title.is_empty());
+    assert!(repo.access_for(stranger, &[id]).await?.is_empty());
+    assert_eq!(
+        repo.plan_shared_channel(&host, id, Start).await?.current,
+        first.current
+    );
+    let next = repo
+        .plan_shared_channel(&host, id, Next(scene.occurrence_id))
+        .await?;
+    let duplicate = repo
+        .plan_shared_channel(&reader, id, Next(scene.occurrence_id))
+        .await?;
+    assert!(repo.commit_shared_channel(&next).await?);
+    assert!(!repo.commit_shared_channel(&duplicate).await?);
+    assert!(
+        repo.plan_shared_channel(&host, id, Current(scene.occurrence_id))
+            .await
+            .is_err()
+    );
+    let later = next.current.unwrap();
+    assert_eq!(later.media_id, second);
+    assert!(next.previous && !next.next);
+    let previous = repo
+        .plan_shared_channel(&reader, id, Previous(later.occurrence_id))
+        .await?;
+    assert_eq!(previous.current.as_ref().unwrap().media_id, movie);
+    assert_ne!(
+        previous.current.as_ref().unwrap().occurrence_id,
+        scene.occurrence_id
+    );
+    assert_eq!(
+        sharing
+            .set_channel(id, set(Public, 2, Some(ChannelProgress::Individual)))
+            .await?
+            .channel_progress,
+        Some(ChannelProgress::Individual)
+    );
+    assert!(!repo.commit_shared_channel(&previous).await?);
+    assert!(
+        repo.access_for(guest, &[id]).await?[&id]
+            .shared_bookmark
+            .is_none()
+    );
+    assert_eq!(repo.session(author, id).await?, saved);
+    assert!(!repo.session(guest, id).await?.has_started);
+    assert!(
+        repo.channel_programme_for(&host, Uuid::now_v7(), id, &reader)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        repo.channel_programme_for(&host, device, id, &other)
+            .await?
+            .unwrap()
+            .media_id,
+        movie
+    );
+    assert_eq!(
+        sharing
+            .set_channel(id, set(Shared, 3, None))
+            .await?
+            .channel_progress,
+        Some(ChannelProgress::Individual)
+    );
+    assert!(
+        repo.channel_programme_for(&host, device, id, &other)
+            .await?
+            .is_none()
+    );
+    assert!(
+        repo.channel_programme_for(&host, device, id, &reader)
+            .await?
+            .is_some()
+    );
+    sharing
+        .set_channel(id, set(Shared, 4, Some(ChannelProgress::Shared)))
+        .await?;
+    assert_eq!(
+        repo.plan_shared_channel(&reader, id, Start)
+            .await?
+            .current
+            .unwrap(),
+        later
+    );
+    sharing.set_channel(id, set(Private, 5, None)).await?;
+    assert!(repo.plan_shared_channel(&reader, id, Start).await.is_err());
     Ok(())
 }

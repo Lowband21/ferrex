@@ -587,6 +587,8 @@ struct TenFootPlayerInputSnapshot {
     menu: Option<PlayerMenu>,
     choices: Vec<TrackChoice>,
     selected: Option<TrackChoice>,
+    can_play: bool,
+    can_seek: bool,
     can_previous: bool,
     can_next: bool,
     has_qualities: bool,
@@ -603,14 +605,14 @@ impl TenFootPlayerInputSnapshot {
         let overlay_visible = overlay_controls_visible(player);
         let viewport = player_viewport_size(state);
         let menu = active_menu(player);
+        let transport = crate::remote::party::transport(state);
 
         Self {
             has_internal_video,
-            can_previous: player
-                .queue
-                .as_ref()
-                .is_some_and(|queue| queue.can_previous),
-            can_next: player.queue.as_ref().is_some_and(|queue| queue.can_next),
+            can_play: transport.can_play(),
+            can_seek: transport.can_seek(player),
+            can_previous: transport.can_previous(player),
+            can_next: transport.can_next(player),
             has_qualities: player.quality_scale().is_some(),
             has_details: player.has_film_details(),
             has_story: player.story.available,
@@ -678,6 +680,12 @@ impl TenFootPlayerInputSnapshot {
             self.has_internal_video && self.overlay_visible,
         );
         for control in &mut controls {
+            if control.id.as_str() == PLAY_ID {
+                control.enabled &= self.can_play;
+            }
+            if matches!(control.id.as_str(), REWIND_ID | FORWARD_ID) {
+                control.enabled &= self.can_seek;
+            }
             if control.id.as_str() == PREVIOUS_ID {
                 control.enabled &= self.can_previous;
             }
@@ -846,14 +854,14 @@ impl TenFootPlayerInputSnapshot {
 
         match action {
             SpatialAction::Move(SpatialDirection::Left)
-                if !self.overlay_visible =>
+                if !self.overlay_visible && self.can_seek =>
             {
                 player_message(PlayerMessage::SeekRelativeWithoutControls(
                     SEEK_BACKWARD_COURSE,
                 ))
             }
             SpatialAction::Move(SpatialDirection::Right)
-                if !self.overlay_visible =>
+                if !self.overlay_visible && self.can_seek =>
             {
                 player_message(PlayerMessage::SeekRelativeWithoutControls(
                     SEEK_FORWARD_COURSE,
@@ -1131,14 +1139,15 @@ fn overlay(
     let width = viewport.width / scale;
     let height = viewport.height / scale;
     let stacked = PlayerOverlayLayout::stacked(width);
-    let focused_id = focused_id_for_focusables(
-        &TenFootPlayerInputSnapshot::from_state(state).focusables(),
-    )
-    .as_str()
-    .to_owned();
+    let controls = TenFootPlayerInputSnapshot::from_state(state);
+    let focused_id = focused_id_for_focusables(&controls.focusables())
+        .as_str()
+        .to_owned();
     let title = player.display_title().unwrap_or("Now playing");
 
-    let status = player_status_label(player);
+    let status = crate::remote::party::transport(state)
+        .hint()
+        .unwrap_or_else(|| player_status_label(player));
     let duration = player.source_duration.unwrap_or(player.last_valid_duration);
     let remaining = (duration - player.last_valid_position).max(0.0);
     let ratio = progress_ratio(player.last_valid_position, duration);
@@ -1168,10 +1177,14 @@ fn overlay(
     .style(top_gradient_style);
 
     let progress_layout = PlayerOverlayLayout::progress_rect(width, height);
-    let seek = container(
-        mouse_area(progress_bar(ratio, scale))
-            .on_press(PlayerMessage::SeekBarPressed),
-    )
+    let bar = progress_bar(ratio, scale);
+    let seek = container(if controls.can_seek {
+        mouse_area(bar)
+            .on_press(PlayerMessage::SeekBarPressed)
+            .into()
+    } else {
+        bar
+    })
     .width(Length::Fixed(progress_layout.width * scale));
 
     let transport = row![
@@ -1182,10 +1195,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
-            player
-                .queue
-                .as_ref()
-                .is_some_and(|queue| queue.can_previous),
+            controls.can_previous,
         ),
         transport_button(
             REWIND_ID,
@@ -1194,7 +1204,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
-            player.seek_controls_enabled(),
+            controls.can_seek,
         ),
         transport_button(
             PLAY_ID,
@@ -1207,7 +1217,7 @@ fn overlay(
             &focused_id,
             true,
             scale,
-            true,
+            controls.can_play,
         ),
         transport_button(
             FORWARD_ID,
@@ -1216,7 +1226,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
-            player.seek_controls_enabled(),
+            controls.can_seek,
         ),
         transport_button(
             NEXT_ID,
@@ -1225,7 +1235,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
-            player.queue.as_ref().is_some_and(|queue| queue.can_next),
+            controls.can_next,
         ),
     ]
     .spacing(PlayerOverlayLayout::TRANSPORT_GAP * scale)
@@ -1678,6 +1688,16 @@ fn player_status_label(player: &PlayerDomainState) -> &'static str {
 }
 
 fn action_label(state: &State, focused_id: &str) -> String {
+    if matches!(
+        crate::remote::party::transport(state),
+        ferrex_player_playback::controls::Transport::Shared { .. }
+    ) {
+        match focused_id {
+            PREVIOUS_ID => return "Previous title".into(),
+            NEXT_ID => return "Next title".into(),
+            _ => {}
+        }
+    }
     if let Some(queue) = &state.domains.player.state.queue {
         match focused_id {
             NEXT_ID => return queue.next_label.clone(),
@@ -2726,6 +2746,8 @@ mod tests {
             menu,
             choices,
             selected: None,
+            can_play: true,
+            can_seek: true,
             can_previous: true,
             can_next: true,
             has_qualities: true,
@@ -2787,6 +2809,31 @@ mod tests {
             input.handle_action(SpatialAction::Activate),
             DomainMessage::NoOp
         ));
+    }
+
+    #[test]
+    fn individual_channel_guests_skip_transport_but_keep_local_controls() {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        *overlay_runtime() = OverlayRuntime::default();
+        let mut snapshot = completion_snapshot(None, Vec::new());
+        snapshot.can_play = false;
+        snapshot.can_seek = false;
+        snapshot.can_previous = false;
+        snapshot.can_next = false;
+        let controls = snapshot.focusables();
+        for id in [PLAY_ID, REWIND_ID, FORWARD_ID, NEXT_ID, PREVIOUS_ID] {
+            assert!(!controls.iter().any(|c| c.id.as_str() == id && c.enabled));
+        }
+        for id in [AUDIO_ID, SUBTITLE_ID, EXIT_ID] {
+            assert!(controls.iter().any(|c| c.id.as_str() == id && c.enabled));
+        }
+        snapshot.overlay_visible = false;
+        for direction in [SpatialDirection::Left, SpatialDirection::Right] {
+            assert!(matches!(
+                snapshot.handle_action(SpatialAction::Move(direction)),
+                DomainMessage::Player(PlayerMessage::ShowControls)
+            ));
+        }
     }
 
     #[test]

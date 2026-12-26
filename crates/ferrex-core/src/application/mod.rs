@@ -16,7 +16,7 @@ pub mod rbac_bootstrap;
 #[cfg(feature = "database")]
 pub mod unit_of_work;
 
-/// Deterministic private channel playback transitions.
+/// Channel playback, programming and navigation for individual and shared progress.
 pub mod channels;
 pub mod lab_selection;
 pub mod story;

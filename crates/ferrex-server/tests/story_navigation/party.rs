@@ -1,146 +1,16 @@
 //! Two real device logins and sockets, one paused server clock.
+pub(super) use super::screens::device_login;
+use super::screens::{Screen, disconnect};
 use super::*;
 use anyhow::Context;
-use ferrex_core::{
-    api::{routes::v1, types::story::together::*},
-    domain::users::auth::device::Platform,
-};
+use ferrex_core::api::types::story::together::*;
 use ferrex_remote_core::{party::*, wire::*};
-use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Message, client::IntoClientRequest},
-};
-
 #[path = "../fixtures/home_rows.rs"]
 #[allow(dead_code)]
 mod catalog;
 
-struct Screen {
-    auth: String,
-    socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
-}
-
-// WebSocket tasks can outlive the HTTP server. Disconnect both screens
-// and close the pool before SQLx removes this test's database.
-async fn disconnect(
-    mut screens: [Screen; 2],
-    console: Console,
-    pool: PgPool,
-) -> Result<()> {
-    console.state.context().remote().shutdown();
-    for screen in &mut screens {
-        // Let both upgrade tasks finish. A permission change can have
-        // closed a link before the server's shutdown signal arrives.
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while let Some(Ok(frame)) = screen.socket.next().await {
-                if frame.is_close() {
-                    break;
-                }
-            }
-        })
-        .await
-        .context("test server did not close a party socket")?;
-        let _ = screen.socket.close(None).await;
-    }
-    drop(screens);
-    finish_server(console, pool).await
-}
-
-pub(super) async fn device_login(c: &Console, user: &str) -> Result<String> {
-    let id = Uuid::new_v4();
-    let answer = c.server.post(v1::auth::device::LOGIN)
-            .add_header("user-agent","FerrexAndroid/1.0 (Android TV)")
-            .json(&json!({"username":user,"password":"Password#123","remember_device":false,
-                "device_info":{
-                    "device_id":id,"device_name":"Story screen","platform":Platform::Android,
-                    "app_version":"2.3.4","hardware_id":format!("screen-{user}")
-                }})).await;
-    answer.assert_status_ok();
-    let body: Value = answer.json();
-    Ok(format!(
-        "Bearer {}",
-        body["data"]["access_token"].as_str().context("login")?
-    ))
-}
-
 impl Screen {
-    async fn connect(c: &Console, user: &str) -> Result<Self> {
-        let auth = device_login(c, user).await?;
-        let mut url = c.server.server_address().unwrap();
-        url.set_scheme("ws").unwrap();
-        url.set_path("/api/v1/remote");
-        let mut request = url.as_str().into_client_request()?;
-        request.headers_mut().insert("Authorization", auth.parse()?);
-        let (socket, _) = connect_async(request).await?;
-        let mut screen = Self { auth, socket };
-        screen
-            .send(ClientFrame::Hello(Hello {
-                protocol: PROTOCOL,
-                party_version: Some(PARTY_VERSION),
-                run: Uuid::new_v4(),
-                roles: Limited::new(vec![
-                    LinkRole::Controller,
-                    LinkRole::Output,
-                ])
-                .unwrap(),
-                platform: Text::new("desktop").unwrap(),
-                caps: Caps {
-                    video: true,
-                    audio: true,
-                },
-                state: DeviceState {
-                    name: Text::new("Screen").unwrap(),
-                    accepts_remote_start: true,
-                    background: false,
-                    volume_ppm: 1_000_000,
-                    session: None,
-                    last_intents: Limited::default(),
-                },
-            }))
-            .await?;
-        Ok(screen)
-    }
-
-    async fn send(&mut self, frame: ClientFrame) -> Result<()> {
-        self.socket
-            .send(Message::Text(serde_json::to_string(&frame)?.into()))
-            .await?;
-        Ok(())
-    }
-
-    async fn request(&mut self, request: PartyRequest) -> Result<()> {
-        self.send(ClientFrame::Intent {
-            id: Uuid::new_v4(),
-            intent: Intent::Party { request },
-        })
-        .await
-    }
-
-    async fn snapshot(
-        &mut self,
-        accept: impl Fn(&PartySnapshot) -> bool,
-    ) -> Result<PartySnapshot> {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            loop {
-                let frame =
-                    self.socket.next().await.context("room closed")??;
-                match serde_json::from_str::<ServerFrame>(frame.to_text()?)? {
-                    ServerFrame::Party(
-                        PartyEvent::Changed { snapshot }
-                        | PartyEvent::Joined { snapshot, .. },
-                    ) if accept(&snapshot) => return Ok(snapshot),
-                    ServerFrame::Party(PartyEvent::Refused {
-                        problem, ..
-                    }) => anyhow::bail!("room admission failed {problem:?}"),
-                    _ => {}
-                }
-            }
-        })
-        .await?
-    }
-
     async fn join_story(
         &self,
         c: &Console,
@@ -238,8 +108,8 @@ async fn two_screens(pool: PgPool, trial: Trial) -> Result<()> {
         .assert_status_ok();
     let before = ordinary(&pool).await?;
 
-    let mut host = Screen::connect(&c, "anna").await?;
-    let mut guest = Screen::connect(&c, "ben").await?;
+    let mut host = Screen::connect(&c, "anna", PARTY_VERSION).await?;
+    let mut guest = Screen::connect(&c, "ben", PARTY_VERSION).await?;
     let create = PartyRequest::Create {
         target: PartyTarget {
             item: catalog::id(2),

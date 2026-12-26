@@ -123,7 +123,7 @@ final class WatchPartyLinkTests: XCTestCase {
         try await expect { first.sent.count == 1 && first.waiting != nil }
         guard case .hello(let hello) = first.sent[0] else { return XCTFail("Hello must go first") }
         XCTAssertFalse(hello.state.acceptsRemoteStart)
-        XCTAssertEqual(hello.partyVersion, 3)
+        XCTAssertEqual(hello.partyVersion, 4)
         let welcome: [String: Any] = ["Welcome": ["boot_id": boot, "server_us": time.us, "party_version": 1,
             "you": ["account_id": account, "client_device_id": identity.deviceID.uuidString]] as [String: Any]]
         try first.deliver(welcome)

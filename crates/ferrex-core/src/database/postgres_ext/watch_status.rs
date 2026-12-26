@@ -225,6 +225,19 @@ impl PostgresDatabase {
             .begin_ordinary_viewing_authorized(corpus, device, request)
             .await
     }
+    /// Only the authenticated hub may supply an admission for this screen.
+    pub async fn begin_channel_screen_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device: Uuid,
+        request: &crate::domain::watch::BeginOrdinaryViewingRequest,
+        screen: crate::database::repositories::channels::ChannelScreen,
+    ) -> Result<crate::domain::watch::OrdinaryViewingBinding> {
+        self.watch_status_repository()
+            .begin_screen(corpus, device, request, Some(screen))
+            .await
+    }
+
     pub async fn observe_ordinary_viewing_authorized(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,

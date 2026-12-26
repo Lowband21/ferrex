@@ -1265,6 +1265,13 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
                 result: Ok(prepared),
             },
         ));
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        assert!(data(&state).submitted.is_none());
+        crate::remote::party::admit_test_channel(
+            &mut state,
+            keys[17].channel_id,
+        )
+        .await;
         let original = state
             .domains
             .ui

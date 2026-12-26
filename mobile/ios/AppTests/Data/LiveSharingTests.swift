@@ -5,6 +5,19 @@ import FerrexConnectFfi
 @testable import FerrexClient
 
 final class LiveSharingTests: XCTestCase {
+    func testChangingOnlyChannelProgressUsesTheAudienceRevision() throws {
+        let json = Data(#"{"visibility":"public","revision":12,"is_owner":true,"can_share_with_users":false,"channel_progress":"shared"}"#.utf8)
+        var draft = SharingDraft(try JSONDecoder().decode(SharingSettings.self, from: json))
+        XCTAssertNil(draft.change)
+        draft.progress = .individual
+        let change = try XCTUnwrap(draft.change)
+        XCTAssertEqual(change.expectedRevision, 12)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any])
+        XCTAssertEqual(payload["channel_progress"] as? String, "individual")
+        draft.visibility = .owner
+        XCTAssertNil(try XCTUnwrap(draft.change).progress)
+    }
+
     func testSelectionIsBoundToPermissionAndReplacedByOtherVisibilities() throws {
         let first = UUID(), second = UUID()
         let users = [SharingPerson(id: first, displayName: "Alex", username: "first"),
@@ -31,6 +44,11 @@ final class LiveSharingTests: XCTestCase {
     }
 
     func testChannelAccessWorksWithBothDefinitionShapesAndEarlierServers() throws {
+        let group = Data(#"{"status":"success","data":[{"kind":"personal","definition":{"id":"a","access":{"visibility":"shared","is_owner":false,"channel_progress":"shared","shared_bookmark":{"title":"The pilot","position_ms":32000}}}}]}"#.utf8)
+        let programme = try XCTUnwrap(SharingAccess.channels(group)["a"])
+        XCTAssertEqual(programme.progress, .shared)
+        XCTAssertEqual(programme.bookmark?.title, "The pilot")
+        XCTAssertEqual(programme.bookmark?.position, 32_000)
         let response = Data(#"{"status":"success","data":[{"kind":"personal","definition":{"id":"a","access":{"visibility":"shared","is_owner":false}}},{"id":"b","access":{"visibility":"public","is_owner":true}},{"id":"c"}]}"#.utf8)
         let access = try SharingAccess.channels(response)
         XCTAssertEqual(access["a"]?.isOwner, false)

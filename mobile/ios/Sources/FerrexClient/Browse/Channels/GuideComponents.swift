@@ -172,6 +172,7 @@ struct GuideRow: View {
     private var note: String? {
         if card.unavailable { return "Unavailable" }
         if card.archived { return "Archived" }
+        if access?.progress == .shared { return "Shared progress" }
         if mode?.active == card.id && mode?.onThisDevice == false { return "Selected on another device" }
         if saved?.phase == .waiting { return "Waiting for new episodes" }
         if saved?.phase == .needsAttention { return "Needs attention" }
@@ -194,7 +195,12 @@ struct GuideRow: View {
                                 .font(.caption).foregroundStyle(GuideInk.quiet)
                         }
                         if let note { Text(note).font(.subheadline).foregroundStyle(GuideInk.quiet) }
-                        if !card.archived, !card.unavailable, let saved, saved.item != nil,
+                        if access?.progress == .shared {
+                            if !card.archived, !card.unavailable, let place = access?.bookmark {
+                                Text(place.title).font(.subheadline).foregroundStyle(ShellPalette.text)
+                                ChannelProgress(position: place.position, duration: nil)
+                            }
+                        } else if !card.archived, !card.unavailable, let saved, saved.item != nil,
                            saved.phase == .paused || saved.phase == .playing {
                             if let programme { Text(programme).font(.subheadline).foregroundStyle(ShellPalette.text) }
                             ChannelProgress(position: saved.positionMs, duration: saved.durationMs)
@@ -300,7 +306,7 @@ struct ProgrammeLine: View {
         if let ms = row.durationMS, ms > 0 {
             parts.append("\(ms / 60_000 + (ms % 60_000 == 0 ? 0 : 1)) min")
         }
-        if row.turn?.independent == true { parts.append("Separate progress") }
+        if row.turn?.independent == true { parts.append("Independent") }
         return parts.joined(separator: " · ")
     }
 }

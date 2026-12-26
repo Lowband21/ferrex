@@ -179,7 +179,7 @@ class PhoneRouteStateTest {
             val owner = OrdinaryPlaybackOwner(host, rxEndpoint(), object : OrdinaryViewingTransport {
                 override val scope = rxEndpoint()
                 override fun current() = true
-                override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> {
+                override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> {
                     begins++
                     return OrdinaryHttpResult.Success(response.await())
                 }
@@ -204,7 +204,7 @@ class PhoneRouteStateTest {
             val receivedOwner = OrdinaryPlaybackOwner(host, rxEndpoint(), object : OrdinaryViewingTransport {
                 override val scope = rxEndpoint()
                 override fun current() = true
-                override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Received Prepared must not Begin")
+                override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Received Prepared must not Begin")
                 override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
                     val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
                     return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(request.commandId, viewingId, request.eventSequence,
@@ -441,7 +441,7 @@ class PhoneRouteStateTest {
                         val receiver = OrdinaryPlaybackOwner(host, endpoint, object : OrdinaryViewingTransport {
                             override val scope = endpoint
                             override fun current() = true
-                            override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Received must not Begin")
+                            override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Received must not Begin")
                             override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
                                 val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
                                 return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(observation.commandId, viewingId, observation.eventSequence,

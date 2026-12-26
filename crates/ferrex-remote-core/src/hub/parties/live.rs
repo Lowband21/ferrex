@@ -1,0 +1,555 @@
+//! Direct channel admission. The first screen of an individual channel keeps
+//! its native session and only supplies a clock. Shared channels use an
+//! ordinary room clock and a separately persisted channel programme.
+//! Invitations, copied lineups and same-account device routes cannot enter
+//! this path. Every join and every new occurrence goes through the resolver.
+use super::*;
+mod playback;
+mod publisher;
+mod waiting;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelCheck {
+    Tune {
+        alone: bool,
+    },
+    Follow {
+        device: DeviceKey,
+        launch: Uuid,
+        target: PartyTarget,
+    },
+    Current {
+        occurrence: Uuid,
+    },
+    Step {
+        occurrence: Uuid,
+        previous: bool,
+    },
+    // Held locally while the first screen opens or the group changes titles.
+    Waiting,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelPresenter {
+    pub device: DeviceKey,
+    pub launch: Uuid,
+    pub member: Uuid,
+    pub name: Text,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveChannel {
+    pub link: ChannelLink,
+    pub presenter: Option<ChannelPresenter>,
+    pub title: Text,
+    pub occurrence: Uuid,
+    pub record_history: bool,
+}
+
+/// Only an explicit Local grant may start an account's own channel.
+/// An empty shared schedule is still a successful access check.
+#[derive(Debug, Clone)]
+pub enum ChannelGrant {
+    Local,
+    Empty,
+    Programme {
+        live: Box<LiveChannel>,
+        media: PartyMedia,
+        position_us: u64,
+    },
+}
+
+/// The ordinary viewing ledger belongs to each account. Only one confirmed
+/// renderer checkpoints the shared bookmark, independently of which viewer
+/// last operated transport. A successor assumes that role when it moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelParticipation {
+    pub channel: Uuid,
+    pub shared: bool,
+    pub record_history: bool,
+    pub checkpoint: bool,
+}
+
+#[derive(Debug)]
+struct Feed {
+    source: DeviceKey,
+    admission: Uuid,
+    sample: Option<ChannelOutput>,
+    updated: u64,
+}
+
+impl Feed {
+    fn check(&self) -> ChannelCheck {
+        match self.sample {
+            None => ChannelCheck::Waiting,
+            Some(s) => ChannelCheck::Follow {
+                device: self.source,
+                launch: s.launch,
+                target: s.target,
+            },
+        }
+    }
+
+    fn position(&self, now: Now) -> Option<(bool, u64)> {
+        let s = self.sample?;
+        let elapsed = if s.playing {
+            now.us.saturating_sub(self.updated)
+        } else {
+            0
+        };
+        Some((s.playing, s.position_us.saturating_add(elapsed)))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct PendingChange {
+    link: LinkId,
+    request: Uuid,
+    check: PartyCheck,
+    deadline: u64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Channels {
+    feeds: BTreeMap<Uuid, Feed>,
+    pub(super) changes: BTreeMap<Uuid, PendingChange>,
+}
+
+impl Room {
+    /// The host retains its seat during reconnect, but its player may be
+    /// paused or offline. Let one connected screen save the group's place
+    /// until the host has authenticated and rejoined.
+    fn bookmark_writer(&self) -> DeviceKey {
+        self.screens
+            .iter()
+            .filter(|screen| screen.link.is_some())
+            .min_by_key(|screen| screen.key != self.host)
+            .map_or(self.host, |screen| screen.key)
+    }
+
+    pub(super) fn presenter(&self) -> Option<(DeviceKey, Uuid)> {
+        let live = self.live.as_ref()?;
+        Some((live.presenter.as_ref()?.device, live.link.channel))
+    }
+
+    pub(super) fn presenter_member(&self) -> Option<PartyMember> {
+        let p = self.live.as_ref()?.presenter.as_ref()?;
+        Some(PartyMember {
+            id: p.member,
+            name: p.name.clone(),
+            platform: Text::new("Channel").unwrap(),
+            health: PartyHealth::Ready,
+            host: true,
+            can_host: false,
+            yours: false,
+        })
+    }
+}
+
+impl Parties {
+    fn live_room(&self, channel: Uuid) -> Option<&Room> {
+        self.rooms.values().find(|r| {
+            r.live.as_ref().is_some_and(|c| c.link.channel == channel)
+        })
+    }
+
+    fn channel_check(
+        &self,
+        key: DeviceKey,
+        channel: Uuid,
+        alone: bool,
+    ) -> ChannelCheck {
+        if !alone {
+            if self
+                .live_room(channel)
+                .is_some_and(|r| self.channels.changes.contains_key(&r.id))
+            {
+                return ChannelCheck::Waiting;
+            }
+            if let Some(feed) = self.channels.feeds.get(&channel) {
+                if feed.source != key {
+                    return feed.check();
+                }
+            } else if let Some(occurrence) =
+                self.live_room(channel).and_then(|r| r.occurrence)
+            {
+                return ChannelCheck::Current { occurrence };
+            }
+        }
+        ChannelCheck::Tune { alone }
+    }
+}
+
+impl HubCore {
+    /// Server-side binding, never accepted from the viewing request.
+    pub fn channel_screen(
+        &self,
+        key: DeviceKey,
+    ) -> Option<ChannelParticipation> {
+        let room =
+            self.parties.rooms.get(self.parties.membership.get(&key)?)?;
+        let live = room.live.as_ref()?;
+        let separate_account = live
+            .presenter
+            .as_ref()
+            .is_none_or(|p| p.device.account_id != key.account_id);
+        Some(ChannelParticipation {
+            channel: live.link.channel,
+            shared: room.shared,
+            record_history: live.record_history && separate_account,
+            checkpoint: room.shared && room.bookmark_writer() == key,
+        })
+    }
+
+    pub(super) fn channel_admission(
+        &self,
+        admission: &Admission,
+    ) -> Option<(Uuid, bool)> {
+        match admission {
+            Admission::Tune { channel, alone } => Some((*channel, *alone)),
+            Admission::Restore(output) => Some((output.channel, false)),
+            Admission::Refresh { room } | Admission::Join { room, .. } => {
+                let live = self.parties.rooms.get(room)?.live.as_ref()?;
+                Some((live.link.channel, false))
+            }
+            Admission::Create { .. } => None,
+        }
+    }
+
+    pub(super) fn request_channel(
+        &mut self,
+        link: LinkId,
+        request: Uuid,
+        (channel, alone): (Uuid, bool),
+        admission: Admission,
+        now: Now,
+    ) {
+        let Some(key) = self.key_for(link) else {
+            return;
+        };
+        if self.devices[&key].party_version < CHANNEL_VERSION {
+            self.refuse_party(link, request, PartyProblem::Unavailable, now);
+            return;
+        }
+        let action = match &admission {
+            Admission::Restore(output) => ChannelCheck::Follow {
+                device: key,
+                launch: output.launch,
+                target: output.target,
+            },
+            _ => self.parties.channel_check(key, channel, alone),
+        };
+        let check = self.next_check(PartyLookup::Channel {
+            channel,
+            action,
+            viewers: Vec::new(),
+        });
+        self.parties.pending.insert(
+            link,
+            PendingAccess {
+                check: check.clone(),
+                request,
+                admission,
+                deadline: now.us.saturating_add(ACCESS_TIMEOUT),
+            },
+        );
+        if action != ChannelCheck::Waiting {
+            self.effects.push(Effect::CheckParty { link, check });
+        }
+    }
+
+    pub(super) fn channel_access(
+        &mut self,
+        link: LinkId,
+        check: PartyCheck,
+        grant: Option<PartyGrant>,
+        now: Now,
+    ) {
+        let PartyLookup::Channel {
+            channel, action, ..
+        } = *check.lookup
+        else {
+            return;
+        };
+        if self
+            .parties
+            .pending
+            .get(&link)
+            .is_none_or(|p| p.check != check)
+        {
+            self.change_result(link, check, grant, now);
+            return;
+        }
+        let Some(key) = self.key_for(link) else {
+            return;
+        };
+        // A simultaneous first play or title change can supersede even
+        // a negative result. Recheck only against another live selection.
+        // Losing a host cannot turn a guest into a local playback owner.
+        if !self
+            .parties
+            .pending
+            .get(&link)
+            .is_some_and(|p| matches!(p.admission, Admission::Restore(_)))
+            && !matches!(action, ChannelCheck::Tune { alone: true })
+        {
+            let actual = self.parties.channel_check(key, channel, false);
+            if actual != action
+                && !matches!(actual, ChannelCheck::Tune { .. })
+                && self.recheck_channel(link, channel, actual, now)
+            {
+                return;
+            }
+        }
+        let pending = self.parties.pending.remove(&link).unwrap();
+        let request = pending.request;
+        if let Admission::Restore(output) = pending.admission {
+            self.restore_presenter(link, key, request, output, grant, now);
+            return;
+        }
+        let Some(grant) = grant else {
+            if !matches!(pending.admission, Admission::Tune { .. }) {
+                self.drop_member(key, Some(PartyProblem::Unavailable), now);
+            }
+            if !request.is_nil() {
+                self.refuse_party(
+                    link,
+                    request,
+                    PartyProblem::Unavailable,
+                    now,
+                );
+            }
+            return;
+        };
+        let alone = matches!(action, ChannelCheck::Tune { alone: true });
+        let actual = self.parties.channel_check(key, channel, alone);
+        if actual != action {
+            if !request.is_nil() {
+                self.refuse_party(link, request, PartyProblem::Changed, now);
+            }
+            return;
+        }
+        if matches!(action, ChannelCheck::Tune { .. })
+            && matches!(grant.live, Some(ChannelGrant::Local))
+        {
+            if !matches!(pending.admission, Admission::Tune { .. }) {
+                return;
+            }
+            let publish = !alone && grant.can_host;
+            if publish
+                && let Some(feed) = self
+                    .parties
+                    .channels
+                    .feeds
+                    .get_mut(&channel)
+                    .filter(|f| f.source == key)
+            {
+                feed.admission = request;
+            } else {
+                self.stop_presenting(key, now);
+                if publish {
+                    self.parties.channels.feeds.insert(
+                        channel,
+                        Feed {
+                            source: key,
+                            admission: request,
+                            sample: None,
+                            updated: now.us,
+                        },
+                    );
+                }
+            }
+            self.party_send(
+                link,
+                PartyEvent::ChannelReady {
+                    request,
+                    channel,
+                    publish,
+                },
+                now,
+            );
+            return;
+        }
+        let (live, media, position_us) = match grant.live.as_ref() {
+            Some(ChannelGrant::Programme {
+                live,
+                media,
+                position_us,
+            }) if live.link.channel == channel
+                && !alone
+                && !live.occurrence.is_nil() =>
+            {
+                (live.as_ref(), media, *position_us)
+            }
+            Some(ChannelGrant::Empty)
+                if matches!(action, ChannelCheck::Tune { alone: false }) =>
+            {
+                self.refuse_party(
+                    link,
+                    request,
+                    PartyProblem::NoProgramme,
+                    now,
+                );
+                return;
+            }
+            _ => {
+                self.refuse_party(
+                    link,
+                    request,
+                    PartyProblem::Unavailable,
+                    now,
+                );
+                return;
+            }
+        };
+        let authorized = match action {
+            ChannelCheck::Follow {
+                device,
+                launch,
+                target,
+            } => {
+                grant.can_join
+                    && target == media.target()
+                    && live.presenter.as_ref().is_some_and(|p| {
+                        p.device == device && p.launch == launch
+                    })
+                    && self
+                        .devices
+                        .get(&device)
+                        .is_some_and(|d| d.link.is_some())
+            }
+            ChannelCheck::Tune { alone: false } => {
+                grant.can_host && live.presenter.is_none()
+            }
+            ChannelCheck::Current { occurrence } => {
+                live.presenter.is_none()
+                    && occurrence == live.occurrence
+                    && self.parties.live_room(channel).is_some_and(|r| {
+                        if key == r.host {
+                            grant.can_host
+                        } else {
+                            grant.can_join
+                        }
+                    })
+            }
+            _ => false,
+        };
+        if !authorized {
+            if !matches!(pending.admission, Admission::Tune { .. }) {
+                self.drop_member(key, Some(PartyProblem::Unavailable), now);
+            }
+            if !request.is_nil() {
+                self.refuse_party(
+                    link,
+                    request,
+                    PartyProblem::Unavailable,
+                    now,
+                );
+            }
+            return;
+        }
+        let id = if let Some(room) = self.parties.live_room(channel) {
+            if room.target() != Some(media.target())
+                || room.occurrence != Some(live.occurrence)
+                || room.shared != live.presenter.is_none()
+                || self.parties.channels.changes.contains_key(&room.id)
+            {
+                if !request.is_nil() {
+                    self.refuse_party(
+                        link,
+                        request,
+                        PartyProblem::Changed,
+                        now,
+                    );
+                }
+                return;
+            }
+            match pending.admission {
+                Admission::Refresh { room: id } if id == room.id => {
+                    if let Some(screen) =
+                        self.parties.rooms.get_mut(&id).and_then(|r| {
+                            r.screens
+                                .iter_mut()
+                                .find(|s| s.key == key && s.link == Some(link))
+                        })
+                    {
+                        screen.refresh_at =
+                            now.us.saturating_add(ACCESS_INTERVAL);
+                        screen.can_host = grant.can_host;
+                    }
+                    return;
+                }
+                Admission::Join {
+                    room: id,
+                    via: Via::Resume,
+                } if id == room.id
+                    && self.parties.membership.get(&key) == Some(&id) => {}
+                Admission::Tune { .. }
+                    if !self.parties.membership.contains_key(&key) =>
+                {
+                    if room.screens.len() + usize::from(!room.shared)
+                        >= MAX_SCREENS
+                    {
+                        self.refuse_party(
+                            link,
+                            request,
+                            PartyProblem::Full,
+                            now,
+                        );
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            room.id
+        } else {
+            if !matches!(pending.admission, Admission::Tune { .. })
+                || self.parties.membership.contains_key(&key)
+                || self.parties.rooms.contains_key(&grant.room)
+            {
+                return;
+            }
+            let (playing, position_us) = self
+                .parties
+                .channels
+                .feeds
+                .get(&channel)
+                .and_then(|f| f.position(now))
+                .unwrap_or((false, position_us));
+            let host = live.presenter.as_ref().map_or(key, |p| p.device);
+            let id = grant.room;
+            self.parties.rooms.insert(
+                id,
+                Room {
+                    awaiting_output: live.presenter.is_none(),
+                    id,
+                    live: Some(live.clone()),
+                    host,
+                    code: grant.code.clone(),
+                    shared: live.presenter.is_none(),
+                    version: CHANNEL_VERSION,
+                    automatic: false,
+                    occurrence: Some(live.occurrence),
+                    channel: None,
+                    queue: Vec::new(),
+                    queue_revision: 1,
+                    blocked: false,
+                    media: Some(media.clone()),
+                    expires: now.us.saturating_add(ROOM_LIFETIME),
+                    screens: Vec::new(),
+                    timeline: PlaybackTimeline {
+                        clock_id: self.boot_id,
+                        anchor_us: now.us,
+                        position_us: position_us
+                            .min(media.duration_us.unwrap_or(MAX_POSITION)),
+                        rate_ppm: if playing { 1_000_000 } else { 0 },
+                    },
+                    revision: 1,
+                    sequence: 0,
+                },
+            );
+            id
+        };
+        self.admit_screen((key, link), id, request, grant, &[], now);
+    }
+}

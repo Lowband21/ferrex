@@ -177,6 +177,32 @@ fn bind_io(state: &mut State, authority: personal::model::Authority) {
 
 pub(super) fn update(
     state: &mut State,
+    message: personal::Message,
+) -> Task<DomainMessage> {
+    use personal::Message::{Play, PlayAlone, Resume};
+    if let Play(id) | Resume(id) | PlayAlone(id) = message {
+        let resume = matches!(message, Resume(_))
+            || (matches!(message, PlayAlone(_))
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .boards
+                    .get(&id)
+                    .is_some_and(|b| b.has_started));
+        return super::tuning::Start::Personal { resume }.tune(
+            state,
+            id,
+            matches!(message, PlayAlone(_)),
+        );
+    }
+    update_local(state, message)
+}
+
+pub(super) fn update_local(
+    state: &mut State,
     mut message: personal::Message,
 ) -> Task<DomainMessage> {
     let bound = synchronize(state);
@@ -243,10 +269,10 @@ pub(super) fn update(
                 .unwrap_or_else(Task::none);
         return Task::batch([bound, returned, synchronize(state)]);
     }
-    if crate::remote::party::continuous(state)
-        && let (personal::Message::Play(id)
+    if crate::remote::party::invitation(state)
+        && let personal::Message::Play(id)
         | personal::Message::Resume(id)
-        | personal::Message::TakeOver(id)) = &message
+        | personal::Message::TakeOver(id) = &message
     {
         let channels = &state.domains.ui.state.channels;
         let listing = channels

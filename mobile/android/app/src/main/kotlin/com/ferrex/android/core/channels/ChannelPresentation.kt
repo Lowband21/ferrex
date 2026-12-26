@@ -1,5 +1,43 @@
 package com.ferrex.android.core.channels
 
+import com.ferrex.android.core.collections.ChannelProgress
+
+/** The guide offers the same primary choice on a phone and on TV. An
+ * existing device lease only requires confirmation for the separate start. */
+internal class ChannelPlayChoices(private val progress: ChannelProgress?, val elsewhere: Boolean) {
+    val shared get() = progress == ChannelProgress.Shared
+    val individual get() = progress == ChannelProgress.Individual
+    val confirmPrimary get() = elsewhere && progress == null
+    val primary get() = when {
+        shared -> "Play together"
+        individual && elsewhere -> "Join playback"
+        else -> null
+    }
+    val separate get() = if (elsewhere) "Move playback here" else "Play on my own"
+    val explanation get() = progress?.explanation
+
+    // A local reply means there was no group to join. Only an explicit
+    // separate start can take another screen's individual session.
+    fun canStartLocally(alone: Boolean) = !shared && (!individual || !elsewhere || alone)
+
+    fun playLabel(model: ChannelBoardReadModel): String {
+        val finite = model as? ChannelBoardReadModel.Finite
+        return primary ?: when (model.localPlay.action) {
+            ChannelLocalPlayAction.Together -> "Play together"
+            ChannelLocalPlayAction.TakeOver -> if (elsewhere) separate else "Switch here"
+            ChannelLocalPlayAction.Start ->
+                if (finite?.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
+            ChannelLocalPlayAction.Switch -> "Switch channel"
+            ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
+            ChannelLocalPlayAction.Resume -> if (finite?.updated != null) "Resume current" else "Resume"
+            null -> "Play channel"
+        }
+    }
+}
+
+internal val ChannelBoardReadModel.playChoices get() =
+    ChannelPlayChoices(board.access?.channel_progress, localPlay.reason == "channel_playback_owned_by_another_device")
+
 /** Artwork and series names can arrive while the player opens. Match the
  * original authorized summary and occurrence, independent of display metadata. */
 internal fun ChannelHomeReadState.matchesHomePlayback(expected: ChannelHomeReadKey, card: ChannelHomeCardPresentation): Boolean {
@@ -18,7 +56,7 @@ internal fun ChannelFeatureReadModel.canPlayFromHome(card: ChannelHomeCardPresen
     val model = board ?: return false
     val mode = playbackMode ?: return false
     val device = fence?.binding?.deviceId ?: return false
-    if (model.board.channelId != card.channelId || model.localPlay.action == null ||
+    if (model.board.channelId != card.channelId || model.localPlay.action == null || model.playChoices.shared ||
         mode.active_channel_id != null && mode.device_id != device) return false
     return when (model) {
         is ChannelBoardReadModel.Finite -> {
@@ -88,6 +126,16 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
     val binding = binding ?: return null; val document = selected ?: return null
     if (scene.channelId != document.id || scene.surface != ChannelSurface.TurnBoard) return null
     val enabled = recoveryRestored && pending == null && !sending && status == ChannelFeatureStatus.Ready
+    // The individual session and its forecast are retained for a future
+    // mode change. They cannot describe or edit the group's current order.
+    if (document.access?.channel_progress == ChannelProgress.Shared) {
+        return ChannelBoardPresentation(document.id, document.title, null, emptyList(), emptyList(), false, false,
+            enabled && session != null, false, enabled,
+            sourceEditable = document.access?.is_owner == true &&
+                (document !is ChannelDocument.Finite || document.definition.preview.request.source !is FiniteSource.Proposal ||
+                    capabilities?.proposal_authoring == true),
+            access = document.access)
+    }
     return when (document) {
         is ChannelDocument.Finite -> {
             val session = (session as? ChannelSessionDocument.Finite)?.session

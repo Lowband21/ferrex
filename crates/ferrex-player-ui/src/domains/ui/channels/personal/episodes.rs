@@ -234,11 +234,20 @@ pub(super) fn view<'a>(
             .spacing(c.scale(14.))).padding(c.inset()).into();
     }
     let all = matches!(editor.choice, Choice::All);
-    let mut selected=column![
-        c.label(editor.series.title.as_deref().unwrap_or("Series"),23.),
-        c.muted("This choice applies to every source of this series with separate channel progress.",15.),
-        c.action("Include all episodes",Message::Episodes(Change::All),!all || editor.pending(),false),
-    ].spacing(c.scale(12.));
+    let mut selected = column![
+        c.label(editor.series.title.as_deref().unwrap_or("Series"), 23.),
+        c.muted(
+            "This applies wherever the series uses independent watch history.",
+            15.
+        ),
+        c.action(
+            "Include all episodes",
+            Message::Episodes(Change::All),
+            !all || editor.pending(),
+            false
+        ),
+    ]
+    .spacing(c.scale(12.));
     match &editor.choice {
         Choice::All => {
             selected = selected
@@ -371,7 +380,7 @@ pub fn choices<'a>(
     let mut list = column![
         c.label("Included episodes", 19.),
         c.muted(
-            "Choose seasons or ranges for series using separate progress.",
+            "Choose seasons or ranges for series with independent watch history.",
             14.
         )
     ]

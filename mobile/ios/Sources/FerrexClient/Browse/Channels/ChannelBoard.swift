@@ -57,6 +57,7 @@ struct ChannelBoard: View {
 
     private var card: ChannelCard { selection.detail.card }
     private var access: SharingAccess? { directory.access[card.id] }
+    private var shared: Bool { access?.progress == .shared }
     private var isOwner: Bool { access?.isOwner != false }
     private var display: GuideProgramme { GuideProgramme(selection, at: now) }
     private var session: ChannelSessionView? { selection.programme?.session }
@@ -68,10 +69,10 @@ struct ChannelBoard: View {
                 header
                 if let message { Text(message).foregroundStyle(GuideInk.quiet) }
                 spotlight
-                if session?.definitionRevision != nil && session?.definitionRevision != card.revision {
+                if !shared, session?.definitionRevision != nil && session?.definitionRevision != card.revision {
                     Text(changeNotice).font(.callout).foregroundStyle(GuideInk.quiet)
                 }
-                if !selection.editable.isEmpty, let mode = directory.mode, mode.active == nil || mode.onThisDevice {
+                if !shared, !selection.editable.isEmpty, let mode = directory.mode, mode.active == nil || mode.onThisDevice {
                     Button("Edit upcoming", systemImage: "list.number") { changingOrder = true }
                         .frame(minHeight: 44).disabled(busy)
                 }
@@ -81,7 +82,7 @@ struct ChannelBoard: View {
                         VStack(alignment: .leading) { links }
                     }.buttonStyle(.bordered).controlSize(.large).disabled(busy)
                 }
-                programme
+                if !shared { programme }
                 settings
             }
             .frame(maxWidth: 740, alignment: .leading)
@@ -132,7 +133,7 @@ struct ChannelBoard: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(card.kindText).font(.subheadline).foregroundStyle(GuideInk.accent)
                     Text(card.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    if active {
+                    if active && !shared {
                         Text(directory.mode?.onThisDevice == true ? "Selected here" : "Selected on another device")
                             .font(.caption).foregroundStyle(GuideInk.quiet)
                     }
@@ -144,20 +145,25 @@ struct ChannelBoard: View {
     private var spotlight: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(headline).font(.headline).foregroundStyle(GuideInk.accent).accessibilityAddTraits(.isHeader)
-            if let current = display.current {
+            if shared {
+                if let place = access?.bookmark {
+                    Text(place.title).font(.title3.bold())
+                    ChannelProgress(position: place.position, duration: nil)
+                }
+            } else if let current = display.current {
                 ProgrammeLine(row: current, number: 1, prominent: true) {
                     show(current, preview: display.previewFirst)
                 }
             } else {
                 Text(emptyHint).foregroundStyle(GuideInk.quiet)
             }
-            if let programme = selection.programme, card.kind == .personal, selection.current?.route != nil {
-                Text(programme.independent ? "Separate channel progress" : "Normal viewing progress")
+            if !shared, let programme = selection.programme, card.kind == .personal, selection.current?.route != nil {
+                Text(programme.independent ? "Independent" : "Library history")
                     .font(.caption).foregroundStyle(GuideInk.quiet)
             }
             GuidePlaybackControls(features: features, directory: directory, selection: selection,
                                   navigator: navigator, busy: busy, refresh: refresh)
-            if session?.phase == .needsAttention && display.current != nil {
+            if !shared && session?.phase == .needsAttention && display.current != nil {
                 Text("This programme needs attention. Refresh to check its availability.").font(.callout)
             }
         }
@@ -175,6 +181,7 @@ struct ChannelBoard: View {
     }
 
     private var headline: String {
+        if shared { return "Shared progress" }
         if display.current != nil {
             if display.previewFirst { return "First up · Preview" }
             return selection.current == nil || selection.programme?.canMoveFirst == true ? "First up" : "Current programme"
@@ -254,7 +261,7 @@ struct ChannelBoard: View {
                         .id("\(directory.visit)-\(card.id)-\(card.revision)")
                 }
                 if isOwner, card.following, schedule.sources.contains(where: { $0.kind == .series && $0.progress == .ordinary }) {
-                    Text("To stop following a series, edit the sources. Remove each copy that uses normal viewing progress and save.").font(.callout).foregroundStyle(GuideInk.quiet)
+                    Text("To stop following a series, edit the sources. Remove each copy that uses library history and save.").font(.callout).foregroundStyle(GuideInk.quiet)
                 }
                 if isOwner {
                     Button("Edit sources & schedule", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
@@ -296,7 +303,7 @@ private struct GuideScheduleSources: View {
                         if source.kind == .collection {
                             Text("Switch series \(source.rotation.channelLabel.lowercased())")
                         }
-                        Text(source.progress == .ordinary ? "Normal viewing progress" : "Separate channel progress")
+                        Text(source.progress == .ordinary ? "Library history" : "Independent")
                         Text(source.repeatWhenCaughtUp ? "Repeat when caught up" : "Wait for new episodes")
                     }
                     .font(.subheadline)

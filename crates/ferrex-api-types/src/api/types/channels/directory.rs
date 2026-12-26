@@ -38,9 +38,21 @@ pub struct ChannelDirectoryV1 {
     pub entries: Vec<ChannelDirectoryEntryV1>,
 }
 
+/// Compact lists and detail responses carry the saved title for a shared
+/// run. This is display data, never an executable delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelBookmark {
+    pub title: String,
+    pub position_ms: u64,
+}
+
 /// Publication status contains no account identifiers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelAccess {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_bookmark: Option<ChannelBookmark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_progress: Option<crate::api::types::sharing::ChannelProgress>,
     pub visibility: crate::api::types::sharing::SharingVisibility,
     pub is_owner: bool,
 }

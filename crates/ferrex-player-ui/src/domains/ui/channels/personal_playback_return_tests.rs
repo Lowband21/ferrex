@@ -176,6 +176,7 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
                 mode: mode.clone(),
                 session_revision: Some(3),
                 definition_revision: Some(1),
+                active_personal: Some(channel),
                 active_ticket: Some(ticket.clone()),
                 item_replay: false,
             },

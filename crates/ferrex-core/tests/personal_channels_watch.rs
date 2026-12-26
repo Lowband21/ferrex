@@ -2889,6 +2889,7 @@ async fn public_personal_channel_uses_the_viewers_own_progress_and_live_source_a
         },
     );
     let set = |visibility, expected_revision| SetVisibilityRequest {
+        channel_progress: None,
         visibility,
         expected_revision,
         shared_user_ids: vec![],
@@ -2953,5 +2954,492 @@ async fn public_personal_channel_uses_the_viewers_own_progress_and_live_source_a
         channels.mode_negotiated(author, negotiation()).await?.mode,
         own.mode
     );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn channel_screens_account_only_for_confirmed_library_viewings(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::sharing::{
+            SetVisibilityRequest, SharingVisibility::Public,
+        },
+        database::{
+            PostgresDatabase,
+            repositories::{
+                channels::{ChannelScreen, SharedChannelChange::*},
+                sharing::SharingRepository,
+            },
+        },
+        domain::users::rbac::UserPermissions,
+    };
+    let (author, _) = user(&pool).await?;
+    let (guest, _) = user(&pool).await?;
+    let show = series(&pool, 2).await?;
+    let movie = show.episodes[0];
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let database = PostgresDatabase::from_pool(pool.clone());
+    let def = create(
+        &repo,
+        author,
+        vec![
+            standalone(
+                show.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::Beginning),
+            ),
+            standalone(show.media, ChannelProgressPolicy::Ordinary, None),
+        ],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let source = PostgresContentAccessRepository::new(pool.clone());
+    let host = source.resolve_corpus(author).await?;
+    let viewer = source.resolve_corpus(guest).await?;
+    partial(&watch, &viewer, movie, 120.).await?;
+    let original = ordinary(&pool, guest).await?;
+    let device = Uuid::now_v7();
+    let local = cmd(
+        &repo,
+        author,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let private = repo
+        .channel_programme_for(&host, device, def.id, &host)
+        .await?
+        .unwrap();
+    assert!(!private.record_history);
+    let sharing = SharingRepository::new(
+        &pool,
+        &UserPermissions {
+            user_id: author,
+            ..Default::default()
+        },
+    );
+    sharing
+        .set_channel(
+            def.id,
+            SetVisibilityRequest {
+                visibility: Public,
+                expected_revision: 1,
+                shared_user_ids: vec![],
+                channel_progress: None,
+            },
+        )
+        .await?;
+    let first = repo.plan_shared_channel(&viewer, def.id, Start).await?;
+    let selected = first.current.as_ref().unwrap();
+    assert!(!selected.record_history);
+    assert_eq!(selected.media_id, movie);
+    assert_eq!(first.position_ms, 0);
+    assert!(repo.commit_shared_channel(&first).await?);
+    let screen = |occurrence, record_history| ChannelScreen {
+        channel: def.id,
+        occurrence,
+        shared: true,
+        record_history,
+    };
+    let start = || BeginOrdinaryViewingRequest {
+        command_id: Uuid::now_v7(),
+        media_id: movie,
+        intent: OrdinaryViewingStartIntent::Resume,
+        resume_viewing_id: None,
+    };
+    let signal = |binding: OrdinaryViewingBinding, terminal, position_ms| {
+        OrdinaryViewingObservationRequest {
+            command_id: Uuid::now_v7(),
+            expected_viewing_revision: binding.revision,
+            binding,
+            local_engine_generation: 1,
+            event_sequence: 1,
+            position_ms,
+            duration_ms: Some(600_000),
+            terminal,
+        }
+    };
+    let client = Uuid::now_v7();
+    let first_delivery = database
+        .begin_channel_screen_authorized(
+            &viewer,
+            client,
+            &start(),
+            screen(selected.occurrence_id, false),
+        )
+        .await?;
+    let recent = |account| {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT last_watched_ms FROM channels WHERE owner_id=$1 AND id=$2",
+        )
+        .bind(account)
+        .bind(def.id)
+        .fetch_one(&pool)
+    };
+    assert!(recent(guest).await?.is_none());
+    let done = signal(
+        first_delivery.clone(),
+        OrdinaryViewingTerminal::Stop,
+        60_000,
+    );
+    database
+        .observe_party_viewing_authorized(
+            &viewer,
+            client,
+            first_delivery.viewing_id,
+            &done,
+            selected.occurrence_id,
+        )
+        .await?;
+    assert!(recent(guest).await?.is_some());
+    assert!(recent(author).await?.is_none());
+    assert_eq!(
+        repo.plan_shared_channel(&host, def.id, Start)
+            .await?
+            .position_ms,
+        60_000
+    );
+    assert_eq!(ordinary(&pool, guest).await?, original);
+    for account in [author, guest] {
+        let guide = repo.directory(account).await?;
+        let row = guide.entries.iter().find(|r| r.id == def.id).unwrap();
+        assert!(
+            matches!(row.state,ChannelDirectoryStateV1::Current {media_id,position_ms:60_000,..} if media_id==movie)
+        );
+        let bookmark = row
+            .access
+            .as_ref()
+            .unwrap()
+            .shared_bookmark
+            .as_ref()
+            .unwrap();
+        assert_eq!(bookmark.position_ms, 60_000);
+        let listing = repo.access_for(account, &[def.id]).await?;
+        assert_eq!(listing[&def.id].shared_bookmark.as_ref(), Some(bookmark));
+        let home = repo
+            .home_channel_summaries(
+                account,
+                HomeChannelSummariesRequestV1 {
+                    version: HOME_CHANNEL_SUMMARIES_VERSION,
+                    channel_ids: vec![def.id],
+                },
+                negotiation(),
+            )
+            .await?;
+        let item = home.cards[0].current.as_ref().unwrap();
+        assert_eq!(item.media_id, movie);
+        assert_eq!(item.occurrence_id, Some(selected.occurrence_id));
+        assert!(item.turn_id.is_some() && item.source_id.is_some());
+    }
+    // A final event can arrive after the hub has forgotten the group.
+    let delayed = database
+        .begin_channel_screen_authorized(
+            &viewer,
+            client,
+            &start(),
+            screen(selected.occurrence_id, false),
+        )
+        .await?;
+    let next = repo
+        .plan_shared_channel(&host, def.id, Next(selected.occurrence_id))
+        .await?;
+    let ordinary_item = next.current.as_ref().unwrap();
+    assert_eq!(ordinary_item.media_id, movie);
+    assert!(ordinary_item.record_history);
+    assert!(repo.commit_shared_channel(&next).await?);
+    database
+        .observe_ordinary_viewing_authorized(
+            &viewer,
+            client,
+            delayed.viewing_id,
+            &signal(delayed, OrdinaryViewingTerminal::Eof, 600_000),
+        )
+        .await?;
+    assert_eq!(ordinary(&pool, guest).await?, original);
+    assert_eq!(global(&watch, &viewer, movie).await?.completion_count, 0);
+    assert_eq!(
+        repo.plan_shared_channel(&viewer, def.id, Start)
+            .await?
+            .position_ms,
+        0
+    );
+    for display in [client, Uuid::now_v7()] {
+        let binding = database
+            .begin_channel_screen_authorized(
+                &viewer,
+                display,
+                &start(),
+                screen(ordinary_item.occurrence_id, true),
+            )
+            .await?;
+        let observation =
+            signal(binding.clone(), OrdinaryViewingTerminal::Eof, 600_000);
+        database
+            .observe_party_viewing_authorized(
+                &viewer,
+                display,
+                binding.viewing_id,
+                &observation,
+                ordinary_item.occurrence_id,
+            )
+            .await?;
+    }
+    assert_eq!(global(&watch, &viewer, movie).await?.completion_count, 1);
+    assert_eq!(global(&watch, &host, movie).await?.completion_count, 0);
+    assert_eq!(
+        repo.personal_session(author, def.id, negotiation())
+            .await?
+            .ticket,
+        local.session.unwrap().ticket
+    );
+    assert!(
+        repo.personal_session(guest, def.id, negotiation())
+            .await?
+            .current_turn
+            .is_none()
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn single_recipient_can_follow_a_personal_channel_without_moving_their_place(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::sharing::{
+            ChannelProgress, SetVisibilityRequest, SharingVisibility,
+        },
+        database::{
+            PostgresDatabase,
+            repositories::{
+                channels::{ChannelScreen, SharedChannelChange},
+                sharing::SharingRepository,
+            },
+        },
+        domain::users::rbac::{UserPermissions, permissions::USERS_SHARE_WITH},
+    };
+    let (author, _) = user(&pool).await?;
+    let (guest, _) = user(&pool).await?;
+    let show = series(&pool, 3).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let db = PostgresDatabase::from_pool(pool.clone());
+    let history = PostgresWatchStatusRepository::new(pool.clone());
+    let sharing = SharingRepository::new(
+        &pool,
+        &UserPermissions {
+            user_id: author,
+            permissions: [(USERS_SHARE_WITH.to_string(), true)].into(),
+            ..Default::default()
+        },
+    );
+    for policy in [
+        ChannelProgressPolicy::Independent,
+        ChannelProgressPolicy::Ordinary,
+    ] {
+        let start = (policy == ChannelProgressPolicy::Independent)
+            .then_some(IndependentStart::Beginning);
+        let def = create(
+            &repo,
+            author,
+            vec![standalone(show.media, policy, start)],
+            TurnLength::OneItem,
+        )
+        .await?;
+        let access =
+            |expected_revision, channel_progress| SetVisibilityRequest {
+                channel_progress,
+                visibility: SharingVisibility::Shared,
+                expected_revision,
+                shared_user_ids: vec![guest],
+            };
+        let settings = sharing.set_channel(def.id, access(1, None)).await?;
+        assert_eq!(settings.channel_progress, Some(ChannelProgress::Shared));
+        let sources = PostgresContentAccessRepository::new(pool.clone());
+        let host = sources.resolve_corpus(author).await?;
+        let viewer = sources.resolve_corpus(guest).await?;
+        // The owner can start immediately after publishing to a single recipient.
+        // Starting the common schedule never requires a prior device ticket.
+        let plan = repo
+            .plan_shared_channel(&host, def.id, SharedChannelChange::Start)
+            .await?;
+        assert!(repo.commit_shared_channel(&plan).await?);
+        assert_eq!(
+            plan.current,
+            repo.plan_shared_channel(
+                &viewer,
+                def.id,
+                SharedChannelChange::Start
+            )
+            .await?
+            .current
+        );
+        sharing
+            .set_channel(
+                def.id,
+                access(settings.revision, Some(ChannelProgress::Individual)),
+            )
+            .await?;
+        let follower = Uuid::now_v7();
+        let start = PersonalChannelCommand::Start { channel_id: def.id };
+        let own = cmd(&repo, guest, follower, &def, start.clone())
+            .await?
+            .directive
+            .unwrap();
+        cmd(
+            &repo,
+            guest,
+            follower,
+            &def,
+            PersonalChannelCommand::Exit {
+                observation: Some(observation(own, 27_000, 1)),
+            },
+        )
+        .await?;
+        let saved = repo.personal_session(guest, def.id, negotiation()).await?;
+        assert_eq!(saved.position_ms, 27_000);
+        let device = Uuid::now_v7();
+        let ticket = cmd(&repo, author, device, &def, start)
+            .await?
+            .directive
+            .unwrap();
+        let current = repo
+            .channel_programme_for(&host, device, def.id, &viewer)
+            .await?
+            .unwrap();
+        assert_eq!(
+            current.record_history,
+            policy == ChannelProgressPolicy::Ordinary
+        );
+        let before = ordinary(&pool, guest).await?;
+        cmd(
+            &repo,
+            author,
+            device,
+            &def,
+            PersonalChannelCommand::Pause {
+                observation: observation(ticket.clone(), 90_000, 1),
+            },
+        )
+        .await?;
+        let paused = repo
+            .channel_programme_for(&host, device, def.id, &viewer)
+            .await?
+            .unwrap();
+        assert_eq!(paused, current);
+        let resumed = cmd(
+            &repo,
+            author,
+            device,
+            &def,
+            PersonalChannelCommand::ResumeRetained { ticket },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(resumed.ticket.resume_position_ms, 90_000);
+        let playing = repo
+            .channel_programme_for(&host, device, def.id, &viewer)
+            .await?
+            .unwrap();
+        assert_eq!(paused, playing);
+        let binding = db
+            .begin_channel_screen_authorized(
+                &viewer,
+                follower,
+                &BeginOrdinaryViewingRequest {
+                    command_id: Uuid::now_v7(),
+                    media_id: playing.media_id,
+                    intent: OrdinaryViewingStartIntent::Resume,
+                    resume_viewing_id: None,
+                },
+                ChannelScreen {
+                    channel: def.id,
+                    shared: false,
+                    occurrence: playing.occurrence_id,
+                    record_history: playing.record_history,
+                },
+            )
+            .await?;
+        db.observe_party_viewing_authorized(
+            &viewer,
+            follower,
+            binding.viewing_id,
+            &OrdinaryViewingObservationRequest {
+                command_id: Uuid::now_v7(),
+                expected_viewing_revision: binding.revision,
+                binding,
+                local_engine_generation: 2,
+                event_sequence: 1,
+                position_ms: 110_000,
+                duration_ms: Some(600_000),
+                terminal: OrdinaryViewingTerminal::Stop,
+            },
+            playing.occurrence_id,
+        )
+        .await?;
+        let after = repo.personal_session(guest, def.id, negotiation()).await?;
+        assert_eq!(
+            (after.id, after.position_ms, after.revision),
+            (saved.id, 27_000, saved.revision)
+        );
+        assert_eq!(after.current_turn, saved.current_turn);
+        if playing.record_history {
+            assert_ne!(ordinary(&pool, guest).await?, before);
+            let state =
+                history.get_user_watch_state_authorized(&viewer).await?;
+            assert_eq!(
+                state
+                    .get_by_media_id(playing.media_id.as_uuid())
+                    .unwrap()
+                    .position,
+                110.
+            );
+        } else {
+            assert_eq!(ordinary(&pool, guest).await?, before);
+        }
+        let back = cmd(
+            &repo,
+            guest,
+            follower,
+            &def,
+            PersonalChannelCommand::Resume { channel_id: def.id },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(back.ticket.resume_position_ms, 27_000);
+        cmd(
+            &repo,
+            guest,
+            follower,
+            &def,
+            PersonalChannelCommand::Exit { observation: None },
+        )
+        .await?;
+        cmd(
+            &repo,
+            author,
+            device,
+            &def,
+            PersonalChannelCommand::Exit {
+                observation: Some(observation(resumed, 113_000, 1)),
+            },
+        )
+        .await?;
+        assert!(
+            repo.channel_programme_for(&host, device, def.id, &viewer)
+                .await?
+                .is_none()
+        );
+    }
     Ok(())
 }

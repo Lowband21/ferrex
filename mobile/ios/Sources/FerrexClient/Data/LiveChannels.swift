@@ -183,11 +183,15 @@ extension LiveFeatureData {
         guard session.fullAccess else { throw FeatureRequestError.Unsupported }
         let visible = directory.cards.filter { !$0.unavailable && !$0.archived }
         let rows = (directory.mode?.sessions ?? []).filter { saved in
+            directory.access[saved.channelId]?.progress != .shared &&
             (saved.phase == .paused || saved.phase == .playing) && saved.currentTitle != nil &&
             visible.contains { $0.id == saved.channelId && $0.kind == saved.kind }
         }
         let routes = try await data.resolve(rows.compactMap(\.item), in: session)
         var titles = [String: String]()
+        for card in visible where directory.access[card.id]?.progress == .shared {
+            titles[card.id] = directory.access[card.id]?.bookmark?.title
+        }
         var episodes = [String: [(channel: String, series: String)]]()
         for row in rows {
             guard let key = row.item, let route = routes[key]?.detailRoute else { continue }
@@ -232,7 +236,10 @@ extension LiveFeatureData {
         guard detail.card.base == card.base else { throw ChannelDeliveryError.changed }
         // A definition is the saved recipe. Its original expansion may no
         // longer match the session being resumed, including after an edit.
-        let saved = directory.mode?.sessions.first { $0.channelId == card.id && $0.kind == card.kind }
+        // A shared programme is chosen at admission. Keep the saved definition
+        // for editing and artwork without reading the viewer's separate run.
+        let shared = directory.access[card.id]?.progress == .shared
+        let saved = shared ? nil : directory.mode?.sessions.first { $0.channelId == card.id && $0.kind == card.kind }
         var programme: ChannelSessionProgramme?
         var skip: ChannelGuideSkipHandle?
         if let saved {
@@ -245,7 +252,7 @@ extension LiveFeatureData {
         }
         let start = ContinuousClock.now
         var forecast: ChannelForecast?
-        if card.kind == .personal {
+        if !shared && card.kind == .personal {
             let limit = client.support().maxForecast
             do {
                 forecast = try await data.feature(client.forecast(channel: card.id, limit: limit), in: session) { a in

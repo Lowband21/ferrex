@@ -4,8 +4,8 @@ pub use selection_activity::{
     activity, independent_selections, selection_preview,
 };
 mod standard_desktop;
+mod transport_error;
 use crate::infra::{app_state::AppState, errors::AppError};
-use axum::response::{IntoResponse, Response};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -18,8 +18,9 @@ use ferrex_core::{
     },
     domain::users::user::User,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 pub use standard_desktop::{home_summaries, standard_desktop_capabilities};
+pub use transport_error::ChannelTransportError;
 use uuid::Uuid;
 fn repo(state: &AppState) -> PostgresChannelRepository {
     PostgresChannelRepository::new(state.postgres().pool().clone())
@@ -154,91 +155,6 @@ fn wire(
             .map_err(|e| AppError::internal(e.to_string()))?,
     )))
 }
-#[derive(Debug)]
-pub(crate) struct ChannelTransportError(pub AppError);
-impl From<AppError> for ChannelTransportError {
-    fn from(e: AppError) -> Self {
-        Self(e)
-    }
-}
-impl From<MediaError> for ChannelTransportError {
-    fn from(e: MediaError) -> Self {
-        Self(e.into())
-    }
-}
-impl IntoResponse for ChannelTransportError {
-    fn into_response(self) -> Response {
-        let e = self.0;
-        let code = channel_error_code(&e.message, e.status.as_u16());
-        let rejected = e.status.is_client_error()
-            || matches!(code, "channel_retry" | "watch_retry");
-        (e.status, Json(json!({"error":{"code":code,"message":e.message,"status":e.status.as_u16(),"delivery":if rejected {"rejected"}else{"uncertain"}}}))).into_response()
-    }
-}
-// Finite reducers predate coded errors; keep their useful messages while
-// giving each playback precondition the same stable code as personal channels.
-fn channel_error_code(message: &str, status: u16) -> &str {
-    match message {
-        "channel_command_id_reused" | "watch_command_id_reused" => {
-            "command_id_reused"
-        }
-        "channel mode revision changed; reload before retrying" => {
-            "channel_mode_revision_changed"
-        }
-        "channel session revision changed; reload before retrying" => {
-            "channel_session_revision_changed"
-        }
-        "stale channel playback ticket" => "channel_stale_ticket",
-        "channels are active on another device; takeover is not supported" => {
-            "channel_playback_owned_by_another_device"
-        }
-        "duplicate or out-of-order channel observation" => {
-            "channel_duplicate_observation"
-        }
-        "engine generation changed without an acknowledged ticket" => {
-            "channel_engine_generation_changed"
-        }
-        "no confirmed observation is accepted from a failed load" => {
-            "channel_load_not_confirmed"
-        }
-        "channel is exhausted; start again explicitly"
-        | "channel has no playable upcoming entries" => "channel_exhausted",
-        "channel definition changed; review the updated lineup before starting" => {
-            "channel_definition_changed"
-        }
-        "use switch to preserve the active channel cursor" => {
-            "channel_switch_required"
-        }
-        "archived channels cannot start" => "channel_archived",
-        "advance observation has a different ticket" => {
-            "channel_ticket_mismatch"
-        }
-        "EOF requires confirmed final observation" => {
-            "channel_eof_observation_required"
-        }
-        "invalid confirmed playback duration or position" => {
-            "channel_observation_bounds"
-        }
-        "command already committed but playback state has advanced; reload current mode" => {
-            "channel_receipt_reconcile_required"
-        }
-        _ if message.starts_with("channel_")
-            || message.starts_with("watch_") =>
-        {
-            message
-        }
-        _ => match status {
-            400 => "channel_request_invalid",
-            401 => "channel_authentication_required",
-            403 => "channel_access_denied",
-            404 => "channel_target_unavailable",
-            409 => "channel_reconcile_required",
-            429 => "channel_rate_limited",
-            _ => "channel_request_uncertain",
-        },
-    }
-}
-
 pub(crate) async fn directory(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -303,7 +219,9 @@ pub async fn list(
         wire(
             rows.into_iter()
                 .filter_map(|row| {
-                    access.get(&channel_id(&row)).map(|a| with_access(row, *a))
+                    access
+                        .get(&channel_id(&row))
+                        .map(|a| with_access(row, a.clone()))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -318,7 +236,7 @@ pub async fn list(
                 .filter_map(|definition| {
                     access.get(&definition.id).map(|a| ChannelRead {
                         definition,
-                        access: *a,
+                        access: a.clone(),
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -458,7 +376,8 @@ pub async fn archive(
 ) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
     validate_negotiation(n)?;
     let repo = repo(&state);
-    if repo.is_personal_channel(user.id, id).await? {
+    let archived = request.archived;
+    let result = if repo.is_personal_channel(user.id, id).await? {
         wire(repo.archive_personal(user.id, id, request, n).await?)
     } else if n.collection_source_version.is_some() {
         wire(
@@ -472,7 +391,21 @@ pub async fn archive(
         )
     } else {
         wire(repo.archive(user.id, id, request).await?)
+    };
+    if archived {
+        // The saved places survive a restore. Active screens and pending
+        // admissions end with the archive, including the author's own.
+        state
+            .context()
+            .remote()
+            .event(ferrex_remote_core::hub::Event::ChannelChanged {
+                channel: id,
+                shared: false,
+                audience: Some(Vec::new()),
+            })
+            .await;
     }
+    result
 }
 pub async fn mode(
     State(state): State<AppState>,
@@ -550,7 +483,7 @@ fn has_viewing_binding(value: &Value) -> bool {
 /// original request's canonical identity. Unknown fields remain rejected.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ChannelCommandQuery {
+pub struct ChannelCommandQuery {
     personal_channels_version: Option<u16>,
     collection_source_version: Option<u16>,
     receipt_only_version: Option<u16>,
@@ -584,7 +517,7 @@ pub async fn command(
                 MediaError::Conflict(code)
                     if code == "channel_receipt_device_mismatch" =>
                 {
-                    ChannelTransportError(AppError::forbidden(code))
+                    ChannelTransportError::from(AppError::forbidden(code))
                 }
                 error => error.into(),
             })?;
@@ -725,52 +658,4 @@ pub async fn collection_preview(
             )
             .await?,
     )))
-}
-
-#[cfg(test)]
-mod command_error_tests {
-    use super::*;
-    #[tokio::test]
-    async fn stable_command_error_envelopes_preserve_delivery_certainty() {
-        let fixtures: Vec<Value> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/channels/command-errors.json"
-        ))
-        .unwrap();
-        for expected in fixtures {
-            let status = axum::http::StatusCode::from_u16(
-                expected["error"]["status"].as_u64().unwrap() as u16,
-            )
-            .unwrap();
-            let response = ChannelTransportError(AppError::new(
-                status,
-                expected["error"]["message"].as_str().unwrap(),
-            ))
-            .into_response();
-            assert_eq!(response.status(), status);
-            let bytes = axum::body::to_bytes(response.into_body(), 8192)
-                .await
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(&bytes).unwrap(),
-                expected
-            );
-        }
-        for code in ["channel_retry", "watch_retry"] {
-            let response = ChannelTransportError::from(
-                MediaError::RetryableTransaction(code),
-            )
-            .into_response();
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::SERVICE_UNAVAILABLE
-            );
-            let bytes = axum::body::to_bytes(response.into_body(), 8192)
-                .await
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["delivery"],
-                "rejected"
-            );
-        }
-    }
 }

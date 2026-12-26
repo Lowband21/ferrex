@@ -58,6 +58,8 @@ pub(super) async fn fixture() -> (State, Begin, OrdinaryViewingBinding) {
         resume_viewing_id: None,
     };
     let begin = Begin {
+        channel_occurrence: None,
+        require_identified: false,
         prepared: Some(api.prepare_ordinary_viewing(&request).unwrap()),
         request,
         start: Start {

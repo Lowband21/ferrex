@@ -25,11 +25,22 @@ pub struct PartyView {
     pub problem: Option<PartyProblem>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub routing: Option<DeviceRoute>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub channels: bool,
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub channel_viewers: u32,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub publishing: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyInput {
+    PublishChannel {
+        output: Option<ChannelOutput>,
+    },
+    /// The caller changed or the player could not open its local session.
+    CancelChannelStart,
     Welcome {
         boot: Uuid,
         version: Option<u16>,
@@ -79,6 +90,8 @@ pub struct PartyStep {
     /// The continuing screen, only on acknowledgement of this controller's
     /// exact request. Following the destination never starts a local player.
     pub selected_device: Option<DeviceKey>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub local_channel: Option<Uuid>,
 }
 
 #[derive(Clone, Debug)]
@@ -90,6 +103,10 @@ struct Admission {
 
 #[derive(Debug)]
 pub struct PartyClient {
+    connected: bool,
+    waiting_channel: Option<(PartyRequest, u64)>,
+    output: Option<(ChannelOutput, u64)>,
+    restore_output: bool,
     run: Uuid,
     boot: Option<Uuid>,
     next: u64,
@@ -110,6 +127,10 @@ pub struct PartyClient {
 impl PartyClient {
     pub fn new(run: Uuid) -> Self {
         Self {
+            connected: false,
+            waiting_channel: None,
+            output: None,
+            restore_output: false,
             run,
             boot: None,
             next: 0,
@@ -127,8 +148,69 @@ impl PartyClient {
         }
     }
 
+    pub fn publishing(&self) -> bool {
+        self.view.publishing.is_some()
+    }
+
+    fn clear_publisher(&mut self) {
+        self.output = None;
+        self.view.publishing = None;
+        self.view.channel_viewers = 0;
+        self.restore_output = false;
+    }
+
     pub fn view(&self) -> &PartyView {
         &self.view
+    }
+
+    /// Keep timing and rate limiting identical across native players. Quiet
+    /// playback needs just a heartbeat. Pause, seek and replacement are
+    /// reported on the first observed sample.
+    fn publish(
+        &mut self,
+        output: Option<ChannelOutput>,
+        now: u64,
+        out: &mut PartyStep,
+    ) {
+        let Some(channel) = self.view.publishing else {
+            return;
+        };
+        if !self.view.channels {
+            return;
+        }
+        let output = output
+            .filter(|o| o.channel == channel && self.view.current.is_none());
+        if self.restore_output
+            && let Some(sample) = output
+        {
+            self.restore_output = false;
+            self.output = Some((sample, now));
+            self.send(PartyRequest::ResumeChannel { output: sample }, out);
+            return;
+        }
+        if let Some((last, at)) = self.output {
+            let elapsed = now.saturating_sub(at);
+            if let Some(sample) = output {
+                let expected = last
+                    .position_us
+                    .saturating_add(if last.playing { elapsed } else { 0 });
+                if sample.launch == last.launch
+                    && sample.target == last.target
+                    && sample.playing == last.playing
+                    && sample.position_us.abs_diff(expected) < 250_000
+                    && elapsed < 4_000_000
+                {
+                    return;
+                }
+            } else {
+                self.clear_publisher();
+            }
+        } else if output.is_none() {
+            // The local command is still acquiring a renderer.
+            return;
+        }
+        self.output = output.map(|sample| (sample, now));
+        self.send(PartyRequest::ChannelPlayback { output }, out);
     }
 
     fn send(&mut self, request: PartyRequest, out: &mut PartyStep) -> Uuid {
@@ -142,8 +224,20 @@ impl PartyClient {
     }
 
     fn clear(&mut self, problem: Option<PartyProblem>, out: &mut PartyStep) {
+        self.waiting_channel = None;
         if self.view.current.is_some() && !self.view.browsing {
-            out.effect = Some(PartyEffect::Pause);
+            out.effect = Some(
+                if self
+                    .view
+                    .current
+                    .as_ref()
+                    .is_some_and(|s| s.live().is_some())
+                {
+                    PartyEffect::Stop
+                } else {
+                    PartyEffect::Pause
+                },
+            );
         }
         self.reset_choices();
         self.view.browsing = false;
@@ -166,6 +260,7 @@ impl PartyClient {
     }
 
     fn withdraw(&mut self, out: &mut PartyStep, now: u64) {
+        self.waiting_channel = None;
         if let Some(room) = self.view.current.as_ref().map(|s| s.room) {
             self.request(PartyRequest::Leave { room }, now, out);
         } else if let Some(pending) = self.pending.take() {
@@ -189,6 +284,28 @@ impl PartyClient {
         now: u64,
         out: &mut PartyStep,
     ) {
+        if let PartyRequest::WatchChannel { channel, .. } = request {
+            if self.view.current.is_some()
+                || self.view.joining
+                || self.route.is_some()
+            {
+                self.view.problem = Some(PartyProblem::Busy);
+                return;
+            }
+            self.view.problem = None;
+            // A tap can precede the socket handshake. Only an actual Welcome
+            // from an older server permits a local compatibility start.
+            if !self.connected {
+                self.waiting_channel =
+                    Some((request, now.saturating_add(15_000_000)));
+                self.view.joining = true;
+                return;
+            }
+            if !self.view.channels {
+                out.local_channel = Some(channel);
+                return;
+            }
+        }
         if let PartyRequest::Leave { room } = request {
             if self.view.current.as_ref().is_some_and(|s| s.room == room) {
                 self.leaving = Some(room);
@@ -225,7 +342,8 @@ impl PartyClient {
             PartyRequest::Discover => {
                 self.discovery = Some(self.send(request, out));
             }
-            PartyRequest::AcceptDevice { .. }
+            PartyRequest::WatchChannel { .. }
+            | PartyRequest::AcceptDevice { .. }
             | PartyRequest::Open { .. }
             | PartyRequest::Create { .. }
             | PartyRequest::Join { .. }
@@ -276,6 +394,8 @@ impl PartyClient {
                     now.saturating_add(15_000_000),
                 ));
             }
+            PartyRequest::ChannelPlayback { .. }
+            | PartyRequest::ResumeChannel { .. } => {}
             PartyRequest::Report { .. } => {
                 if !self.view.browsing {
                     self.send(request, out);
@@ -291,6 +411,14 @@ impl PartyClient {
         let programme_valid = match &snapshot.programme {
             Some(p) => {
                 self.view.continuous
+                    && p.live.is_none_or(|c| {
+                        self.view.channels
+                            && !c.channel.is_nil()
+                            && p.channel.is_some()
+                            && snapshot.code.is_none()
+                            && snapshot.media.is_some()
+                            && p.queue.is_empty()
+                    })
                     && p.queue.len() <= PARTY_QUEUE_LIMIT
                     && p.occurrence.is_some() == snapshot.media.is_some()
                     && (snapshot.media.is_some()
@@ -378,6 +506,10 @@ impl PartyClient {
             }
             return;
         };
+        if input == PartyInput::Browse && snapshot.live().is_some() {
+            self.withdraw(out, now);
+            return;
+        }
         let watching = input == PartyInput::Watch;
         if watching {
             if !self.view.browsing
@@ -430,6 +562,43 @@ impl PartyClient {
             return;
         }
         match event {
+            PartyEvent::ChannelReady {
+                request,
+                channel,
+                publish,
+            } => {
+                if let Some(Admission {
+                    id,
+                    request:
+                        PartyRequest::WatchChannel {
+                            channel: expected,
+                            alone,
+                        },
+                    ..
+                }) = self.pending.as_ref()
+                    && *id == request
+                    && *expected == channel
+                    && self.view.channels
+                {
+                    let hosting = !alone && publish;
+                    self.clear_publisher();
+                    self.view.publishing = hosting.then_some(channel);
+                    self.view.joining = false;
+                    self.view.problem = None;
+                    self.pending = None;
+                    out.local_channel = Some(channel);
+                }
+            }
+            PartyEvent::ChannelDetached { channel }
+                if self.view.publishing == Some(channel) =>
+            {
+                self.clear_publisher();
+            }
+            PartyEvent::ChannelAudience { channel, viewers }
+                if self.view.publishing == Some(channel) =>
+            {
+                self.view.channel_viewers = viewers;
+            }
             PartyEvent::Routed { request }
                 if self.route.is_some_and(|(id, _)| id == request) =>
             {
@@ -504,9 +673,21 @@ impl PartyClient {
                     return;
                 };
                 match &pending.request {
+                    PartyRequest::WatchChannel {
+                        channel,
+                        alone: false,
+                    } if snapshot
+                        .live()
+                        .is_some_and(|c| c.channel == *channel) =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
                     PartyRequest::AcceptDevice { host: None, .. }
                     | PartyRequest::Join { .. }
-                    | PartyRequest::JoinOwn { .. } => {
+                    | PartyRequest::JoinOwn { .. }
+                        if snapshot.live().is_none() =>
+                    {
                         self.view.browsing = snapshot.media.is_none();
                         Self::load(&snapshot, out);
                     }
@@ -530,6 +711,7 @@ impl PartyClient {
                 self.view.reconnecting = false;
                 self.view.problem = None;
                 self.view.rooms.clear();
+                self.clear_publisher();
                 self.view.current = Some(snapshot);
                 self.pending = None;
                 self.discovery = None;
@@ -583,21 +765,42 @@ impl PartyClient {
 
     pub fn step(&mut self, input: PartyInput, now: u64) -> PartyStep {
         let mut out = PartyStep::default();
-        if self.pending.as_ref().is_some_and(|p| now >= p.until) {
+        if self.pending.as_ref().is_some_and(|p| now >= p.until)
+            || self
+                .waiting_channel
+                .as_ref()
+                .is_some_and(|(_, until)| now >= *until)
+        {
             self.withdraw(&mut out, now);
             self.clear(Some(PartyProblem::Disconnected), &mut out);
         }
         match input {
             PartyInput::Welcome { boot, version } => {
-                self.devices = version == Some(DEVICES_VERSION);
+                self.connected = true;
+                let waiting = self.waiting_channel.take();
+                self.view.channels = version == Some(CHANNEL_VERSION);
+                if !self.view.channels {
+                    self.clear_publisher();
+                }
+                self.devices =
+                    version == Some(DEVICES_VERSION) || self.view.channels;
                 self.view.available = matches!(
                     version,
-                    Some(1 | PARTY_VERSION | DEVICES_VERSION)
+                    Some(1 | PARTY_VERSION | DEVICES_VERSION | CHANNEL_VERSION)
                 );
-                self.view.continuous =
-                    matches!(version, Some(PARTY_VERSION | DEVICES_VERSION));
+                self.view.continuous = matches!(
+                    version,
+                    Some(PARTY_VERSION | DEVICES_VERSION | CHANNEL_VERSION)
+                );
                 if self.boot.is_some_and(|old| old != boot)
                     || !self.view.available
+                    || (!self.view.channels
+                        && self.pending.as_ref().is_some_and(|p| {
+                            matches!(
+                                p.request,
+                                PartyRequest::WatchChannel { .. }
+                            )
+                        }))
                 {
                     self.leaving = None;
                     self.cancelling = None;
@@ -629,6 +832,10 @@ impl PartyClient {
                             &mut out,
                         );
                     }
+                }
+                if let Some((request, _)) = waiting {
+                    self.view.joining = false;
+                    self.request(request, now, &mut out);
                 }
             }
             PartyInput::Prepare {
@@ -676,6 +883,10 @@ impl PartyClient {
                 }
             }
             PartyInput::Disconnected => {
+                self.connected = false;
+                self.restore_output = self.publishing();
+                self.view.channels = false;
+                self.view.channel_viewers = 0;
                 // Routed admissions are link-bound. A fresh connection cannot
                 // replay an offer against a different local player.
                 self.route = None;
@@ -701,6 +912,20 @@ impl PartyClient {
                     if !self.view.browsing && room.timeline.rate_ppm == 0 {
                         out.effect = Some(PartyEffect::Pause);
                     }
+                }
+            }
+            PartyInput::PublishChannel { output } => {
+                self.publish(output, now, &mut out)
+            }
+            PartyInput::CancelChannelStart => {
+                if self.publishing() && self.output.is_none() {
+                    if self.view.channels {
+                        self.send(
+                            PartyRequest::ChannelPlayback { output: None },
+                            &mut out,
+                        );
+                    }
+                    self.clear_publisher();
                 }
             }
             PartyInput::Request { request } => {

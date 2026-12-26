@@ -641,7 +641,12 @@ internal fun PlaybackDevicesDialog(runtime: DeviceConnection, local: Boolean, on
                             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             DeviceButton("Watch party", "party", Modifier.testTag("watch-party-open"),
                                 tv = true, onClick = runtime.party::open)
-                            Text(if (party.current != null) "People, queue and host controls" else "Invite people or join with a code",
+                            val detail = when {
+                                party.current?.programme?.live != null -> "People watching this channel"
+                                party.current != null -> "People, queue and host controls"
+                                else -> "Invite people or join with a code"
+                            }
+                            Text(detail,
                                 color = T.Muted, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }

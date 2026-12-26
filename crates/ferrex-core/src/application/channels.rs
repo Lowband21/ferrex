@@ -4,6 +4,13 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+#[cfg(feature = "database")]
+mod programming;
+#[cfg(feature = "database")]
+pub(crate) use programming::{initialize_cursors, next_round};
+#[cfg(feature = "database")]
+pub(crate) mod shared_run;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelContractError {
     Invalid(String),

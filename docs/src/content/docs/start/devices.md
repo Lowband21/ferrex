@@ -23,7 +23,7 @@ To finish a movie on the TV without finding your place again, open Ferrex there 
 
 If the destination is busy, Ferrex asks before replacing what is playing. To start watching on an iPhone, choose the action on the phone itself. If a device is missing, open Ferrex on it and check the signed-in account.
 
-A channel can move with its lineup. To share a channel with people using **their own accounts**, start a [watch party](/start/watch-parties/) and add the channel to its queue.
+A channel can move with its lineup. To watch it on another screen at the same time, open the same channel and press **Play**. People using their own accounts can [join a shared or public channel](/start/channels/#watch-together) without a code.
 
 ## Retire a device
 

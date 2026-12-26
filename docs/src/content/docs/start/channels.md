@@ -17,7 +17,7 @@ Open **New channel** or **Make a channel**.
 | Describe a schedule and review suggested settings on desktop | [Build a channel](#build-a-channel-from-an-idea) |
 | Catch up on new episodes | [Follow a series](#keep-up-with-new-episodes) |
 | Rotate through shows or collections | [Personal channel](#alternate-two-shows) |
-| Rewatch without changing your usual progress | **Favorite reruns** or a personal channel with independent progress |
+| Rewatch without changing your usual progress | **Favorite reruns** or a personal channel with **Watch history** set to **Independent** |
 | Play a fixed list once, then stop | [Build a lineup](#plan-a-movie-night) |
 
 ### Type with a remote
@@ -28,7 +28,7 @@ Select a field to open the keyboard. Back cancels. See [editing on TV, phone or 
 
 On desktop, open **Channels → Build a channel**. On a narrow window, open **New channel** first. You'll see this option when the server offers [discovery](/developer/semantic-discovery/) and you have no open personal channel draft.
 
-1. Describe the experience. Try “Alternate two episodes of Lost and two of Fringe, starting at the beginning with separate progress.” Press **Enter** or select the arrow beside the field.
+1. Describe the experience. Try “Alternate two episodes of Lost and two of Fringe. Start at the beginning and keep these reruns out of my library history.” Press **Enter** or select the arrow beside the field.
 2. If Ferrex asks a question, select an answer, type your own or pick **Choose for me** to skip further questions. Use the pencil beside your idea to edit it.
 3. Check any matches. If two series have the same name, choose the right one. For a theme, switch between **New** and **Saved**. To make a new collection, check its description and choose **Build**. Check the picks in the [collection builder](/start/collections/), choose **Review**, then **Save & return**.
 4. In the channel editor, check what plays next. Use the pencil to edit the schedule, the sliders beside a source to adjust its rules, or the arrows to change the order. Choose **Create** when you’re ready. For a one-time lineup, **Review** the order before saving.
@@ -45,7 +45,7 @@ On a series page, choose **Follow**. Ferrex groups the shows you follow in **Fol
 
 1. Create a personal channel called **Weeknights**. Add two series.
 2. Choose **In order** and one title per turn. You'll see A, B, A, B. Choose a longer turn for several episodes of each show.
-3. Choose regular progress to continue from the library, or independent progress to rewatch from a different point. Choose whether to wait for new episodes or repeat when caught up, where offered.
+3. Under **Watch history**, choose **Library history** to update each viewer’s library, or **Independent** for reruns that stay out of everyone’s history. Choose a starting point for individual playback. You can also repeat independent sources when caught up, where offered.
 4. Preview the turns, [choose episodes](/start/channel-editor/#choose-episodes) if needed and **Save**.
 
 The current turn is set. Later turns are a forecast that can change with new episodes, availability and what you've watched.
@@ -60,9 +60,34 @@ The current turn is set. Later turns are a forecast that can change with new epi
 
 ## Share a collection or channel
 
-On desktop, select the current audience beside the channel name or tabs to change [visibility](/start/collections/#share-a-collection-or-channel). On other devices, choose **Visibility** on a channel you own. Each viewer needs library access and gets independent progress. For a personal channel, also share any source collections. A fixed lineup can use picks from a collection that stays private.
+On desktop, select the current audience beside the channel name or tabs to change [visibility](/start/collections/#share-a-collection-or-channel). On other devices, choose **Visibility** on a channel you own.
 
-To watch in sync, [add the channel to a party](/start/watch-parties/#plan-the-next-few-titles).
+Choose **Shared** to pick people or **Public** for everyone on the server. Each viewer needs access to the same copy of the title. For a personal channel, also share any live source collections. A fixed lineup can use picks from a collection that stays private.
+
+## Watch together
+
+Open the same **Shared** or **Public** channel and press **Play** or **Resume**. If someone is already watching, you join at the current scene without a party code. This works on another device signed in to your account and across accounts. The first screen keeps playing. Closing your player leaves the group.
+
+The usual [Sync Play permissions](/operator/auth-security/) apply. You need permission to host to start a group, or permission to join to watch with someone who’s already playing.
+
+The owner sets **Channel progress** alongside the audience.
+
+| Progress | Where playback starts | Who has controls |
+| --- | --- | --- |
+| **Shared** | Everyone uses one saved place, even on different days. | Everyone watching can play, pause, seek, change titles or stop for everyone. |
+| **Individual** | The first viewer starts from their place. Guests join there and keep their own place for later. | Only the first viewer controls playback. When they leave, the group ends. |
+
+Newly shared and public channels start with shared progress. The group starts at the beginning and keeps its own saved place. When everyone catches up on an ongoing channel, check again after new episodes arrive.
+
+Existing channels keep individual progress. Changing the setting ends the group and keeps the saved places separate. When you switch back, you can pick up where you left off.
+
+With **Individual** progress, **Join playback** adds this screen even if the first viewer is using your account. Only the first screen has controls. Choose **Play on my own** to use your saved place separately. Moving playback to this device stops it on the other one.
+
+**Watch history** applies to each source. **Channel progress** applies to the whole channel. With **Shared** progress, the group uses its own place even when a title updates your library. A fixed lineup uses library history for every title.
+
+For example, you join a friend at minute 20 on a channel with **Individual** progress and leave at minute 35. Choose **Play on my own** to return to your own saved place. If that title uses **Library history**, your library now shows the progress you made together. If it’s **Independent**, your library stays as it was.
+
+You can also [add a copy of a lineup to an invitation party](/start/watch-parties/#plan-the-next-few-titles). That queue has its own controls and leaves the channel’s saved place alone.
 
 ## Change what plays next
 

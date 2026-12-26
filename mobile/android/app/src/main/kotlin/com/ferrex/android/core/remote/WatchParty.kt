@@ -1,6 +1,7 @@
 package com.ferrex.android.core.remote
 
 import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.channels.ChannelPlaybackContext
 import com.ferrex.android.core.playback.*
 import com.ferrex.remote.core.*
 import java.util.UUID
@@ -67,11 +68,17 @@ internal class WatchParty(
     private var readyToHost: HostScene? = null
     private var starting: HostScene? = null
     private var position = 0uL
+    private data class Tune(val id: Uuid, val valid: () -> Boolean, val start: () -> Unit)
+    private var tune: Tune? = null
+    private var channelSample: ChannelOutput? = null
+    private var channelClosedAt: Long? = null
     val active get() = mutable.value.current != null
     val continuous get() = current?.programme != null
+    val invitation get() = continuous && current?.programme?.live == null
     val watching get() = active && !mutable.value.browsing
     private val returning get() = mutable.value.run { joining && browsing && !reconnecting }
-    val retained get() = active || mutable.value.joining || mutable.value.routing != null || visible.value
+    val retained get() = active || tune != null || mutable.value.publishing != null ||
+        mutable.value.joining || mutable.value.routing != null || visible.value
     private val current get() = mutable.value.current
     private var replayClock: Pair<RemoteClock, StoryClock>? = null
 
@@ -150,19 +157,48 @@ internal class WatchParty(
     }
 
     fun offer(choice: PartyChoice, title: String): Boolean {
-        if (!continuous) return false
+        if (!invitation) return false
         offered.value = PartyResult(choice, title)
         open()
         return true
     }
 
+    /** Only an explicit server decision can start the saved local lineup.
+     * A joined screen uses the normal party admission, including Begin. */
+    fun tune(id: Uuid, alone: Boolean, valid: () -> Boolean, start: () -> Unit): Boolean {
+        if (tune != null || mutable.value.joining || !valid()) return false
+        if (!alone && current?.programme?.live?.channel == id) { open(); return true }
+        if (active) withdraw()
+        tune = Tune(id, valid, start)
+        request(PartyRequest.WatchChannel(id, alone))
+        return true
+    }
+
+    fun channelStep(previous: Boolean): Boolean {
+        val room = current ?: return false
+        val programme = room.programme ?: return false
+        val live = programme.live ?: return false
+        val occurrence = programme.occurrence ?: return false
+        if (!room.shared || mutable.value.reconnecting || !(if (previous) live.previous else live.next)) return false
+        request(PartyRequest.ChannelStep(room.room, occurrence, room.revision, previous))
+        return true
+    }
+
     fun watch() = reduce(PartyInput.Watch)
-    fun stop() { current?.takeIf { it.code != null && it.programme != null }?.let { request(PartyRequest.Stop(it.room, it.revision)) } }
+    fun cancelChannelStart(channel: Uuid) {
+        if (mutable.value.publishing == channel) reduce(PartyInput.CancelChannelStart)
+    }
+    fun stop() {
+        current?.takeIf { it.programme != null && (it.code != null || it.programme?.live != null && it.shared) }
+            ?.let { request(PartyRequest.Stop(it.room, it.revision)) }
+    }
     fun find(catalog: PartyCatalog, offset: UInt = 0u) {
-        current?.takeIf { it.programme != null }?.let { request(PartyRequest.Find(it.room, catalog, offset)) }
+        if (!invitation) return
+        current?.let { request(PartyRequest.Find(it.room, catalog, offset)) }
     }
     fun choose(choice: PartyChoice, play: Boolean) {
-        current?.takeIf { it.programme != null && (!play || it.code != null) }?.let {
+        if (!invitation) return
+        current?.takeIf { !play || it.code != null }?.let {
             request(PartyRequest.Choose(it.room, it.revision, choice, play))
         }
     }
@@ -232,6 +268,11 @@ internal class WatchParty(
                 Action.Seek(media.item, (remoteTimelinePosition(room.timeline, at).toLongUs() + delta * 1000L).toULongUs())
             }
             is PlaybackControl.Volume, is PlaybackControl.Muted, is PlaybackControl.Tracks -> return null
+            PlaybackControl.Previous, PlaybackControl.Next -> {
+                if (room.programme?.live != null) return channelStep(input == PlaybackControl.Previous)
+                open()
+                return false
+            }
             else -> {
                 open()
                 notification.value = "Open the party queue to choose a title. Leave to change speed."
@@ -267,10 +308,11 @@ internal class WatchParty(
 
     fun disconnect() {
         legacy.value = false
-        if (mutable.value.available) reduce(PartyInput.Disconnected)
+        reduce(PartyInput.Disconnected)
     }
 
     fun withdraw() {
+        tune = null
         if (active || mutable.value.joining) reduce(PartyInput.Withdraw)
         readyToHost = null
         starting = null
@@ -318,11 +360,13 @@ internal class WatchParty(
     }
 
     fun reset() {
+        tune = null
         release(pause = true)
         clearTransition()
         client.close()
         client = PartyClientHandle(UUID.randomUUID().toString())
         mutable.value = empty
+        host.channelControls = null
         devices.value = false
         offered.value = null
         finished = false
@@ -334,9 +378,11 @@ internal class WatchParty(
     }
 
     override fun close() {
+        tune = null
         release(pause = true)
         // The player may still announce source teardown during graph disposal.
         mutable.value = empty
+        host.channelControls = null
         visible.value = false
         offered.value = null
         client.close()
@@ -379,11 +425,43 @@ internal class WatchParty(
         val previous = mutable.value
         val step = client.step(input, nowUs().toULongUs())
         val next = step.view
+        if (previous.publishing != next.publishing) {
+            channelSample = null
+            channelClosedAt = null
+        }
         mutable.value = next
         step.selectedDevice?.let { routed.tryEmit(it) }
         if (previous.choosing && !next.choosing && next.problem == null) offered.value = null
         step.outgoing.forEach { send(it) }
         val room = next.current
+        if (previous.current?.programme?.live != room?.programme?.live ||
+            previous.current?.programme?.occurrence != room?.programme?.occurrence ||
+            previous.reconnecting != next.reconnecting || previous.current?.shared != room?.shared) {
+            val programme = room?.programme
+            val live = programme?.live
+            val occurrence = programme?.occurrence
+            host.channelControls = if (live != null && occurrence != null)
+                ChannelControls(occurrence, room.shared && !next.reconnecting, live.previous, live.next) else null
+        }
+        val pending = tune
+        if (pending != null && !next.joining &&
+            (previous.joining || step.localChannel != null || room != null || input is PartyInput.Request && next.problem != null)) {
+            tune = null
+            if (!pending.valid()) {
+                if (step.localChannel == pending.id) cancelChannelStart(pending.id)
+                withdraw()
+                return
+            }
+            when {
+                step.localChannel == pending.id -> { pending.start(); return }
+                room?.programme?.live?.channel != pending.id -> {
+                    notification.value = if (next.problem == null || next.problem == PartyProblem.UNAVAILABLE)
+                        "Couldn’t join the channel. Check your connection and access, then try again." else null
+                    visible.value = true
+                    return
+                }
+            }
+        }
         if (room == null) {
             if (old != null) {
                 val stop = step.effect == PartyEffect.Stop && ownsOutput()
@@ -499,16 +577,37 @@ internal class WatchParty(
             }
             val server = clock()?.estimate(nowUs())?.serverUs
             val position = server?.let { remoteTimelinePosition(latest.timeline, it) } ?: latest.timeline.positionUs
-            val atScene = route.copy(startPositionSeconds = position.toDouble() / 1_000_000.0, startOver = false)
+            val atScene = route.copy(startPositionSeconds = position.toDouble() / 1_000_000.0, startOver = false,
+                channelOccurrence = latest.programme?.takeIf { it.live != null }?.occurrence)
             if (!source.request(atScene, ::canInstall, ::completed)) {
                 completed("Finish the pending playback request before joining.")
             }
         }
     }
 
+    private fun observeChannel(rendering: Rendering, sample: Sample?) {
+        val expected = mutable.value.publishing ?: return
+        val route = host.activeRoute ?: return
+        val ticket = when (val channel = (host.context as? ChannelExecutionContext)?.channel) {
+            is ChannelPlaybackContext.Finite -> channel.ticket
+            is ChannelPlaybackContext.Personal -> channel.ticket.ticket
+            null -> return
+        }
+        if (ticket.channel_id != expected) return
+        val target = PartyTarget(route.logicalMediaId, route.targetMediaId, route.mediaType == BrowseMediaType.Episode)
+        // A rebuffer has no new clock. Hold the last rendered position for
+        // this exact installation until its decoder advances again.
+        val position = sample?.positionUs ?: channelSample?.takeIf {
+            rendering == Rendering.BUFFERING && it.launch == ticket.directive_id && it.target == target
+        }?.positionUs ?: return
+        channelSample = ChannelOutput(expected, ticket.directive_id, target, position, rendering == Rendering.PLAYING)
+        reduce(PartyInput.PublishChannel(channelSample))
+    }
+
     /** Called once per actual queue read under the same measured mapping handoff uses. */
     fun observe(native: OrdinaryPlaybackFacts, rendering: Rendering, mapped: RemoteSampleEstimate, sample: Sample?) {
         if (native.launch != host.launchId || native.logicalId != host.activeRoute?.logicalMediaId) return
+        if (native.rendered && mutable.value.channels) observeChannel(rendering, sample)
         if (sample != null && (rendering == Rendering.PAUSED || rendering == Rendering.PLAYING)) {
             readyToHost = scene()
             observedAt = native.sampledUs
@@ -524,7 +623,8 @@ internal class WatchParty(
         if (generation == null || native.requestedUs < waitingSince) return
         // Media3 can be prerolled before it draws the first frame. Allow the
         // running party to start it, without claiming a rendered position.
-        val observation = if (native.paused && !native.rendered && room.timeline.ratePpm > 0) {
+        val observation = if (native.paused && !native.rendered && !native.loading &&
+            (room.timeline.ratePpm > 0 || room.programme?.live != null && room.shared)) {
             sample?.copy(rendering = Rendering.PAUSED)
         } else sample
         val bufferingAt = mapped.requestedUs.takeIf {
@@ -547,6 +647,12 @@ internal class WatchParty(
 
     fun tick() {
         val now = nowUs()
+        if (channelSample != null && mutable.value.channels && host.context !is ChannelExecutionContext) {
+            // Give the next turn a chance to install its replacement player.
+            val closed = channelClosedAt ?: now.also { channelClosedAt = it }
+            if (now - closed >= 2_000_000L) reduce(PartyInput.PublishChannel(null))
+        } else channelClosedAt = null
+        if (tune?.valid?.invoke() == false) withdraw()
         if ((mutable.value.joining || mutable.value.searching || mutable.value.choosing || mutable.value.routing != null) && now - lastTick >= 250_000L) {
             lastTick = now
             reduce(PartyInput.Tick)

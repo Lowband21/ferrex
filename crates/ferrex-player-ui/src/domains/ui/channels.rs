@@ -19,6 +19,7 @@ pub(crate) use presentation::{
     finite_tenfoot_view, review_tab,
 };
 mod text_probe;
+pub(crate) mod tuning;
 pub mod upcoming;
 use super::{
     messages::UiMessage, tabs::CollectionPickerItem, types::ViewState,
@@ -345,6 +346,7 @@ pub enum ChannelsMessage {
     ConfirmArchive(Uuid),
     Start,
     Resume,
+    PlayAlone,
     Switch,
     Exit,
     Next,
@@ -494,7 +496,7 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
 /// Explicit Home playback enters the retained finite Command port with a fresh
 /// captured mode/session/device. A pending operation is never queued or rebased
 /// by a new Home action. Cross-kind exits remain with personal_playback.
-pub(crate) fn home_play_or_resume(
+fn local_home(
     state: &mut State,
     mode: NegotiatedChannelModeResponse,
     definition: ChannelDefinition,
@@ -520,7 +522,7 @@ pub(crate) fn home_play_or_resume(
         return Task::none();
     };
     let channel_id = definition.id;
-    if crate::remote::party::continuous(state) {
+    if crate::remote::party::invitation(state) {
         return crate::remote::party::offer_channel(
             state,
             channel_id,
@@ -557,6 +559,7 @@ pub(crate) fn home_play_or_resume(
         }
         super::playback_ui::ordinary::TransitionAdmission::Continue => None,
     };
+    super::home_rows::runtime::channels::local_submission(state);
     state.domains.ui.state.channels.home_playback =
         Some((None, caller, origin.clone()));
     if deferred.is_some() {
@@ -595,11 +598,11 @@ fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
-    if crate::remote::party::continuous(state)
-        && let (ChannelCommand::Start { channel_id }
+    if crate::remote::party::invitation(state)
+        && let ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
         | ChannelCommand::TakeOver { channel_id }
-        | ChannelCommand::Switch { channel_id, .. }) = &command
+        | ChannelCommand::Switch { channel_id, .. } = &command
     {
         if let Some(d) = state
             .domains
@@ -681,7 +684,7 @@ fn send_command_with_id(
             | ChannelCommand::Resume { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
-    ) && playback_bridge::personal::retained_ticket(state).is_some()
+    ) && personal_playback::selected_for_switch(state).is_some()
     {
         let command = match command {
             ChannelCommand::Switch { channel_id, .. } => {
@@ -1152,8 +1155,7 @@ pub fn update(
                     ChannelCommand::Start { channel_id }
                     | ChannelCommand::Resume { channel_id }
                     | ChannelCommand::Switch { channel_id, .. }
-                        if matches!(&error.code,ferrex_player_api::channels::PersonalChannelCode::OtherServer(code)
-                            if code=="channel_playback_owned_by_another_device") =>
+                        if error.owned_by_another_device() =>
                     {
                         Some((*channel_id, *id))
                     }
@@ -1248,21 +1250,6 @@ pub fn update(
                 result.clone(),
             );
             return DomainUpdateResult::task(Task::none());
-        }
-        ChannelsMessage::Switch => {
-            if let Some(id) = state.domains.ui.state.channels.selected {
-                if playback_bridge::personal::retained_ticket(state).is_some() {
-                    return DomainUpdateResult::task(
-                        personal_playback::start_finite(
-                            state,
-                            ChannelCommand::Start { channel_id: id },
-                        ),
-                    );
-                }
-                return DomainUpdateResult::task(playback_bridge::switch(
-                    state, id,
-                ));
-            }
         }
         ChannelsMessage::Exit => {
             return DomainUpdateResult::task(playback_bridge::exit(state));
@@ -2050,6 +2037,7 @@ pub fn update(
         }
         ChannelsMessage::Start
         | ChannelsMessage::Resume
+        | ChannelsMessage::PlayAlone
         | ChannelsMessage::Switch => {
             if let Some(channel_id) = s.selected {
                 if matches!(message, ChannelsMessage::Start)
@@ -2067,8 +2055,28 @@ pub fn update(
                     }.into());
                     return DomainUpdateResult::task(Task::none());
                 }
+                let alone = matches!(message, ChannelsMessage::PlayAlone);
                 let command = match message {
-                    ChannelsMessage::Start => {
+                    ChannelsMessage::PlayAlone
+                        if s.mode
+                            .mode
+                            .active_channel_id
+                            .is_some_and(|active| active != channel_id) =>
+                    {
+                        ChannelCommand::Switch {
+                            channel_id,
+                            observation: None,
+                        }
+                    }
+                    ChannelsMessage::PlayAlone
+                        if selected_session(s).is_some_and(|r| {
+                            r.has_started
+                                && r.status != ChannelSessionStatus::Exhausted
+                        }) =>
+                    {
+                        ChannelCommand::Resume { channel_id }
+                    }
+                    ChannelsMessage::PlayAlone | ChannelsMessage::Start => {
                         ChannelCommand::Start { channel_id }
                     }
                     ChannelsMessage::Resume => {
@@ -2079,7 +2087,8 @@ pub fn update(
                         observation: None,
                     },
                 };
-                work = send_command(state, command);
+                work = tuning::Start::Lineup(command)
+                    .tune(state, channel_id, alone);
             }
         }
         ChannelsMessage::Exit => {
@@ -2105,9 +2114,13 @@ pub fn update(
         }
         ChannelsMessage::SavedOrder(action) => {
             if matches!(state.domains.ui.state.view, ViewState::Channels)
-                && let Some(command) = s.choose_order(action)
+                && let Some(ChannelCommand::Start { channel_id }) =
+                    s.choose_order(action)
+                && let lineup::OrderAction::Start(order) = action
             {
-                work = send_command(state, command);
+                // The viewer explicitly accepted replacing their own saved order.
+                work = tuning::Start::ReviewedOrder(order)
+                    .tune(state, channel_id, true);
             }
         }
         ChannelsMessage::MovePlaybackHere(channel_id, refused) => {
@@ -2388,7 +2401,9 @@ pub fn update(
             }
         }
         ChannelsMessage::ApplyTail => {
-            if let Some(draft) = &s.upcoming {
+            if !s.selected_shares_progress()
+                && let Some(draft) = &s.upcoming
+            {
                 let command = ChannelCommand::ApplyUpcoming {
                     channel_id: draft.base.channel_id,
                     occurrence_ids: draft.order.clone(),
@@ -2498,7 +2513,8 @@ fn has_editable_upcoming(session: &ChannelSession) -> bool {
     }
 }
 fn upcoming_editable(s: &ChannelsState) -> bool {
-    !s.busy
+    !s.selected_shares_progress()
+        && !s.busy
         && s.commands.pending.is_none()
         && selected_session(s).is_some_and(has_editable_upcoming)
         && s.upcoming
@@ -2562,7 +2578,7 @@ pub(crate) fn playback_recovery(
         ).into();
         let words = "Retry original action";
         row![
-            text("The playback action is not confirmed.").size(24.0 * scale),
+            text(state.domains.ui.state.channels.personal_playback.recovery_message()).size(24.0 * scale),
             crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
                 couch_button(sizes, words, Some(retry.clone()), false),
                 retry, scale, playback_recovery_id(),
@@ -2703,15 +2719,22 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             view
         };
         let playback = &state.domains.ui.state.channels.personal_playback;
-        if playback.error.is_some() && playback.retry_available() {
+        if let Some(error) = &playback.error
+            && playback.retry_available()
+        {
             let again = personal_playback::Message::Retry;
             let again: UiMessage =
                 ChannelsMessage::PersonalPlayback(again).into();
             let kit = &state.domains.ui.state.size_provider.kit();
-            let notice = super::views::error::unconfirmed_playback(
+            let notice = ferrex_player_kit::attention(
                 kit,
-                "channel-playback-again",
-                again,
+                playback.recovery_message(),
+                error.to_string(),
+            )
+            .action(
+                ferrex_player_kit::action(kit, "Retry original action")
+                    .id("channel-playback-again")
+                    .on_press(again),
             );
             return column![notice, view].height(Length::Fill).into();
         }
@@ -2754,6 +2777,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             ChannelsMessage::Save
             | ChannelsMessage::Start
             | ChannelsMessage::Resume
+            | ChannelsMessage::PlayAlone
             | ChannelsMessage::Switch
             | ChannelsMessage::ApplyTail => theme::Button::Primary,
             ChannelsMessage::Preview if s.preview.is_none() => {

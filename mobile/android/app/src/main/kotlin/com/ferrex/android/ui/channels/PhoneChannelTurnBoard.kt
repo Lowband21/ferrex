@@ -37,6 +37,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     onDetails: ((ChannelItemPresentation) -> Unit)? = null,
     onRelease: (() -> Unit)? = null,
     onUpdated: ((UpdatedChannelLineup) -> Unit)? = null,
+    onPlayAlone: (() -> Unit)? = null,
     reads: ChannelProgrammeReads? = null, options: StandardDesktopChannelsCapabilityV1? = null,
     sourceLabel: (PersonalSource) -> String? = { null },
     seriesTitle: (com.ferrex.android.core.collections.CollectionMediaId) -> String? = { null },
@@ -57,6 +58,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
         }
         return
     }
+    val shared = model.playChoices.shared
     val current = board.current?.items?.firstOrNull()
     val remainder = board.current?.items.orEmpty().drop(1)
     val forecastDetails = onDetails?.takeUnless { board.forecastStale }
@@ -116,13 +118,18 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                         Surface(modifier = Modifier.weight(1f), color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(12.dp)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Text(when {
+                                    shared -> "Shared progress"
                                     finite != null && current != null -> "Title ${finite.cursor + 1} of ${finite.lineup.entries.size}"
                                     current == null -> "Channel status"
                                     personal?.session?.replayingItem == true -> "Replay"
                                     remainder.isNotEmpty() -> "Current turn · ${remainder.size + 1} titles left"
                                     else -> "Current programme"
                                 }, style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Accent)
-                                if (current != null) ChannelTurnItem(current, artwork, current = true, onDetails = onDetails)
+                                if (shared) board.access?.shared_bookmark?.let { place ->
+                                    Text(place.title, style = MaterialTheme.typography.titleLarge)
+                                    ChannelProgress(place.position_ms, null)
+                                }
+                                else if (current != null) ChannelTurnItem(current, artwork, current = true, onDetails = onDetails)
                                 else Text(when {
                                     finite?.status == FiniteSessionStatus.Exhausted -> "Lineup finished."
                                     personal?.definition?.sources?.isEmpty() == true -> "Add a series or collection to start watching."
@@ -132,8 +139,8 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                                     finite != null -> "This lineup is empty."
                                     else -> "Ready to start. See what’s coming up below."
                                 }, style = MaterialTheme.typography.titleMedium)
-                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext, onUpdated)
-                                if (onRelease != null) TextButton(onRelease) { Text("Exit channel and keep my place") }
+                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext, onUpdated, onPlayAlone)
+                                if (!shared && onRelease != null) TextButton(onRelease) { Text("Exit channel and keep my place") }
                             }
                         }
                         if (next != null) Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -145,7 +152,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                 }
                 if (remainder.isNotEmpty()) item("remainder-title") { Text(if (personal?.session?.replayNext != null) "Next title" else "Then in this turn", style = MaterialTheme.typography.titleMedium) }
                 items(remainder, key = { "current:${it.key}" }) { ChannelTurnItem(it, artwork, onDetails = onDetails) }
-                item("future-title") {
+                if (!shared) item("future-title") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(if (next == null) "Up next" else "Later", style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterVertically).weight(1f))
@@ -171,7 +178,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                     }
                 }
                 if (board.hasMore) item("more") { Text("More turns will appear as you watch.", color = ChannelPhoneColors.Muted) }
-                else if (!board.forecastStale && board.future.size <= (if (next != null) 1 else 0)) item("future-empty") {
+                else if (!shared && !board.forecastStale && board.future.size <= (if (next != null) 1 else 0)) item("future-empty") {
                     Text(if (personal != null) "No more turns in this preview." else "Playback stops at the end of this lineup.", color = ChannelPhoneColors.Muted)
                 }
             }
@@ -185,33 +192,30 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureFence?, displayedRemotePlay: ChannelDisplayedRemotePlay?,
-    onPlay: () -> Unit, onNext: () -> Unit, onUpdated: ((UpdatedChannelLineup) -> Unit)?) {
+    onPlay: () -> Unit, onNext: () -> Unit, onUpdated: ((UpdatedChannelLineup) -> Unit)?, onPlayAlone: (() -> Unit)?) {
+    val choices = model.playChoices
+    val shared = choices.shared
+    val individual = choices.individual
     val finite = model as? ChannelBoardReadModel.Finite
-    val update = finite?.updated?.takeIf { onUpdated != null }
+    val update = finite?.updated?.takeIf { onUpdated != null && !shared }
     var reviewing by remember(update) { mutableStateOf(false) }
     if (reviewing && update != null && onUpdated != null)
         UpdatedLineupSheet(update, dismiss = { reviewing = false }, start = { reviewing = false; onUpdated(update) })
     val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
     val remote = displayedRemotePlay?.takeIf { it.matches(fence, model) }
     val action = model.localPlay.action
-    val otherDevice = model.localPlay.reason == "channel_playback_owned_by_another_device"
+    val otherDevice = choices.elsewhere
     var confirm by remember(fence, model, otherDevice) { mutableStateOf(false) }
     var confirmNext by remember(fence, model) { mutableStateOf(false) }
     val consequence = model.advanceConfirmation
     val reviewFirst = update != null && !update.canResume
-    val label = if (reviewFirst) "Review updated lineup" else if (selectedRemote) "Play channel" else when (action) {
-        ChannelLocalPlayAction.TakeOver -> if (otherDevice) "Play here" else "Switch here"
-        ChannelLocalPlayAction.Start -> if (model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
-        ChannelLocalPlayAction.Switch -> "Switch channel"
-        ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
-        ChannelLocalPlayAction.Resume -> if (update != null) "Resume current" else "Resume"
-        null -> "Play channel"
-    }
+    val label = if (reviewFirst) "Review updated lineup" else if (selectedRemote) "Play channel"
+        else choices.playLabel(model)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = {
             if (reviewFirst) reviewing = true
             else if (selectedRemote) remote?.stage(fence, model)
-            else if (otherDevice) confirm = true
+            else if (choices.confirmPrimary) confirm = true
             else onPlay()
         }, enabled = if (selectedRemote) remote?.eligibleIdleTarget == true else action != null,
             colors = ButtonDefaults.buttonColors(containerColor = ModernBrowseTheme.PlayAction, contentColor = ChannelPhoneColors.Canvas),
@@ -221,7 +225,12 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
             Text(label, fontWeight = FontWeight.SemiBold)
         }
         if (update?.canResume == true) ChannelButton("Review updated lineup") { reviewing = true }
-        if (!selectedRemote && !otherDevice && model.canNextTurn) {
+        if (individual && !selectedRemote && !reviewFirst && action != null && onPlayAlone != null) {
+            ChannelButton(choices.separate) {
+                if (otherDevice) confirm = true else onPlayAlone()
+            }
+        }
+        if (!shared && !selectedRemote && !otherDevice && model.canNextTurn) {
             ChannelButton(model.advanceLabel) {
                 if (consequence == null) onNext() else confirmNext = true
             }
@@ -229,6 +238,7 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
     }
     val reason = when {
         selectedRemote && remote?.eligibleIdleTarget != true -> "Use the selected player’s controls."
+        shared || individual -> choices.explanation
         otherDevice -> "Selected on another device."
         model.localPlay.reason in setOf("channel_cross_kind_switch_unavailable", "channel_switch_capture_unavailable") -> "Exit the current channel before switching."
         model.localPlay.reason == "channel_target_unavailable" -> "This channel is unavailable. Refresh the guide."
@@ -242,9 +252,9 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         title = { Text(model.advanceLabel + "?") }, text = { Text(consequence) },
         confirmButton = { TextButton({ confirmNext = false; onNext() }) { Text(model.advanceLabel) } },
         dismissButton = { TextButton({ confirmNext = false }) { Text("Cancel") } })
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Play on this device?") },
-        text = { Text("This takes control from the other device and uses the last saved position.") },
-        confirmButton = { TextButton({ confirm = false; onPlay() }) { Text("Play here") } },
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Move playback here?") },
+        text = { Text("Playback will stop on the other device and resume here from the last saved position.") },
+        confirmButton = { TextButton({ confirm = false; if (individual && onPlayAlone != null) onPlayAlone() else onPlay() }) { Text("Move here") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
 }
 

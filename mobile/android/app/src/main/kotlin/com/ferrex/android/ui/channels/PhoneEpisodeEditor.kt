@@ -38,7 +38,7 @@ internal fun PhoneEpisodeEditor(editor: EditingEpisodes, series: QualifiedEpisod
                 Text("Included episodes", color = ChannelPhoneColors.Accent, style = MaterialTheme.typography.labelLarge)
                 ChannelHeading(series?.title ?: "Preview changed")
                 Text(if (series == null) "Refresh the preview to check this series."
-                    else "This applies wherever this series uses separate channel progress, including in collections.",
+                    else "This applies wherever this series uses independent watch history, including in collections.",
                     color = ChannelPhoneColors.Muted)
             }
         }

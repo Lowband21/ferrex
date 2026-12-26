@@ -205,7 +205,7 @@ async fn save_proposal_as_channel(
     assert_eq!(saved["preview"], preview);
     // A reader is told in addition who may see the channel.
     let mut channel = saved.clone();
-    channel["access"] = json!({"visibility": "private", "is_owner": true});
+    channel["access"] = json!({"visibility": "private", "is_owner": true, "channel_progress": "individual"});
     let id = saved["id"].as_str().context("saved channel id")?;
     let response = server
         .get(&format!("/api/v1/channels/{id}"))

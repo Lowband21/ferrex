@@ -38,7 +38,7 @@ Open an item you own and choose **Visibility**. Save the audience you want.
 | **Shared** | You and the accounts you select. Search by name or username. |
 | **Public** | Everyone signed in to this server, including future accounts. |
 
-Only the owner can edit the item. Each viewer keeps their own progress and still needs access to the underlying libraries. Selecting **Private** or **Public** clears any previous list of recipients.
+Only the owner can edit the item. Each viewer needs access to the underlying libraries. Collections keep individual progress. For a channel, choose [shared or individual progress](/start/channels/#watch-together). Selecting **Private** or **Public** clears any previous list of recipients.
 
 If **Shared** is unavailable, an administrator can grant **Share with specific users** under [People](/operator/console/#people-and-their-rights). This reveals other active accounts' names and usernames. Removing the permission hides the picker and keeps existing selections.
 

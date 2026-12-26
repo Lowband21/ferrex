@@ -219,6 +219,7 @@ async fn personal_bridge_uncertain_retry_preserves_request_and_late_receipt_cann
     let mut runtime = Runtime::new(client.personal_channel_api().unwrap());
     let (mut state, ticket) = playing();
     let context = Context {
+        active_personal: Some(ticket.ticket.channel_id),
         device_id: state.domains.ui.state.channels.device_id,
         mode: state.domains.ui.state.channels.mode.mode.clone(),
         session_revision: Some(3),

@@ -90,13 +90,13 @@ struct ChannelSupplement: View {
     private var episodes: some View {
         Section {
             if choices.loaded && choices.rows.isEmpty && choices.cursor == nil {
-                Text("No series with separate progress yet.")
+                Text("No series with independent watch history yet.")
             }
             ForEach(choices.rows, id: \.key) { choice in EpisodeSummary(choice: choice) }
         } header: {
             Text(card.title)
         } footer: {
-            Text("To choose episodes, edit sources and review the lineup. The same choices apply wherever this series appears with separate progress.")
+            Text("To choose episodes, edit sources and review the lineup. The same choices apply wherever this series uses independent watch history.")
         }
     }
 

@@ -18,23 +18,65 @@ can change its programming, artwork, archive status and audience.
   [visibility request](collections-api.md#user-collection-visibility) as
   collections. Private and Public clear the selection. Shared replaces it
   with one or more other active accounts. Listing people and saving a Shared
-  selection both require `users:share_with`.
+  selection both require `users:share_with`. Channels also accept
+  `channel_progress` (`shared` or `individual`). Omission preserves a
+  published choice and defaults to shared when publishing a private
+  channel. GET on a private channel returns the suggested choice. Existing
+  publications retain individual progress until changed.
 - The directory and list/detail definitions include `access` with
-  `visibility` and `is_owner`. For a negotiated definition, look inside
-  `definition`. Neither field identifies a server account. An inaccessible
+  `visibility`, `channel_progress` and `is_owner`. For a negotiated definition, look inside
+  `definition`. List and detail responses may include `access.shared_bookmark`
+  with the authorized `title` and `position_ms`. The directory already shows
+  this in its current programme. A shared channel's per-account session is
+  retained for individual playback. Do not use it as the group's preview.
+  These fields do not identify a server account. An inaccessible
   channel is omitted from lists and returns 404 on direct lookup.
 
 Public includes future accounts on this server. Each viewer must have the
 necessary library grants. A finite channel publishes its accepted lineup.
 Its original authoring inputs, source evidence, resume points and diagnostic
-messages stay private. A personal channel re-evaluates live sources with
-the reader's access and watch state. Make each source collection available
-to that reader as well.
+messages stay private. A personal channel checks live sources with the
+reader's access. Individual schedules use the reader's watch state. A
+shared schedule uses only the group's own turns and saved place. Make
+each source collection available to every viewer.
 
-Each account has its own cursor, playback tickets, watch history and device
-control. Opening another person's channel creates no stored playback state.
-Removing a viewer or archiving the channel ends that viewer's active mode.
+Opening another person's channel creates no stored playback state.
+Removing a viewer ends their participation. Archiving the channel ends
+live playback for every screen and cancels pending joins.
 Saved progress remains theirs if the owner grants access again.
+
+### Joining live playback
+
+On a link with party protocol 4, request `WatchChannel` with the channel
+ID and `alone: false`. Match the reply to that request before launching.
+The server checks the current audience and media grants. Joining by channel
+does not expose an invitation code or grant access to a device. Copies
+added to an invitation party continue to use the party queue.
+
+- `ChannelReady` authorizes the original local channel command. The first
+  viewer of an individual channel sends `ChannelPlayback` from the installed
+  renderer. Guests follow its clock and never take the source ticket or
+  change their own channel sessions. `alone: true` starts an individual
+  session outside the group. After reconnecting, the presenter sends
+  `ResumeChannel` with the current output for a fresh access check.
+  `ChannelDetached` retires that broadcast.
+- `Joined` with `programme.live` opens the exact file through the ordinary
+  party player. This includes the first viewer when progress is shared.
+  Pass the admitted `programme.occurrence` as the `channel_occurrence`
+  query parameter on `POST /api/v1/watch/viewings`, including retries.
+  A stale or missing occurrence fails with `watch_channel_play_changed`.
+  The server derives the policy from the authenticated screen and play.
+  Use the room revision for transport. Send `ChannelStep` with the current
+  occurrence and revision for previous or next. Guests on an individual
+  channel have no transport or navigation authority.
+- `Refused` with `NoProgramme` means the shared schedule has no playable
+  title yet. Leave personal playback untouched. The next explicit Play
+  checks live sources for new titles.
+- The shared run has its own durable occurrence and position. Library
+  history follows the source policy at the time each viewer starts.
+  Independent sources suppress library writes, including late playback
+  observations after leaving the group. A room membership alone never
+  marks a title watched.
 
 ## Programme review in the clients
 
@@ -177,6 +219,9 @@ ticket, refreshing a forecast and replaying a receipt leave it unchanged.
 Normal channel playback contributes to library watch progress and watched
 counts. Direct movie positions and series episode choices have separate
 Resume state. Independent sources retain their own progress policy.
+For shared progress the slot shows the group bookmark. A confirmed sample
+adds that channel to the viewer’s Resume row. Following another viewer on
+an individual channel leaves the guest’s own channel slot untouched.
 
 Slots carry no playback authority. Request summaries only for visible IDs
 and use saved progress only when the summary’s session and revision match.

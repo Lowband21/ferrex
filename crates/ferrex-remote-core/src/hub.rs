@@ -1,8 +1,10 @@
 mod parties;
 use crate::wire::*;
 pub use parties::{
-    ChannelItem, ChannelRef, PartyChannel, PartyCheck, PartyGrant, PartyLookup,
-    PartySource, PartyViewer, StoryAdmissions, StoryParty,
+    ChannelCheck, ChannelGrant, ChannelItem, ChannelParticipation,
+    ChannelPresenter, ChannelRef, LiveChannel, PartyChannel, PartyCheck,
+    PartyGrant, PartyLookup, PartySource, PartyViewer, StoryAdmissions,
+    StoryParty,
 };
 use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
@@ -46,6 +48,14 @@ pub enum Event {
     },
     Revoke {
         key: DeviceKey,
+    },
+    /// Only the authenticated owner-side repository can publish an audience
+    /// change. None represents a public audience. A private list contains
+    /// only the author. This is a revocation hint, never an access grant.
+    ChannelChanged {
+        channel: Uuid,
+        shared: bool,
+        audience: Option<Vec<Uuid>>,
     },
     /// Display-only metadata from the authenticated shell, never a playback gate.
     Rename {
@@ -253,7 +263,15 @@ impl HubCore {
             Event::PartyAccess { link, check, grant } => {
                 self.party_access(link, check, grant.map(|g| *g), now);
             }
+            Event::ChannelChanged {
+                channel,
+                shared,
+                audience,
+            } => {
+                self.channel_changed(channel, shared, audience.as_deref(), now);
+            }
             Event::Revoke { key } => {
+                self.stop_presenting(key, now);
                 self.drop_member(
                     key,
                     Some(crate::party::PartyProblem::Unavailable),
@@ -490,7 +508,7 @@ impl HubCore {
         let party_version = hello
             .party_version
             .unwrap_or(1)
-            .clamp(1, crate::devices::DEVICES_VERSION);
+            .clamp(1, crate::party::CHANNEL_VERSION);
         self.devices.insert(
             key,
             LiveDevice {

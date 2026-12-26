@@ -4,6 +4,7 @@ use super::{
     PostgresWatchStatusRepository,
     progress::{self, PreparedProgress},
 };
+use crate::database::repositories::channels::ChannelScreen;
 use crate::{
     database::{
         repositories::collections::channel_source::corpus_on,
@@ -320,6 +321,7 @@ pub(crate) async fn store_receipt_on(
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct ViewingRow {
+    pub channel_screen: Option<Value>,
     pub viewing_id: Uuid,
     pub canonical_media_key: String,
     pub media_id: Value,
@@ -344,7 +346,7 @@ pub(crate) async fn viewing_on(
     owner: Uuid,
     id: Uuid,
 ) -> Result<ViewingRow> {
-    sqlx::query_as!(ViewingRow, "SELECT viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("watch_viewing_unavailable"))
+    sqlx::query_as!(ViewingRow, "SELECT channel_screen,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("watch_viewing_unavailable"))
 }
 /// Immutable target supplied only after channel repository validation against
 /// the committed turn, not from a request's policy or canonical fields.
@@ -599,13 +601,38 @@ async fn apply_observation_on(
     let duration = observation
         .duration_ms
         .or(row.duration_ms.map(unsigned).transpose()?);
-    let completes = observation.intent.qualifies_completion(
-        observation.position_ms,
-        duration,
-        PostgresWatchStatusRepository::watch_policy(),
-    );
+    let screen = row
+        .channel_screen
+        .map(serde_json::from_value::<ChannelScreen>)
+        .transpose()?;
+    let from_channel = row.channel_id.is_some() || screen.is_some();
+    let channel_event =
+        screen.map(|s| Uuid::new_v5(&s.occurrence, owner.as_bytes()));
+    if let Some(screen) = screen
+        && screen.shared
+        && party_completion == channel_event
+    {
+        // A retired delivery can still finish its own ledger entry, but
+        // cannot move a newer title or an inaccessible channel's bookmark.
+        sqlx::query!(
+            "UPDATE channels SET shared_position_ms=$3 WHERE id=$1 AND published_by IS NULL
+             AND shared_progress AND (shared_run->>'occurrence')::uuid=$2
+             AND EXISTS (SELECT 1 FROM readable_channels c WHERE c.owner_id=$4 AND c.id=$1)",
+            screen.channel,screen.occurrence,signed(observation.position_ms)?,owner
+        ).execute(&mut **tx).await?;
+    }
+    let records = screen.is_none_or(|s| s.record_history);
+    let completes = records
+        && observation.intent.qualifies_completion(
+            observation.position_ms,
+            duration,
+            PostgresWatchStatusRepository::watch_policy(),
+        );
     let mut ordinary_revision = 0;
-    if row.progress_policy == "ordinary" {
+    if !records {
+        // Independent reruns and a second screen of an individual host
+        // still acknowledge ordered native signals and close the delivery.
+    } else if row.progress_policy == "ordinary" {
         let mut prepared = prepare_target_on(tx, corpus, resolved).await?;
         // Skip at a threshold cannot enter a legacy ratio-based projection.
         let skip_threshold =
@@ -616,7 +643,7 @@ async fn apply_observation_on(
                     PostgresWatchStatusRepository::watch_policy(),
                 );
         if !skip_threshold {
-            if row.channel_id.is_some() {
+            if from_channel {
                 channel_progress_on(tx, true).await?;
             }
             if completes || row.completion_recorded {
@@ -637,7 +664,7 @@ async fn apply_observation_on(
                 )
                 .await?;
             }
-            if row.channel_id.is_some() {
+            if from_channel {
                 channel_progress_on(tx, false).await?;
             }
             ordinary_revision =
@@ -657,7 +684,12 @@ async fn apply_observation_on(
     }
     // Finishing a saved item on Resume and reusing the preceding sample
     // to pause/exit are not new viewing activity.
-    if let Some(channel_id) = row.channel_id
+    // A shared screening belongs on this viewer's Resume shelf. A guest
+    // following someone else's individual programme keeps their own shelf.
+    let resume_channel = row
+        .channel_id
+        .or_else(|| screen.filter(|s| s.shared).map(|s| s.channel));
+    if let Some(channel_id) = resume_channel
         && record_signal
         && row.event_sequence != Some(signed(observation.event_sequence)?)
     {
@@ -667,7 +699,9 @@ async fn apply_observation_on(
     if completes && !row.completion_recorded {
         // Only the completion contribution is shared. A second screen still
         // closes its own viewing, advances its revision and earns its receipt.
-        let event_id = party_completion.unwrap_or_else(Uuid::now_v7);
+        let event_id = channel_event
+            .or(party_completion)
+            .unwrap_or_else(Uuid::now_v7);
         applied=sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,viewing_id) VALUES($1,$2,$3,$4,'completion',1,true,$5) ON CONFLICT DO NOTHING" ,owner,event_id,key.storage_key(),serde_json::to_value(media)?,viewing).execute(&mut **tx).await?.rows_affected()>0;
         if applied {
             project_on(tx, owner, key).await?;
@@ -734,7 +768,8 @@ impl PostgresWatchStatusRepository {
             open_ordinary_on(&mut tx, owner, key, device).await?
         {
             let row = viewing_on(&mut tx, owner, id).await?;
-            let matches = resolved == media
+            let matches = row.channel_screen.is_none()
+                && resolved == media
                 && row.media_id == serde_json::to_value(media)?;
             row.delivery_id
                 .filter(|_| matches)
@@ -759,7 +794,26 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
     device: Uuid,
     request: &BeginOrdinaryViewingRequest,
 ) -> Result<OrdinaryViewingBinding> {
+    begin_screen_on(tx, corpus, device, request, None).await
+}
+
+async fn begin_screen_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    device: Uuid,
+    request: &BeginOrdinaryViewingRequest,
+    screen: Option<ChannelScreen>,
+) -> Result<OrdinaryViewingBinding> {
+    let policy = screen.map(serde_json::to_value).transpose()?;
     PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
+    if let Some(screen) = screen.filter(|s| s.shared) {
+        crate::database::repositories::channels::publication::prepare_playback(
+            tx,
+            corpus.account_id(),
+            screen.channel,
+        )
+        .await?;
+    }
     let (media, key) = resolve_on(tx, corpus, request.media_id).await?;
     let input = json!({"begin_ordinary_viewing":request,"device_id":device});
     if let Some(response) = receipt_on::<OrdinaryViewingBinding>(
@@ -775,6 +829,7 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
             viewing_on(tx, corpus.account_id(), response.viewing_id).await?;
         if current.delivery_id != Some(response.delivery_id)
             || current.playback_closed
+            || (policy.is_some() && current.channel_screen != policy)
         {
             return Err(conflict("watch_receipt_reconcile_required"));
         }
@@ -791,6 +846,7 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
         let row = viewing_on(tx, owner, id).await?;
         if row.channel_id.is_some()
             || row.progress_policy != "ordinary"
+            || row.channel_screen != policy
             || row.canonical_media_key != key.storage_key()
             || row.playback_closed
         {
@@ -800,8 +856,15 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
     } else {
         open_ordinary_on(tx, owner, key, device).await?
     };
-    let existing = if request.intent
-        == OrdinaryViewingStartIntent::ReplayFromBeginning
+    // A new room play cannot inherit a completed ordinary delivery or an
+    // independent rerun's policy. Keep this decision inside the account lock.
+    let switching = if let Some(id) = existing {
+        viewing_on(tx, owner, id).await?.channel_screen != policy
+    } else {
+        false
+    };
+    let existing = if switching
+        || request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning
     {
         if let Some(id) = existing {
             let row = viewing_on(tx, owner, id).await?;
@@ -823,7 +886,7 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
     let viewing = existing.unwrap_or_else(Uuid::now_v7);
     sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id) VALUES($1,$2,$3,$4,'ordinary',$5) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut **tx).await?;
     let delivery = Uuid::now_v7();
-    let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery).fetch_one(&mut **tx).await?;
+    let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,channel_screen=$6,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery,policy).fetch_one(&mut **tx).await?;
     let response = OrdinaryViewingBinding {
         version: 1,
         viewing_id: viewing,
@@ -1031,6 +1094,30 @@ async fn observe_ordinary_on(
 }
 
 impl PostgresWatchStatusRepository {
+    pub(crate) async fn begin_screen(
+        &self,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        request: &BeginOrdinaryViewingRequest,
+        screen: Option<ChannelScreen>,
+    ) -> Result<OrdinaryViewingBinding> {
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::ReadCommitted,
+            "watch_retry",
+            |tx| {
+                let corpus = corpus.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    begin_screen_on(tx, &corpus, device, &request, screen).await
+                })
+            },
+        )
+        .await
+    }
     pub(crate) async fn observe_ordinary_with_completion(
         &self,
         corpus: &AuthorizedCorpus,
@@ -1099,25 +1186,7 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
         device: Uuid,
         request: &BeginOrdinaryViewingRequest,
     ) -> Result<OrdinaryViewingBinding> {
-        use super::super::transaction_retry::{
-            TransactionIsolation, retry_transaction,
-        };
-        retry_transaction(
-            &self.pool,
-            TransactionIsolation::ReadCommitted,
-            "watch_retry",
-            |tx| {
-                let corpus = corpus.clone();
-                let request = request.clone();
-                Box::pin(async move {
-                    begin_ordinary_viewing_in_transaction(
-                        tx, &corpus, device, &request,
-                    )
-                    .await
-                })
-            },
-        )
-        .await
+        self.begin_screen(corpus, device, request, None).await
     }
     async fn observe_ordinary_viewing_authorized(
         &self,

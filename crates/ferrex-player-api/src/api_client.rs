@@ -3578,6 +3578,7 @@ mod tests {
         );
         let users = editor.users().await.unwrap();
         let change = SetVisibilityRequest {
+            channel_progress: None,
             visibility: SharingVisibility::Shared,
             expected_revision: 3,
             shared_user_ids: vec![users[0].id],

@@ -11,6 +11,7 @@ use iced::{
 
 fn available(s: &ChannelsState, draft: &UpcomingDraft) -> bool {
     s.available
+        && !s.selected_shares_progress()
         && s.selected == Some(draft.base.channel_id)
         && s.definitions
             .iter()

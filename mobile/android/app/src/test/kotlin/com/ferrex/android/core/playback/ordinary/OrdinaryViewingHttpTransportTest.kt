@@ -39,9 +39,16 @@ class OrdinaryViewingHttpTransportTest {
             val progress = server.takeRequest()
             assertEquals("/api/v1/watch/viewings/${binding.viewingId.value}/observations", progress.path)
             assertEquals(observation, connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(progress.body.readUtf8()))
+            val occurrence = rxId(22)
+            server.enqueue(MockResponse().setResponseCode(409)
+                .setBody("""{"error":{"code":"watch_channel_play_changed","message":"watch_channel_play_changed","status":409,"delivery":"rejected"}}"""))
+            val stale = client.begin(connectedJson.encodeToString(begin), occurrence) as OrdinaryHttpResult.Failure
+            assertEquals(CompanionDelivery.Rejected, stale.delivery)
+            assertEquals("watch_channel_play_changed", stale.code)
+            assertEquals("/api/v1/watch/viewings?channel_occurrence=${occurrence.value}", server.takeRequest().path)
             current = false
             assertEquals(CompanionDelivery.NotDispatched, (client.begin(connectedJson.encodeToString(begin)) as OrdinaryHttpResult.Failure).delivery)
-            assertEquals(2, server.requestCount)
+            assertEquals(3, server.requestCount)
         } finally { server.shutdown() }
     }    @Test fun ordinaryReporterKeepsLoginAcrossRotationAndUsesCurrentBearer()=runBlocking {
         val server=MockWebServer();server.start()

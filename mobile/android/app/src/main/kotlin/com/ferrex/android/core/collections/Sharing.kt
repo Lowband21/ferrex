@@ -14,6 +14,12 @@ enum class ItemVisibility(val label: String, val audience: String) {
 
 enum class SharingKind { Collection, Channel }
 
+@Serializable
+enum class ChannelProgress(val label: String, val explanation: String) {
+    @SerialName("shared") Shared("Shared", "One saved place. Play joins anyone already watching. Everyone can control playback."),
+    @SerialName("individual") Individual("Individual", "Play joins the first viewer, who controls playback. Guests keep their own place and can play separately."),
+}
+
 data class SharingTarget(val kind: SharingKind, val id: String) {
     fun path(): String {
         require(UUID.fromString(id).toString() == id.lowercase())
@@ -32,6 +38,7 @@ data class SharingSettings(
     @SerialName("is_owner") val isOwner: Boolean,
     @SerialName("can_share_with_users") val canChoose: Boolean,
     @SerialName("shared_user_ids") val selected: List<String> = emptyList(),
+    @SerialName("channel_progress") val progress: ChannelProgress? = null,
 )
 
 @Serializable
@@ -46,6 +53,7 @@ data class SharingChange(
     val visibility: ItemVisibility,
     @SerialName("expected_revision") val revision: Long,
     @SerialName("shared_user_ids") val selected: List<String>,
+    @SerialName("channel_progress") val progress: ChannelProgress? = null,
 )
 
 /** Only an open editor holds account names. No selection is part of the saved UI state. */
@@ -54,6 +62,7 @@ internal data class SharingDraft(
     val visibility: ItemVisibility = saved.visibility,
     val selected: Set<String> = saved.selected.toSet(),
     val people: List<SharingPerson>? = null,
+    val progress: ChannelProgress? = saved.progress,
 ) {
     val needsPeople get() = saved.isOwner && saved.canChoose && visibility == ItemVisibility.Shared
 
@@ -77,8 +86,10 @@ internal data class SharingDraft(
                 !people.map { it.id }.toSet().containsAll(selected)) return null
             selected.sorted()
         } else emptyList()
-        if (visibility == saved.visibility && ids == saved.selected.sorted()) return null
-        return SharingChange(visibility, saved.revision, ids)
+        val mode = progress.takeIf { visibility != ItemVisibility.Private && saved.progress != null }
+        if (visibility == saved.visibility && ids == saved.selected.sorted() &&
+            (mode == null || mode == saved.progress)) return null
+        return SharingChange(visibility, saved.revision, ids, mode)
     }
 }
 

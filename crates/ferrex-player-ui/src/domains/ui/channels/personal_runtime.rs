@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeInput {
+    /// The negotiated session list proves the active kind even when the
+    /// previous renderer is gone or a pause has retired its ticket.
+    pub active_personal: Option<Uuid>,
     pub device_id: Uuid,
     pub mode: ChannelMode,
     pub session_revision: Option<u64>,
@@ -277,14 +280,17 @@ fn control_command(
                 .is_some_and(|id| id != channel_id) =>
         {
             let active = input.mode.active_channel_id.expect("active channel");
-            if !input
+            if input
                 .ticket
                 .as_ref()
-                .is_some_and(|ticket| ticket.ticket.channel_id == active)
+                .map_or(input.active_personal != Some(active), |ticket| {
+                    ticket.ticket.channel_id != active
+                })
+                || input.session_revision.is_none()
             {
-                // The active kind is not proven personal. The root must Exit
-                // through its correct old-kind adapter, acknowledge, then Start.
-                return Err(PersonalChannelError::unsupported());
+                return Err(PersonalChannelError::protocol(
+                    PersonalDelivery::NotDispatched,
+                ));
             }
             PersonalChannelCommand::Switch {
                 channel_id,
@@ -381,6 +387,7 @@ mod tests {
         observation: PersonalChannelPlaybackObservation,
     ) -> RuntimeInput {
         RuntimeInput {
+            active_personal: None,
             device_id: Uuid::new_v4(),
             mode: ChannelMode {
                 revision: 3,
@@ -528,6 +535,27 @@ mod tests {
         assert_eq!(runtime.commands.pending, original);
     }
     #[test]
+    fn personal_switch_after_pause_or_relaunch_does_not_require_an_executable_ticket()
+     {
+        let mut paused = input(sample());
+        paused.active_personal = paused.mode.active_channel_id;
+        paused.ticket = None;
+        paused.observation = None;
+        let channel_id = Uuid::new_v4();
+        assert_eq!(
+            control_command(PlaybackIntent::Resume(channel_id), &paused)
+                .unwrap(),
+            PersonalChannelCommand::Switch {
+                channel_id,
+                observation: None
+            }
+        );
+        paused.active_personal = Some(channel_id);
+        assert!(
+            control_command(PlaybackIntent::Play(channel_id), &paused).is_err()
+        );
+    }
+    #[test]
     fn personal_runtime_wire_unproven_active_kind_requires_exit_before_start() {
         let mut finite = input(sample());
         finite.ticket = None;
@@ -608,6 +636,7 @@ mod retry_history_tests {
                     id,
                     PlaybackIntent::Exit(Uuid::new_v4()),
                     RuntimeInput {
+                        active_personal: None,
                         device_id: Uuid::new_v4(),
                         mode: ChannelMode {
                             revision: 13,
@@ -747,6 +776,7 @@ mod retry_history_tests {
                             id,
                             PlaybackIntent::Exit(Uuid::new_v4()),
                             RuntimeInput {
+                                active_personal: None,
                                 device_id: Uuid::new_v4(),
                                 mode: ChannelMode::default(),
                                 session_revision: None,

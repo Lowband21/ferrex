@@ -148,43 +148,6 @@ pub(super) fn empty_session(
         future: ChannelForecastV2::default(),
     }
 }
-fn next_round(
-    round: &RoundState,
-    definition: &PersonalChannelDefinitionV2,
-) -> Result<RoundState> {
-    use rand::{SeedableRng, seq::SliceRandom};
-    use sha2::{Digest, Sha256};
-    let number = round
-        .number
-        .checked_add(1)
-        .filter(|v| *v <= i64::MAX as u64)
-        .ok_or_else(|| conflict("channel_round_exhausted"))?;
-    let digest = Sha256::digest(
-        format!("{}:{}:{}", round.round_id, number, definition.revision)
-            .as_bytes(),
-    );
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 15) | 64;
-    bytes[8] = (bytes[8] & 63) | 128;
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&digest);
-    let mut source_ids = definition
-        .sources
-        .iter()
-        .map(|s| s.source_id)
-        .collect::<Vec<_>>();
-    if definition.source_order == SourceOrder::ShuffledRounds {
-        source_ids.shuffle(&mut rand::rngs::StdRng::from_seed(seed));
-    }
-    Ok(RoundState {
-        round_id: Uuid::from_bytes(bytes),
-        number,
-        source_ids,
-        next_index: 0,
-        visited_source_ids: Vec::new(),
-    })
-}
 async fn load_traversals_on(
     tx: &mut Transaction<'_, Postgres>,
     owner: Uuid,
@@ -384,9 +347,14 @@ impl PostgresChannelRepository {
             publication::require_author(tx, owner, id).await?;
         }
         let corpus = corpus_on(tx, owner).await?;
-        let (sources, notices) =
-            resolve_sources_on(self, tx, &corpus, &request.draft.sources, true)
-                .await?;
+        let (sources, notices) = resolve_sources_on(
+            self,
+            tx,
+            &corpus,
+            &request.draft.sources,
+            SourceRead::Individual,
+        )
+        .await?;
         PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
         let existing = if let Some(id) = request.channel_id {
             let existing = self.load_personal_on(tx, owner, id).await?;
@@ -611,8 +579,14 @@ impl PostgresChannelRepository {
         if let Some(value) = receipt(owner, command_id, &input, tx).await? {
             let definition: PersonalChannelDefinitionV2 =
                 serde_json::from_value(value)?;
-            resolve_sources_on(self, tx, &corpus, &definition.sources, true)
-                .await?;
+            resolve_sources_on(
+                self,
+                tx,
+                &corpus,
+                &definition.sources,
+                SourceRead::Individual,
+            )
+            .await?;
             return Ok(definition);
         }
         let value=sqlx::query_scalar!("SELECT document FROM channel_previews WHERE owner_id=$1 AND id=$2 AND expires_at>now() AND document->>'kind'='personal'" ,owner,preview_id).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("channel_preview_stale"))?;
@@ -669,9 +643,14 @@ impl PostgresChannelRepository {
         if stored.session.scheduler_revision != expected_scheduler_revision {
             return Err(conflict("channel_preview_stale"));
         }
-        let (sources, _) =
-            resolve_sources_on(self, tx, &corpus, &preview.draft.sources, true)
-                .await?;
+        let (sources, _) = resolve_sources_on(
+            self,
+            tx,
+            &corpus,
+            &preview.draft.sources,
+            SourceRead::Individual,
+        )
+        .await?;
         let current_selectors = if id.is_some() {
             independent_selection::load_on(tx, owner, stored.definition.id)
                 .await?
@@ -811,7 +790,7 @@ impl PostgresChannelRepository {
             &mut tx,
             &corpus,
             &stored.definition.sources,
-            true,
+            SourceRead::Individual,
         )
         .await?;
         tx.commit().await?;
@@ -842,7 +821,7 @@ impl PostgresChannelRepository {
             &mut tx,
             &corpus,
             &stored.definition.sources,
-            false,
+            SourceRead::IndividualWithNotices,
         )
         .await?;
         let mut cursors = load_cursors_on(&mut tx, owner, id).await?;
@@ -881,7 +860,7 @@ impl PostgresChannelRepository {
             &mut tx,
             &corpus,
             &stored.definition.sources,
-            false,
+            SourceRead::IndividualWithNotices,
         )
         .await?;
         let mut cursors = load_cursors_on(&mut tx, owner, id).await?;
@@ -1219,7 +1198,7 @@ async fn simulate_forecast(
     let mut empty_rounds = 0;
     while item_count < limit && empty_rounds < 2 {
         if round.next_index as usize >= round.source_ids.len() {
-            round = next_round(&round, definition)?;
+            round = next_round(&round, definition).map_err(contract_error)?;
             empty_rounds += 1;
         }
         if round.source_ids.is_empty() {
@@ -1924,7 +1903,7 @@ impl PostgresChannelRepository {
                                 &mut next_tx,
                                 &corpus,
                                 &stored.definition.sources,
-                                false,
+                                SourceRead::IndividualWithNotices,
                             )
                             .await?;
                             let initialization = initialize_cursors(
@@ -1948,7 +1927,7 @@ impl PostgresChannelRepository {
                                 &mut next_tx,
                                 &corpus,
                                 &stored.definition.sources,
-                                false,
+                                SourceRead::IndividualWithNotices,
                             )
                             .await?;
                             cursors =
@@ -2038,7 +2017,7 @@ impl PostgresChannelRepository {
                     &mut forecast_tx,
                     &corpus,
                     &stored.definition.sources,
-                    false,
+                    SourceRead::IndividualWithNotices,
                 )
                 .await?;
                 let cursors =
@@ -2144,7 +2123,8 @@ impl PostgresChannelRepository {
                     return Ok(false);
                 }
                 stored.session.round =
-                    next_round(&stored.session.round, &stored.definition)?;
+                    next_round(&stored.session.round, &stored.definition)
+                        .map_err(contract_error)?;
                 passes += 1;
             }
             if stored.session.round.source_ids.is_empty() {
@@ -2952,7 +2932,7 @@ impl PostgresChannelRepository {
             tx,
             &corpus,
             std::slice::from_ref(&entry),
-            true,
+            SourceRead::Individual,
         )
         .await?;
         PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
@@ -2993,7 +2973,7 @@ impl PostgresChannelRepository {
             tx,
             &corpus,
             &stored.definition.sources,
-            false,
+            SourceRead::IndividualWithNotices,
         )
         .await?;
         let existing = sources
@@ -3098,7 +3078,7 @@ impl PostgresChannelRepository {
                 &mut tx,
                 &corpus,
                 &stored.definition.sources,
-                false,
+                SourceRead::IndividualWithNotices,
             )
             .await?;
             for source in sources {

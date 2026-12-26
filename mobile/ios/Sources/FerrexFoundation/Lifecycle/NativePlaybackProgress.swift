@@ -37,6 +37,7 @@ final class NativePlaybackProgress {
         let binding: WriteBinding
         let media: NativeWatchMedia
         let replay: Bool
+        let channelOccurrence: UUID?
         let begin = UUID()
         let generation = Int64.random(in: 1...Int64.max)
         var sequence: Int64 = 0
@@ -52,11 +53,14 @@ final class NativePlaybackProgress {
         self.persist = persist
     }
 
-    func start(_ media: NativeWatchMedia, binding: WriteBinding?, replay: Bool, continuing: Bool) {
+    var needsChannelStart: Bool { viewing?.channelOccurrence != nil && viewing?.sequence == 0 }
+
+    func start(_ media: NativeWatchMedia, binding: WriteBinding?, replay: Bool, continuing: Bool,
+               channelOccurrence: UUID? = nil) {
         startedPlaying = false
         guard let binding else { viewing = nil; return }
-        if continuing, viewing?.binding == binding, viewing?.media == media { return }
-        viewing = Viewing(binding: binding, media: media, replay: replay)
+        if continuing, viewing?.binding == binding, viewing?.media == media, viewing?.channelOccurrence == channelOccurrence { return }
+        viewing = Viewing(binding: binding, media: media, replay: replay, channelOccurrence: channelOccurrence)
     }
 
     /// A successful resume seek can expose a completion-sized position
@@ -74,7 +78,8 @@ final class NativePlaybackProgress {
         guard let sample = confirmed ?? (terminal == .stop ? current.last : nil) else { return false }
         let event = ViewingEvent(media: current.media, beginID: current.begin, replayFromBeginning: current.replay,
                                  generation: current.generation, sequence: current.sequence + 1,
-                                 positionMS: sample.positionMS, durationMS: sample.durationMS, terminal: terminal)
+                                 positionMS: sample.positionMS, durationMS: sample.durationMS, terminal: terminal,
+                                 channelOccurrence: current.channelOccurrence)
         let operation = try event.operation(id: UUID(), previous: current.previous)
         try persist(operation, current.binding)
         current.previous = operation.id

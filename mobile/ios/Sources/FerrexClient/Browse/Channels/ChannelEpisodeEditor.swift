@@ -98,7 +98,7 @@ struct ChannelEpisodeEditor: View {
                         }
                     }.pickerStyle(.inline).labelsHidden()
                 } footer: {
-                    Text("Applies everywhere this series has separate progress in this channel. The current turn stays in place.")
+                    Text("Applies everywhere this series uses independent watch history in this channel. The current turn stays in place.")
                 }
                 if scope == .included { included }
                 if wasEdited {

@@ -1,5 +1,5 @@
-//! Sharing controls only access to a definition. The caller's library policy,
-//! personal watch state and the author's right to edit stay independent.
+//! Audience and channel progress are edited under one revision. Library
+//! access, private sessions and the author's right to edit stay independent.
 use crate::{
     api::types::sharing::*,
     domain::users::rbac::{UserPermissions, permissions::USERS_SHARE_WITH},
@@ -62,6 +62,7 @@ impl SharingRepository {
         let visibility = self::visibility(visibility)?;
         let can_share_with_users = is_owner && self.can_share;
         Ok(SharingSettings {
+            channel_progress: None,
             visibility,
             revision: revision.try_into().map_err(|_| missing())?,
             is_owner,
@@ -136,6 +137,11 @@ impl SharingRepository {
         id: Uuid,
         request: SetVisibilityRequest,
     ) -> Result<SharingSettings> {
+        if request.channel_progress.is_some() {
+            return Err(MediaError::InvalidMedia(
+                "Only channels have a saved place".into(),
+            ));
+        }
         let mut tx = self.pool.begin().await?;
         let revision = sqlx::query_scalar!(
             "SELECT revision FROM collection_definitions c WHERE id=$1 AND owner_type='user' AND owner_user_id=$2
@@ -171,6 +177,7 @@ impl SharingRepository {
     pub async fn channel(&self, id: Uuid) -> Result<SharingSettings> {
         let row = sqlx::query!(
             r#"SELECT c.visibility AS "visibility!",c.sharing_revision AS "revision!",
+                 channel_shares_progress(c.id) AS "shared_progress!",
                  c.published_by IS NULL AS "owned!",
                  CASE WHEN c.published_by IS NULL AND $3 AND c.visibility='shared'
                     THEN ARRAY(SELECT r.user_id FROM channel_recipients r JOIN users u ON u.id=r.user_id
@@ -179,7 +186,17 @@ impl SharingRepository {
                FROM readable_channels c WHERE c.id=$1 AND c.owner_id=$2"#,
             id,self.account,self.can_share
         ).fetch_optional(&self.pool).await?.ok_or_else(missing)?;
-        self.settings(&row.visibility, row.revision, row.owned, row.recipients)
+        let mut settings = self.settings(
+            &row.visibility,
+            row.revision,
+            row.owned,
+            row.recipients,
+        )?;
+        settings.channel_progress = Some(ChannelProgress::from_shared(
+            settings.visibility == SharingVisibility::Private
+                || row.shared_progress,
+        ));
+        Ok(settings)
     }
 
     pub async fn set_channel(
@@ -190,21 +207,26 @@ impl SharingRepository {
         use super::channels::publication;
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query!(
-            "SELECT sharing_revision,document,viewer_template FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",
+            "SELECT sharing_revision,visibility,shared_progress,document,viewer_template FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",
             id,self.account
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
         self.validate(&mut tx, row.sharing_revision, &request)
             .await?;
         let visibility = request.visibility.as_str();
+        let shared = request.visibility != SharingVisibility::Private
+            && request.channel_progress.map_or(
+                row.visibility == "private" || row.shared_progress,
+                |p| p == ChannelProgress::Shared,
+            );
         let template = match (request.visibility, row.viewer_template) {
             (SharingVisibility::Private, _) => None,
             (_, Some(template)) => Some(template),
             (_, None) => Some(publication::viewer_template(&row.document)?),
         };
         let updated = sqlx::query_scalar!(
-            "UPDATE channels SET visibility=$3,sharing_revision=sharing_revision+1,viewer_template=$4
+            "UPDATE channels SET visibility=$3,sharing_revision=sharing_revision+1,viewer_template=$4,shared_progress=$5
              WHERE id=$1 AND owner_id=$2 AND published_by IS NULL RETURNING sharing_revision",
-            id,self.account,visibility,template.as_ref()
+            id,self.account,visibility,template.as_ref(),shared
         ).fetch_one(&mut *tx).await?;
         sqlx::query!("DELETE FROM channel_recipients WHERE channel_id=$1 AND owner_id=$2",id,self.account)
             .execute(&mut *tx).await?;
@@ -216,6 +238,11 @@ impl SharingRepository {
         publication::sync_viewers(&mut tx, self.account, id, template.as_ref())
             .await?;
         tx.commit().await?;
-        self.settings(visibility, updated, true, request.shared_user_ids)
+        let mut settings =
+            self.settings(visibility, updated, true, request.shared_user_ids)?;
+        settings.channel_progress = Some(ChannelProgress::from_shared(
+            shared || request.visibility == SharingVisibility::Private,
+        ));
+        Ok(settings)
     }
 }

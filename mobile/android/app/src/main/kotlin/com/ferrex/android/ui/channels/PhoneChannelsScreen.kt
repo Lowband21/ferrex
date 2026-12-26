@@ -39,6 +39,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     onRetryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
     onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null,
     onUpdated: ((UpdatedChannelLineup) -> Boolean)? = null,
+    onPlayAlone: ((ChannelFeatureFence) -> Unit)? = null,
     onDetails: (suspend (ChannelFeatureFence, ChannelItemPresentation) -> Boolean)? = null) {
     var observedModel by remember(feature) { mutableStateOf(feature.snapshot()) }
     val model = observedModel
@@ -103,7 +104,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     }
     val visitingBoard = fence?.scene?.surface == ChannelSurface.TurnBoard
     fun back() {
-        if (visitingBoard && (fence == null || onBackFromBoard?.invoke(fence) != true)) feature.controller.showDirectory()
+        if (visitingBoard && onBackFromBoard?.invoke(fence) != true) feature.controller.showDirectory()
     }
     BackHandler(enabled = form == null && visitingBoard) { back() }
     PhoneChannelTheme {
@@ -137,6 +138,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     },
                         { dispatch(onPlay) }, { dispatch(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
                         currentFence = fence, reads = feature.controller.programmeReads, options = options,
+                        onPlayAlone = onPlayAlone?.let { start -> { dispatch(start) } },
                         onVisibilityChanged = { fence?.let(feature::reload) },
                         onUpdated = onUpdated?.let { start -> { choice ->
                             if (!start(choice)) notice = "Couldn’t start this order. Check the selected player and refresh the guide."

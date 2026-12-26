@@ -16,6 +16,17 @@ class SharingTest {
     private val a = SharingPerson(UUID.randomUUID().toString(), "Alex", "one")
     private val b = SharingPerson(UUID.randomUUID().toString(), "Alex", "two")
 
+    @Test fun progressHasItsOwnChoiceAndSharesTheAudienceRevision() {
+        val draft = SharingDraft(author.copy(visibility = ItemVisibility.Public, progress = ChannelProgress.Shared))
+        assertNull(draft.change())
+        val changed = draft.copy(progress = ChannelProgress.Individual)
+        val request = requireNotNull(changed.change())
+        assertEquals(7L, request.revision)
+        assertTrue(Json.encodeToString(SharingChange.serializer(), request).contains("\"channel_progress\":\"individual\""))
+        assertNull(requireNotNull(changed.choose(ItemVisibility.Private).change()).progress)
+        assertNull(SharingDraft(author).choose(ItemVisibility.Public).change()?.progress)
+    }
+
     @Test fun audienceRequiresPermissionAndReplacesSelectionsByIdentity() {
         val denied = SharingDraft(author.copy(canChoose = false))
         assertEquals(denied, denied.choose(ItemVisibility.Shared))

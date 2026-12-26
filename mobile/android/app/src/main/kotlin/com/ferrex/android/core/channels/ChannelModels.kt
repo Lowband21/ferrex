@@ -146,7 +146,13 @@ internal data class ChannelNegotiation(val personal: Boolean, val collection: Bo
     val source_evidence: List<SourceEvidence>, val initialization: List<CursorInitialization>, val forecast: ChannelForecast,
     val warnings: List<SourceNotice>,
 )
-@Serializable internal data class ChannelAccess(val visibility: String, val is_owner: Boolean)
+@Serializable internal data class ChannelBookmark(val title: String, val position_ms: Long)
+@Serializable internal data class ChannelAccess(
+    val visibility: String,
+    val is_owner: Boolean,
+    val channel_progress: com.ferrex.android.core.collections.ChannelProgress? = null,
+    val shared_bookmark: ChannelBookmark? = null,
+)
 @Serializable internal data class PersonalChannelDefinition(
     val id: String, val schema_version: Int, val revision: Long, val title: String, val archived: Boolean,
     val source_order: SourceOrder, val turn_length: TurnLength, val sources: List<ChannelSourceEntry>, val follow_role: String? = null,

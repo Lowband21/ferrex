@@ -105,6 +105,7 @@ async fn selection(host: bool) -> (Box<State>, Message, MediaID, Uuid) {
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
+            live: None,
             occurrence: Some(room),
             channel: None,
             queue_revision: 1,

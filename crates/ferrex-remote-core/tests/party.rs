@@ -94,6 +94,7 @@ fn pending(effects: &[Effect]) -> PartyCheck {
 }
 fn grant(n: u128) -> Option<Box<PartyGrant>> {
     Some(Box::new(PartyGrant {
+        live: None,
         can_host: true,
         can_join: true,
         member: uuid(300 + n),
@@ -1316,3 +1317,6 @@ fn inaccessible_next_item_remains_queued_in_an_idle_room() {
     assert!(programme.blocked);
     assert_eq!(programme.queue, queued.programme.unwrap().queue);
 }
+
+#[path = "party/channels.rs"]
+mod channels;

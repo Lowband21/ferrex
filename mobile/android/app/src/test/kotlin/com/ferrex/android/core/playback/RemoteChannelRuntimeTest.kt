@@ -29,7 +29,7 @@ import org.junit.*
 import org.junit.Assert.*
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(manifest=org.robolectric.annotation.Config.NONE,sdk=[28])
+@org.robolectric.annotation.Config(manifest = org.robolectric.annotation.Config.NONE, sdk = [28], application = android.app.Application::class)
 class RemoteChannelRuntimeTest {
     private val dispatcher = StandardTestDispatcher()
     @Before fun setup() { Dispatchers.setMain(dispatcher) }

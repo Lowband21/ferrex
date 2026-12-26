@@ -212,10 +212,49 @@ fn a_refused_resume_only_offers_takeover_on_the_requested_board() {
     assert!(
         matches!(board::primary(&state,&other,true).1,Some(Message::Resume(id)) if id==other.channel_id)
     );
+    // Old servers still need explicit transfer. A fresh guide may show
+    // that a group has become available since that refusal.
     let action = board::primary(&state, &board, true)
         .1
         .expect("explicit takeover");
     assert!(matches!(action,Message::TakeOver(id) if id==channel));
+    use ferrex_core::api::types::{
+        channels::ChannelAccess,
+        sharing::{ChannelProgress, SharingVisibility},
+    };
+    for (progress, label) in [
+        (ChannelProgress::Shared, "Play together"),
+        (ChannelProgress::Individual, "Join playback"),
+    ] {
+        state.guide.facts.entry(channel).or_default().access =
+            Some(ChannelAccess {
+                visibility: SharingVisibility::Public,
+                is_owner: true,
+                channel_progress: Some(progress),
+                shared_bookmark: None,
+            });
+        let (title, primary) = board::primary(&state, &board, true);
+        assert_eq!(title, label);
+        let join = primary.unwrap();
+        assert_eq!(
+            personal::action_id(&join),
+            personal::focus_id(&FocusKey::Play(channel))
+        );
+        assert!(
+            matches!(join, Message::Play(id) | Message::Resume(id) if id == channel)
+        );
+        assert!(board::next_turn(&state, &board, true).is_none());
+        let separate = personal::playback::separate(&state, &board);
+        if progress == ChannelProgress::Individual {
+            assert!(
+                matches!(separate.unwrap().message, Message::TakeOver(id) if id == channel)
+            );
+        } else {
+            assert!(separate.is_none());
+            assert!(state.playback_error_for(channel).is_none());
+        }
+    }
+    state.guide.facts.remove(&channel);
     let effects = personal::update(&mut state, action);
     assert!(
         matches!(effects.as_slice(),[personal::Effect::Playback{intent:PlaybackIntent::TakeOver(id),..}] if *id==channel)

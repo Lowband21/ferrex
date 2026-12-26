@@ -14,7 +14,7 @@ import org.junit.Assert.*
 import java.lang.reflect.Proxy
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(sdk = [35])
+@org.robolectric.annotation.Config(sdk = [35], application = android.app.Application::class)
 class ChannelCapturedSwitchTest {
     private val dispatcher = StandardTestDispatcher()
     @Before fun setup() { Dispatchers.setMain(dispatcher) }

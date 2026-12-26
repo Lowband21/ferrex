@@ -79,6 +79,7 @@ private struct VisibilityEditor: View {
         }
     }
 
+    @ViewBuilder
     private func choices(_ value: SharingDraft) -> some View {
         Section {
             ForEach(ItemVisibility.allCases, id: \.self) { choice in
@@ -104,13 +105,41 @@ private struct VisibilityEditor: View {
             Text(title)
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                if !value.saved.canChoose {
+                if value.saved.isOwner && !value.saved.canChoose {
                     Text("An administrator must allow sharing with specific users before you can choose people.")
                 }
                 if case .channel = item {
-                    Text("Viewers get the lineup and watch independently. Live sources require access to their collections and libraries.")
+                    Text("Viewers need access to the libraries and live collections in this channel.")
                 } else {
                     Text("Each viewer keeps their own library access and watch progress.")
+                }
+            }
+        }
+        if case .channel = item, value.visibility != .owner, let progress = value.progress {
+            Section {
+                ForEach(ChannelProgressMode.allCases, id: \.self) { mode in
+                    Button {
+                        draft?.progress = mode
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(mode.rawValue.capitalized).font(.headline)
+                                Text(mode.explanation).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if mode == progress {
+                                Image(systemName: "checkmark").accessibilityLabel("Selected")
+                            }
+                        }
+                    }
+                    .disabled(!value.saved.isOwner)
+                }
+            } header: {
+                Text("Channel progress")
+            } footer: {
+                Text("Titles that use library history update each viewer’s own record. Independent titles leave it unchanged.")
+                if value.saved.visibility != .owner, value.saved.progress != progress {
+                    Text("Changing progress ends the current group. Saved places are kept.")
                 }
             }
         }

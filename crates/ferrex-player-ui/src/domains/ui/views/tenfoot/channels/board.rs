@@ -12,71 +12,16 @@ use iced::{
 };
 use uuid::Uuid;
 
-/// Pure action projection. Forecast state never decides current playability.
+use crate::domains::ui::channels::tuning;
+pub(super) use personal::playback::next_turn;
+
 pub(super) fn primary(
     state: &PersonalState,
     board: &Board,
     retained: bool,
 ) -> (&'static str, Option<Message>) {
-    let supported = state.limits.is_some() && state.authority.is_some();
-    let idle = state.playback_pending.is_none();
-    if state.takeover_offered(board.channel_id) {
-        return (
-            "Move playback here",
-            (supported && idle).then_some(Message::TakeOver(board.channel_id)),
-        );
-    }
-    if board.status == PlaybackStatus::NeedsAttention {
-        return (
-            "Retry programme",
-            (supported && idle).then_some(if retained {
-                Message::RetryCurrent(board.channel_id)
-            } else {
-                Message::Resume(board.channel_id)
-            }),
-        );
-    }
-    let has_turn = board
-        .current
-        .as_ref()
-        .is_some_and(|turn| !turn.items.is_empty());
-    if !has_turn && board.status == PlaybackStatus::Waiting {
-        // A waiting channel has no item to skip. Resume can switch from a
-        // different active channel, and will play a new turn if one is ready.
-        return (
-            "Check for episodes",
-            (supported && idle && !board.sources.is_empty())
-                .then_some(Message::Resume(board.channel_id)),
-        );
-    }
-    let ready = has_turn || !board.sources.is_empty();
-    let label = if board.has_started { "Resume" } else { "Play" };
-    (
-        label,
-        (supported && idle && ready).then_some(if board.has_started {
-            Message::Resume(board.channel_id)
-        } else {
-            Message::Play(board.channel_id)
-        }),
-    )
-}
-
-pub(super) fn next_turn(
-    state: &PersonalState,
-    board: &Board,
-    retained: bool,
-) -> Option<Message> {
-    (retained
-        && state.limits.is_some()
-        && state.authority.is_some()
-        && state.playback_pending.is_none()
-        && (!board.replaying || state.item_navigation)
-        && !state.takeover_offered(board.channel_id)
-        && board
-            .current
-            .as_ref()
-            .is_some_and(|turn| !turn.items.is_empty()))
-    .then_some(Message::NextTurn(board.channel_id))
+    let choice = personal::playback::primary(state, board, retained);
+    (choice.label, choice.enabled.then_some(choice.message))
 }
 
 pub(super) fn view<'a>(
@@ -312,7 +257,9 @@ fn board_contents<'a>(
             content.push(controls::errors(state, c)).into(),
         );
     }
-    if board.sources.is_empty()
+    let shared = state.guide.shared(id);
+    if !shared
+        && board.sources.is_empty()
         && board.current.is_none()
         && board.status != PlaybackStatus::NeedsAttention
         && !board.has_started
@@ -406,7 +353,9 @@ fn board_contents<'a>(
     let mut current = column![
         row![
             c.label(
-                if preview.is_some() {
+                if shared {
+                    "Shared progress"
+                } else if preview.is_some() {
                     "First up"
                 } else if board.current.is_none() {
                     "Programme"
@@ -422,6 +371,7 @@ fn board_contents<'a>(
             .color(c.palette.accent),
             c.muted(
                 match board.status {
+                    _ if shared => "Sync Play",
                     _ if preview.is_some() => "Preview",
                     PlaybackStatus::Playing if retained => "In player",
                     PlaybackStatus::Playing => "Saved place",
@@ -438,6 +388,9 @@ fn board_contents<'a>(
         .wrap()
     ]
     .spacing(c.scale(20.0));
+    if let Some(mode) = state.guide.progress(id) {
+        current = current.push(c.muted(tuning::description(mode), 22.));
+    }
     if takeover {
         current=current.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",22.));
     }
@@ -451,6 +404,15 @@ fn board_contents<'a>(
             == Some(&personal::focus_id(&FocusKey::Play(id)))
     )]
     .spacing(c.scale(16.));
+    if let Some(separate) = personal::playback::separate(state, board) {
+        actions = actions.push(controls::action(
+            c,
+            separate.label,
+            separate.message,
+            separate.enabled,
+            false,
+        ));
+    }
     let next = next_turn(state, board, retained);
     let next_id = personal::focus_id(&FocusKey::NextTurn(id));
     if next.is_some() || pending_focus.as_ref() == Some(&next_id) {
@@ -468,7 +430,7 @@ fn board_contents<'a>(
         ));
     }
     let exit_id = personal::action_id(&Message::Exit(id));
-    if (selected && board.has_started && !takeover)
+    if (!shared && selected && board.has_started && !takeover)
         || pending_focus.as_ref() == Some(&exit_id)
     {
         actions = actions.push(controls::retained_domain_action(
@@ -482,7 +444,11 @@ fn board_contents<'a>(
         ));
     }
     current = current.push(actions.wrap());
-    if let Some(turn) = &board.current {
+    if shared {
+        if let Some(place) = state.guide.shared_bookmark(id) {
+            current = current.push(c.label(place, 30.));
+        }
+    } else if let Some(turn) = &board.current {
         if let Some(item) = turn.items.get(board.item_index) {
             if item.occurrence_id.is_some() {
                 current =
@@ -532,6 +498,13 @@ fn board_contents<'a>(
             }),
     );
     content = content.push(playback_status(state, c, id));
+    if shared {
+        return board_page(
+            c,
+            id,
+            content.push(controls::errors(state, c)).into(),
+        );
+    }
     if let Some(turn) = &board.current {
         if turn.items.len() > board.item_index.saturating_add(1) {
             content = content.push(c.label(

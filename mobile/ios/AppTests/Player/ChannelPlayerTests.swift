@@ -158,7 +158,17 @@ final class ChannelPlayerTests: XCTestCase {
         XCTAssertFalse(order.canUndo)
     }
 
-    func testGuideRequiresConfirmationForOtherDevicesAndFreshSessionForAnyAction() throws {
+    func testJoiningAnotherScreenNeedsNeitherItsTicketNorTransferSupport() {
+        let other = ChannelModeView(revision: 1, generation: 1, active: "a", onThisDevice: false, sessions: [])
+        let here = ChannelModeView(revision: 1, generation: 1, active: "a", onThisDevice: true, sessions: [])
+        XCTAssertEqual(GuideGroupAction(progress: .shared, mode: nil), .together)
+        XCTAssertEqual(GuideGroupAction(progress: .shared, mode: other), .together)
+        XCTAssertEqual(GuideGroupAction(progress: .individual, mode: other), .join)
+        XCTAssertNil(GuideGroupAction(progress: .individual, mode: here))
+        XCTAssertNil(GuideGroupAction(progress: nil, mode: other))
+    }
+
+    func testNativeGuideActionsRequireConfirmationForOtherDevicesAndFreshSession() throws {
         func choice(_ revision: UInt64 = 1, kind: ChannelKind = .finite, generation: UInt64 = 1,
                     active: String? = nil, here: Bool = false, takeover: Bool = true, unstarted: Bool = false,
                     updated: Bool = false, stale: Bool = false, phase: ChannelPhase = .paused,

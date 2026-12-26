@@ -33,8 +33,11 @@ internal fun ChannelDocument.guideItem(
         val show = identity(media, series)?.seriesTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return title
         return if (title.equals(show, ignoreCase = true) || title.startsWith("$show · ", ignoreCase = true)) title else "$show · $title"
     }
-    val active = mode?.active_channel_id == id
-    val place = if (archived || unavailable || session?.channelId != id) null else when (this) {
+    val shared = access?.channel_progress == com.ferrex.android.core.collections.ChannelProgress.Shared
+    val active = !shared && mode?.active_channel_id == id
+    val place = if (archived || unavailable) null
+    else if (shared) access?.shared_bookmark?.let { ChannelGuidePlace(it.title, it.position_ms) }
+    else if (session?.channelId != id) null else when (this) {
         is ChannelDocument.Finite -> (session as? ChannelSessionDocument.Finite)?.session?.let { saved ->
             // Resume can still be pinned to an older lineup after a definition edit.
             if (saved.status == FiniteSessionStatus.Exhausted) ChannelGuidePlace(finished = true)
@@ -70,6 +73,7 @@ internal val ChannelDirectoryItem.kindLabel: String get() = when (kind) {
 internal val ChannelDirectoryItem.statusLabel: String? get() = when {
     archived -> "Archived"
     unavailable -> "Collection unavailable"
+    access?.channel_progress == com.ferrex.android.core.collections.ChannelProgress.Shared -> "Shared progress"
     activeElsewhere -> "Selected on another device"
     place?.needsAttention == true -> "Needs attention"
     place?.waiting == true -> "Waiting for new episodes"

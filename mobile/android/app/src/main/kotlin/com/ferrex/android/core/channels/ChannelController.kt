@@ -877,11 +877,11 @@ internal class ChannelController(
 
     /** A local source handoff can fail before there is a command to recover.
      * Leave server errors and in-flight commands under their own recovery UI. */
-    fun playbackDispatchFailed(fence: ChannelFeatureFence) = synchronized(lock) {
+    fun playbackDispatchFailed(fence: ChannelFeatureFence, noLivePlayback: Boolean = false) = synchronized(lock) {
         val state = admittedState()
         if (state.binding == fence.binding && state.scene == fence.scene && state.scene.surface == ChannelSurface.TurnBoard &&
             state.status == ChannelFeatureStatus.Ready && state.failure == null && state.pending == null && !state.sending)
-            fail("channel_dispatch_failed")
+            fail(if (noLivePlayback) "channel_no_live_playback" else "channel_dispatch_failed")
     }
 
     fun releaseSelection(fence: ChannelFeatureFence, mode: ChannelMode): Boolean = synchronized(lock) {

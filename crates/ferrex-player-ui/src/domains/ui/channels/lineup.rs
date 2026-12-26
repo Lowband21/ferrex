@@ -341,11 +341,17 @@ pub enum GuideAdvance {
 }
 
 impl ChannelsState {
+    pub(super) fn selected_shares_progress(&self) -> bool {
+        self.selected
+            .is_some_and(|id| self.personal.guide.shared(id))
+    }
+
     pub(super) fn guide_delivery(&self) -> Option<Delivery> {
         let channel = self.selected?;
         let run = selected_session(self)?;
         let ticket = run.ticket.as_ref()?;
-        if self.mode.mode.active_channel_id != Some(channel)
+        if self.selected_shares_progress()
+            || self.mode.mode.active_channel_id != Some(channel)
             || self.device_id.is_nil()
             || self.mode.mode.device_id != Some(self.device_id)
             || ticket.channel_id != channel
@@ -1417,7 +1423,8 @@ impl ChannelsState {
         let channel = self.selected?;
         let session = selected_session(self)?;
         let d = self.definitions.iter().find(|d| d.id == channel)?;
-        if !self.available
+        if self.selected_shares_progress()
+            || !self.available
             || self.device_id.is_nil()
             || self.draft.is_some()
             || self.upcoming.is_some()
@@ -1453,7 +1460,9 @@ impl ChannelsState {
     }
 
     pub(crate) fn displayed_session(&self) -> Option<&ChannelSession> {
-        if self.reviewing_saved_order().is_some() {
+        if self.selected_shares_progress()
+            || self.reviewing_saved_order().is_some()
+        {
             None
         } else {
             selected_session(self)
@@ -1589,6 +1598,7 @@ impl Programme {
 pub(super) fn takeover(s: &ChannelsState) -> Option<ChannelsMessage> {
     let (channel_id, refused) = s.takeover_offer?;
     (s.selected == Some(channel_id)
+        && !s.selected_shares_progress()
         && s.personal_finite
         && s.draft.is_none()
         && s.upcoming.is_none()
