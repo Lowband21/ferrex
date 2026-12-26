@@ -748,8 +748,12 @@ async fn c7_unreachable_expired_and_refused_reach_distinct_screens() {
     .await;
     assert!(matches!(
         &host.state.domains.auth.state.auth_flow,
-        AuthenticationFlow::PreAuthLogin { error: Some(error), .. }
-            if error.contains("session has ended")
+        // It was remembered, and nobody has chosen otherwise.
+        AuthenticationFlow::PreAuthLogin {
+            error: Some(error),
+            remember_device: true,
+            ..
+        } if error.contains("session has ended")
     ));
     assert!(!crate::domains::ui::views::auth::recovery_shown(
         &host.state
@@ -773,6 +777,39 @@ async fn c7_unreachable_expired_and_refused_reach_distinct_screens() {
         kinds(&host),
         [K::Retry, K::SignOut, K::ChangeServer, K::Quit]
     );
+}
+
+/// Over a direct link, new services take over once an expired login is
+/// cleared. Their sign-in form says the same as the one before.
+#[tokio::test]
+async fn an_expired_login_over_a_direct_link_is_explained_after_it_too() {
+    let link = ferrex_model::connection::ConnectionDescriptor {
+        version: 1,
+        server_id: SERVER_ID,
+        endpoint_key: "11".repeat(32),
+        addresses: vec!["127.0.0.1:9".into()],
+        directory_url: None,
+        relay_url: None,
+    };
+    let direct = State::new(link.to_link().unwrap());
+    let mut host = Host::new(|script| {
+        script.token = "another".into();
+        script.refuse_refresh = true;
+    })
+    .await;
+    host.state.direct_connection = direct.direct_connection.clone();
+    assert!(host.state.direct_connection.is_some());
+    host.until("LoginExpired", |state| {
+        matches!(
+            state.connection.state(),
+            Some(ConnectionState::LoginExpired { .. })
+        )
+    })
+    .await;
+    let notice = host.state.connection.notice.as_ref().unwrap();
+    assert!(notice.password_form && notice.remember_device);
+    let message = notice.message.as_ref().unwrap();
+    assert!(message.contains("session has ended"));
 }
 
 /// Each server has a saved login of its own. By the time the lifecycle ends

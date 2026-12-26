@@ -112,6 +112,8 @@ pub(crate) struct LoginNotice {
     /// That flow is the password form, whatever accounts the server lists:
     /// a retired session needs a fresh password.
     pub(crate) password_form: bool,
+    /// The password form suggests to remember this device.
+    pub(crate) remember_device: bool,
 }
 
 /// An account the host signs in with instead of the first login flow the
@@ -1175,16 +1177,27 @@ fn entered_screen(
         }
         Some(ConnectionState::LoginExpired { .. }) => {
             state.connection.identity = None;
+            let message = "Your session has ended. Sign in again to continue.";
+            // Nobody chose to be forgotten. Only a device that remembers
+            // somebody has a stored session.
+            let remember_device = state.domains.auth.state.auto_login_enabled
+                || state.connection.stored.is_some();
+            if state.direct_connection.is_some() {
+                // The link is opened anew now, and the login flow after that
+                // comes in place of this form.
+                state.connection.notice = Some(LoginNotice {
+                    message: Some(message.into()),
+                    password_form: true,
+                    remember_device,
+                });
+            }
             state.domains.auth.state.auth_flow =
                 AuthenticationFlow::PreAuthLogin {
                     username: String::new(),
                     password: SecureCredential::new(String::new()),
                     show_password: false,
-                    remember_device: false,
-                    error: Some(
-                        "Your session has ended. Sign in again to continue."
-                            .into(),
-                    ),
+                    remember_device,
+                    error: Some(message.into()),
                     loading: false,
                 };
             crate::domains::auth::update::focus_task_for_current_auth_flow(

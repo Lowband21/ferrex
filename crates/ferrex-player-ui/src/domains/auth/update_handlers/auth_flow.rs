@@ -39,7 +39,8 @@ pub fn handle_users_loaded(
         // A retired session needs a fresh password: the password form,
         // whatever accounts the server lists.
         _ if notice.password_form => {
-            state.domains.auth.state.auth_flow = password_form(notice.message);
+            state.domains.auth.state.auth_flow =
+                password_form(notice.remember_device, notice.message);
         }
         Ok(users) if !users.is_empty() => {
             log::info!("[Auth] Successfully loaded {} users", users.len());
@@ -72,12 +73,15 @@ pub fn handle_users_loaded(
 }
 
 /// The empty password form, showing `error`.
-fn password_form(error: Option<String>) -> AuthenticationFlow {
+fn password_form(
+    remember_device: bool,
+    error: Option<String>,
+) -> AuthenticationFlow {
     AuthenticationFlow::PreAuthLogin {
         username: String::new(),
         password: SecureCredential::new(String::new()),
         show_password: false,
-        remember_device: false,
+        remember_device,
         error,
         loading: false,
     }
@@ -408,6 +412,7 @@ pub fn handle_session_retired(
     state.connection.notice = Some(crate::connection::LoginNotice {
         message: cleanup_error,
         password_form: true,
+        remember_device: false,
     });
     Task::none()
 }
@@ -424,6 +429,7 @@ pub fn handle_logout_failed(
     state.connection.notice = Some(crate::connection::LoginNotice {
         message: Some(error.clone()),
         password_form: true,
+        remember_device: false,
     });
     state.is_authenticated = false;
     state.domains.auth.state.is_authenticated = false;
@@ -1246,12 +1252,14 @@ pub fn handle_local_auth_state_reset(
             )
         );
         if signed_out && shown {
-            state.domains.auth.state.auth_flow = password_form(Some(error));
+            state.domains.auth.state.auth_flow =
+                password_form(false, Some(error));
             return Task::none();
         }
         state.connection.notice = Some(crate::connection::LoginNotice {
             message: Some(error),
             password_form: false,
+            remember_device: false,
         });
     }
     // The lifecycle signed out while the reset was clearing: start the
