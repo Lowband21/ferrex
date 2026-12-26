@@ -5,9 +5,12 @@ use std::sync::Arc;
 use anyhow::Result;
 use ferrex_core::domain::users::auth::{
     AuthCrypto,
-    domain::services::{
-        AuthenticationError, AuthenticationService,
-        create_authentication_service,
+    domain::{
+        services::{
+            AuthenticationError, AuthenticationService,
+            create_authentication_service,
+        },
+        value_objects::SessionToken,
     },
 };
 use sqlx::PgPool;
@@ -58,7 +61,7 @@ async fn seed_user(pool: &PgPool, crypto: &AuthCrypto) -> Result<Uuid> {
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn refresh_reuse_revokes_family(pool: PgPool) -> Result<()> {
     let (service, crypto) = build_service(pool.clone())?;
-    seed_user(&pool, &crypto).await?;
+    let user_id = seed_user(&pool, &crypto).await?;
 
     let initial_bundle = service
         .authenticate_with_password(TEST_USERNAME, TEST_PASSWORD)
@@ -69,9 +72,26 @@ async fn refresh_reuse_revokes_family(pool: PgPool) -> Result<()> {
 
     let rotated_bundle =
         service.refresh_session(initial_token.as_str()).await?;
+    let elsewhere = service
+        .authenticate_with_password(TEST_USERNAME, TEST_PASSWORD)
+        .await?;
+    let ticket = service
+        .issue_playback_session(user_id, None, chrono::Duration::hours(6))
+        .await?;
+    let is_in = async |token: &SessionToken| {
+        service.validate_session_token(token.as_str()).await.is_ok()
+    };
+    assert!(is_in(&rotated_bundle.session_token).await);
+    assert!(is_in(&ticket).await);
 
     let reused = service.refresh_session(initial_token.as_str()).await;
     assert!(matches!(reused, Err(AuthenticationError::SessionExpired)));
+    assert!(
+        !is_in(&rotated_bundle.session_token).await,
+        "whoever renewed it is out at once"
+    );
+    assert!(!is_in(&ticket).await, "and streams nothing any more");
+    assert!(is_in(&elsewhere.session_token).await);
 
     let rotated_hash = crypto.hash_token(rotated_bundle.refresh_token.as_str());
     let rotated_record = sqlx::query!(

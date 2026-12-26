@@ -508,6 +508,7 @@ pub fn people() -> People {
         version: Some("0.209.0".into()),
         seen_at: format!("2026-12-{day:02}T17:40:00Z"),
         address: Some(format!("192.168.1.{}", 20 + id)),
+        here: false,
     };
     let decided = |right: &str, allowed, reason: &str| Exception {
         right: right.into(),
@@ -526,6 +527,7 @@ pub fn people() -> People {
         roles: vec![Uuid::from_u128(role)],
         libraries: None,
         devices: Vec::new(),
+        unlisted: 0,
         exceptions: Vec::new(),
     };
     People {
@@ -533,8 +535,15 @@ pub fn people() -> People {
             Account {
                 you: true,
                 devices: vec![
+                    Device {
+                        here: true,
+                        ..device(2, "Desk", "linux", 25)
+                    },
                     device(1, "Living room", "android-tv", 25),
-                    device(2, "Desk", "linux", 24),
+                    Device {
+                        version: None,
+                        ..device(5, "Safari on iPhone", "ios", 24)
+                    },
                 ],
                 ..account(1, "Anna", 10, 25)
             },

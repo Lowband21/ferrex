@@ -613,6 +613,14 @@ mod tests {
             self.revoked_devices.lock().unwrap().push(session_id);
             Ok(())
         }
+
+        async fn revoke_tickets(
+            &self,
+            _user_id: Uuid,
+            _reason: RevocationReason,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     impl RecordingSessionRepo {

@@ -3,7 +3,7 @@
 use crate::{
     Facts,
     ask::{Ask, Method, Request, Trouble},
-    capital,
+    browser, capital,
     clock::Clock,
     rights,
 };
@@ -222,12 +222,10 @@ pub fn facts(change: &ServerChange, clock: &Clock) -> Facts {
         ("Who", who(change).to_owned()),
         ("When", capital(&clock.say(&at))),
     ];
-    let known_too = [("Device", &change.device), ("Address", &change.address)];
-    known.extend(
-        known_too
-            .into_iter()
-            .filter_map(|(name, value)| Some((name, value.clone()?))),
-    );
+    let device = change.device.as_deref().map(browser::device);
+    known.extend(device.map(|device| ("Device", device)));
+    let address = change.address.clone();
+    known.extend(address.map(|address| ("Address", address)));
     known
 }
 

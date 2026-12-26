@@ -10,9 +10,7 @@ use ferrex_core::api::types::admin::{
 };
 use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
-use ferrex_core::domain::users::auth::{
-    device::AuthDeviceStatus, domain::value_objects::SessionScope,
-};
+use ferrex_core::domain::users::auth::device::AuthDeviceStatus;
 use ferrex_core::player_prelude::{
     ActiveScansResponse, AuthToken, AuthenticatedDevice, ConfirmClaimResponse,
     CreateLibraryRequest, FilterIndicesRequest, ImageManifestRequest,
@@ -3256,11 +3254,11 @@ impl ApiService for TestApiService {
     async fn create_initial_admin(
         &self,
         username: String,
-        password: String,
+        _password: String,
         display_name: Option<String>,
         _setup_token: Option<String>,
         claim_token: Option<String>,
-    ) -> RepositoryResult<(User, AuthToken)> {
+    ) -> RepositoryResult<()> {
         if claim_token.is_none() {
             return Err(RepositoryError::QueryFailed(
                 "Claim token required in test stub".into(),
@@ -3283,24 +3281,14 @@ impl ApiService for TestApiService {
 
         let permissions = sample_permissions(user_id);
 
-        let token = AuthToken {
-            access_token: format!("admin-{}", password),
-            refresh_token: format!("refresh-{}", Uuid::now_v7()),
-            expires_in: 3600,
-            session_id: Some(Uuid::now_v7()),
-            device_session_id: Some(Uuid::now_v7()),
-            user_id: Some(user_id),
-            scope: SessionScope::Full,
-        };
-
         if let Ok(mut guard) = self.inner.write() {
             guard.setup_required = false;
-            guard.auth_token = Some(token.clone());
-            guard.current_user = Some(user.clone());
-            guard.current_permissions = Some(permissions.clone());
+            guard.auth_token = None;
+            guard.current_user = Some(user);
+            guard.current_permissions = Some(permissions);
         }
 
-        Ok((user, token))
+        Ok(())
     }
 
     async fn start_setup_claim(

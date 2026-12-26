@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id,\n                device_session_id,\n                scope,\n                created_at,\n                expires_at,\n                last_activity,\n                ip_address::text AS ip_address,\n                user_agent,\n                metadata,\n                revoked,\n                (last_activity < (NOW() - make_interval(secs => $2)))\n                    AS \"needs_touch!\"\n            FROM auth_sessions\n            WHERE session_token_hash = $1\n            LIMIT 1\n            ",
+  "query": "\n            SELECT\n                id,\n                user_id,\n                device_session_id,\n                scope,\n                created_at,\n                expires_at,\n                last_activity,\n                host(ip_address) AS ip_address,\n                user_agent,\n                metadata,\n                revoked\n            FROM auth_sessions\n            WHERE user_id = $1\n            ORDER BY created_at DESC\n            ",
   "describe": {
     "columns": [
       {
@@ -57,17 +57,11 @@
         "ordinal": 10,
         "name": "revoked",
         "type_info": "Bool"
-      },
-      {
-        "ordinal": 11,
-        "name": "needs_touch!",
-        "type_info": "Bool"
       }
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Float8"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -81,9 +75,8 @@
       null,
       true,
       false,
-      false,
-      null
+      false
     ]
   },
-  "hash": "e88ee5339ab0cd45762c67b608ce1abc14e9ab410ec6f11bd5e89deab4f909db"
+  "hash": "88d68724303f3fa4f9ef0f55e967e51cd9e0e72767dbe4e54ef3e4121c92cf12"
 }

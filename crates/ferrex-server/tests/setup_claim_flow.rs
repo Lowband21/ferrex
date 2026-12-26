@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+use ferrex_console::browser::OURS;
 use ferrex_core::api::routes::v1;
 use ferrex_server::handlers::users::setup::claim::reset_claim_rate_limiter_for_tests;
 use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
@@ -272,6 +273,45 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
     let current_body: serde_json::Value = current.json();
     assert_eq!(current_body["data"]["username"], "recoveredadmin");
 
+    Ok(())
+}
+
+/// A browser signs in by itself afterwards, because it needs cookies. Tokens
+/// that it drops would be a sign-in that nobody recognises.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_browser_that_sets_the_server_up_is_not_signed_in_by_it(
+    pool: PgPool,
+) -> Result<()> {
+    reset_claim_rate_limiter_for_tests().await;
+    let (server, state, _tempdir) = new_server(pool).await?;
+    let send = async |path: &str, body: Value| {
+        let request = server.post(path).add_header(OURS, "1");
+        let answer = request.json(&body).await;
+        answer.assert_status_ok();
+        answer.json::<Value>()["data"].clone()
+    };
+    let device = json!({"device_name": "Browser"});
+    let claim = send(v1::setup::CLAIM_START, device).await;
+    let code = json!({"claim_code": claim["claim_code"]});
+    let claim = send(v1::setup::CLAIM_CONFIRM, code).await;
+    let account = json!({
+        "username": "anna",
+        "display_name": "Anna",
+        "password": format!("Setup-Fixture-9!{}", Uuid::new_v4()),
+        "setup_token": state.setup_code().code(),
+        "claim_token": claim["claim_token"],
+    });
+    let made = send(v1::setup::CREATE_ADMIN, account).await;
+    assert_eq!(made, Value::Null);
+    let count = |table: &str| {
+        let count = format!("SELECT count(*) FROM {table}");
+        let pool = state.postgres().pool().clone();
+        async move { sqlx::query_scalar::<_, i64>(&count).fetch_one(&pool).await }
+    };
+    assert_eq!(
+        (count("users").await?, count("auth_sessions").await?),
+        (1, 0)
+    );
     Ok(())
 }
 

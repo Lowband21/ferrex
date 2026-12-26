@@ -41,15 +41,22 @@ struct Confirmed {
     claim_token: String,
 }
 
+async fn ask(
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Answer {
+    let body = body.map(|body| body.to_string());
+    let answer = web::fetch(method, path, body.as_deref()).await;
+    answer.ok_or_else(Trouble::unreachable)
+}
+
 async fn send<T: for<'a> Deserialize<'a>>(
     method: &str,
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<T, Trouble> {
-    let body = body.map(|body| body.to_string());
-    let answer = web::fetch(method, path, body.as_deref()).await;
-    let answer: Answer = answer.ok_or_else(Trouble::unreachable);
-    read(answer)
+    read(ask(method, path, body).await)
 }
 
 /// Asks for the sign-in of this browser, or ends it.
@@ -148,9 +155,8 @@ async fn create(code: &str, name: &str, password: &str) -> Result<(), Trouble> {
         "setup_token": code.trim(),
         "claim_token": claim.claim_token,
     });
-    let path = setup::CREATE_ADMIN;
-    let _: serde_json::Value = send("POST", path, Some(account)).await?;
-    Ok(())
+    // Nobody is signed in by that.
+    done(ask("POST", setup::CREATE_ADMIN, Some(account)).await)
 }
 
 /// Signs in, and creates the account first if the server is `new`. If that

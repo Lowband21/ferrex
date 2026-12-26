@@ -1641,7 +1641,7 @@ impl ApiService for ApiClientAdapter {
         display_name: Option<String>,
         setup_token: Option<String>,
         claim_token: Option<String>,
-    ) -> RepositoryResult<(User, AuthToken)> {
+    ) -> RepositoryResult<()> {
         let token = self
             .client
             .create_initial_admin(
@@ -1654,17 +1654,15 @@ impl ApiService for ApiClientAdapter {
             .await
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
 
-        // Ensure subsequent authenticated requests use the fresh token
-        self.client.set_token(Some(token.clone())).await;
-
-        // Now get the user info
-        let user: User = self
-            .client
-            .get(v1::users::CURRENT)
-            .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
-
-        Ok((user, token))
+        // This device signs in by itself next. The sign-in that came with
+        // the account would only stay among those that nobody recognises.
+        self.client.set_token(Some(token)).await;
+        let ended = self.client.post_no_content(v1::auth::LOGOUT, &()).await;
+        if let Err(error) = ended {
+            log::warn!("The sign-in of the set-up goes on: {error}");
+        }
+        self.client.set_token(None).await;
+        Ok(())
     }
 
     async fn fetch_current_user(&self) -> RepositoryResult<User> {
@@ -2166,5 +2164,41 @@ mod patience_tests {
             let reply = adapter.send_console_request(request, patience).await;
             assert_eq!(reply.map(|reply| reply.status), status);
         }
+    }
+}
+
+#[cfg(test)]
+mod set_up_tests {
+    use super::*;
+    use crate::testing::http::{Http, Reply};
+
+    #[tokio::test]
+    async fn the_sign_in_that_comes_with_the_first_account_ends_at_once() {
+        let server = Http::new(|request| {
+            if request.target != v1::setup::CREATE_ADMIN {
+                return Reply::raw(204, String::new());
+            }
+            Reply::data(AuthToken {
+                access_token: "first".into(),
+                refresh_token: "next".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            })
+        });
+        let client = Arc::new(ApiClient::new(server.url.clone()));
+        let adapter = ApiClientAdapter::new(client.clone());
+        let [name, password] = ["anna", "Password#123"].map(str::to_owned);
+        let made =
+            adapter.create_initial_admin(name, password, None, None, None);
+        made.await.unwrap();
+        assert!(client.get_token().await.is_none());
+        let seen = server.seen();
+        let seen = seen.iter().map(|one| (&*one.target, &*one.bearer));
+        let ends = (v1::auth::LOGOUT, "Bearer first");
+        let asked = [(v1::setup::CREATE_ADMIN, ""), ends];
+        assert_eq!(seen.collect::<Vec<_>>(), asked);
     }
 }

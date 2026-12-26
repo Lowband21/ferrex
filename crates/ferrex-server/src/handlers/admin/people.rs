@@ -2,7 +2,10 @@
 //! them.
 
 use crate::{
-    handlers::users::{CreateUserParams, UpdateUserParams, UserService},
+    handlers::users::{
+        CreateUserParams, UpdateUserParams, UserService,
+        auth::middleware::ValidatedAuthSessionContext, map_auth_facade_error,
+    },
     infra::{
         app_state::AppState,
         errors::{AppError, AppResult},
@@ -14,6 +17,7 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::{
+    browser,
     people::{Account, Device, Library, People, Role, Seen, Wanted},
     rights::{self, Exception},
 };
@@ -49,18 +53,27 @@ type Done = AppResult<Json<ApiResponse<()>>>;
 /// Nobody reads a longer reason.
 const LONGEST_REASON: usize = 200;
 
+/// Nobody has more browsers than that. But a program can sign in anew with
+/// every question that it has.
+const MOST_SIGN_INS: i64 = 20;
+
 /// Accounts with their roles and rights, what they see and their devices.
 pub async fn everybody(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
+    here: Option<Extension<ValidatedAuthSessionContext>>,
 ) -> AppResult<Json<ApiResponse<People>>> {
     let pool = state.postgres().pool().clone();
+    let here = here.map(|Extension(session)| session.session_id);
     let mut devices = stored::devices(&pool).await?;
+    let mut sign_ins = stored::sign_ins(&pool, MOST_SIGN_INS).await?;
     let mut decided = exceptions(&pool).await?;
     let accounts = stored::accounts(&pool).await?;
     let accounts = accounts.into_iter().map(|one| {
         let theirs = devices.extract_if(.., |device| device.account == one.id);
         let devices = theirs.map(|device| Device {
+            here: author.device == Some(device.id),
             id: device.id,
             name: device.name,
             platform: device.platform,
@@ -68,6 +81,31 @@ pub async fn everybody(
             seen_at: written(device.seen_at),
             address: device.address,
         });
+        let theirs = sign_ins.extract_if(.., |other| other.account == one.id);
+        let mut unlisted = 0;
+        let browsers = theirs.map(|other| {
+            unlisted = (other.all - MOST_SIGN_INS).max(0) as u64;
+            let here = here == Some(other.session);
+            let (agent, address) = if here {
+                // It says right now what it is and where.
+                let address = author.address.map(|one| one.to_string());
+                (author.agent.clone(), address)
+            } else {
+                (other.agent, other.address)
+            };
+            let agent = agent.unwrap_or_default();
+            Device {
+                id: other.id,
+                name: browser::program(&agent),
+                platform: browser::platform(&agent).map(Into::into),
+                version: None,
+                seen_at: written(other.seen_at),
+                address,
+                here,
+            }
+        });
+        let mut devices = devices.chain(browsers).collect::<Vec<_>>();
+        devices.sort_by(|one, other| other.seen_at.cmp(&one.seen_at));
         let theirs = decided.extract_if(.., |(account, _)| *account == one.id);
         let exceptions = theirs.map(|(_, exception)| exception);
         Account {
@@ -80,7 +118,8 @@ pub async fn everybody(
             seen_at: one.seen_at.map(written),
             roles: one.roles,
             libraries: (!one.everything).then_some(one.libraries),
-            devices: devices.collect(),
+            devices,
+            unlisted,
             exceptions: exceptions.collect(),
         }
     });
@@ -261,15 +300,27 @@ pub async fn sign_out(
     Ok(Json(ApiResponse::success(())))
 }
 
-/// Signs one device of somebody out and forgets it.
+/// Signs one device or browser of somebody out and forgets it.
 pub async fn remove_device(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
     Path((id, device)): Path<(Uuid, Uuid)>,
 ) -> Done {
-    let service = UserService::new(&state).by(author);
-    service.remove_device(id, device, user.id).await?;
+    let service = UserService::new(&state).by(author.clone());
+    let pool = state.postgres().pool().clone();
+    let mut is_browser = false;
+    // At any moment a browser can go on in another session.
+    while let Some(session) = stored::session_of(&pool, id, device).await? {
+        is_browser = true;
+        service.protect_administrators(id, user.id).await?;
+        let auth = state.auth_facade();
+        let ended = auth.end_user_session(&author, id, session).await;
+        ended.map_err(map_auth_facade_error)?;
+    }
+    if !is_browser {
+        service.remove_device(id, device, user.id).await?;
+    }
     Ok(Json(ApiResponse::success(())))
 }
 

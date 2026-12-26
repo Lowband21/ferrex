@@ -95,9 +95,12 @@ fn explained(bench: Bench, all: &People, one: &Account) -> Element {
             section { class: "why devices",
                 h3 { "Devices" }
                 if one.devices.is_empty() {
-                    p { "They have not signed in with an app yet." }
+                    p { "They are not signed in anywhere." }
                 }
                 {devices}
+                if let Some(more) = one.not_listed() {
+                    p { "{more}" }
+                }
             }
         }
         {footer(bench, actions)}

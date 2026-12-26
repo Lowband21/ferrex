@@ -321,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             if body["setup_token"] != CODE:
                 return self.refuse(403, "That is not the setup code")
             self.server.new = False
-            return self.tell({})
+            return self.tell(None)
         if path == "/api/v1/auth/browser/login":
             if body["password"] != "right" or self.server.new:
                 return self.refuse(401, "Invalid username or password")

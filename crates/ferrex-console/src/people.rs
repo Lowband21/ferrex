@@ -56,8 +56,13 @@ pub struct Account {
     pub roles: Vec<Uuid>,
     /// The libraries they see. Everything if there is no list.
     pub libraries: Option<Vec<Uuid>>,
-    /// Their devices, the last seen first.
+    /// Their devices, the last seen first. A browser counts as one while
+    /// somebody is signed in with it.
     pub devices: Vec<Device>,
+    /// How many more browsers and other programs they are signed in with,
+    /// all seen longer ago than those in the list.
+    #[serde(default)]
+    pub unlisted: u64,
     /// Rights that were decided for them alone.
     #[serde(default)]
     pub exceptions: Vec<Exception>,
@@ -79,6 +84,9 @@ pub struct Device {
     /// The address it signed in from the last time, if anybody knows.
     #[serde(default)]
     pub address: Option<String>,
+    /// Whether it is the one that looks at this.
+    #[serde(default)]
+    pub here: bool,
 }
 
 /// What somebody can be.
@@ -249,8 +257,24 @@ impl Account {
         if !self.active {
             return "May not sign in".into();
         }
-        let devices = many(self.devices.len() as u64, "device", "devices");
+        let devices = self.devices.len() as u64 + self.unlisted;
+        let devices = many(devices, "device", "devices");
         format!("{}. {devices}", all.roles_of(self))
+    }
+
+    /// That not everything they are signed in with is in the list.
+    pub fn not_listed(&self) -> Option<String> {
+        let (is, end) = match self.unlisted {
+            0 => return None,
+            1 => ("is", "It ends"),
+            _ => ("are", "They end"),
+        };
+        let more = many(self.unlisted, "more sign-in", "more sign-ins");
+        let name = &self.name;
+        Some(format!(
+            "{more} {is} not listed. {end} when {name} is signed out \
+             everywhere."
+        ))
     }
 
     /// What somebody sees of it who changes it.
@@ -268,10 +292,14 @@ impl Account {
 impl Device {
     /// When it was here last, and with which version.
     pub fn seen(&self, clock: &Clock) -> String {
-        let ago = clock.ago(&self.seen_at);
+        let seen = if self.here {
+            "You are using it now".to_owned()
+        } else {
+            format!("Seen {}", clock.ago(&self.seen_at))
+        };
         match &self.version {
-            Some(version) => format!("Seen {ago}, {version}"),
-            None => format!("Seen {ago}"),
+            Some(version) => format!("{seen}, {version}"),
+            None => seen,
         }
     }
 
@@ -682,6 +710,7 @@ mod tests {
                 roles: vec![Uuid::from_u128(10)],
                 libraries: Some(vec![Uuid::from_u128(21)]),
                 devices: Vec::new(),
+                unlisted: 0,
                 exceptions: Vec::new(),
             }],
             roles: vec![role(10, "admin"), role(11, "user")],
@@ -712,6 +741,21 @@ mod tests {
             ..anna.clone()
         };
         assert_eq!(gone.detail(&all), "May not sign in");
+
+        let more = |unlisted| {
+            let one = Account {
+                unlisted,
+                ..anna.clone()
+            };
+            one.not_listed()
+        };
+        assert_eq!(more(0), None);
+        let words = "1 more sign-in is not listed. It ends when Anna is \
+                     signed out everywhere.";
+        assert_eq!(more(1).as_deref(), Some(words));
+        let words = "3 more sign-ins are not listed. They end when Anna is \
+                     signed out everywhere.";
+        assert_eq!(more(3).as_deref(), Some(words));
     }
 
     #[test]

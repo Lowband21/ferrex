@@ -153,9 +153,10 @@ fn map_claim_error(error: SetupClaimError) -> AppError {
     }
 }
 
+/// Tests in one process share the count of attempts to set the server up.
 #[doc(hidden)]
 pub async fn reset_claim_rate_limiter_for_tests() {
-    // No-op: rate limiting is now enforced by global middleware
+    super::get_rate_limiter().reset().await;
 }
 
 #[cfg(test)]

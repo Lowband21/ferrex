@@ -1093,7 +1093,7 @@ pub trait ApiService: Send + Sync + Debug {
     /// Check if setup is required
     async fn check_setup_status(&self) -> RepositoryResult<crate::SetupStatus>;
 
-    /// Create initial admin user during setup
+    /// Creates the first account. Nobody is signed in afterwards.
     async fn create_initial_admin(
         &self,
         username: String,
@@ -1101,7 +1101,7 @@ pub trait ApiService: Send + Sync + Debug {
         display_name: Option<String>,
         setup_token: Option<String>,
         claim_token: Option<String>,
-    ) -> RepositoryResult<(User, AuthToken)>;
+    ) -> RepositoryResult<()>;
 
     /// Fetch the currently authenticated user profile
     async fn fetch_current_user(&self) -> RepositoryResult<User>;

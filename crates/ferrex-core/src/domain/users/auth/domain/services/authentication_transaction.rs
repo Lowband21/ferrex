@@ -80,26 +80,30 @@ impl AuthenticationService {
         user_id: Uuid,
         session_id: Uuid,
     ) -> Result<(), AuthenticationError> {
-        let session = self
+        let (service, transaction) =
+            self.begin_user_transaction(user_id).await?;
+        let session = service
             .find_session_by_id(session_id)
             .await?
             .ok_or(AuthenticationError::SessionExpired)?;
         if session.user_id != user_id {
             return Err(AuthenticationError::InvalidCredentials);
         }
-        let (service, transaction) =
-            self.begin_user_transaction(user_id).await?;
+        let reason = RevocationReason::UserLogout;
         service
-            .revoke_session_by_id_inner(
-                session_id,
-                RevocationReason::UserLogout,
-            )
+            .revoke_session_by_id_inner(session_id, reason)
             .await?;
         // Asking again for a session that has ended changes nothing.
         if !session.revoked {
             let device = match session.device_session_id {
                 Some(id) => service.session_repo.find_by_id(id).await?,
-                None => None,
+                None => {
+                    // A ticket to stream does not say which sign-in it is
+                    // from. Whoever goes on elsewhere asks for another one.
+                    let tickets = &service.session_store;
+                    tickets.revoke_tickets(user_id, reason).await?;
+                    None
+                }
             };
             let device = device.map(|device| device.device_name().to_owned());
             record(&transaction, author, user_id, |user| {

@@ -2,23 +2,29 @@ use crate::handlers::users::map_auth_facade_error;
 use axum::{
     Extension, Json,
     body::Bytes,
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
 use chrono::{Duration, Utc};
 use ferrex_core::{
     api::types::ApiResponse,
-    domain::users::{
-        auth::domain::{
-            services::{AuthenticationError, TokenBundle},
-            value_objects::SessionScope as CoreSessionScope,
+    database::repositories::people::note_sign_in,
+    domain::{
+        server_changes::Author,
+        users::{
+            auth::domain::{
+                services::{AuthenticationError, TokenBundle},
+                value_objects::SessionScope as CoreSessionScope,
+            },
+            user::{AuthError, AuthToken, LoginRequest, User},
         },
-        user::{AuthError, AuthToken, LoginRequest, User},
     },
 };
 use ferrex_flatbuffers::conversions::auth as fb_auth;
 use serde::Deserialize;
+use std::net::SocketAddr;
+use tracing::warn;
 
 #[derive(Debug, Deserialize)]
 pub struct RefreshRequest {
@@ -27,6 +33,7 @@ pub struct RefreshRequest {
 
 use crate::infra::{
     app_state::AppState,
+    author::author_at,
     content_negotiation::{AcceptedFormat, json_or_flatbuffers},
     errors::{AppError, AppResult},
     fb_request_parsing::parse_json_or_flatbuffers,
@@ -40,9 +47,44 @@ pub async fn register() -> AppResult<Json<ApiResponse<AuthToken>>> {
     ))
 }
 
+/// The other end of the connection that a request came over.
+pub(super) type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// Who sends this and from where. Nobody is signed in yet.
+pub(super) fn whoever(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Peer,
+) -> Author {
+    let peer = peer.map(|Extension(ConnectInfo(peer))| peer.ip());
+    author_at(state, headers, peer)
+}
+
+/// Notes who signed in or goes on, so that people recognise it among those
+/// who are signed in. A device has a name of its own.
+async fn noted(
+    state: &AppState,
+    from: &Author,
+    tokens: TokenBundle,
+) -> TokenBundle {
+    if tokens.device_session_id.is_none() {
+        let pool = state.postgres();
+        let pool = pool.pool();
+        let (session, agent) =
+            (tokens.session_record_id, from.agent.as_deref());
+        let noted = note_sign_in(pool, session, from.address, agent).await;
+        // Whoever knows the password gets in all the same.
+        if let Err(error) = noted {
+            warn!(%error, "it is not noted where somebody signed in from");
+        }
+    }
+    tokens
+}
+
 pub async fn login(
     State(state): State<AppState>,
     AcceptedFormat(response_format): AcceptedFormat,
+    peer: Peer,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
@@ -55,7 +97,9 @@ pub async fn login(
             })
         })?;
 
-    let tokens = enter(&state, &request.username, &request.password).await?;
+    let from = whoever(&state, &headers, peer);
+    let (username, password) = (&request.username, &request.password);
+    let tokens = enter(&state, &from, username, password).await?;
     let auth_token = bundle_to_auth_token(tokens);
 
     Ok(json_or_flatbuffers(
@@ -68,20 +112,23 @@ pub async fn login(
 /// Signs in with a password.
 pub(super) async fn enter(
     state: &AppState,
+    from: &Author,
     username: &str,
     password: &str,
 ) -> AppResult<TokenBundle> {
     let auth = state.auth_service();
     let tokens = auth.authenticate_with_password(username, password).await;
-    tokens.map_err(map_auth_error)
+    Ok(noted(state, from, tokens.map_err(map_auth_error)?).await)
 }
 
 pub async fn refresh(
     State(state): State<AppState>,
     AcceptedFormat(response_format): AcceptedFormat,
+    peer: Peer,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
+    let from = whoever(&state, &headers, peer);
     let request: RefreshRequest =
         parse_json_or_flatbuffers(&headers, body, |bytes| {
             fb_auth::parse_refresh_request(bytes).map(|request| {
@@ -91,7 +138,7 @@ pub async fn refresh(
             })
         })?;
 
-    let tokens = go_on(&state, &request.refresh_token).await?;
+    let tokens = go_on(&state, &from, &request.refresh_token).await?;
     let auth_token = bundle_to_auth_token(tokens);
 
     Ok(json_or_flatbuffers(
@@ -104,6 +151,7 @@ pub async fn refresh(
 /// Goes on with a sign-in whose token has run out.
 pub(super) async fn go_on(
     state: &AppState,
+    from: &Author,
     refresh_token: &str,
 ) -> AppResult<TokenBundle> {
     let security_settings = state
@@ -115,7 +163,7 @@ pub(super) async fn go_on(
             AppError::internal_logged("Failed to load security settings", e)
         })?;
     let trust_policy = &security_settings.device_trust_policy;
-    state
+    let tokens = state
         .auth_service()
         .refresh_session_with_policy(
             refresh_token,
@@ -124,7 +172,8 @@ pub(super) async fn go_on(
             Duration::days(i64::from(trust_policy.trust_duration_days)),
         )
         .await
-        .map_err(map_auth_error)
+        .map_err(map_auth_error)?;
+    Ok(noted(state, from, tokens).await)
 }
 
 pub async fn logout(

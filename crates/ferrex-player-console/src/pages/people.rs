@@ -84,7 +84,7 @@ fn explained<'a>(
         explained_right(kit, space::EDGE, held)
     });
     let none = one.devices.is_empty().then(|| {
-        let words = "They have not signed in with an app yet.";
+        let words = "They are not signed in anywhere.";
         surface(Paint::none(), prose(kit, words, Type::Small, Ink::Dim))
             .padding(kit.pad(0.0, space::EDGE))
     });
@@ -99,6 +99,10 @@ fn explained<'a>(
         let out = desk.offer(out, Message::Ask(ask));
         owned(kit, used, used.seen(clock), out)
     });
+    let more = one.not_listed().map(|words| {
+        surface(Paint::none(), prose(kit, words, Type::Small, Ink::Dim))
+            .padding(kit.pad(space::GAP, space::EDGE))
+    });
     let content = Column::new()
         .push(
             surface(Paint::none(), known(kit, all.facts(one, clock)))
@@ -109,7 +113,8 @@ fn explained<'a>(
         .push(rights)
         .push(title("Devices"))
         .push(none)
-        .extend(devices);
+        .extend(devices)
+        .push(more);
     let (id, name) = (one.id, one.name.clone());
     let remove = Question::RemoveAccount {
         id,

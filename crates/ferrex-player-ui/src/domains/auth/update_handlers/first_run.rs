@@ -387,7 +387,7 @@ pub fn handle_submit_setup(state: &mut State) -> Task<auth::AuthMessage> {
                     )
                     .await
                 {
-                    Ok((_user, _token)) => {
+                    Ok(()) => {
                         info!(
                             "[Auth] Admin setup successful; registering current device"
                         );

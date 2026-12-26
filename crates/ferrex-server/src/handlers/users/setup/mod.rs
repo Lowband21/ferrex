@@ -57,6 +57,7 @@ use crate::infra::{
     setup_code,
 };
 use axum::extract::ConnectInfo;
+use ferrex_console::browser::OURS;
 use ferrex_core::domain::setup::SetupClaimError;
 use ferrex_flatbuffers::conversions::auth as fb_auth;
 use std::net::SocketAddr;
@@ -300,7 +301,7 @@ pub async fn create_initial_admin(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(request): Json<CreateAdminRequest>,
-) -> AppResult<Json<ApiResponse<AuthToken>>> {
+) -> AppResult<Json<ApiResponse<Option<AuthToken>>>> {
     // Extract client IP for rate limiting (fallback to localhost if not available)
     let client_ip = addr.ip().to_string();
 
@@ -411,13 +412,18 @@ pub async fn create_initial_admin(
         })
         .await?;
 
-    // Generate tokens via authentication service
-    let token_bundle = state
-        .auth_service()
-        .authenticate_with_password(&user.username, &password_clone)
-        .await
-        .map_err(auth_error_to_app)?;
-    let auth_token = bundle_to_auth_token(token_bundle);
+    // A browser signs in by itself afterwards, because it needs cookies. So
+    // these tokens would only be another sign-in that nobody recognises.
+    let auth_token = if headers.contains_key(OURS) {
+        None
+    } else {
+        let token_bundle = state
+            .auth_service()
+            .authenticate_with_password(&user.username, &password_clone)
+            .await
+            .map_err(auth_error_to_app)?;
+        Some(bundle_to_auth_token(token_bundle))
+    };
 
     info!(
         "Initial admin user created: {} ({}) from IP: {}",

@@ -469,6 +469,7 @@ mod tests {
             roles: vec![Uuid::from_u128(2)],
             libraries: None,
             devices: Vec::new(),
+            unlisted: 0,
             exceptions: vec![exception("libraries:scan", true)],
         };
         let rights = ben.rights(&all);

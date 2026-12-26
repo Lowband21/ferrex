@@ -1,7 +1,7 @@
 //! Signing in with a browser.
 
 use super::{
-    handlers::{enter, go_on},
+    handlers::{Peer, enter, go_on, whoever},
     middleware::ValidatedAuthSessionContext,
 };
 use crate::infra::{
@@ -63,11 +63,14 @@ fn is_over(https: Https) -> bool {
 pub async fn login(
     State(state): State<AppState>,
     https: Https,
+    peer: Peer,
     headers: HeaderMap,
     Json(login): Json<Login>,
 ) -> AppResult<Response> {
     require_ours(&headers)?;
-    let tokens = enter(&state, &login.username, &login.password).await?;
+    let from = whoever(&state, &headers, peer);
+    let (username, password) = (&login.username, &login.password);
+    let tokens = enter(&state, &from, username, password).await?;
     let person = known(&state, tokens.user_id).await?;
     Ok(welcome(signed_in(https, &tokens), person))
 }
@@ -104,6 +107,7 @@ fn again(
 pub async fn renew(
     State(state): State<AppState>,
     https: Https,
+    peer: Peer,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     require_ours(&headers)?;
@@ -115,7 +119,8 @@ pub async fn renew(
         None => {
             // A refusal can arrive when somebody has signed in again. So it
             // leaves the cookies alone, whatever they are by then.
-            let tokens = go_on(&state, &renewal).await?;
+            let from = whoever(&state, &headers, peer);
+            let tokens = go_on(&state, &from, &renewal).await?;
             let one = Renewed {
                 at: Instant::now(),
                 account: tokens.user_id,

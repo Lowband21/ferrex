@@ -2,8 +2,12 @@
 
 use crate::{application::rbac_bootstrap::is_offered, error::Result};
 use chrono::{DateTime, Utc};
+use ipnetwork::IpNetwork;
 use sqlx::{PgConnection, PgExecutor, PgPool};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+};
 use uuid::Uuid;
 
 /// One account with what belongs to it.
@@ -32,6 +36,23 @@ pub struct Device {
     pub seen_at: DateTime<Utc>,
     /// Where somebody signed in on it the last time, as far as that is known.
     pub address: Option<String>,
+}
+
+/// A browser or another program that somebody signed in with by a password
+/// alone. It has no device.
+#[derive(Debug, Clone)]
+pub struct SignIn {
+    /// Stays the same however often the sign-in is renewed.
+    pub id: Uuid,
+    pub account: Uuid,
+    /// The session in which it goes on now.
+    pub session: Uuid,
+    /// What the program says about itself.
+    pub agent: Option<String>,
+    pub address: Option<String>,
+    pub seen_at: DateTime<Utc>,
+    /// How many of them the account has.
+    pub all: i64,
 }
 
 /// A permission that somebody has or lacks, whatever their roles say.
@@ -165,6 +186,81 @@ pub async fn devices(pool: &PgPool) -> Result<Vec<Device>> {
     .fetch_all(pool)
     .await?;
     Ok(devices)
+}
+
+/// The sign-ins without a device that can go on, the last seen first, and at
+/// most `most` for each account. A script can make a new one every minute.
+pub async fn sign_ins(pool: &PgPool, most: i64) -> Result<Vec<SignIn>> {
+    let sign_ins = sqlx::query_as!(
+        SignIn,
+        r#"
+        SELECT id AS "id!", account, session, agent, address, seen_at,
+               all_of_them AS "all!"
+        FROM (
+            SELECT t.family_id AS id, s.user_id AS account, s.id AS session,
+                   s.user_agent AS agent, host(s.ip_address) AS address,
+                   s.last_activity AS seen_at,
+                   count(*) OVER (PARTITION BY s.user_id) AS all_of_them,
+                   row_number() OVER (
+                       PARTITION BY s.user_id
+                       ORDER BY s.last_activity DESC, s.id
+                   ) AS place
+            FROM auth_refresh_tokens t
+            JOIN auth_sessions s ON s.id = t.session_id
+            WHERE t.device_session_id IS NULL AND t.family_id IS NOT NULL
+              AND NOT t.revoked AND t.expires_at > now() AND NOT s.revoked
+        ) live
+        WHERE place <= $1
+        ORDER BY seen_at DESC, session
+        "#,
+        most
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(sign_ins)
+}
+
+/// The session in which such a sign-in of somebody goes on now, if it does.
+pub async fn session_of(
+    pool: &PgPool,
+    account: Uuid,
+    sign_in: Uuid,
+) -> Result<Option<Uuid>> {
+    let session = sqlx::query_scalar!(
+        r#"
+        SELECT s.id
+        FROM auth_refresh_tokens t
+        JOIN auth_sessions s ON s.id = t.session_id
+        WHERE s.user_id = $1 AND t.family_id = $2
+          AND t.device_session_id IS NULL
+          AND NOT t.revoked AND t.expires_at > now() AND NOT s.revoked
+        LIMIT 1
+        "#,
+        account,
+        sign_in
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(session)
+}
+
+/// Notes from where somebody signed in without a device, and with what.
+pub async fn note_sign_in(
+    pool: &PgPool,
+    session: Uuid,
+    address: Option<IpAddr>,
+    agent: Option<&str>,
+) -> Result<()> {
+    sqlx::query!(
+        "UPDATE auth_sessions SET ip_address = $2, user_agent = $3
+         WHERE id = $1",
+        session,
+        address.map(IpNetwork::from),
+        agent
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// What was decided for single accounts.

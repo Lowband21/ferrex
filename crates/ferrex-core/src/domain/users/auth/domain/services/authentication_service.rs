@@ -1008,12 +1008,26 @@ impl AuthenticationService {
                 );
 
             if reused_after_rotation {
-                self.refresh_repo
-                    .revoke_family(
-                        record.token.family_id(),
-                        RevocationReason::ReuseDetected,
-                    )
-                    .await?;
+                let family = record.token.family_id();
+                let reason = RevocationReason::ReuseDetected;
+                self.refresh_repo.revoke_family(family, reason).await?;
+                // A device ends its old sessions when it signs in again. No
+                // list would name those of a browser any more, so that they
+                // would go on until they run out.
+                if record.device_session_id.is_none() {
+                    let sessions = self
+                        .refresh_repo
+                        .session_ids_for_family(record.user_id, family)
+                        .await?;
+                    for session in sessions {
+                        self.session_store
+                            .revoke_by_id(session, reason)
+                            .await?;
+                    }
+                    self.session_store
+                        .revoke_tickets(record.user_id, reason)
+                        .await?;
+                }
             }
 
             return Err(AuthenticationError::SessionExpired);

@@ -25,7 +25,7 @@ On a phone the browser version fits too. Rarely used pages are easier on a large
 | Libraries | What each library holds, its folders and the disks under them, and its scans: start, pause or stop one. Add a library, or change how it is kept up to date. |
 | Review | Files without a title or with a doubtful one, files that cannot be read, and what somebody decided about them. |
 | Playback, Metadata, Network | The settings of each area, and for Playback also the hardware and how your library plays on each device. |
-| People | Accounts, what they may do and see, and their devices with the address they signed in from. |
+| People | Accounts, what they may do and see, and the devices and browsers they are signed in with, and from where. |
 | Backups | When they are made, what is in them, and the way back. See [Backups](/operator/backups/). |
 | Connections | Programs that bring films and series, places that messages go to, and keys for other programs. See [Other programs](/operator/connections/). |
 | All settings | Every setting, by section. |
@@ -102,4 +102,4 @@ If the server itself does not answer, the page says so and keeps showing what it
 
 Administrators, and accounts whose role or own rights let them look after a part of the server: its settings, its log and jobs, its libraries or its people. They see the pages that these allow, and only the buttons they may press. Libraries that an account may not see are not named to it. Only the log and its report are complete, so whoever may read them is trusted with everything in them.
 
-A browser stays signed in for 30 days after its last visit. **Sign out** ends that for this browser, and **People** for any device.
+A browser stays signed in for 30 days after its last visit. **Sign out** ends that for this browser. **People** lists the devices and browsers that somebody is signed in with, and signs out the one you choose. A script that signs in with a password leaves an entry each time it runs. So the list names the 20 browsers and scripts of an account that were here last, and counts the others. **Sign out** below the list ends them all.

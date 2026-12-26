@@ -33,6 +33,7 @@ enum RevokeTarget<'a> {
     User(Uuid),
     Device(Uuid),
     Session(Uuid),
+    Tickets(Uuid),
 }
 
 impl PostgresAuthSessionRepository {
@@ -95,6 +96,10 @@ impl PostgresAuthSessionRepository {
             RevokeTarget::Session(session_id) => {
                 revoke_where!("id=$1", session_id)
             }
+            RevokeTarget::Tickets(user_id) => revoke_where!(
+                "user_id=$1 AND scope='playback' AND device_session_id IS NULL AND metadata->'ferrex_playback_grant_v1' IS NULL",
+                user_id
+            ),
         };
         if !matches!(
             reason,
@@ -187,7 +192,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                 created_at,
                 expires_at,
                 last_activity,
-                ip_address::text AS ip_address,
+                host(ip_address) AS ip_address,
                 user_agent,
                 metadata,
                 revoked
@@ -282,7 +287,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                 created_at,
                 expires_at,
                 last_activity,
-                ip_address::text AS ip_address,
+                host(ip_address) AS ip_address,
                 user_agent,
                 metadata,
                 revoked,
@@ -351,7 +356,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                 created_at,
                 expires_at,
                 last_activity,
-                ip_address::text AS ip_address,
+                host(ip_address) AS ip_address,
                 user_agent,
                 metadata,
                 revoked
@@ -406,6 +411,14 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         reason: RevocationReason,
     ) -> Result<()> {
         self.revoke(RevokeTarget::Session(session_id), reason).await
+    }
+
+    async fn revoke_tickets(
+        &self,
+        user_id: Uuid,
+        reason: RevocationReason,
+    ) -> Result<()> {
+        self.revoke(RevokeTarget::Tickets(user_id), reason).await
     }
 
     async fn find_live_playback_grant(

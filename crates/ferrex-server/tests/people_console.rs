@@ -1,9 +1,12 @@
 //! An administrator looks after accounts in the console.
 
 use anyhow::Result;
-use axum::http::{Method, StatusCode};
-use console::Console;
+use axum::http::{Method, StatusCode, header::SET_COOKIE};
+use axum_test::TestResponse;
+use chrono::Duration;
+use console::{Console, data};
 use ferrex_console::{
+    browser::{GO_ON, LOGIN, OURS, SESSION},
     people::{
         Account, DEVICE, Draft, Edit, PEOPLE, PERSON, People, SIGN_OUT, Wanted,
     },
@@ -12,6 +15,7 @@ use ferrex_console::{
 use ferrex_core::api::routes::v1;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 mod common;
@@ -76,6 +80,35 @@ impl Console {
         token.as_str().map(|token| format!("Bearer {token}"))
     }
 
+    /// Signs in with a browser that calls itself `agent`, or goes on there
+    /// if it has `cookies`, and returns those that it has now.
+    async fn browse(
+        &self,
+        username: &str,
+        agent: &str,
+        cookies: Option<&str>,
+    ) -> String {
+        let request = match cookies {
+            Some(cookies) => {
+                self.server.post(GO_ON).add_header("cookie", cookies)
+            }
+            None => self.server.post(LOGIN).json(&json!({
+                "username": username, "password": PASSWORD,
+            })),
+        };
+        let request = request.add_header(OURS, "1");
+        let answer = request.add_header("user-agent", agent).await;
+        answer.assert_status_ok();
+        kept(&answer)
+    }
+
+    /// Whether a browser with these cookies is signed in.
+    async fn browses(&self, cookies: &str) -> bool {
+        let request = self.server.get(SESSION);
+        let answer = request.add_header("cookie", cookies).await;
+        answer.status_code() == StatusCode::OK
+    }
+
     /// Somebody who looks after accounts and is no administrator.
     async fn helper(&self) -> Result<String> {
         let new = Wanted {
@@ -97,6 +130,16 @@ impl Console {
         let answer = request.add_header("authorization", bearer).await;
         answer.status_code() == StatusCode::OK
     }
+}
+
+/// The cookies that a browser would keep of an answer.
+fn kept(answer: &TestResponse) -> String {
+    let all = answer.headers().get_all(SET_COOKIE).iter();
+    let pairs = all.map(|cookie| {
+        let cookie = cookie.to_str().unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    });
+    pairs.collect::<Vec<_>>().join("; ")
 }
 
 async fn library(pool: &PgPool, name: &str) -> Result<Uuid> {
@@ -678,6 +721,164 @@ async fn only_an_administrator_removes_a_device_of_an_administrator(
     let done = console.ask(Method::DELETE, &path, gone).await;
     assert_eq!(done, (200, String::new()));
     assert!(!console.is_in(&television).await);
+    Ok(())
+}
+
+const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) \
+                       Gecko/20100101 Firefox/146.0";
+const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) \
+                      AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 \
+                      Mobile/15E148 Safari/604.1";
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_browser_is_listed_and_signed_out_like_a_device(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let new = json!(ben(&console.people().await));
+    console.ask(M::POST, PEOPLE, new).await;
+    let desk = console.browse("ben", FIREFOX, None).await;
+    let phone = console.browse("ben", SAFARI, None).await;
+    let television = console.sign_in("ben", PASSWORD).await.unwrap();
+    let named = |one: &Account, names: &[&str]| {
+        let all = one.devices.iter().map(|device| &*device.name);
+        assert_eq!(
+            all.collect::<BTreeSet<_>>(),
+            names.iter().copied().collect()
+        );
+    };
+    let before = console.account("ben").await;
+    let all = ["Firefox on Linux", "Safari on iPhone", "ben's television"];
+    named(&before, &all);
+    let find = |one: &Account, name: &str| {
+        let mut all = one.devices.iter();
+        all.find(|device| device.name == name).unwrap().clone()
+    };
+    let safari = find(&before, "Safari on iPhone");
+    assert_eq!(safari.platform.as_deref(), Some("ios"));
+    assert_eq!(safari.address.as_deref(), Some("127.0.0.1"));
+    assert!(before.devices.iter().all(|device| !device.here));
+
+    // Once a day it goes on in another session, and is still the same one.
+    let desk = console.browse("ben", FIREFOX, Some(&desk)).await;
+    let after = console.account("ben").await;
+    named(&after, &all);
+    let firefox = find(&before, "Firefox on Linux");
+    assert_eq!(find(&after, "Firefox on Linux").id, firefox.id);
+
+    let anna = console.account("anna").await;
+    let path = |account: Uuid, device: Uuid| {
+        let path = DEVICE.replace("{id}", &account.to_string());
+        path.replace("{device}", &device.to_string())
+    };
+    let start = recorded(&pool).await?.len();
+    let hers = path(anna.id, firefox.id);
+    let gone = (404, "This device is not there any more".to_owned());
+    let wrong = console.ask(M::DELETE, &hers, json!(null)).await;
+    assert_eq!(wrong, gone, "it is not one of hers");
+    let his = path(before.id, firefox.id);
+    let auth = console.state.auth_service();
+    let ticket = auth
+        .issue_playback_session(before.id, None, Duration::hours(6))
+        .await?;
+    let ticket = ticket.as_str();
+    assert!(auth.validate_session_token(ticket).await.is_ok());
+    // Two people can decide the same at the same moment.
+    let end = || console.ask(M::DELETE, &his, json!(null));
+    let (one, other) = tokio::join!(end(), end());
+    let done = (200, String::new());
+    assert!(one == done || other == done, "{one:?} {other:?}");
+    assert!([&done, &gone].contains(&&one), "{one:?}");
+    assert!([&done, &gone].contains(&&other), "{other:?}");
+    assert!(!console.browses(&desk).await);
+    let goes_on = console.server.post(GO_ON).add_header("cookie", &desk);
+    let goes_on = goes_on.add_header(OURS, "1").await;
+    assert_eq!(goes_on.status_code(), StatusCode::UNAUTHORIZED);
+    assert!(auth.validate_session_token(ticket).await.is_err());
+    assert!(console.browses(&phone).await && console.is_in(&television).await);
+    named(&console.account("ben").await, &all[1..]);
+    let again = console.ask(M::DELETE, &his, json!(null)).await;
+    assert_eq!(again, gone);
+    let rows = recorded(&pool).await?.split_off(start);
+    let ended = ("user.end_session".into(), "Ended a session of ben".into());
+    assert_eq!(rows, [ended]);
+    let noted = "SELECT before->>'app', before->>'address' FROM server_changes
+                 WHERE action = 'user.end_session'";
+    let noted: (String, String) =
+        sqlx::query_as(noted).fetch_one(&pool).await?;
+    assert_eq!(noted, (FIREFOX.into(), "127.0.0.1".into()));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_browser_of_an_administrator_is_theirs_to_sign_out(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let helper = console.helper().await?;
+    let browser = console.browse("anna", FIREFOX, None).await;
+    let anna = console.account("anna").await;
+    // The other one that she has says nothing about itself.
+    let here = anna.devices.iter().filter(|device| device.here);
+    let here = here.map(|device| &*device.name).collect::<Vec<_>>();
+    assert_eq!(here, ["Unknown app"]);
+    let mut devices = anna.devices.iter();
+    let firefox = devices.find(|one| one.name == "Firefox on Linux").unwrap();
+    let looks = console.server.get(PEOPLE).add_header("cookie", &browser);
+    let looks = looks.add_header("user-agent", SAFARI).await;
+    let all: People = data(looks.json());
+    let devices = all.accounts.iter().flat_map(|one| &one.devices);
+    let here = devices.filter(|device| device.here);
+    let here = here.map(|one| (one.id, &*one.name)).collect::<Vec<_>>();
+    let now = "Safari on iPhone";
+    assert_eq!(here, [(firefox.id, now)], "it says so at this moment");
+    let path = DEVICE
+        .replace("{id}", &anna.id.to_string())
+        .replace("{device}", &firefox.id.to_string());
+    let gone = json!(null);
+    let refused = console
+        .send(&helper, Method::DELETE, &path, gone.clone())
+        .await;
+    assert_eq!(refused, (403, PROTECTED.into()));
+    assert!(console.browses(&browser).await);
+    let done = console.ask(Method::DELETE, &path, gone).await;
+    assert_eq!(done, (200, String::new()));
+    assert!(!console.browses(&browser).await);
+    Ok(())
+}
+
+/// A script that knows no better signs in for every question.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_list_of_sign_ins_ends_somewhere(pool: PgPool) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let new = json!(ben(&console.people().await));
+    console.ask(Method::POST, PEOPLE, new).await;
+    let id = console.account("ben").await.id;
+    // Signing in for real takes a moment each time, on purpose.
+    let many = "WITH made AS (
+                    INSERT INTO auth_sessions (user_id, session_token_hash,
+                        expires_at, last_activity, user_agent)
+                    SELECT $1, lpad(n::text, 64, '0'), now() + '1 day',
+                           now() - n * interval '1 minute', 'script-' || n
+                    FROM generate_series(1, 23) AS n
+                    RETURNING id, session_token_hash
+                )
+                INSERT INTO auth_refresh_tokens (user_id, token_hash,
+                    session_id, expires_at, family_id)
+                SELECT $1, session_token_hash, id, now() + '30 days',
+                       uuidv7()
+                FROM made";
+    sqlx::query(many).bind(id).execute(&pool).await?;
+    let ben = console.account("ben").await;
+    assert_eq!((ben.devices.len(), ben.unlisted), (20, 3));
+    assert_eq!(ben.devices[0].name, "script-1");
+    assert_eq!(ben.devices[19].name, "script-20");
+    let path = SIGN_OUT.replace("{id}", &id.to_string());
+    console.ask(Method::POST, &path, json!(null)).await;
+    let ben = console.account("ben").await;
+    assert_eq!((ben.devices, ben.unlisted), (Vec::new(), 0));
     Ok(())
 }
 

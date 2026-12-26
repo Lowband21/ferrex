@@ -202,6 +202,14 @@ pub trait AuthSessionRepository: Send + Sync {
         reason: RevocationReason,
     ) -> Result<()>;
 
+    /// Ends whatever somebody got to stream with that names neither a device
+    /// nor the session that asked for it.
+    async fn revoke_tickets(
+        &self,
+        user_id: Uuid,
+        reason: RevocationReason,
+    ) -> Result<()>;
+
     /// The live (unrevoked, unexpired) native playback grant that this login
     /// issued for this media, if any; the latest-expiring one wins.
     async fn find_live_playback_grant(
