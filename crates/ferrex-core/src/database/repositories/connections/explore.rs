@@ -61,7 +61,7 @@ impl Explore<'_> {
                 let w = &self.catalog.works[self.catalog.ids[&id]];
                 (w.subtitle(), Some(w.link.clone()))
             }
-            Node::Person(person) => {
+            Node::Person(person) if self.request.view == View::Choose => {
                 let works = &self.catalog.people[&person].works;
                 let sample = &self.catalog.works[works[0]];
                 (
@@ -69,6 +69,7 @@ impl Explore<'_> {
                     None,
                 )
             }
+            Node::Person(_) => (String::new(), None),
             Node::Collection(_) => unreachable!(),
         };
         let mut actions = vec![];
@@ -195,7 +196,11 @@ impl Explore<'_> {
                     self.between(out, a, b);
                 }
             }
-            if !r.omit.is_empty() {
+            // Mixed endpoints go straight to a path. Its own restore action
+            // already controls omitted intermediaries.
+            if matches!((r.source, end), (Node::Person(_), Node::Person(_)))
+                && !r.omit.is_empty()
+            {
                 let mut all = step(r, View::Explore);
                 all.omit.clear();
                 out.actions.push(action("Include starting work", all));
@@ -368,8 +373,8 @@ impl Explore<'_> {
                     ));
                 }
             }
-            hits.sort_unstable_by_key(|&(rank, episode, ref name, id, _)| {
-                (rank, episode, *name, id)
+            hits.sort_unstable_by_key(|&(rank, episode, name, id, _)| {
+                (rank, episode, name, id)
             });
             options.extend(hits.into_iter().map(|(_, _, _, _, n)| n));
         }

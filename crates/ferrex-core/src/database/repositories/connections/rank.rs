@@ -162,11 +162,13 @@ impl Selection<'_> {
 
 // One work can have hundreds of credits. Keep just the strongest two
 // *different people* on each side. A clash of identity can invalidate at
-// most one of them. A single best subject per side suffices.
+// most one of them. A broad subject needs a second subject supporting
+// the same side. Neither the opposite seed nor a strong cast member on
+// that side can supply this second clue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Support {
     strength: u32,
-    key: Reverse<usize>,
+    key: Reverse<Pattern>,
     person: Option<i64>,
 }
 
@@ -174,22 +176,60 @@ struct Support {
 struct Side {
     people: [Option<Support>; 2],
     topic: Option<Support>,
+    broad: [Option<Support>; 2],
 }
 
 impl Side {
-    fn offer(&mut self, value: Support) {
-        if value.person.is_none() {
-            self.topic = self.topic.max(Some(value));
-            return;
-        }
-        let [best, other] = self.people;
-        if best.is_some_and(|v| v.person == value.person) {
-            self.people[0] = best.max(Some(value));
-        } else if Some(value) > best {
-            self.people = [Some(value), best];
+    /// Keep at most one entry per identity. A new first place displaces
+    /// the old second place unless it improves on the first itself.
+    fn offer_distinct(
+        slots: &mut [Option<Support>; 2],
+        value: Support,
+        same: impl FnOnce(Support) -> bool,
+    ) {
+        let [first, second] = *slots;
+        if first.is_some_and(same) {
+            slots[0] = first.max(Some(value));
+        } else if Some(value) > first {
+            *slots = [Some(value), first];
         } else {
-            self.people[1] = other.max(Some(value));
+            slots[1] = second.max(Some(value));
         }
+    }
+
+    fn offer(&mut self, value: Support, graph: &Catalog) {
+        if value.person.is_some() {
+            Self::offer_distinct(&mut self.people, value, |v| {
+                v.person == value.person
+            });
+        } else if graph.facets[value.key.0.first].broad {
+            let subject = |v: Support| {
+                catalog::subject_name(&graph.facets[v.key.0.first].key)
+            };
+            Self::offer_distinct(&mut self.broad, value, |v| {
+                subject(v) == subject(value)
+            });
+        } else {
+            self.topic = self.topic.max(Some(value));
+        }
+    }
+
+    fn subject(&self, graph: &Catalog) -> Option<Support> {
+        if self.topic.is_some() {
+            return self.topic;
+        }
+        let [Some(a), Some(b)] = self.broad else {
+            return None;
+        };
+        let pair = Pattern::pair(graph, a.key.0.first, b.key.0.first)?;
+        if pair.key(graph).len() > 256 {
+            return None;
+        }
+        Some(Support {
+            strength: a.strength.min(b.strength),
+            key: Reverse(pair),
+            person: None,
+        })
     }
 }
 
@@ -197,8 +237,8 @@ impl Side {
 struct Pair {
     weak: u32,
     strong: u32,
-    left: Reverse<usize>,
-    right: Reverse<usize>,
+    left: Reverse<Pattern>,
+    right: Reverse<Pattern>,
 }
 
 impl Pair {
@@ -217,9 +257,10 @@ impl Selection<'_> {
         let mut left = Side::default();
         let mut right = Side::default();
         let mut common = None;
+        let mut shared_subjects = Side::default();
         for &k in &self.graph.works[i].features {
             let f = &self.graph.facets[k];
-            if !f.specific() || !self.features.contains(&k) {
+            if !f.subject_or_credit() || !self.features.contains(&k) {
                 continue;
             }
             let side = |seed: usize| {
@@ -228,7 +269,7 @@ impl Selection<'_> {
                         strength: self
                             .evidence(i, k)
                             .min(self.evidence(seed, k)),
-                        key: Reverse(k),
+                        key: Reverse(Pattern::single(k)),
                         person: match f.kind {
                             FacetKind::Credit(p) => Some(p),
                             _ => None,
@@ -237,11 +278,14 @@ impl Selection<'_> {
                 )
             };
             match (side(a), side(b)) {
+                (Some(l), Some(_)) if f.broad => {
+                    shared_subjects.offer(l, self.graph)
+                }
                 (Some(l), Some(r)) => {
                     common = common.max(Some(Pair::new(l, r)))
                 }
-                (Some(l), None) => left.offer(l),
-                (None, Some(r)) => right.offer(r),
+                (Some(l), None) => left.offer(l, self.graph),
+                (None, Some(r)) => right.offer(r, self.graph),
                 _ => {}
             }
         }
@@ -256,9 +300,16 @@ impl Selection<'_> {
         let pair = |x: Option<Support>, y: Option<Support>| {
             x.zip(y).map(|(l, r)| Pair::new(l, r))
         };
-        let mixed = pair(left.people[0], right.topic)
-            .max(pair(left.topic, right.people[0]));
-        [credits, mixed, pair(left.topic, right.topic), common]
+        let left_subject = left.subject(self.graph);
+        let right_subject = right.subject(self.graph);
+        let mixed = pair(left.people[0], right_subject)
+            .max(pair(left_subject, right.people[0]));
+        if common.is_none()
+            && let Some(shared) = shared_subjects.subject(self.graph)
+        {
+            common = Some(Pair::new(shared, shared));
+        }
+        [credits, mixed, pair(left_subject, right_subject), common]
     }
 }
 
@@ -306,7 +357,12 @@ impl Explore<'_> {
             .and_then(|key| graph.pattern(key));
         for &i in &seeds {
             let w = &graph.works[i];
-            features.extend(w.features.iter().copied());
+            features.extend(
+                w.features
+                    .iter()
+                    .copied()
+                    .filter(|&k| !graph.facets[k].redundant),
+            );
             franchises.extend(w.franchise.as_deref());
             people.extend(directors(w));
             known_directors &= directors(w).next().is_some();
@@ -419,7 +475,8 @@ impl Explore<'_> {
             .copied()
             .filter(|&k| {
                 let f = &self.catalog.facets[k];
-                f.works.len() > usize::from(!seed.episode())
+                !f.redundant
+                    && f.works.len() > usize::from(!seed.episode())
                     && f.kind != FacetKind::Period
             })
             .collect::<Vec<_>>();
@@ -450,7 +507,7 @@ impl Explore<'_> {
             let f = &self.catalog.facets[k];
             let category = if f.credit() {
                 0
-            } else if f.specific() {
+            } else if f.subject_or_credit() {
                 1
             } else {
                 2
@@ -479,7 +536,13 @@ impl Explore<'_> {
                 for &i in &candidates {
                     let w = &self.catalog.works[i];
                     if used.contains(&i)
-                        || !f.specific() && s.shared(i).len() < 2
+                        || !f.subject_or_credit() && s.shared(i).len() < 2
+                        || f.broad
+                            && !s.shared(i).iter().any(|&other| {
+                                other != k
+                                    && self.catalog.facets[other]
+                                        .subject_or_credit()
+                            })
                     {
                         continue;
                     }
@@ -532,7 +595,7 @@ impl Explore<'_> {
         let mut seen = HashSet::new();
         for &k in &first.features {
             let f = &self.catalog.facets[k];
-            if !f.specific() {
+            if f.redundant || !f.subject_or_credit() {
                 continue;
             }
             for &i in &f.works {
@@ -590,18 +653,19 @@ impl Explore<'_> {
                     continue;
                 }
                 let mut card = self.suggestion(i, &[]);
-                let l = &self.catalog.facets[left];
-                let r = &self.catalog.facets[right];
                 if at == 3 {
-                    card.reasons.push(l.label.clone());
-                    card.actions
-                        .push(self.keep(&l.key, "Explore this connection"));
+                    card.reasons.push(left.label(self.catalog));
+                    card.actions.push(self.keep(
+                        &left.key(self.catalog),
+                        "Explore this connection",
+                    ));
                 } else {
-                    card.reasons.push(format!("{} · {}", first.title, l.label));
-                    card.reasons
-                        .push(format!("{} · {}", second.title, r.label));
-                    for facet in [l, r] {
-                        card.actions.push(self.keep(&facet.key, &facet.label));
+                    for (seed, pattern) in [(first, left), (second, right)] {
+                        let label = pattern.label(self.catalog);
+                        card.reasons.push(format!("{} · {label}", seed.title));
+                        card.actions.push(
+                            self.keep(&pattern.key(self.catalog), &label),
+                        );
                     }
                 }
                 g.items.push(card);
@@ -631,7 +695,7 @@ impl Explore<'_> {
         let mut ranked = vec![];
         for &k in &s.features {
             let f = &self.catalog.facets[k];
-            if !f.specific() {
+            if !f.subject_or_credit() {
                 continue;
             }
             let mut families = HashSet::new();

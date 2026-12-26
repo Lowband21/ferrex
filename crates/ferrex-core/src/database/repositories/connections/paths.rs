@@ -104,19 +104,42 @@ impl Explore<'_> {
         }
     }
 
-    fn credit_label(&self, a: Node, b: Node) -> String {
-        match (a, b) {
-            (Node::Person(p), Node::Work(id))
-            | (Node::Work(id), Node::Person(p)) => {
-                let w = &self.catalog.works[self.catalog.ids[&id]];
-                let role = w.jobs(p, self.role(p));
-                format!(
-                    "{} · {role} · {}",
-                    self.catalog.people[&p].name, w.title
-                )
+    fn path_card(&self, path: &[Node], index: usize) -> Card {
+        let node = path[index];
+        let mut card = self.card(node);
+        let mut roles = vec![];
+        // Every label is evidence for this route. A general example from
+        // someone's filmography might be the very work the viewer skipped.
+        for &neighbor in
+            path[..index].last().into_iter().chain(path.get(index + 1))
+        {
+            let (person, id) = match (node, neighbor) {
+                (Node::Person(p), Node::Work(id))
+                | (Node::Work(id), Node::Person(p)) => (p, id),
+                _ => unreachable!("credit endpoints alternate"),
+            };
+            let work = &self.catalog.works[self.catalog.ids[&id]];
+            let jobs = work.jobs(person, self.role(person));
+            if matches!(node, Node::Person(_)) {
+                roles.push(jobs);
+            } else {
+                let name = &self.catalog.people[&person].name;
+                card.reasons.push(format!("{name} · {jobs}"));
             }
-            _ => unreachable!("credit endpoints alternate"),
         }
+        if !roles.is_empty() {
+            roles.dedup();
+            card.subtitle = roles.join(" → ");
+        }
+        if index > 0
+            && index + 1 < path.len()
+            && self.request.omit.len() < MAX_OMIT
+        {
+            let mut skip = self.request.clone();
+            skip.omit.push(node);
+            card.actions.push(action("Find a path without this", skip));
+        }
+        card
     }
 
     pub(super) fn trace(&self, response: &mut Response, end: Node) {
@@ -129,27 +152,37 @@ impl Explore<'_> {
             all.omit.clear();
             response.actions.push(action("Restore skipped links", all));
         }
-        let mut g = group(
-            Kind::Path,
-            "Shortest credit path",
-            "Only credits on available films or individual episodes can connect two people.",
-        );
         match self.route(end) {
             Route::Found(path) => {
-                for (i,&node) in path.iter().enumerate() {
-                    let mut card = self.card(node);
-                    if i > 0 { card.reasons.push(self.credit_label(path[i-1],node)); }
-                    if i > 0 && i + 1 < path.len() && self.request.omit.len() < MAX_OMIT {
-                        let mut skip = self.request.clone();
-                        skip.omit.push(node);
-                        card.actions.push(action("Find a path without this",skip));
-                    }
-                    g.items.push(card);
-                }
+                let mut g = group(
+                    Kind::Path,
+                    "Shortest credit path",
+                    "Only credits on available films or individual episodes can connect two people.",
+                );
+                // Let the viewer read the whole chain before scrolling through
+                // the evidence. Cards below retain the full titles and roles.
+                response.detail = path
+                    .iter()
+                    .map(|&node| {
+                        let name = self.name(node);
+                        if let Some((end, _)) = name.char_indices().nth(48) {
+                            format!("{}…", &name[..end])
+                        } else {
+                            name.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                g.items =
+                    (0..path.len()).map(|i| self.path_card(&path, i)).collect();
                 response.groups.push(g);
             }
-            Route::Limited => response.notice = Some("Reached the search limit. Try closer starting points or fewer exclusions.".into()),
-            Route::Missing => response.notice = Some("No path found in the available credits with these roles and exclusions.".into()),
+            Route::Limited => {
+                response.notice = Some("Reached the search limit. Try closer starting points or fewer exclusions.".into());
+            }
+            Route::Missing => {
+                response.notice = Some("No path found in the available credits with these roles and exclusions.".into());
+            }
         }
     }
 

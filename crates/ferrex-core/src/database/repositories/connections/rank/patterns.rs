@@ -3,7 +3,7 @@
 //! members from an old scan. We intersect postings only for this selection.
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in super::super) struct Pattern {
     pub(super) first: usize,
     pub(super) second: Option<usize>,
@@ -17,16 +17,17 @@ impl Pattern {
         }
     }
 
-    fn pair(graph: &Catalog, x: usize, y: usize) -> Option<Self> {
+    pub(super) fn pair(graph: &Catalog, x: usize, y: usize) -> Option<Self> {
         let a = &graph.facets[x];
         let b = &graph.facets[y];
         // A person with two jobs is one person. A synopsis label and the
         // keyword that triggered it must not corroborate each other either.
         match (a.kind, b.kind) {
             (FacetKind::Credit(p), FacetKind::Credit(q)) if p != q => {}
-            (FacetKind::Motif, FacetKind::Motif)
-            | (FacetKind::Topic, FacetKind::Topic)
-                if x != y => {}
+            (FacetKind::Motif, FacetKind::Motif) if x != y => {}
+            (FacetKind::Topic, FacetKind::Topic)
+                if catalog::subject_name(&a.key)
+                    != catalog::subject_name(&b.key) => {}
             _ => return None,
         }
         let (first, second) = if a.key < b.key { (x, y) } else { (y, x) };
@@ -121,7 +122,9 @@ impl Explore<'_> {
                 .copied()
                 .filter(|&k| {
                     let f = &graph.facets[k];
-                    f.specific() && f.credit() == people && f.works.len() >= 3
+                    f.subject_or_credit()
+                        && f.credit() == people
+                        && f.works.len() >= 3
                 })
                 .take(12)
                 .collect::<Vec<_>>();

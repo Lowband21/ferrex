@@ -134,11 +134,60 @@ pub(super) struct Facet {
     pub label: String,
     pub kind: FacetKind,
     pub weight: u32,
+    /// General subjects can help corroborate a connection. They cannot
+    /// establish a link to one of two starting titles on their own.
+    pub broad: bool,
+    /// Retain the topic for saved links when a motif already covers it.
+    pub redundant: bool,
     pub works: Vec<usize>,
 }
 
+pub(super) fn subject_name(key: &str) -> &str {
+    let subject = key.strip_prefix("keyword:").unwrap_or(key);
+    ["a ", "an ", "the "]
+        .iter()
+        .find_map(|&article| subject.strip_prefix(article))
+        .unwrap_or(subject)
+}
+
+fn broad_subject(key: &str, count: usize, titles: usize) -> bool {
+    // Avoid treating every subject in a tiny library as generic. A keyword
+    // on at least five titles and over a quarter of the catalog rarely
+    // distinguishes a choice, even if it would elsewhere.
+    if count >= 5 && count * 4 > titles {
+        return true;
+    }
+    matches!(
+        subject_name(key),
+        "investigation"
+            | "murder"
+            | "revenge"
+            | "crime"
+            | "criminal underworld"
+            | "police"
+            | "violence"
+            | "death"
+            | "war"
+            | "love"
+            | "romance"
+            | "family"
+            | "friendship"
+            | "relationship"
+            | "hero"
+            | "villain"
+            | "fight"
+            | "escape"
+            | "rescue"
+            | "suspense"
+            | "action"
+            | "comedy"
+            | "drama"
+            | "based on true story"
+    )
+}
+
 impl Facet {
-    pub fn specific(&self) -> bool {
+    pub fn subject_or_credit(&self) -> bool {
         !matches!(self.kind, FacetKind::Genre | FacetKind::Period)
     }
     pub fn credit(&self) -> bool {
@@ -210,11 +259,34 @@ impl Catalog {
         }
         // Stable tie breaks across scans and arbitrary PostgreSQL row order.
         let works = &catalog.works;
-        // Episodes are concrete credit evidence and can seed discovery.
-        // Only titles are candidates. Count a show once even if its actors
-        // have hundreds of episode credits.
+        // An exact keyword can also trigger a theme of the same name
+        // ("First contact"). Keep both lookup keys so existing interests
+        // still work, but only score and suggest its meaning once.
+        let themes = catalog
+            .facets
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.kind == FacetKind::Motif)
+            .map(|(id, f)| (f.label.clone(), id))
+            .collect::<HashMap<_, _>>();
         for f in &mut catalog.facets {
+            if f.kind == FacetKind::Topic
+                && let Some(theme) = themes.get(&f.label)
+            {
+                f.redundant = f
+                    .works
+                    .iter()
+                    .all(|&i| works[i].features.binary_search(theme).is_ok());
+            }
+            // An episode can seed discovery. Only titles are candidates.
+            // Avoid counting a show hundreds of times for one actor.
             f.works.retain(|&i| !works[i].episode());
+            if f.kind == FacetKind::Topic
+                && broad_subject(&f.key, f.works.len(), catalog.titles)
+            {
+                f.broad = true;
+                f.weight /= 2;
+            }
         }
         for person in catalog.people.values_mut() {
             person.works.sort_unstable_by(|&a, &b| {
@@ -239,6 +311,8 @@ impl Catalog {
                 label,
                 kind,
                 weight,
+                broad: false,
+                redundant: false,
                 works: vec![],
             });
         }

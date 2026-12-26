@@ -212,6 +212,96 @@ fn paths_match_an_independent_all_pairs_oracle_and_allow_skipping_a_link() {
 }
 
 #[test]
+fn rerouting_replaces_example_credits_and_preserves_a_job_change() {
+    let graph = Catalog::build(vec![
+        work(
+            1,
+            "A skipped title",
+            &[(1, "Cast"), (2, "Director")],
+            &[],
+            90,
+        ),
+        work(2, "Left", &[(1, "Cast"), (3, "Director")], &[], 92),
+        work(3, "Right", &[(3, "Cast"), (2, "Director")], &[], 97),
+    ]);
+    let viewer = Viewer::default();
+    let mut r = step(&Request::new(Node::Person(1)), View::Trace);
+    r.other = Some(Node::Person(2));
+    r.filters.first_role = Some("Cast".into());
+    r.filters.second_role = Some("Director".into());
+    let first = graph.explore(r, &viewer).unwrap();
+    assert_eq!(first.detail, "Person 1 → A skipped title → Person 2");
+    let skip = first.groups[0].items[1]
+        .actions
+        .iter()
+        .find(|a| !a.request.omit.is_empty())
+        .unwrap();
+    let alternate = graph.explore(skip.request.clone(), &viewer).unwrap();
+    assert_eq!(
+        alternate.detail,
+        "Person 1 → Left → Person 3 → Right → Person 2"
+    );
+    let cards = &alternate.groups[0].items;
+    assert_eq!(cards[0].subtitle, "Cast");
+    assert_eq!(cards[1].reasons, ["Person 1 · Cast", "Person 3 · Director"]);
+    assert_eq!(cards[2].subtitle, "Director → Cast");
+    assert_eq!(cards[3].reasons, ["Person 3 · Cast", "Person 2 · Director"]);
+    assert_eq!(cards[4].subtitle, "Director");
+    assert!(
+        !serde_json::to_string(&alternate)
+            .unwrap()
+            .contains("A skipped title")
+    );
+    let mut together = Request::new(item(2));
+    together.other = Some(item(3));
+    let shared = graph.explore(together, &viewer).unwrap();
+    let people = shared
+        .groups
+        .iter()
+        .find(|g| g.title == "People in common")
+        .unwrap();
+    assert!(people.items[0].subtitle.is_empty());
+    assert_eq!(people.items[0].reasons, ["Left · Director", "Right · Cast"]);
+
+    // Pairing a person and a title goes straight to a trace. Its single
+    // restore action should work even after changing a role.
+    let mut mixed = Request::new(Node::Person(1));
+    mixed.other = Some(item(3));
+    mixed.omit.push(item(1));
+    let trace = graph.explore(mixed, &viewer).unwrap();
+    assert!(
+        trace
+            .actions
+            .iter()
+            .all(|a| a.label != "Include starting work")
+    );
+    let roles = trace
+        .actions
+        .iter()
+        .find(|a| a.label.ends_with("Any role"))
+        .unwrap();
+    let choices = graph.explore(roles.request.clone(), &viewer).unwrap();
+    let cast = choices.groups[0]
+        .actions
+        .iter()
+        .find(|a| a.label == "Cast")
+        .unwrap();
+    let narrowed = graph.explore(cast.request.clone(), &viewer).unwrap();
+    assert_eq!(narrowed.detail, "Person 1 → Left → Person 3 → Right");
+    assert!(
+        !serde_json::to_string(&narrowed)
+            .unwrap()
+            .contains("A skipped title")
+    );
+    let restore = narrowed
+        .actions
+        .iter()
+        .find(|a| a.label == "Restore skipped links")
+        .unwrap();
+    assert!(restore.request.omit.is_empty());
+}
+
+#[test]
 fn guest_and_cast_must_share_the_same_episode() {
     let mut series = work(20, "Series", &[(1, "Cast"), (2, "Cast")], &[], 0);
     series.link.media_id = MediaID::Series(SeriesID(Uuid::from_u128(20)));
@@ -391,6 +481,145 @@ fn a_subject_pair_emerges_from_the_catalog_without_a_preset_theme() {
     let movies = suggestions(&more, Kind::Similarity);
     assert!(movies.iter().any(|title| title == "Just a letter"));
     assert!(!movies.iter().any(|title| title == "Just a rescue"));
+}
+
+#[test]
+fn a_broad_subject_needs_another_clue_on_the_same_side() {
+    let graph = Catalog::build(vec![
+        work(
+            1,
+            "The Inquiry",
+            &[],
+            &["an investigation", "revenge", "investigation"],
+            95,
+        ),
+        work(2, "The Stage", &[(7, "Cast")], &[], 80),
+        work(
+            3,
+            "Just one clue",
+            &[(7, "Cast")],
+            &["an investigation", "investigation"],
+            99,
+        ),
+        work(
+            5,
+            "Still too little",
+            &[(7, "Cast")],
+            &["investigation"],
+            93,
+        ),
+        work(
+            4,
+            "Two clues",
+            &[(7, "Cast")],
+            &["an investigation", "revenge"],
+            92,
+        ),
+    ]);
+    let viewer = Viewer::default();
+    let mut q = Request::new(item(1));
+    q.other = Some(item(2));
+    let results = graph.explore(q.clone(), &viewer).unwrap();
+    assert_eq!(suggestions(&results, Kind::Similarity), ["Two clues"]);
+    let card = &results.groups[0].items[0];
+    assert_eq!(
+        card.reasons,
+        [
+            "The Inquiry · An investigation + Revenge",
+            "The Stage · Person 7 · Cast"
+        ]
+    );
+    let keep = card
+        .actions
+        .iter()
+        .find(|a| a.label == "An investigation + Revenge")
+        .unwrap();
+    let matches = graph.explore(keep.request.clone(), &viewer).unwrap();
+    assert_eq!(suggestions(&matches, Kind::Similarity), ["Two clues"]);
+    let topic = matches.groups[0].interest.as_ref().unwrap();
+    assert_eq!(Some(&topic.topic), keep.request.topic.as_ref());
+    q.source = item(2);
+    q.other = Some(item(1));
+    let reverse = graph.explore(q, &viewer).unwrap();
+    assert_eq!(suggestions(&reverse, Kind::Similarity), ["Two clues"]);
+    assert_eq!(reverse.groups[0].items[0].reasons[1], card.reasons[0]);
+}
+
+#[test]
+fn common_ground_cannot_supply_a_missing_side_or_recommend_from_one_vague_tag()
+{
+    let graph = Catalog::build(vec![
+        work(1, "Left", &[], &["family", "revenge", "investigation"], 90),
+        work(2, "Right", &[], &["family", "revenge", "coral reef"], 90),
+        work(
+            3,
+            "One shared",
+            &[],
+            &["family", "investigation", "coral reef"],
+            90,
+        ),
+        work(4, "Two shared", &[], &["family", "revenge"], 90),
+    ]);
+    let mut q = Request::new(item(1));
+    q.other = Some(item(2));
+    let page = graph.explore(q, &Viewer::default()).unwrap();
+    assert!(suggestions(&page, Kind::Similarity).is_empty());
+    assert_eq!(suggestions(&page, Kind::Shared), ["Two shared"]);
+    assert_eq!(page.groups[0].items[0].reasons, ["Family + Revenge"]);
+}
+
+#[test]
+fn the_same_keyword_can_be_broad_in_one_catalog_and_distinctive_in_another() {
+    let mut q = Request::new(item(1));
+    q.other = Some(item(2));
+    for total in [6, 20] {
+        let mut rows = vec![
+            work(1, "Left", &[], &["shipbuilding"], 90),
+            work(2, "Right", &[], &["coral reef"], 90),
+            work(3, "Shipyard", &[], &["shipbuilding", "coral reef"], 90),
+        ];
+        for n in 4..=total {
+            let tag = if n <= 6 { "shipbuilding" } else { "elsewhere" };
+            rows.push(work(n, "Other", &[], &[tag], 90));
+        }
+        let page = Catalog::build(rows)
+            .explore(q.clone(), &Viewer::default())
+            .unwrap();
+        let results = suggestions(&page, Kind::Similarity);
+        if total == 6 {
+            assert!(results.is_empty());
+        } else {
+            assert_eq!(results, ["Shipyard"]);
+        }
+    }
+}
+
+#[test]
+fn a_keyword_and_its_identical_theme_count_once_but_both_saved_keys_resolve() {
+    let graph = Catalog::build(vec![
+        work(1, "Source", &[], &["first contact"], 90),
+        work(2, "Other", &[], &["first contact"], 90),
+        work(3, "Third", &[], &["first contact"], 90),
+        work(4, "Fourth", &[], &["first contact"], 90),
+    ]);
+    let viewer = Viewer::default();
+    let page = graph.explore(Request::new(item(1)), &viewer).unwrap();
+    let groups = page
+        .groups
+        .iter()
+        .filter(|g| g.title == "First contact")
+        .collect::<Vec<_>>();
+    assert_eq!(groups.len(), 1);
+    for c in &groups[0].items {
+        assert!(c.reasons.iter().all(|r| !r.contains("First contact")));
+    }
+    for key in ["keyword:first contact", "motif:first contact"] {
+        let mut q = Request::new(item(1));
+        q.topic = Some(key.into());
+        let results = graph.explore(q, &viewer).unwrap();
+        assert_eq!(results.groups[0].items.len(), 3);
+        assert_eq!(results.groups[0].interest.as_ref().unwrap().topic, key);
+    }
 }
 
 #[test]
