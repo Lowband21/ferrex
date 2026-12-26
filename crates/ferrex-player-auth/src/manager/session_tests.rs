@@ -1138,3 +1138,41 @@ async fn endpoint_legacy_migration_requires_matching_origin_and_preserves_origin
         "migration does not transmit a credential"
     );
 }
+
+#[tokio::test]
+async fn login_of_an_older_version_never_comes_back() {
+    for end in ["signed out", "expired", "not remembered", "reset"] {
+        let server = Server::start().await;
+        let tmp = TempDir::new().unwrap();
+        let older = manager(&tmp, &server.url);
+        seed(&older, &server).await;
+        let start = || {
+            let scoped = older.auth_storage.for_endpoint(&server.url);
+            let mut started = AuthManager::with_context(
+                ApiClient::new(server.url.clone()),
+                Arc::new(scoped),
+                tmp.path().join("device.json"),
+            );
+            started.legacy_storage = Some(older.auth_storage.clone());
+            started
+        };
+        let first = start();
+        let taken_over = first.load_stored_auth().await.unwrap().unwrap();
+        first.apply_stored_auth(taken_over).await.unwrap();
+        match end {
+            "signed out" => first.logout().await.unwrap(),
+            "expired" => first.forget_session().await.unwrap(),
+            "reset" => first.reset_local_auth_state().await.unwrap(),
+            _ => {
+                let password = "fake-password".into();
+                first
+                    .authenticate_device("isolated".into(), password, false)
+                    .await
+                    .unwrap();
+            }
+        }
+        assert!(older.auth_storage.cache_path().exists());
+        let next = start().load_stored_auth().await.unwrap();
+        assert!(next.is_none(), "it came back: {end}");
+    }
+}

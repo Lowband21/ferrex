@@ -924,6 +924,12 @@ impl AuthStorage {
             .join("auto_login.json"))
     }
 
+    /// Whether somebody has signed in with this storage before, remembered or
+    /// not.
+    pub fn was_used(&self) -> bool {
+        self.auto_login_path().is_ok_and(|path| path.exists())
+    }
+
     /// Check if auto-login is enabled for a specific user on this device
     pub async fn is_auto_login_enabled(&self, user_id: &Uuid) -> Result<bool> {
         // Read auto-login preferences from a separate file
@@ -971,7 +977,8 @@ impl AuthStorage {
     pub async fn clear_auto_login_preferences(&self) -> Result<()> {
         let auto_login_path = self.auto_login_path()?;
         if auto_login_path.exists() {
-            tokio::fs::remove_file(&auto_login_path).await?;
+            // Without the file it would look as if nobody had ever signed in.
+            atomic_write(&auto_login_path, "{}").await?;
             log::info!(
                 "Cleared auto-login preferences at {:?}",
                 auto_login_path

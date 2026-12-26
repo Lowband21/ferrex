@@ -351,7 +351,8 @@ impl AuthManager {
         })
     }
 
-    /// Read the new namespace, or copy only a verified same-origin legacy login.
+    /// Read the new namespace, or copy only a verified same-origin legacy
+    /// login, and only once.
     pub async fn load_stored_auth(&self) -> AuthResult<Option<StoredAuth>> {
         self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let fingerprint = self.device_auth_cache_fingerprint().await?;
@@ -363,7 +364,13 @@ impl AuthManager {
         if stored.is_some() {
             return Ok(stored);
         }
-        let Some(legacy) = &self.legacy_storage else {
+        // An older version kept one login for all servers. After somebody has
+        // signed in here it is out of date. Taken over again, it would come
+        // back at every start after they sign out, their session ends or they
+        // do not want to be remembered.
+        let legacy = self.legacy_storage.as_ref();
+        let Some(legacy) = legacy.filter(|_| !self.auth_storage.was_used())
+        else {
             return Ok(None);
         };
         let Some(stored) = legacy
