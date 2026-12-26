@@ -1206,3 +1206,16 @@ async fn second_attempt_goes_on_from_the_renewal_of_the_first() {
     let renewals = requests.iter().filter(|r| r.path == v1::auth::REFRESH);
     assert_eq!(renewals.count(), 1);
 }
+
+#[tokio::test]
+async fn sign_out_before_the_server_answers_ends_the_choice_to_stay() {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let stored = seed(&fresh, &server).await;
+    fresh.logout().await.unwrap();
+    assert!(!fresh.auth_storage.cache_path().exists());
+    let stays = fresh.auth_storage.is_auto_login_enabled(&stored.user.id);
+    assert!(!stays.await.unwrap());
+    assert!(server.requests.lock().await.is_empty());
+}

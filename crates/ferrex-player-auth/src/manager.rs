@@ -1358,12 +1358,16 @@ impl AuthManager {
     ) -> (u64, Option<AuthToken>, AuthResult<()>) {
         let epoch = self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let token = self.api_client.get_token().await;
-        let user = self.get_current_user().await;
+        let user = match self.get_current_user().await {
+            Some(user) => Some(user.id),
+            // The saved sign-in was not taken up yet, as without its server.
+            None => self.saved_auth().await.map(|saved| saved.user.id),
+        };
         self.api_client.set_token(None).await;
         self.auth_state.logout();
         let preference_result = if let Some(user) = user {
             self.auth_storage
-                .set_auto_login(&user.id, false)
+                .set_auto_login(&user, false)
                 .await
                 .map_err(|e| {
                     AuthError::Internal(format!(
