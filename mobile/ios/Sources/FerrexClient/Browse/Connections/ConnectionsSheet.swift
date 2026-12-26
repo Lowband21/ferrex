@@ -77,7 +77,10 @@ private struct ConnectionsVisit: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ShellPalette.canvas.ignoresSafeArea())
+            .background {
+                ConnectionBackdrop(scene: current && !busy && page != nil ? (trail.backdrop ?? trail.cover) : nil,
+                                   images: images)
+            }
             .foregroundStyle(ShellPalette.text)
             .navigationTitle("Connections")
             .navigationBarTitleDisplayMode(.inline)
@@ -106,7 +109,6 @@ private struct ConnectionsVisit: View {
             busy = false
         }
     }
-
 
     private func results(_ page: MediaConnections.Page) -> some View {
         ScrollViewReader { reader in
@@ -176,9 +178,9 @@ private struct ConnectionsVisit: View {
             }
             actions(page.actions, context: page.title)
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ConnectionStyle.wash)
     }
 
     private func field(_ hint: String) -> some View {
@@ -243,25 +245,8 @@ private struct ConnectionsVisit: View {
                                     turn: { toggle(place) }, details: { open(card, at: place) })
                     if !canTurn { actions(card.actions, context: card.title, from: place, card: card) }
                 }
-                .padding(12)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    ZStack {
-                        ShellPalette.bar
-                        if canTurn, let poster = card.open?.poster {
-                            BrowseArtwork(key: poster, images: images, width: 92)
-                                .opacity(0.22)
-                                .mask(LinearGradient(colors: [.white, .white.opacity(0.18), .clear],
-                                                     startPoint: .leading, endPoint: .trailing))
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                }
-                .overlay {
-                    if turned == place {
-                        RoundedRectangle(cornerRadius: 14).strokeBorder(ShellPalette.accent, lineWidth: 1.5)
-                    }
-                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .id(place)

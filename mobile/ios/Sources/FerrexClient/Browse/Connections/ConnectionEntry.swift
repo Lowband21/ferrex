@@ -27,7 +27,7 @@ struct ConnectionEntry {
             && features.session == session
     }
 
-    func open(_ title: BrowseDetailRoute? = nil, cover: BrowseImageKey? = nil) {
+    func open(_ title: BrowseDetailRoute? = nil, cover: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil) {
         guard current, features.connectionTrails[shell.view.top.id] == nil else { return }
         let target: ShellRoute
         if let title {
@@ -38,9 +38,12 @@ struct ConnectionEntry {
             target = route
         }
         guard let origin = MediaConnections.Node.origin(target) else { return }
-        var artwork = cover
-        if case let .detail(item) = target, item.kind == .season { artwork = nil }
-        features.connectionTrails.set(shell.view.top.id, MediaConnections.Trail(origin: origin, cover: artwork))
+        // A season opens its series. Its artwork may belong to a single season.
+        let keepArt: Bool
+        if case let .detail(item) = target, item.kind == .season { keepArt = false } else { keepArt = true }
+        let path = MediaConnections.Trail(origin: origin, cover: keepArt ? cover : nil,
+                                          backdrop: keepArt ? backdrop : nil)
+        features.connectionTrails.set(shell.view.top.id, path)
     }
 }
 
@@ -78,6 +81,11 @@ extension View {
 }
 
 extension DetailImageRef {
+    var connectionBackdrop: BrowseImageKey? {
+        guard let id = BrowseID(key), role == .backdrop || role == .still else { return nil }
+        return BrowseImageKey(iid: id.value, category: role == .still ? .episode : .backdrop)
+    }
+
     var connectionCover: BrowseImageKey? {
         guard let id = BrowseID(key), role == .poster || role == .still else { return nil }
         return BrowseImageKey(iid: id.value, category: role == .still ? .episode : .poster)
@@ -90,10 +98,11 @@ struct MediaConnectionsButton: View {
     @Environment(BrowseStore.self) private var store: BrowseStore?
     let route: ShellRoute
     var cover: BrowseImageKey? = nil
+    var backdrop: BrowseImageKey? = nil
 
     var body: some View {
         if let entry = ConnectionEntry(shell, store, route: route), MediaConnections.Node.origin(route) != nil {
-            Button { entry.open(cover: cover) } label: {
+            Button { entry.open(cover: cover, backdrop: backdrop) } label: {
                 ViewThatFits(in: .horizontal) {
                     Label("Connections", systemImage: "point.3.connected.trianglepath.dotted")
                         .fixedSize(horizontal: true, vertical: false)
@@ -116,11 +125,12 @@ struct DetailConnectionsArtwork: ViewModifier {
     let route: ShellRoute?
     let title: String
     var cover: BrowseImageKey? = nil
+    var backdrop: BrowseImageKey? = nil
 
     func body(content: Content) -> some View {
         if let route, let entry = ConnectionEntry(shell, store, route: route),
            MediaConnections.Node.origin(route) != nil {
-            Button { entry.open(cover: cover) } label: {
+            Button { entry.open(cover: cover, backdrop: backdrop) } label: {
                 content.overlay(alignment: .bottomTrailing) {
                     ConnectionCorner(symbol: "point.3.connected.trianglepath.dotted")
                 }
@@ -181,6 +191,7 @@ struct TurnablePoster: ViewModifier {
     let route: ShellRoute
     var corner: Alignment = .topTrailing
     var cover: BrowseImageKey? = nil
+    var backdrop: BrowseImageKey? = nil
     let admitted: @MainActor () -> Bool
 
     func body(content: Content) -> some View {
@@ -191,7 +202,7 @@ struct TurnablePoster: ViewModifier {
             } back: {
                 Button {
                     turned = false
-                    if admitted() { entry.open(target, cover: cover) }
+                    if admitted() { entry.open(target, cover: cover, backdrop: backdrop) }
                 } label: {
                     VStack(spacing: 8) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")

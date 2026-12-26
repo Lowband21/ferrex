@@ -324,7 +324,7 @@ struct LibraryGrid: View {
         let front = BrowsePosterCard(card: card, images: images, open: openAction(card))
         if let admitted = exploreAction(card) {
             front.modifier(TurnablePoster(title: card.title, target: card.route, route: .browse(.libraries),
-                                          cover: card.poster, admitted: admitted))
+                                          cover: card.poster, backdrop: card.backdrop, admitted: admitted))
         } else {
             front
         }

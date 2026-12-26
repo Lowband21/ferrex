@@ -48,6 +48,13 @@ final class LiveConnectionsTests: XCTestCase {
         }
 
         try await present(1)
+        let frame = UIGraphicsImageRenderer(bounds: host.view.bounds).image { image in
+            host.view.layer.render(in: image.cgContext)
+        }
+        let attachment = XCTAttachment(image: frame)
+        attachment.name = "Connections at 320 points with larger text"
+        attachment.lifetime = .keepAlways
+        add(attachment)
         var next = trail.query
         next.view = "choose"
         trail.read(next)
@@ -108,28 +115,39 @@ final class LiveConnectionsTests: XCTestCase {
         entry.open(unavailable)
         XCTAssertNil(features.connectionTrails[shell.view.top.id])
         let cover = BrowseImageKey(iid: LibraryFixtures.id(0x600), category: .poster)
-        entry.open(target, cover: cover)
+        let scene = BrowseImageKey(iid: LibraryFixtures.id(0x602), category: .backdrop)
+        let backdropRef = DetailImageRef(key: scene.iid, role: .backdrop)
+        XCTAssertEqual(backdropRef.connectionBackdrop, scene)
+        XCTAssertNil(backdropRef.connectionCover)
+        XCTAssertNil(MediaConnections.Trail(origin: .init(person: 42), backdrop: scene).backdrop)
+        entry.open(target, cover: cover, backdrop: scene)
         let path = try XCTUnwrap(features.connectionTrails[shell.view.top.id])
         XCTAssertEqual(path.origin, MediaConnections.Node.origin(.detail(target.item)))
         XCTAssertEqual(path.cover, cover)
+        XCTAssertEqual(path.backdrop, scene)
         let at = MediaConnections.Place(group: 2, item: 1, route: target)
         var next = path.query
         next.view = "credits"
         path.read(next, from: at)
         XCTAssertNil(path.place)
         XCTAssertEqual(path.cover, cover)
+        XCTAssertEqual(path.backdrop, scene)
         let link = MediaConnections.Link(mediaId: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x102)))],
                                          libraryId: target.library, seriesId: nil, seasonId: nil,
                                          posterIid: BrowseID(LibraryFixtures.id(0x601)))
         path.read(.init(source: .init(work: link.mediaId)), card: link)
         XCTAssertNotNil(path.cover)
         XCTAssertEqual(path.cover, link.poster)
+        XCTAssertNil(path.backdrop)
         path.read(.init(source: .init(person: 42)), card: link)
         XCTAssertNil(path.cover)
+        XCTAssertNil(path.backdrop)
         XCTAssertTrue(path.back())
         XCTAssertEqual(path.cover, link.poster)
+        XCTAssertNil(path.backdrop)
         XCTAssertTrue(path.back())
         XCTAssertEqual(path.cover, cover)
+        XCTAssertEqual(path.backdrop, scene)
         XCTAssertTrue(path.back())
         XCTAssertTrue(path.returning)
         XCTAssertEqual(path.place, at)
@@ -211,8 +229,8 @@ final class LiveConnectionsTests: XCTestCase {
                         ConnectionTitle(card: card, images: images, canTurn: true, expanded: expanded,
                                         turn: {}, details: {})
                     }
-                    .padding(12)
-                    .background(ShellPalette.bar, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if expanded {
                         ConnectionReverse(card: card, origin: "Another film", reason: "Shared director") {
                             ConnectionActions(choices: card.actions, context: card.title, card: card, read: { _ in })
@@ -220,7 +238,7 @@ final class LiveConnectionsTests: XCTestCase {
                     }
                 }
                 .padding(16)
-                .background(ShellPalette.canvas)
+                .background { ConnectionBackdrop(scene: nil, images: images) }
                 .foregroundStyle(ShellPalette.text)
                 .environment(\.dynamicTypeSize, size)
                 .fixedSize(horizontal: false, vertical: true)

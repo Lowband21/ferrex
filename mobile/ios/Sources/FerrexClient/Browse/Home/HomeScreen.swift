@@ -121,7 +121,7 @@ struct HomeRowView: View {
                                 HomePosterCard(card: card, images: store.images, open: actions.open(card))
                                     .modifier(TurnablePoster(title: card.title, target: card.open,
                                                              route: .browse(.home), cover: card.poster,
-                                                             admitted: actions.connections(card)))
+                                                             backdrop: card.backdrop, admitted: actions.connections(card)))
                             }
                         }
                         .onAppear { model.setVisible(true, row: row.key, card: card.key) }
@@ -266,6 +266,9 @@ struct HomeContinueCard: View {
     let hasPlayer: Bool
     let play: (@MainActor () -> Void)?
     var canExplore: (@MainActor () -> Bool)? = nil
+    // A series on Continue Watching can open a specific episode instead.
+    private var ownsArtwork: Bool { card.target == HomeTarget(card.item.media) }
+
     /// Grows with Dynamic Type (to twice its size) so titles keep their lines.
     @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 248
 
@@ -308,7 +311,8 @@ struct HomeContinueCard: View {
             .accessibilityHint(card.availability.message ?? "Opens details")
             .accessibilityAddTraits(.isButton)
             .modifier(TurnablePoster(title: card.title, target: canExplore == nil ? nil : card.open,
-                                     route: .browse(.home), cover: card.poster,
+                                     route: .browse(.home), cover: ownsArtwork ? card.poster : nil,
+                                     backdrop: ownsArtwork ? card.backdrop : nil,
                                      admitted: { canExplore?() == true }))
             if hasPlayer, let label = card.playLabel {
                 Button { play?() } label: {

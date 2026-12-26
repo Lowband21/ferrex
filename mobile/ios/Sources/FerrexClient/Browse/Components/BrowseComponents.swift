@@ -167,7 +167,7 @@ struct BrowseIconButton: View {
 struct BrowseArtwork: View {
     let key: BrowseImageKey?
     let images: any BrowseImageSource
-    var symbol = "film"
+    var symbol: String? = "film"
     /// The card's width in points, when the card sets it: the source is asked
     /// for that many pixels (a backdrop's sized tier is chosen from them).
     var width: CGFloat? = nil
@@ -189,7 +189,7 @@ struct BrowseArtwork: View {
                     .resizable()
                     .scaledToFill()
                     .transition(.opacity)
-            } else {
+            } else if let symbol {
                 Image(systemName: symbol)
                     .font(.title3)
                     .foregroundStyle(BrowsePalette.muted.opacity(0.6))
@@ -268,7 +268,7 @@ struct BrowseWideCard: View {
             if let canExplore, open != nil {
                 openButton.modifier(TurnablePoster(title: card.title, target: card.route,
                                                    route: .browse(.libraries), corner: .topLeading,
-                                                   cover: card.poster, admitted: canExplore))
+                                                   cover: card.poster, backdrop: card.backdrop, admitted: canExplore))
             } else {
                 openButton
             }

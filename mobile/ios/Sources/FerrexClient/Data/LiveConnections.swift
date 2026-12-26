@@ -164,15 +164,17 @@ enum MediaConnections {
         let origin: Node
         private(set) var query: Query
         private(set) var visit = UUID()
-        private var previous: [(query: Query, place: Place?, cover: BrowseImageKey?)] = []
+        private var previous: [(query: Query, place: Place?, cover: BrowseImageKey?, backdrop: BrowseImageKey?)] = []
+        private(set) var backdrop: BrowseImageKey?
         private(set) var cover: BrowseImageKey?
         private(set) var returning = false
         var place: Place?
         var selection: BrowseDetailRoute?
 
-        init(origin: Node, cover: BrowseImageKey? = nil) {
+        init(origin: Node, cover: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil) {
             self.origin = origin
             self.cover = origin.work == nil ? nil : cover
+            self.backdrop = origin.work == nil ? nil : backdrop
             query = Query(source: origin)
         }
 
@@ -182,10 +184,11 @@ enum MediaConnections {
             place = nil
             if next != query {
                 if previous.count >= 48 { previous.removeFirst() }
-                previous.append((query, source, cover))
+                previous.append((query, source, cover, backdrop))
                 // Retain only the artwork key tied to this exact work. The
                 // new read supplies all titles, actions and evidence.
                 if next.source != query.source {
+                    backdrop = nil
                     cover = nil
                     if let card, card.route != nil, next.source.work == card.mediaId {
                         cover = card.poster
@@ -202,6 +205,7 @@ enum MediaConnections {
             query = prior.query
             place = prior.place
             cover = prior.cover
+            backdrop = prior.backdrop
             returning = true
             visit = UUID()
             return true

@@ -65,7 +65,8 @@ struct DetailScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .topLeading) { backButton }
         .overlay(alignment: .topTrailing) {
-            MediaConnectionsButton(route: .detail(model.item), cover: model.content?.hero.poster?.connectionCover)
+            MediaConnectionsButton(route: .detail(model.item), cover: model.content?.hero.poster?.connectionCover,
+                                   backdrop: model.content?.hero.backdrop?.connectionBackdrop)
                 .buttonStyle(.plain)
                 .foregroundStyle(ShellPalette.text)
                 .padding(.horizontal, 12)
@@ -266,7 +267,8 @@ struct DetailIdentity: View {
                     .frame(width: width, height: content.hero.posterIsStill ? width * 9 / 16 : width * 3 / 2)
                     .clipShape(RoundedRectangle(cornerRadius: 3))
                     .modifier(DetailConnectionsArtwork(route: connections, title: content.title,
-                                                       cover: poster.connectionCover))
+                                                       cover: poster.connectionCover,
+                                                       backdrop: content.hero.backdrop?.connectionBackdrop))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(content.title)

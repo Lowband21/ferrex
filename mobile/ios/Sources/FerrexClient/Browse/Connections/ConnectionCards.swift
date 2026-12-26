@@ -55,6 +55,44 @@ enum ConnectionCopy {
     }
 }
 
+/// The same light stays behind the source and its credits as the list scrolls.
+struct ConnectionBackdrop: View {
+    let scene: BrowseImageKey?
+    let images: any BrowseImageSource
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        GeometryReader { bounds in
+            ZStack(alignment: .top) {
+                ShellPalette.canvas
+                if !opaque && contrast == .standard {
+                    artwork(width: bounds.size.width)
+                        .frame(width: bounds.size.width, height: bounds.size.height * 0.72)
+                        .clipped()
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func artwork(width: CGFloat) -> some View {
+        ZStack {
+            LinearGradient(colors: [ShellPalette.bar, ShellPalette.canvas],
+                           startPoint: .top, endPoint: .bottom)
+            if let scene {
+                BrowseArtwork(key: scene, images: images, symbol: nil, width: max(1, width))
+                    .opacity(scene.category == .poster ? 0.16 : 0.54)
+            }
+            LinearGradient(colors: [ShellPalette.canvas.opacity(0.68), ShellPalette.canvas.opacity(0.48),
+                                    ShellPalette.canvas],
+                           startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
 struct ConnectionHeading: View {
     let group: MediaConnections.Group
     let index: Int
@@ -112,6 +150,7 @@ struct ConnectionActions: View {
             ForEach(choices.indices, id: \.self) { index in
                 let choice = choices[index]
                 let label = ConnectionCopy.action(choice, card: card)
+                let startsTitle = card.map { ConnectionCopy.startsFrom(choice, $0) } == true
                 Button { read(choice.request) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: symbol(choice.request.view)).foregroundStyle(ShellPalette.accent)
@@ -119,15 +158,13 @@ struct ConnectionActions: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ShellPalette.text)
-                    .padding(.horizontal, 10)
+                    .foregroundStyle(startsTitle ? ShellPalette.accent : ShellPalette.text)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(ShellPalette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(card.map { ConnectionCopy.startsFrom(choice, $0) } == true ? label : "\(label), \(context)")
+                .accessibilityLabel(startsTitle ? label : "\(label), \(context)")
             }
         }
     }
@@ -315,9 +352,10 @@ struct ConnectionReverse<Controls: View>: View {
                 Circle().frame(width: 7, height: 7)
                 Rectangle().frame(width: 1.5, height: 12)
             }
-            .padding(.leading, 54)
+            .padding(.leading, card.open?.route?.kind == .episode ? 50 : 42)
             .foregroundStyle(ShellPalette.accent)
             .accessibilityHidden(true)
+            Rectangle().fill(ShellPalette.accent).frame(height: 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
                 if origin != reason {
                     Text(origin).font(.subheadline).foregroundStyle(ShellPalette.muted)
@@ -330,10 +368,8 @@ struct ConnectionReverse<Controls: View>: View {
                 }
                 controls()
             }
-            .padding(16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ConnectionStyle.wash, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(ShellPalette.accent, lineWidth: 1) }
         }
         .onAppear { focus = true }
     }
