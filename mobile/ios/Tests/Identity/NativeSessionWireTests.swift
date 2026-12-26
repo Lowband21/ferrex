@@ -193,6 +193,7 @@ final class NativeSessionWireTests: XCTestCase {
             .init(path: "api/v1/users/me/content-access"),
             .init(path: "api/v1/stream/\(id)/ticket"),
             .init(.post, path: "/api/v1/media/references:resolve"),
+            .init(.post, path: "/api/v1/discovery/connections"),
             .init(.post, path: "api/v1/libraries/\(id)/series-bundles:sync"),
             .init(.post, path: "api/v1/watch/movies/\(id)/watched"),
             .init(.get, path: "api/v1/media/\(id)/progress"),
@@ -202,6 +203,8 @@ final class NativeSessionWireTests: XCTestCase {
         for item in allowed { XCTAssertTrue(NativeViewingPolicy.permits(item)) }
         let forbidden: [NativeRequest] = [
             .init(.post, path: "api/v1/catalog/libraries"),
+            .init(.post, path: "api/v1/discovery/interests"),
+            .init(.get, path: "api/v1/discovery/connections"),
             .init(.post, path: "api/v1/catalog/libraries/\(id)/scan"),
             .init(.put, path: "api/v1/catalog/membership"),
             .init(.get, path: "api/v1/catalog/\(id)/\(id)/artwork/%2f/1"),

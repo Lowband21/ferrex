@@ -64,6 +64,15 @@ struct DetailScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .topLeading) { backButton }
+        .overlay(alignment: .topTrailing) {
+            MediaConnectionsButton(route: .detail(model.item))
+                .buttonStyle(.plain)
+                .foregroundStyle(ShellPalette.text)
+                .padding(.horizontal, 12)
+                .background(.black.opacity(0.6), in: Capsule())
+                .padding(.trailing, 12)
+                .padding(.leading, 68)
+        }
         .background { DetailPalette.canvas.ignoresSafeArea() }
         .foregroundStyle(DetailPalette.text)
     }

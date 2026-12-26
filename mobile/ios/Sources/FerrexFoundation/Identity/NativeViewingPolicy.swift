@@ -43,7 +43,7 @@ enum NativeViewingPolicy {
         "users/me/content-access/verify", "home/rows:read", "libraries/indices/all", "libraries/:id/indices/filter",
         "libraries/:id/movie-batches:sync", "libraries/:id/movie-batches:fetch",
         "libraries/:id/series-bundles:sync", "libraries/:id/series-bundles:fetch",
-        "media/cards:resolve", "media/references:resolve", "media/query", "search", "images/manifest",
+        "media/cards:resolve", "media/references:resolve", "media/query", "search", "discovery/connections", "images/manifest",
         "watch/progress", "media/:id/complete", "stream/:token/:id/progress", "stream/:id/playback",
         "auth/logout",
     ]

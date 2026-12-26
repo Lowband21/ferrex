@@ -1,0 +1,232 @@
+import Foundation
+import Observation
+import FerrexConnectFfi
+import FerrexFoundation
+import FerrexPresentationCore
+
+/// The server returns a complete navigation request with every choice.
+/// Only an explicit Follow or Unfollow action uses the write endpoint.
+enum MediaConnections {
+    struct Node: Codable, Equatable, Sendable {
+        var work: [String: BrowseID]?
+        var person: Int64?
+        var collection: BrowseID?
+
+        static func origin(_ route: ShellRoute) -> Self? {
+            switch route {
+            case .collections(let collection?):
+                return Self(collection: collection)
+            case .detail(let item):
+                guard item.shellKeysAreValid else { return nil }
+                let media: String? = item.kind == .season ? item.series : item.media
+                guard let media, let id = BrowseID(media) else { return nil }
+                let kind = switch item.kind {
+                case .movie: "Movie"
+                case .series, .season: "Series"
+                case .episode: "Episode"
+                }
+                return Self(work: [kind: id])
+            default:
+                return nil
+            }
+        }
+    }
+
+    struct Filters: Codable, Equatable, Sendable {
+        var maxMinutes: Int?
+        var hideWatched: Bool?
+        var outsideGenres: Bool?
+        var otherDirectors: Bool?
+        var otherFranchises: Bool?
+        var without: String?
+        var firstRole: String?
+        var secondRole: String?
+    }
+
+    struct Grant: Codable, Equatable, Sendable {
+        let accountId: String
+        let serverId: String
+        let policyRevision: Int64
+        let corpusRevision: Int64
+
+        init(_ scope: ContentGrant) {
+            accountId = scope.accountID
+            serverId = scope.serverID
+            policyRevision = scope.policyRevision
+            corpusRevision = scope.corpusRevision
+        }
+    }
+
+    struct Query: Codable, Equatable, Sendable {
+        var expected: Grant?
+        var source: Node
+        var other: Node?
+        var view: String?
+        var filters: Filters?
+        var topic: String?
+        var omit: [Node]?
+        var text: String?
+        var page: Int?
+
+        func searching(_ text: String) -> Self {
+            var next = self
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            next.text = String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(96)))
+            next.page = 0
+            return next
+        }
+    }
+
+    struct Interest: Codable, Equatable, Sendable {
+        let topic: String
+        let follow: Bool
+        let expected: Grant
+    }
+
+    struct Action: Decodable, Sendable {
+        let label: String
+        let request: Query
+    }
+
+    struct Link: Decodable, Sendable {
+        let mediaId: [String: BrowseID]
+        let libraryId: BrowseID
+        let seriesId: BrowseID?
+        let seasonId: BrowseID?
+        let posterIid: BrowseID?
+
+        var route: BrowseDetailRoute? {
+            guard mediaId.count == 1, let (kind, id) = mediaId.first else { return nil }
+            switch kind {
+            case "Movie": return BrowseDetailRoute(kind: .movie, media: id, library: libraryId)
+            case "Series": return BrowseDetailRoute(kind: .series, media: id, library: libraryId)
+            case "Episode":
+                guard let seriesId, seasonId != nil else { return nil }
+                return BrowseDetailRoute(kind: .episode, media: id, series: seriesId, library: libraryId)
+            default: return nil
+            }
+        }
+
+        var poster: BrowseImageKey? {
+            posterIid.map { BrowseImageKey(iid: $0.value, category: route?.kind == .episode ? .episode : .poster) }
+        }
+    }
+
+    struct Card: Decodable, Sendable {
+        let title: String
+        let subtitle: String
+        let reasons: [String]
+        let open: Link?
+        let actions: [Action]
+    }
+
+    struct Group: Decodable, Sendable {
+        let kind: String
+        let title: String
+        let detail: String
+        let items: [Card]
+        let actions: [Action]
+        let interest: Interest?
+    }
+
+    struct Coverage: Decodable, Sendable {
+        let movies, moviesWithCredits, episodes, episodesWithCredits, episodesWithGuests, series, seriesWithCredits: Int
+    }
+
+    struct Page: Decodable, Sendable {
+        let title: String
+        let detail: String
+        let actions: [Action]
+        let groups: [Group]
+        let searchHint: String?
+        let notice: String?
+        let coverage: Coverage
+        let authority: Grant
+    }
+
+    struct Envelope<Value: Decodable & Sendable>: Decodable, Sendable {
+        let status: String
+        let data: Value
+    }
+
+    /// Frame memory holds choices only. Every return reads the page again.
+    @MainActor
+    @Observable
+    final class Trail: Identifiable {
+        nonisolated let id = UUID()
+        let origin: Node
+        private(set) var query: Query
+        private(set) var visit = UUID()
+        private var previous: [Query] = []
+        var selection: BrowseDetailRoute?
+
+        init(origin: Node) {
+            self.origin = origin
+            query = Query(source: origin)
+        }
+
+        func read(_ next: Query) {
+            selection = nil
+            if next != query {
+                if previous.count >= 48 { previous.removeFirst() }
+                previous.append(query)
+                query = next
+            }
+            visit = UUID()
+        }
+
+        func back() -> Bool {
+            guard let prior = previous.popLast() else { return false }
+            selection = nil
+            query = prior
+            visit = UUID()
+            return true
+        }
+    }
+}
+
+extension LiveFeatureData {
+    private func connectionRequest<Input: Encodable, Output: Decodable & Sendable>(
+        _ input: Input, writing: Bool, session: FeatureSession
+    ) async throws -> Output {
+        if writing && !session.fullAccess { throw FeatureRequestError.Unsupported }
+        let data = try current(session)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let path = writing ? "/api/v1/discovery/interests" : "/api/v1/discovery/connections"
+        let request = FeatureRequest(method: .post, readOnly: !writing, path: path, query: [],
+                                     body: try encoder.encode(input), maximumBytes: 1_048_576)
+        return try await data.feature(request, in: session) { answer in
+            guard answer.status == 200 else { throw NativeRequestError.notReady }
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let value = try decoder.decode(MediaConnections.Envelope<Output>.self, from: answer.body)
+            guard value.status == "success" else { throw ResponseError.Malformed }
+            return value.data
+        }
+    }
+
+    func connections(_ query: MediaConnections.Query, in session: FeatureSession) async throws -> MediaConnections.Page {
+        let grant = MediaConnections.Grant(session.scope.grant)
+        var input = query
+        input.expected = grant
+        let page: MediaConnections.Page = try await connectionRequest(input, writing: false, session: session)
+        guard page.authority == grant else { throw NativeRequestError.stale }
+        for group in page.groups {
+            if let change = group.interest, change.expected != grant { throw NativeRequestError.stale }
+            for card in group.items {
+                if let open = card.open {
+                    guard let route = open.route, route.item.shellKeysAreValid,
+                          session.scope.permits(route.library.value) else { throw ResponseError.Malformed }
+                }
+            }
+        }
+        return page
+    }
+
+    func connectionInterest(_ change: MediaConnections.Interest, in session: FeatureSession) async throws {
+        guard change.expected == MediaConnections.Grant(session.scope.grant) else { throw NativeRequestError.stale }
+        let saved: MediaConnections.Interest = try await connectionRequest(change, writing: true, session: session)
+        guard change == saved else { throw ResponseError.Malformed }
+    }
+}
