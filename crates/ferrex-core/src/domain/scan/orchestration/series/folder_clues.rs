@@ -7,8 +7,9 @@ use crate::domain::media::tv_parser::TvParser;
 
 use super::naming::clean_series_title;
 
-/// Trailing provider-id tags as written by Jellyfin/Emby (`[tvdbid-81189]`,
-/// `[tmdbid=1396]`), Sonarr and Plex (`{tvdb-81189}`), possibly stacked.
+/// Trailing provider-id tags, such as `[tvdbid-81189]`, `[tmdbid=1396]` and
+/// `{tvdb-81189}`, possibly stacked. Media servers and programs that bring
+/// series write them in one of these forms.
 static PROVIDER_ID_TAGS_REGEX: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
         r"(?i)(?:\s*(?:\[(?:tvdb|tmdb|imdb|anidb)(?:id)?[-=][^\]]*\]|\{(?:tvdb|tmdb|imdb|anidb)(?:id)?[-=][^}]*\}))+\s*$",

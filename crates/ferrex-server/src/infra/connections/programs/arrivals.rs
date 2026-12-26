@@ -8,11 +8,11 @@
 use super::{
     Last, Program,
     folders::{
-        Folders, Place, SameEnd, Shelves, Spot, below, is_season, nearest,
-        parts, place, title_of, without_links,
+        Folders, Place, SameEnd, Shelves, Spot, below, is_file, is_season,
+        nearest, parts, place, title_of, without_links,
     },
     libraries,
-    message::{Message, Told, speaks_of_a_source},
+    message::{Message, Titled, Told, What, speaks_of_a_source},
 };
 use crate::infra::{
     app_state::AppState,
@@ -300,12 +300,15 @@ impl Answers {
 /// Something that a message tells of, where it is here.
 #[derive(Debug, Clone)]
 struct Here {
+    /// Which of the paths of the message it is.
+    told: usize,
     spot: Spot,
     is: Is,
-    ids: TitleIds,
-    part: usize,
+    /// The message is about something else.
     was: bool,
     sure: bool,
+    /// It has the same name, and still it can be something else.
+    is_guess: bool,
 }
 
 /// What the disk has at a place.
@@ -317,19 +320,33 @@ enum Is {
 }
 
 impl Here {
-    fn new(spot: Spot, told: &Told, answers: &mut Answers) -> Self {
+    fn new(at: usize, told: &Told, spot: Spot, answers: &mut Answers) -> Self {
         Self {
+            told: at,
             is: answers.at(&spot.title, &spot.path),
             spot,
-            ids: told.ids.clone(),
-            part: told.part,
-            was: told.was,
+            was: told.is != What::Meant,
             sure: told.sure,
+            is_guess: false,
         }
     }
 
     fn is_there(&self) -> bool {
         self.is != Is::Nothing
+    }
+
+    fn is_file(&self) -> bool {
+        match self.is {
+            Is::Nothing => is_file(&self.spot.path.to_string_lossy()),
+            is => is == Is::File,
+        }
+    }
+
+    fn title(&self) -> Titled {
+        Titled {
+            name: self.spot.name(self.is_file()),
+            is_here: true,
+        }
     }
 
     /// Whether its numbers are those of the title for sure. Returns nothing
@@ -338,13 +355,10 @@ impl Here {
         let Spot {
             path, title, holds, ..
         } = &self.spot;
-        let is_file = match self.is {
-            Is::Nothing => is_media_file_path(path),
-            is => is == Is::File,
-        };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_series = *holds == LibraryType::Series;
-        if is_series && (is_file || (path != title && is_season(&name))) {
+        if is_series && (self.is_file() || (path != title && is_season(&name)))
+        {
             // They may be those of the episode or the season.
             return None;
         }
@@ -356,6 +370,9 @@ impl Here {
 #[derive(Debug, Default)]
 struct Sought {
     here: Vec<Here>,
+    /// Which title each path of the message is of, also if that is left out
+    /// or in no library.
+    titles: Vec<Option<Titled>>,
     /// Somebody chose to leave something of it out of Ferrex.
     left_out: bool,
     /// It names a library as a whole.
@@ -369,9 +386,8 @@ struct Sought {
     /// Another place fits than the one that is known. Either that one is
     /// wrong, or something only appears later there.
     doubtful: bool,
-    /// Nobody can tell which of several places is meant.
-    unclear: bool,
-    /// Paths that nobody can find here.
+    /// Paths that nobody can find here yet. What is `here` then only has the
+    /// same name.
     lost: Vec<String>,
     /// Where the clearest of what is in no library would be here.
     near: Option<PathBuf>,
@@ -391,39 +407,47 @@ fn seek(
         as_known(message, known, learned, shelves, &mut answers);
     // What is in no library matters only if nothing is.
     let some = !sought.here.is_empty();
-    if some && message.takes_away() {
+    if some && message.is_deletion {
         return sought;
     }
     if sought.here.iter().any(Here::is_there) {
-        open.retain(|(told, _)| is_another(&told.path, &sought.here));
+        open.retain(|one| is_another(&one.told.path, &sought.here));
     }
-    let found = open.iter().filter_map(|(told, name)| {
-        let same = shelves.by_end(&told.path);
-        // What is known may only be late. So another place needs the same
-        // folder as well as the same file, or it is the only one with such a
-        // folder.
-        let sure = same.parts > 1 || same.names.is_some();
-        let fits = same.parts > 0 && (sure || !some);
-        fits.then_some((*told, name, same))
+    let found = open.iter().filter_map(|open| {
+        let path = &open.told.path;
+        let same = shelves.by_end(path);
+        // Another version can have the same folder, and a new file may only
+        // be late. So a folder tells nothing if the message names a file in
+        // it that is not there.
+        let is_clear =
+            same.parts > 1 || (same.is_only && !names_file_in(message, path));
+        // Nor does it say that a name is wrong that is known.
+        let teaches = same.parts > 1 || (is_clear && !open.has_place);
+        let fits = same.parts > 0 && (is_clear || !some);
+        fits.then_some(Found {
+            open,
+            same,
+            teaches,
+        })
     });
     let found: Vec<_> = found.collect();
-    if found.is_empty() {
-        if !some {
-            let lost = open.iter().map(|(told, _)| told.path.clone());
-            sought.lost = lost.collect();
-        }
-        return sought;
+    let lessons = || found.iter().filter(|one| one.teaches);
+    if !some && lessons().next().is_none() {
+        let is_video = |path: &str| is_media_file_path(path.as_ref());
+        let lost = open.iter().map(|one| &one.told.path);
+        let lost = lost.filter(|path| found.is_empty() || is_video(path));
+        sought.lost = lost.cloned().collect();
     }
-    sought.names = clear_names(found.iter().map(|(.., same)| same));
+    sought.names = clear_names(lessons().map(|one| &one.same));
     // What somebody has entered stays. What was deleted can have the same
     // name as something that is still there.
     sought.names.retain(|there, _| {
         let entered = known.get(there);
         let entered = entered.filter(|here| learned.get(there) != Some(*here));
-        entered.is_none() && !message.takes_away()
+        entered.is_none() && !message.is_deletion
     });
     // The nearest folder counts, so others may stay beside a new one.
-    let wrong = found.iter().filter_map(|(_, name, _)| (*name).clone());
+    let wrong = lessons().filter_map(|one| one.open.name.clone());
     let covers = |new: &String, old: &str| below(old, new).is_some();
     let wrong = wrong.filter(|old| sought.names.keys().any(|n| covers(n, old)));
     sought.wrong = wrong.collect();
@@ -432,31 +456,43 @@ fn seek(
         let mut known = known.clone();
         known.retain(|there, _| !sought.wrong.contains(there));
         known.extend(sought.names.clone());
-        let again = as_known(message, &known, learned, shelves, &mut answers);
-        sought.here = again.0.here;
+        let (again, _) =
+            as_known(message, &known, learned, shelves, &mut answers);
+        sought.here = again.here;
+        sought.titles = again.titles;
     }
-    sought.doubtful = some;
-    let clear = found.iter().all(|(.., same)| same.names.is_some());
-    sought.unclear = !some && !named && !clear;
-    for (told, _, same) in found {
+    sought.doubtful = found.iter().any(|one| one.open.has_place);
+    for one in found {
+        let Open { at, told, .. } = *one.open;
         // Its folder has a name here now.
         if named && nearest(&sought.names, &told.path).is_some() {
             continue;
         }
-        for spot in same.spots {
+        let is_guess = one.open.has_place || !one.teaches || !one.same.is_only;
+        for spot in one.same.spots {
             let known = |one: &Here| one.spot.stored == spot.stored;
             if sought.here.iter().any(known) {
                 continue;
             }
-            let mut one = Here::new(spot, told, &mut answers);
-            if named {
-                // Nobody knows whether they belong to this one.
-                one.ids = TitleIds::default();
+            let here = Here {
+                is_guess,
+                ..Here::new(at, told, spot, &mut answers)
+            };
+            if !is_guess {
+                sought.titles[at] = Some(here.title());
             }
-            sought.here.push(one);
+            sought.here.push(here);
         }
     }
     sought
+}
+
+/// Whether a message names a file that lies in this folder.
+fn names_file_in(message: &Message, folder: &str) -> bool {
+    let files = message.told.iter();
+    let files = files.filter(|one| one.sure && one.is == What::Meant);
+    let mut files = files.filter(|one| is_media_file_path(one.path.as_ref()));
+    files.any(|one| below(&one.path, folder).is_some_and(|r| !r.is_empty()))
 }
 
 /// Whether a path is of another title than what is `here`. It can also be the
@@ -472,9 +508,24 @@ fn is_another(path: &str, here: &[Here]) -> bool {
     !speaks_of_a_source(path) && !here.iter().any(is_same)
 }
 
-/// Paths that may be elsewhere, each with the folder there whose name here
-/// may be wrong.
-type Open<'a> = Vec<(&'a Told, Option<String>)>;
+/// A path that may be elsewhere.
+struct Open<'a> {
+    /// Which of the paths of the message it is.
+    at: usize,
+    told: &'a Told,
+    /// The folder there whose name here may be wrong.
+    name: Option<String>,
+    /// There is a place for it by that name, and it may only be late.
+    has_place: bool,
+}
+
+/// Where such a path can be, since it ends in the same way.
+struct Found<'a> {
+    open: &'a Open<'a>,
+    same: SameEnd,
+    /// It is clear enough to say what its folder is called here.
+    teaches: bool,
+}
 
 /// Finds everything where it has to be with the names that are `known`.
 fn as_known<'a>(
@@ -483,10 +534,14 @@ fn as_known<'a>(
     learned: &Folders,
     shelves: &Shelves,
     answers: &mut Answers,
-) -> (Sought, Open<'a>) {
+) -> (Sought, Vec<Open<'a>>) {
     let mut sought = Sought::default();
     let mut open = Vec::new();
-    for told in &message.told {
+    for (at, told) in message.told.iter().enumerate() {
+        sought.titles.push(title_there(told));
+        if told.is == What::Around {
+            continue;
+        }
         let path = match place(known, &told.path) {
             Place::Here(path) => path,
             // Both can be on the same machine.
@@ -498,30 +553,55 @@ fn as_known<'a>(
         };
         if shelves.is_whole(&path) {
             sought.whole = true;
+            sought.titles[at] = None;
             continue;
         }
         let spots = shelves.find(&path);
         let name = nearest(known, &told.path);
         let entered =
             name.is_some_and(|(there, here)| learned.get(there) != Some(here));
-        if !told.sure || told.was {
+        if !told.sure || told.is != What::Meant {
             // Nobody misses it.
         } else if !entered {
             let mut titles = spots.iter().map(|spot| &spot.title);
             if !titles.any(|title| answers.has(title, title)) {
-                open.push((told, name.map(|(there, _)| there.clone())));
+                open.push(Open {
+                    at,
+                    told,
+                    name: name.map(|(there, _)| there.clone()),
+                    has_place: !spots.is_empty(),
+                });
             }
         } else if spots.is_empty() {
             sought.outside.push(told.path.clone());
         }
         let here = spots.into_iter();
-        let here = here.map(|spot| Here::new(spot, told, answers));
+        let here = here.map(|spot| Here::new(at, told, spot, answers));
+        let here: Vec<_> = here.collect();
+        let is_title =
+            |one: &&Here| told.is != What::Was && (told.sure || one.is_there());
+        if let Some(one) = here.first().filter(is_title) {
+            sought.titles[at] = Some(one.title());
+        }
         sought.here.extend(here);
     }
     // Files tell most, and the others may be all of a library there.
-    open.sort_by_key(|(told, _)| !is_media_file_path(told.path.as_ref()));
+    open.sort_by_key(|one| !is_media_file_path(one.told.path.as_ref()));
     open.truncate(SEARCHED);
     (sought, open)
+}
+
+/// The title of something that has no place here. What was only downloaded
+/// has the same one as what it became.
+fn title_there(told: &Told) -> Option<Titled> {
+    let counts = told.sure
+        && matches!(told.is, What::Meant | What::Gone)
+        && !speaks_of_a_source(&told.path);
+    let (_, name) = title_of(&told.path).filter(|_| counts)?;
+    Some(Titled {
+        name: name.to_owned(),
+        is_here: false,
+    })
 }
 
 /// What folders are called there and here, as far as there is only one way to
@@ -553,24 +633,12 @@ fn clear_names<'a>(found: impl Iterator<Item = &'a SameEnd>) -> Folders {
 }
 
 /// Which title lies where, as the message has it.
-fn numbers(message: &Message, here: &[Here]) -> Vec<(PathBuf, TitleIds)> {
-    let told = || here.iter().filter(|one| !one.was);
-    let titles = told().map(|one| one.spot.title.file_name());
-    // Numbers without a path are clear only if everything is about one title.
-    let loose = titles.collect::<BTreeSet<_>>().len() == 1
-        && here.iter().all(|one| one.ids.is_empty());
-    // The same goes for those that stand beside the paths of several ones.
-    let mut parts: HashMap<usize, BTreeSet<_>> = HashMap::new();
-    for one in told().filter(|one| !one.ids.is_empty()) {
-        let titles = parts.entry(one.part).or_default();
-        titles.insert(one.spot.title.file_name());
-    }
-    let is_clear =
-        |part: usize| parts.get(&part).is_none_or(|titles| titles.len() == 1);
+fn numbers(message: &Message, sought: &Sought) -> Vec<(PathBuf, TitleIds)> {
+    let numbers = message.numbers(&sought.titles);
     let mut all: BTreeMap<&Path, Option<&TitleIds>> = BTreeMap::new();
-    for one in told() {
-        let ids = if loose { &message.loose } else { &one.ids };
-        if ids.is_empty() || !is_clear(one.part) {
+    for one in sought.here.iter().filter(|one| !one.was && !one.is_guess) {
+        let ids = &numbers[one.told];
+        if ids.is_empty() {
             continue;
         }
         if let Some(sure) = one.has_numbers_of_title() {
@@ -595,23 +663,15 @@ fn numbers(message: &Message, here: &[Here]) -> Vec<(PathBuf, TitleIds)> {
 }
 
 /// Whether what is not on the disk was deleted for good, so that nobody has
-/// to wait whether it comes back. If the message names anything else, that
-/// may have taken its place.
+/// to wait whether it comes back. If anything that the message names is still
+/// there, only the folder that this lay in may be.
 fn gone_for_good(message: &Message, here: &[Here]) -> bool {
-    let gone = || here.iter().filter(|one| !one.is_there());
-    let was = || gone().filter(|one| one.was);
-    let around =
-        |one: &Here, other: &Here| other.spot.path.starts_with(&one.spot.path);
-    let mut others = here.iter().filter(|one| {
-        if one.is_there() {
-            !gone().any(|gone| around(one, gone))
-        } else {
-            !one.was
-                && was().next().is_some()
-                && !was().any(|was| around(one, was))
-        }
-    });
-    message.deleted && others.next().is_none()
+    let is_emptied = |one: &Here| {
+        let mut gone = here.iter().filter(|gone| !gone.is_there());
+        gone.any(|gone| gone.spot.path.starts_with(&one.spot.path))
+    };
+    let mut there = here.iter().filter(|one| one.is_there());
+    message.is_for_good && there.all(is_emptied)
 }
 
 /// What there is to do about each title, and which ones it is about. If one
@@ -675,7 +735,7 @@ pub(super) async fn take_in(state: &AppState, id: &str, message: Message) {
     if message.told.is_empty() {
         return only(NO_FILE);
     }
-    if message.takes_away() {
+    if message.is_deletion {
         // Some say so before they do it.
         sleep(GATHER).await;
     }
@@ -687,7 +747,7 @@ pub(super) async fn take_in(state: &AppState, id: &str, message: Message) {
     let name = &program.name;
     if sought.here.is_empty() && !sought.outside.is_empty() {
         let near = sought.near.as_deref();
-        return nowhere(all, id, &sought.outside, near, message.takes_away());
+        return nowhere(all, id, &sought.outside, near, message.is_deletion);
     }
     if sought.here.is_empty() {
         info!(name, "it tells of no file or folder in a library here");
@@ -704,12 +764,7 @@ pub(super) async fn take_in(state: &AppState, id: &str, message: Message) {
         learn(all, id, &sought);
     }
     // Whoever matches the file has to find this first.
-    let hints = MatchHints::new(state.postgres().pool().clone(), id);
-    for (path, ids) in numbers {
-        if let Err(error) = hints.hint(&path, &ids).await {
-            warn!(%error, "cannot keep which title a file belongs to");
-        }
-    }
+    keep(state, id, numbers).await;
 
     let doubtful = sought.doubtful;
     // Nobody else can say what one brings that was set up by hand.
@@ -744,11 +799,26 @@ pub(super) async fn take_in(state: &AppState, id: &str, message: Message) {
     if doubtful && !sought.names.is_empty() {
         // By then it is clear which of the two places is right.
         sleep(APPEARS).await;
-        let look = look_for(state, id, &message, DISK).await;
-        if let Some((_, sought, _)) = look
+        let mut look = look_for(state, id, &message, DISK).await;
+        if let Some((_, sought, _)) = &look
             && sought.doubtful
         {
-            learn(all, id, &sought);
+            learn(all, id, sought);
+            look = look_for(state, id, &message, DISK).await;
+        }
+        // And so it is where the title lies that the numbers are of.
+        if let Some((.., numbers)) = look {
+            keep(state, id, numbers).await;
+        }
+    }
+}
+
+/// Keeps which title lies where.
+async fn keep(state: &AppState, id: &str, numbers: Vec<(PathBuf, TitleIds)>) {
+    let hints = MatchHints::new(state.postgres().pool().clone(), id);
+    for (path, ids) in numbers {
+        if let Err(error) = hints.hint(&path, &ids).await {
+            warn!(%error, "cannot keep which title a file belongs to");
         }
     }
 }
@@ -777,8 +847,12 @@ async fn find(
             return Some(look);
         }
         let busy = seeking.is_none() && arrivals.is_busy();
-        let gone = message.takes_away();
+        let gone = message.is_deletion;
         if gone || busy || Instant::now() >= until {
+            if !look.1.here.is_empty() {
+                // It costs nothing to look at what has the same name.
+                return Some(look);
+            }
             nowhere(all, id, lost, look.1.near.as_deref(), gone);
             return None;
         }
@@ -808,10 +882,10 @@ async fn look_for(
             Place::Here(here) => without_links(&here),
             _ => without_links(path.as_ref()),
         });
-        let numbers = if message.takes_away() || sought.unclear {
+        let numbers = if message.is_deletion {
             Vec::new()
         } else {
-            numbers(&message, &sought.here)
+            numbers(&message, &sought)
         };
         (sought, numbers)
     });
@@ -1086,6 +1160,22 @@ mod tests {
             });
             places.collect()
         }
+
+        /// The number at TMDB that every place gets.
+        fn numbers(
+            &self,
+            told: &Value,
+            known: &Folders,
+            learned: &Folders,
+        ) -> Vec<(String, i64)> {
+            let sought = self.seek(told, known, learned);
+            let all = numbers(&message(told), &sought).into_iter();
+            let all = all.map(|(path, ids)| {
+                let path = path.strip_prefix(&self.folder).unwrap();
+                (path.to_str().unwrap().to_owned(), ids.tmdb.unwrap())
+            });
+            all.collect()
+        }
     }
 
     fn message(told: &Value) -> Message {
@@ -1132,7 +1222,8 @@ mod tests {
         let source = "/downloads/Heat (1995)/heat.mkv";
         let source = json!({"path": source, "tmdb": 949});
         assert_eq!(names(&source), (none.clone(), 1));
-        assert!(!disk.seek(&source, &none, &none).unclear);
+        let heat = ("films/Heat (1995)/heat.mkv".to_owned(), 949);
+        assert_eq!(disk.numbers(&source, &none, &none), [heat]);
 
         let both = json!({"files": [
             "/data/a/Heat (1995)/heat.mkv",
@@ -1238,7 +1329,9 @@ mod tests {
         let sought = disk.seek(&folder, &none, &none);
         let both = ["films/Heat (1995)", "uhd/Heat (1995)"];
         assert_eq!(disk.places(&sought), both);
-        assert!(sought.unclear && sought.names.is_empty());
+        // Waiting would not make it any clearer.
+        assert!(sought.names.is_empty() && sought.lost.is_empty());
+        assert_eq!(disk.numbers(&folder, &none, &none), []);
 
         // Its file is only in one of them.
         let file = "/movies/Heat (1995)/uhd.mkv";
@@ -1246,7 +1339,6 @@ mod tests {
         let sought = disk.seek(&more, &none, &none);
         assert_eq!(sought.names, folders(&[("/movies", &disk.at("uhd"))]));
         assert_eq!(disk.places(&sought).len(), 2);
-        assert!(!sought.unclear);
 
         // One of two titles is clear, and the other one is in both.
         disk.put("films/Ronin/ronin.mkv");
@@ -1260,10 +1352,33 @@ mod tests {
             disk.places(&sought),
             ["films/Ronin/ronin.mkv", both[0], both[1]]
         );
-        let known = numbers(&message(&two), &sought.here);
-        let place = disk.folder.join("films/Ronin/ronin.mkv");
-        assert_eq!(known.len(), 1);
-        assert_eq!((&known[0].0, known[0].1.tmdb), (&place, Some(8195)));
+        let ronin = ("films/Ronin/ronin.mkv".to_owned(), 8195);
+        assert_eq!(disk.numbers(&two, &none, &none), [ronin]);
+    }
+
+    #[test]
+    fn a_file_that_is_late_tells_more_than_its_folder() {
+        let disk = Disk::new();
+        // Another version of the film is here already.
+        disk.put("uhd/Heat (1995)/uhd.mkv");
+        let none = Folders::new();
+        let file = "/movies/Heat (1995)/hd.mkv";
+        let told = json!({
+            "folder": "/movies/Heat (1995)", "file": file, "tmdb": 949,
+        });
+        let sought = disk.seek(&told, &none, &none);
+        assert_eq!(sought.lost, [file]);
+        assert!(sought.names.is_empty());
+        // If it never comes, that is what there is to look at.
+        assert_eq!(disk.places(&sought), ["uhd/Heat (1995)"]);
+        assert_eq!(disk.numbers(&told, &none, &none), []);
+
+        disk.put("films/Heat (1995)/hd.mkv");
+        let sought = disk.seek(&told, &none, &none);
+        assert!(sought.lost.is_empty());
+        assert_eq!(sought.names, folders(&[("/movies", &disk.at("films"))]));
+        let expected = [("films/Heat (1995)/hd.mkv".to_owned(), 949)];
+        assert_eq!(disk.numbers(&told, &none, &none), expected);
     }
 
     #[test]
@@ -1295,17 +1410,36 @@ mod tests {
         assert!(sought.here.is_empty() && sought.names.is_empty());
         assert_eq!(sought.outside, ["/movies/Heat (1995)/heat.mkv"]);
 
-        // Some programs only name the folder, and it is in one place here.
+        // Some programs only name the folder. Another version can have the
+        // same one, so that it is worth a look and teaches nothing.
         disk.put("uhd/Alien (1979)/alien.mkv");
         let folder = json!({"path": "/movies/Alien (1979)"});
         let sought = disk.seek(&folder, &known, &known);
         let places = ["-films/Alien (1979)", "uhd/Alien (1979)"];
         assert_eq!(disk.places(&sought), places);
-        assert!(sought.doubtful && sought.wrong == ["/movies"]);
-        assert_eq!(sought.names, folders(&[("/movies", &disk.at("uhd"))]));
+        assert!(sought.doubtful);
+        assert!(sought.names.is_empty() && sought.wrong.is_empty());
         let sought = disk.seek(&folder, &known, &none);
         assert_eq!(disk.places(&sought), places[..1]);
         assert!(sought.names.is_empty() && !sought.doubtful);
+        // Until it is clear, the film that is there gets no number, wherever
+        // that stands.
+        let expected = [("films/Alien (1979)".to_owned(), 348)];
+        for number in [
+            json!({"path": "/movies/Alien (1979)", "tmdb": 348}),
+            json!({
+                "movie": {"tmdb": 348},
+                "folder": {"path": "/movies/Alien (1979)"},
+            }),
+        ] {
+            assert_eq!(disk.numbers(&number, &known, &known), expected);
+        }
+        // This one names the file, and that is in neither of them.
+        let file = "/movies/Alien (1979)/new.mkv";
+        let both = json!({"folder": "/movies/Alien (1979)", "file": file});
+        let sought = disk.seek(&both, &known, &known);
+        assert!(sought.names.is_empty() && !sought.doubtful);
+        assert_eq!(disk.places(&sought).len(), 2);
 
         // Its folder is there, so only the file is late.
         disk.put("films/Heat (1995)/old.mkv");
@@ -1416,7 +1550,7 @@ mod tests {
             "event": "imported", "path": late, "tmdb": 949,
             "deletedSource": "/downloads/late.mkv",
         });
-        assert!(!message(&copied).takes_away());
+        assert!(!message(&copied).is_deletion);
         assert_eq!(waits(copied), (false, 1));
     }
 
@@ -1430,15 +1564,8 @@ mod tests {
         disk.put("films/4k/beside.mkv");
         disk.put("films/4k/Alien/alien.mkv");
         disk.put("series/Dark/Season 1/e1.mkv");
-        let at = |told: Value| {
-            let sought = disk.seek(&told, &disk.known(), &Folders::new());
-            let all = numbers(&message(&told), &sought.here).into_iter();
-            let all = all.map(|(path, ids)| {
-                let path = path.strip_prefix(&disk.folder).unwrap();
-                (path.to_str().unwrap().to_owned(), ids.tmdb.unwrap())
-            });
-            all.collect::<Vec<_>>()
-        };
+        let at =
+            |told: Value| disk.numbers(&told, &disk.known(), &Folders::new());
         let heat = "/movies/Heat/heat.mkv";
         let heat_here = "films/Heat/heat.mkv";
         for (path, expected) in [
@@ -1505,8 +1632,81 @@ mod tests {
             assert_eq!(within("/movies/4k", &path), inner, "{path}");
         }
         assert_eq!(within("/tv/kids", "/tv/kids/Dark"), []);
-        let season = within("/tv/Dark", "/tv/Dark/Season 1");
-        assert_eq!(season, [("series/Dark".to_owned(), 949)]);
+        let season = json!({
+            "series": "/tv/Dark", "path": "/tv/Dark/Season 1", "tmdb": 949,
+        });
+        assert_eq!(at(season), [("series/Dark".to_owned(), 949)]);
+        // Two that are beside each other there are not the same film.
+        let two = ["/movies/4k/Heat/heat.mkv", "/movies/4k/Ronin/ronin.mkv"];
+        assert_eq!(at(json!({"tmdb": 949, "files": two})), []);
+        let other = json!({
+            "library": "/movies/4k", "tmdb": 949, "file": "/scratch/heat.mkv",
+        });
+        assert_eq!(at(other), []);
+        // Those beside the library are of the title in it, also if nobody
+        // knew before what the library is called here.
+        let library = json!({
+            "tmdb": 949, "library": "/movies", "file": {"path": heat},
+        });
+        let expected = [(heat_here.to_owned(), 949)];
+        assert_eq!(at(library.clone()), expected);
+        let none = Folders::new();
+        assert_eq!(disk.numbers(&library, &none, &none), expected);
+        let alone = json!({
+            "event": "finished", "library": "/movies",
+            "download": {"file": "/movies/Dune (2021).mkv", "tmdb": 841},
+        });
+        let dune = [("films/Dune (2021).mkv".to_owned(), 841)];
+        assert_eq!(at(alone), dune);
+        // There is no name for a drive as a whole, and still only one place.
+        let drive = json!({"path": r"M:\Heat\heat.mkv", "tmdb": 949});
+        assert_eq!(disk.numbers(&drive, &none, &none), expected);
+    }
+
+    #[test]
+    fn a_title_that_is_left_out_keeps_its_number() {
+        let disk = Disk::new();
+        let mut known = disk.known();
+        known.insert("/movies-4k".into(), String::new());
+        known.insert("/downloads".into(), String::new());
+        known.insert("/old".into(), disk.at("nowhere"));
+        let at = |told: Value| disk.numbers(&told, &known, &Folders::new());
+        let (left, here) = ("/A (2020)/a.mkv", "/movies/B (2021)/b.mkv");
+        for around in ["/movies-4k", "/old"] {
+            let left = format!("{around}{left}");
+            let one = json!({"tmdb": 1, "files": [left, here]});
+            assert_eq!(at(one), [], "{around}");
+            let two = json!([
+                {"movie": {"tmdb": 1}, "file": {"path": left}},
+                {"movie": {"tmdb": 0}, "file": {"path": here}},
+            ]);
+            assert_eq!(at(two), [], "{around}");
+            // Each has its own.
+            let each = json!([
+                {"path": left, "tmdb": 1}, {"path": here, "tmdb": 2},
+            ]);
+            let expected = [("films/B (2021)/b.mkv".to_owned(), 2)];
+            assert_eq!(at(each), expected, "{around}");
+        }
+        // Nobody has said yet where this one is.
+        for other in [
+            "/anime/A (2020)/a.mkv",
+            "/movies-4k/A Complete Unknown (2024)/a.mkv",
+        ] {
+            let told = json!({"tmdb": 1, "files": [other, here]});
+            assert_eq!(at(told), [], "{other}");
+        }
+        // These are the same title, or where it came from.
+        let expected = [("films/B (2021)/b.mkv".to_owned(), 1)];
+        for same in ["/movies-4k/B (2021)/b.mkv", "/downloads/B.2021/b.mkv"] {
+            let told = json!({"tmdb": 1, "files": [same, here]});
+            assert_eq!(at(told), expected, "{same}");
+        }
+        // Whatever the message calls it, the title was only worked on there.
+        for work in ["/movies-4k/B.2021/b.mkv", "/work/17/b.mkv"] {
+            let told = json!({"scratch": work, "output": here, "tmdb": 1});
+            assert_eq!(at(told), expected, "{work}");
+        }
     }
 
     #[test]

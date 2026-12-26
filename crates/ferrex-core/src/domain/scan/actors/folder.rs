@@ -300,6 +300,14 @@ fn excluded_folder_reason(name: &str) -> Option<ScanExclusion> {
     }
 }
 
+/// Whether a folder has only what comes with a film or an episode, as far as
+/// its name tells, such as `Subs` or `Extras`.
+pub fn is_beside_a_title(name: &str) -> bool {
+    let is = |known: &&str| known.eq_ignore_ascii_case(name);
+    excluded_folder_reason(name).is_some()
+        || FOLDERS_BESIDE_VIDEOS.iter().any(is)
+}
+
 /// Whether a folder belongs to the film or the series in the folder `title`,
 /// such as `Subs` or `Making Of`.
 fn belongs_to(name: &str, title: &Path) -> bool {

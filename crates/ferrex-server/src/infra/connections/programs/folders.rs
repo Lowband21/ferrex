@@ -8,7 +8,10 @@ use ferrex_core::{
     domain::{
         media::tv_parser::TvParser,
         scan::{
-            actors::{folder::is_hidden, is_media_file_path},
+            actors::{
+                folder::{is_beside_a_title, is_hidden},
+                is_media_file_path,
+            },
             orchestration::scan_cursor::{as_it_lies, normalize_path},
         },
     },
@@ -26,6 +29,9 @@ const SAMPLES: usize = 12;
 const DEEPEST: usize = 3;
 /// So much of the end of a path is looked for in the libraries.
 const LONGEST_END: usize = 8;
+/// Files that come with a video have such endings.
+const BESIDE: &[&str] =
+    &["ass", "idx", "nfo", "srt", "ssa", "sub", "sup", "vtt"];
 
 /// What each folder of a program is called here. An empty name keeps the
 /// folder out of Ferrex.
@@ -65,9 +71,21 @@ fn above(path: &str, last: usize) -> Option<&str> {
     (parts(folder).len() > usize::from(elsewhere)).then_some(folder)
 }
 
+/// Whether a path is one of a file, as far as its ending tells.
+pub(super) fn is_file(path: &str) -> bool {
+    let path = Path::new(path);
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    is_media_file_path(path) || BESIDE.contains(&&*ending.to_lowercase())
+}
+
 /// Whether a folder has a season of a series in it, as far as its name tells.
 pub(super) fn is_season(name: &str) -> bool {
     TvParser::parse_season_folder(name).is_some()
+}
+
+/// Whether the title of a folder is that of the folder around it.
+fn is_part(name: &str) -> bool {
+    is_season(name) || is_beside_a_title(name)
 }
 
 /// The folder of a program that the title of a path lies in, and what the
@@ -75,9 +93,9 @@ pub(super) fn is_season(name: &str) -> bool {
 /// `/tv/Dark/Season 1/Dark S01E01.mkv`.
 pub(super) fn title_of(path: &str) -> Option<(&str, &str)> {
     let all = parts(path);
-    let is_file = is_media_file_path(Path::new(path));
+    let is_file = is_file(path);
     let mut folders = all.len() - usize::from(is_file);
-    while folders > 1 && is_season(all[folders - 1]) {
+    while folders > 1 && is_part(all[folders - 1]) {
         folders -= 1;
     }
     let folder = || above(path, all.len() - folders.checked_sub(1)?);
@@ -263,8 +281,10 @@ pub(super) struct SameEnd {
     pub spots: Vec<Spot>,
     /// How many of its last folders and files are the same.
     pub parts: usize,
-    /// What the folder around them is called there and here, if there is only
-    /// one place that it can be.
+    /// Whether it can only be this place.
+    pub is_only: bool,
+    /// What the folder around it is called there and here then. A disk as a
+    /// whole has no name.
     pub names: Option<(String, String)>,
 }
 
@@ -283,6 +303,25 @@ pub(super) struct Spot {
     /// The folder of the title, or the file if it has none. The scanner
     /// looks at all of it at once.
     pub title: PathBuf,
+}
+
+impl Spot {
+    /// What the title is called that the path is of. That can be a folder
+    /// deeper in the library than the one that the scanner looks at, as in
+    /// `4k/Heat`.
+    pub fn name(&self, is_file: bool) -> String {
+        let library = self.title.parent().unwrap_or(&self.title);
+        let rest = self.path.strip_prefix(library).unwrap_or(&self.path);
+        let names = rest.iter().map(|name| name.to_string_lossy());
+        let mut names: Vec<_> = names.collect();
+        if is_file && names.len() > 1 {
+            names.pop();
+        }
+        while names.len() > 1 && names.last().is_some_and(|n| is_part(n)) {
+            names.pop();
+        }
+        names.pop().unwrap_or_default().into_owned()
+    }
 }
 
 /// The folders of all libraries.
@@ -394,11 +433,12 @@ impl Shelves {
                 spot.stored == first.stored
             };
             // Many files have the same name, each in a folder of its own.
-            let sure = there.iter().all(same) && (parts > 1 || *is_folder);
-            let here = shelf.folder.to_str().filter(|_| sure);
+            let is_only = there.iter().all(same) && (parts > 1 || *is_folder);
+            let here = shelf.folder.to_str().filter(|_| is_only);
             let names = above(path, parts).zip(here);
             return SameEnd {
                 parts,
+                is_only,
                 names: names.map(|(a, b)| (a.to_owned(), b.to_owned())),
                 spots: there.into_iter().map(|(_, spot, _)| spot).collect(),
             };
@@ -459,6 +499,10 @@ mod tests {
             ("/data/tv/Dark/Season 1/a.mkv", "/data/tv", "Dark"),
             ("/tv/Dark/Specials/", "/tv", "Dark"),
             ("/movies/heat.mkv", "/movies", "heat.mkv"),
+            ("/movies/Heat/heat.en.srt", "/movies", "Heat"),
+            ("/movies/Heat/Subs/en.srt", "/movies", "Heat"),
+            ("/movies/Heat/Extras/making.mkv", "/movies", "Heat"),
+            ("/movies/4k/Heat/heat.mkv", "/movies/4k", "Heat"),
             (r"D:\Films\Heat\heat.mkv", r"D:\Films", "Heat"),
             (r"\\nas\films\Heat", r"\\nas\films", "Heat"),
         ] {
@@ -517,6 +561,8 @@ mod tests {
         assert_eq!(find("/movies/Alone/alone.mkv"), (alone, None));
         // Nobody can say what all of the disk is called here.
         assert_eq!(find("/Heat (1995)/heat.mkv").1, None);
+        assert!(shelves.by_end(r"M:\Heat (1995)\heat.mkv").is_only);
+        assert!(!shelves.by_end("/movies/Heat (1995)").is_only);
         assert_eq!(find("/movies/Ronin/ronin.mkv"), (vec![], None));
 
         // Two libraries can share a folder.
