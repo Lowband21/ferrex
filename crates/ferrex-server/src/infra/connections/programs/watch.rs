@@ -8,7 +8,7 @@
 use super::{
     Checked, DAY, Has, Program, Trouble, Webhook,
     api::{Api, goes_by},
-    find_folders, forget, part, places, register, remember_titles,
+    find_folders, forget, libraries, part, places, register, remember_titles,
 };
 use crate::infra::{
     app_state::AppState,
@@ -157,7 +157,10 @@ async fn check(
             standing.read = None;
         }
     });
-    let read = before.read.is_some_and(|one| one.holds(&program.folders));
+    let libraries = libraries(state).await.into_iter();
+    let libraries: Vec<_> = libraries.flat_map(|one| one.paths).collect();
+    let mut places = (program.folders.clone(), libraries);
+    let read = before.read.is_some_and(|one| one.holds(&places));
     if titles && (news || !read) {
         let titles = api.titles(lists).await?;
         let has = Has {
@@ -182,10 +185,9 @@ async fn check(
         all.stands(id, |standing| {
             if saved.is_ok() {
                 standing.learned.extend(learned);
-            } else {
-                folders.clone_from(&program.folders);
+                places.0 = folders;
             }
-            standing.read = Some(Checked::now(folders, lasts));
+            standing.read = Some(Checked::now(places, lasts));
         });
     }
     listen(state, id, &api).await

@@ -15,7 +15,7 @@ If another program downloads films or series for you, records them or copies the
 
 Many programs that fetch films or series let others set them up. Enter the [address](#which-address) of the program and its API key, which is often in its settings under **General**. **Look** shows what is there before anything is saved, and Ferrex does the rest:
 
-- It works out what the folders of the program are called here. In a container, the same folder often has another name. Ferrex looks where a few files lie, shows what it found, and you can correct it. If it does not find a folder or cannot tell two apart, enter the path that the folder has in its library, such as `/media/films`.
+- It works out what the folders of the program are called here. In a container, the same folder often has another name. Ferrex looks where a few files lie, shows what it found, and you can correct it. If it does not find a folder or cannot tell two apart, enter the path that the folder has in its library, such as `/media/films`. It looks again when you add a library.
 - It adds a webhook to the program, which is called Ferrex there and has a key that opens nothing else. The program then tells Ferrex about every file that it brings, replaces, renames or deletes, and Ferrex looks only at the folder of that title.
 - It remembers which title lies in which folder. Somebody chose the title there, so Ferrex need not guess it from a name. What you decide under **Review** still comes first. If a number in a name, an NFO file or `.plexmatch` is of another title, or if you had chosen another film for an earlier file in the folder, Ferrex goes by the program, and **Review** asks you whether that is right.
 

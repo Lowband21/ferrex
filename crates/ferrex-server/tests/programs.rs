@@ -10,7 +10,7 @@ use ferrex_console::{
         self, Connected, Connections, Folder, Heard, NewKey, Parted, Program,
         Sight,
     },
-    libraries::Kind,
+    libraries::{Kind, LIBRARIES, Libraries, Wanted},
 };
 use ferrex_core::{
     database::repositories::match_hints::{Hint, TitleIds, hinted},
@@ -821,6 +821,45 @@ async fn a_library_can_come_after_the_program_that_fills_it(
     look_after(&console.state, &id, true).await;
     assert_eq!(known(heat_in(&other)).await, Some(949));
     assert_eq!(known(heat_in(&films)).await, None);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_new_library_can_be_the_one_for_a_folder_without_a_name(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let (_folder, disk) = disk();
+    let films = disk.join("films");
+    let film = films.join("Heat (1995)/Heat.mkv");
+    put(&film);
+    let finder = Finder::films(&["/movies"], json!([heat()])).await;
+    let id = console.connect(&finder).await;
+    look_after(&console.state, &id, true).await;
+    let here = async || {
+        let mut program = console.programs().await.remove(0);
+        program.folders.remove(0).here
+    };
+    assert_eq!(here().await, None);
+
+    // The next look comes much later, unless something wakes it. The first
+    // one is done with the titles when the webhook is there again.
+    finder.lose_hooks();
+    tokio::spawn(watch(console.state.clone(), CancellationToken::new()));
+    soon(async || !finder.hooks().is_empty()).await;
+    let library = Wanted {
+        name: "Films".into(),
+        kind: Kind::Films,
+        folders: vec![films.display().to_string()],
+        on: true,
+        watches: false,
+        regular: false,
+        every_minutes: 60,
+        seen: None,
+    };
+    let _: Libraries = console.post(LIBRARIES, &json!(library)).await;
+    soon(async || here().await.as_deref() == films.to_str()).await;
+    assert!(hinted(&pool, &film).await?.is_some());
     Ok(())
 }
 

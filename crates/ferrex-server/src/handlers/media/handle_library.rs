@@ -1243,6 +1243,7 @@ pub(crate) async fn add_library(
         ));
     }
     info!(%id, name = library.name, scan, "library created");
+    state.connections().look_soon();
     if scan {
         let started = scans
             .start_library_scan(id, None, ScanRunMode::Manual)
@@ -1379,6 +1380,7 @@ pub(crate) async fn change_library(
         ));
     }
     info!(%id, "library changed");
+    state.connections().look_soon();
     Ok(())
 }
 

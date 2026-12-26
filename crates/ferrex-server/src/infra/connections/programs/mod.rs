@@ -231,9 +231,10 @@ pub(super) struct Standing {
     /// entered counts more, so it has to tell the two apart.
     learned: Folders,
     last: Option<Last>,
-    /// What its folders were called here when all of its titles were read.
+    /// What its folders were called here, and where the libraries were, when
+    /// all of its titles were read.
     #[serde(skip)]
-    read: Option<Checked<Folders>>,
+    read: Option<Checked<(Folders, Vec<PathBuf>)>>,
     /// The webhook that was seen to get through to this server.
     #[serde(skip)]
     tried: Option<Checked<Webhook>>,
@@ -427,6 +428,12 @@ impl Connections {
             self.stands(id, |standing| standing.tried = None);
         }
         is_right
+    }
+
+    /// Looks at all of them soon, because the libraries are different. One can
+    /// be for a folder that nobody has found here.
+    pub fn look_soon(&self) {
+        self.0.programs.changed.notify_one();
     }
 
     fn standing(&self, id: &str) -> Standing {
