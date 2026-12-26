@@ -1158,7 +1158,7 @@ impl ReviewDesk {
         };
         let is_done = |id: &String| decided.done.contains(id);
         let at = items.clone().position(|item| is_done(&item.id));
-        for known in &mut self.known {
+        if let Some(known) = &mut self.known {
             known.items.retain(|item| !is_done(&item.id));
         }
         let left = self.known.as_ref().map(|known| known.items.as_slice());
