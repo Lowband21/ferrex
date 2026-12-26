@@ -1,9 +1,10 @@
 name: Docker Images
 
 on:
+  # Every night, not on every push: `latest` is the newest nightly build of main.
+  schedule:
+    - cron: "47 6 * * *"
   push:
-    branches:
-      - main
     tags:
       - "v*"
       - "ferrexctl-v*"
@@ -23,9 +24,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changed:
+    name: Changes
+    permissions:
+      actions: read
+    uses: ./.github/workflows/changed.yml
+
   build-and-push-server:
     name: Build & Push (ferrex-server)
-    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'v') }}
+    needs: changed
+    if: needs.changed.outputs.run == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
@@ -84,7 +92,8 @@ jobs:
 
   build-and-push-ferrexctl:
     name: Build & Push (ferrexctl)
-    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'ferrexctl-v') }}
+    needs: changed
+    if: needs.changed.outputs.run == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'ferrexctl-v'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

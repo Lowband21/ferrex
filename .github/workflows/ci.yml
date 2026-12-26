@@ -1,8 +1,10 @@
 name: Ferrex CI
 
 on:
-  push:
-    branches: ["dev", "main"]
+  # Every night, not on every push. Pull requests still run it.
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
   pull_request:
     branches: ["dev", "main"]
 
@@ -18,8 +20,16 @@ env:
   SQLX_OFFLINE: "true"
 
 jobs:
+  changed:
+    name: Changes
+    permissions:
+      actions: read
+    uses: ./.github/workflows/changed.yml
+
   docs:
     name: Documentation
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     env:
       ASTRO_TELEMETRY_DISABLED: "1"
@@ -53,7 +63,7 @@ jobs:
         run: corepack pnpm run build
 
       - name: Save the checked site
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: ferrex-docs
@@ -63,6 +73,8 @@ jobs:
 
   sqlx-enforcement:
     name: SQLx enforcement
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -111,7 +123,11 @@ jobs:
 
   build:
     name: Build
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     strategy:
+      # Report every platform, even when one fails.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         include:

@@ -1,5 +1,8 @@
 name: Remote core
 on:
+  # Every Sunday, and on pull requests that touch it.
+  schedule:
+    - cron: "53 9 * * 0"
   pull_request:
     # Everything check-core.py and the crate's tests read.
     paths:

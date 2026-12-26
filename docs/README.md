@@ -30,7 +30,7 @@ corepack pnpm run build
 corepack pnpm run preview
 ```
 
-The build writes `docs/dist/` and [checks links](scripts/check-links.mjs) in the built HTML, including local targets, fragments and repository paths. It also checks documentation URLs in READMEs, Help, issue forms and package metadata offline. Verify third-party links manually. On pushes to `main`, [CI](../.github/workflows/ci.yml) saves the checked `ferrex-docs` artifact for seven days. Serve its contents at the root of `https://docs.ferrexmedia.org/`. Publishing is separate.
+The build writes `docs/dist/` and [checks links](scripts/check-links.mjs) in the built HTML, including local targets, fragments and repository paths. It also checks documentation URLs in READMEs, Help, issue forms and package metadata offline. Verify third-party links manually. Every night, and when started by hand on `main`, [CI](../.github/workflows/ci.yml) saves the checked `ferrex-docs` artifact for seven days. Serve its contents at the root of `https://docs.ferrexmedia.org/`. Publishing is separate.
 
 ## How the changelog stays current
 

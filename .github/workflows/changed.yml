@@ -1,0 +1,36 @@
+name: Changed since the last run
+
+# A nightly workflow calls this first and skips its work when it already passed
+# on the same commit.
+on:
+  workflow_call:
+    outputs:
+      run:
+        description: '"false" when a scheduled run has nothing new to check'
+        value: ${{ jobs.look.outputs.run }}
+
+permissions:
+  actions: read
+
+jobs:
+  look:
+    name: Look for changes
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count)
+            if [[ "$passed" != 0 ]]; then
+              run=false
+              echo "This workflow already passed on $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"

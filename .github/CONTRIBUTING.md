@@ -16,7 +16,7 @@ Choose the [development guide](https://docs.ferrexmedia.org/developer/) for your
 ## Before opening a pull request
 
 - Keep the change focused. Add tests for new behavior and update affected guides or examples.
-- Run `cargo fmt --all --check`, Clippy and the tests for the packages you changed. Use `SQLX_OFFLINE=true` to compile with the checked-in query metadata. See the [CI jobs](workflows/ci.yml) for exact commands and platform coverage.
+- Run `cargo fmt --all --check`, Clippy and the tests for the packages you changed. Use `SQLX_OFFLINE=true` to compile with the checked-in query metadata. See the [CI jobs](workflows/ci.yml) for exact commands and platform coverage. They run on pull requests. On `main` they run every night, and the Android, schema, remote and Flatpak jobs every Sunday.
 - For desktop changes, check the [player dependencies](https://docs.ferrexmedia.org/developer/player-dependency-boundaries/#check-a-change). For documentation run `just docs-install`, `just docs-check` and `just docs-build`.
 - Migrations on `main` are frozen. Add the next consecutive number and recheck it before merging. Use [compile-checked SQLx queries](https://docs.ferrexmedia.org/developer/sqlx-dynamic-query-allowlist/), [refresh the metadata](https://docs.ferrexmedia.org/developer/sqlx-postgres-workflow/) and run `just sqlx-enforcement`.
 - For dependency updates, review release notes and advisories, run relevant builds and check `cargo deny check` and `cargo audit` for Rust dependencies. Explain any proposed pins or exclusions in [Dependabot](dependabot.yml).

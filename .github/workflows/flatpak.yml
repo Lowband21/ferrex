@@ -1,23 +1,12 @@
 name: Flatpak Build
 
 on:
+  # Every Sunday, not on every push. Pull requests still run it.
+  schedule:
+    - cron: "11 10 * * 0"
   push:
-    branches: [main]
     tags:
       - "v*"
-    paths:
-      - 'flatpak/**'
-      - 'nix/patches/**'
-      - 'scripts/dev/player-cargo.py'
-      - 'spikes/mpv-vulkan-render/*.patch'
-      - 'crates/ferrex-player/**'
-      - 'crates/ferrex-player-*/**'
-      - 'crates/ferrex-core/**'
-      - 'crates/ferrex-api-types/**'
-      - 'crates/ferrex-model/**'
-      - 'crates/ferrex-contracts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
   pull_request:
     branches: [main]
     paths:
