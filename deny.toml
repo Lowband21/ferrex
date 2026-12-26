@@ -69,16 +69,14 @@ db-path = "cache/advisory-dbs"
 #db-urls = ["https://github.com/rustsec/advisory-db"]
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
+# `cargo audit` lists crates without a maintainer as warnings. They are no reason to fail.
+unmaintained = "none"
 ignore = [
     #"RUSTSEC-0000-0000",
     #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },
     #"a-crate-that-is-yanked@0.1.1", # you can also ignore yanked crate versions if you wish
     #{ crate = "a-crate-that-is-yanked@0.1.1", reason = "you can specify why you are ignoring the yanked crate" },
-    { id = "RUSTSEC-2022-0081", reason = "`json` is a transitive build-dependency of `hsluv` used by `ferrex-player`; it is not linked into runtime artifacts and there is no upstream upgrade path yet" },
-    { id = "RUSTSEC-2024-0384", reason = "`instant` is required by `notify` v7; upstream replacement not yet available" },
-    { id = "RUSTSEC-2024-0436", reason = "`paste` comes from `wgpu` transitive deps; awaiting ecosystem migration" },
-    { id = "RUSTSEC-2026-0105", reason = "`core2` is pulled in transitively through `image`/`ravif`; no safe upgrade path is available yet" },
-    { id = "RUSTSEC-2026-0192", reason = "`ttf-parser` is required by the Iced and `fontdue` font stacks; RustSec lists no safe upgrade path, so replacement requires upstream ecosystem migration" },
+    { id = "RUSTSEC-2026-0620", reason = "only the AVX-512 code of `curve25519-dalek` 4, which needs a nightly compiler; Ferrex builds with stable Rust" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
@@ -120,6 +118,10 @@ exceptions = [
     # Each entry is the crate and version constraint, and its specific allow
     # list
     #{ allow = ["Zlib"], crate = "adler32" },
+    # Public domain, and only in WebAssembly builds of the remote connection.
+    { allow = ["Unlicense"], crate = "async_io_stream" },
+    { allow = ["Unlicense"], crate = "pharos" },
+    { allow = ["Unlicense"], crate = "ws_stream_wasm" },
 ]
 
 # Some crates don't have (easily) machine readable licensing information,

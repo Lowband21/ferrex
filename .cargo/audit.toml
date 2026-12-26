@@ -1,2 +1,10 @@
 [advisories]
-ignore = ["RUSTSEC-2023-0071"]
+ignore = [
+  # `rsa` and SQLite are in the lock file only as options of sqlx. Ferrex builds
+  # sqlx for PostgreSQL alone.
+  "RUSTSEC-2023-0071",
+  "RUSTSEC-2026-0459",
+  # Only curve25519-dalek's AVX-512 code, which version 4 builds with a nightly
+  # compiler. Ferrex builds with stable Rust.
+  "RUSTSEC-2026-0620",
+]

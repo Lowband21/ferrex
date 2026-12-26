@@ -121,6 +121,29 @@ jobs:
       - name: SQLx prepare --check (offline cache)
         run: ./scripts/dev/sqlx-db.sh prepare-check
 
+  dependencies:
+    name: Dependencies
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: moonrepo/setup-rust@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_BINSTALL_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_BINSTALL_DISABLE_TELEMETRY: "true"
+        with:
+          bins: cargo-audit,cargo-deny
+
+      - name: Known vulnerabilities
+        run: cargo audit
+
+      - name: Licenses, sources and unsound crates
+        if: ${{ !cancelled() }}
+        run: cargo deny check
+
   build:
     name: Build
     needs: changed
@@ -176,7 +199,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           components: clippy,rustfmt
-          bins: cargo-audit,cargo-deny
       - uses: moonrepo/setup-rust@v1
         if: runner.os == 'Windows'
         with:
@@ -205,10 +227,6 @@ jobs:
 
       - if: runner.os != 'Windows'
         run: cargo fmt --all --check
-      - if: runner.os != 'Windows'
-        run: cargo audit
-      - if: runner.os != 'Windows'
-        run: cargo deny check
       - name: Check embedded playback boundaries for all targets
         if: runner.os == 'Linux'
         run: ./scripts/check-native-mpv-boundaries.sh
