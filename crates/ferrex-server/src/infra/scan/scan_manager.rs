@@ -451,6 +451,32 @@ impl ScanControlPlane {
         })
     }
 
+    /// Scans a library that has other folders than before. A scan that runs or
+    /// is paused has begun with the old ones, so it gives way to a new one.
+    /// What it has found stays.
+    pub async fn scan_anew(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<ScanCommandAccepted, ScanControlError> {
+        let mode = ScanRunMode::Manual;
+        for scan in self.active_scans().await {
+            if scan.library_id != library_id || scan.mode != mode {
+                continue;
+            }
+            let stopped = self.cancel_scan(library_id, &scan.scan_id).await;
+            if let Err(err) = stopped {
+                // It can have ended by itself just now.
+                warn!(
+                    library = %library_id,
+                    scan = %scan.scan_id,
+                    error = %err,
+                    "a scan of folders that have changed was not stopped"
+                );
+            }
+        }
+        self.start_library_scan(library_id, None, mode).await
+    }
+
     /// Authenticated HTTP Start. Exact receipt replay is observation-only; it
     /// never re-registers a terminal run or enters the runtime seed path.
     pub async fn admit_start_command(

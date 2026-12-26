@@ -37,7 +37,7 @@ Drag the divider between panes to resize them. Double-click to reset it. Each de
 
 ## Libraries
 
-Select a library to inspect its folders, change its schedule or [control a scan](/operator/libraries/#add-and-scan). See [how to exclude files](/operator/libraries/#leave-files-out) and [why symbolic links are skipped](/operator/faq/#why-are-films-behind-symbolic-links-missing).
+Select a library to inspect its folders, change its schedule or [control a scan](/operator/libraries/#add-and-scan). See [how to move a folder](/operator/libraries/#move-or-remove-a-folder), [how to exclude files](/operator/libraries/#leave-files-out) and [why symbolic links are skipped](/operator/faq/#why-are-films-behind-symbolic-links-missing).
 
 ## A title is missing or wrong
 

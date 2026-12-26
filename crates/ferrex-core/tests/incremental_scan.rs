@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ferrex_core::database::repositories::intelligence::PostgresIntelligenceRepository;
 use ferrex_core::database::repositories::media::PostgresMediaRepository;
+use ferrex_core::database::repository_ports::intelligence::IntelligenceRepository;
 use ferrex_core::database::traits::{FileWatchEvent, FileWatchEventType};
 use ferrex_core::domain::scan::actors::analyze::{
     AnalysisContext, MediaAnalyzeActor, MediaAnalyzed,
@@ -197,13 +199,18 @@ async fn local_library_events_queue_jobs_and_reconcile_read_models()
             "moved".to_owned(),
         ])
     );
-    let unprocessed = sqlx::query_scalar!(
-        r#"SELECT COUNT(*)::bigint AS "count!" FROM file_watch_events WHERE library_id = $1 AND processed = false"#,
-        library_id.0
-    )
-    .fetch_one(&db.pool)
-    .await?;
-    assert_eq!(unprocessed, 0, "watch events must be acked after handoff");
+    // An event is acknowledged only after its job has reached the queue.
+    wait_until(WAIT_TIMEOUT, || async {
+        let unprocessed = sqlx::query_scalar!(
+            r#"SELECT COUNT(*)::bigint AS "count!" FROM file_watch_events WHERE library_id = $1 AND processed = false"#,
+            library_id.0
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        Ok((unprocessed == 0).then_some(()))
+    })
+    .await
+    .context("watch events must be acked after handoff")?;
 
     let folder_count = dispatch_ready_jobs(
         &harness.queue,
@@ -324,13 +331,17 @@ async fn durable_replay_delivers_unacked_events_once() -> Result<()> {
 
     let queued = wait_for_folder_jobs(&db.pool, library_id, 1).await?;
     assert_eq!(queued, BTreeSet::from([normalize_path(&movie_dir)?]));
-    let processed = sqlx::query_scalar!(
-        "SELECT processed FROM file_watch_events WHERE id = $1",
-        event.id
-    )
-    .fetch_one(&db.pool)
-    .await?;
-    assert!(processed, "replayed event should be acked");
+    wait_until(WAIT_TIMEOUT, || async {
+        let processed = sqlx::query_scalar!(
+            "SELECT processed FROM file_watch_events WHERE id = $1",
+            event.id
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        Ok(processed.then_some(()))
+    })
+    .await
+    .context("replayed event should be acked")?;
     assert_eq!(
         bus.get_cursor("fs-watch-service", library_id)
             .await?
@@ -730,6 +741,210 @@ async fn nothing_leaves_a_library_before_its_scan_has_ended() -> Result<()> {
     .await?;
     assert_eq!(settled(now).await?, 1, "it was missed before the scan");
     assert_eq!(settled(ago(-6)).await?, 1, "the scan ended long enough ago");
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+/// A library that got the folder takes its films over one by one.
+#[tokio::test]
+async fn a_film_waits_for_the_library_that_has_its_folder_now() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let home = temp.path().canonicalize()?;
+    let film = home.join("films/film.mkv");
+    for folder in ["films", "kept", "kept/Another film"] {
+        tokio::fs::create_dir(home.join(folder)).await?;
+    }
+    tokio::fs::write(&film, b"film").await?;
+    let [had, has, other] = [(); 3].map(|()| LibraryId(Uuid::now_v7()));
+    for (library, folder) in [(had, "kept"), (has, "films"), (other, "other")] {
+        seed_movie_library(&db.pool, library, &home.join(folder)).await?;
+    }
+    let fingerprint = fingerprint_for_path(&film)?;
+    seed_media_file(&db.pool, had, &film, &fingerprint).await?;
+    let now = Utc::now();
+    sqlx::query("UPDATE media_files SET missing_since = $1")
+        .bind(now - chrono::Duration::hours(1))
+        .execute(&db.pool)
+        .await?;
+    for library in [has, other] {
+        sqlx::query(
+            "INSERT INTO library_scan_runs \
+             (library_id, mode, correlation_id, status, started_at) \
+             VALUES ($1, 'manual', $2, 'running', $3)",
+        )
+        .bind(library.0)
+        .bind(Uuid::now_v7())
+        .bind(now - chrono::Duration::minutes(30))
+        .execute(&db.pool)
+        .await?;
+    }
+
+    let media = Arc::new(PostgresMediaRepository::new(db.pool.clone()));
+    let settler = MissingMediaSettler::new(media, Duration::from_secs(900));
+    assert_eq!(settler.settle(now).await?.tombstoned, 0);
+    sqlx::query(
+        "UPDATE library_scan_runs SET status = 'completed', terminal_at = $1 \
+         WHERE library_id = $2",
+    )
+    .bind(now)
+    .bind(has.0)
+    .execute(&db.pool)
+    .await?;
+    assert_eq!(settler.settle(now).await?.tombstoned, 1);
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+/// Somebody has copied a film, so that the copy is newer, and the old disk is
+/// still there. If the library has only the new one, the film is there now.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_takes_over_from_a_disk_that_was_taken_out() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let home = temp.path().canonicalize()?;
+    for case in ["both", "link", "taken", "new", "unmeasured"] {
+        let disk = |name: &str| home.join(case).join(name);
+        let (old, link, new) = (disk("old"), disk("link"), disk("new"));
+        let folders = [&old, &new].map(|disk| disk.join("Heat (1995)"));
+        let [film, copy] = folders.each_ref().map(|one| one.join("film.mkv"));
+        for (folder, file) in folders.iter().zip([&film, &copy]) {
+            tokio::fs::create_dir_all(folder).await?;
+            tokio::fs::write(file, b"film").await?;
+        }
+        std::os::unix::fs::symlink(&old, &link)?;
+        let before = SystemTime::now() - Duration::from_secs(3600);
+        let old_file = File::options().write(true).open(&film)?;
+        old_file.set_modified(before)?;
+        let library_id = LibraryId(Uuid::now_v7());
+        seed_movie_library(&db.pool, library_id, &old).await?;
+        let fingerprint = fingerprint_for_path(&film)?;
+        seed_media_file(&db.pool, library_id, &film, &fingerprint).await?;
+        let movie = seed_movie_for_file(&db.pool, library_id, &film).await?;
+
+        let has = match case {
+            "both" => vec![&old, &new],
+            "link" => vec![&link, &new],
+            _ => vec![&new],
+        };
+        let has = has.iter().map(|disk| disk.display().to_string());
+        sqlx::query("UPDATE libraries SET paths = $1 WHERE id = $2")
+            .bind(has.collect::<Vec<_>>())
+            .bind(library_id.0)
+            .execute(&db.pool)
+            .await?;
+        if case == "unmeasured" {
+            // Older servers did not note how a file looked.
+            sqlx::query(
+                "UPDATE media_files SET fingerprint_size = NULL, \
+                 fingerprint_mtime_ms = NULL WHERE library_id = $1",
+            )
+            .bind(library_id.0)
+            .execute(&db.pool)
+            .await?;
+        }
+        if case == "taken" {
+            // The new disk was in another library, and no scan has noticed yet
+            // that it has left.
+            let other = LibraryId(Uuid::now_v7());
+            seed_movie_library(&db.pool, other, &disk("other")).await?;
+            seed_media_file(&db.pool, other, &copy, &fingerprint).await?;
+        }
+        let harness = build_harness(&db.pool, library_id, &new).await?;
+        let (queue, dispatcher) = (&harness.queue, &harness.dispatcher);
+        scan_folders(queue, dispatcher, library_id, &new, [&folders[1]])
+            .await?;
+
+        let files: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT file_path, media_id FROM media_files \
+             WHERE library_id = $1",
+        )
+        .bind(library_id.0)
+        .fetch_all(&db.pool)
+        .await?;
+        let kind = JobKind::MediaAnalyze;
+        let looks_at = ready_job_paths(&db.pool, library_id, kind).await?;
+        let (film, copy) = (normalize_path(&film)?, normalize_path(&copy)?);
+        let expected = if matches!(case, "new" | "unmeasured") {
+            (vec![(copy, movie)], BTreeSet::new())
+        } else {
+            (vec![(film, movie)], BTreeSet::from([copy]))
+        };
+        assert_eq!((files, looks_at), expected, "{case}");
+    }
+    db.cleanup().await?;
+    Ok(())
+}
+
+/// Somebody has a film three times. Searches find it until the last file has
+/// left, whether a folder job lets a file go at once or the settler does later.
+#[tokio::test]
+async fn a_search_finds_a_film_until_its_last_file_has_left() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let root = temp.path().canonicalize()?.join("library");
+    let folder = root.join("Heat (1995)");
+    tokio::fs::create_dir_all(&folder).await?;
+    let library_id = LibraryId(Uuid::now_v7());
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let files = ["film.mkv", "film 2.mkv", "film 3.mkv"];
+    let files = files.map(|name| folder.join(name));
+    for file in &files {
+        tokio::fs::write(file, file.to_string_lossy().as_bytes()).await?;
+        let fingerprint = fingerprint_for_path(file)?;
+        seed_media_file(&db.pool, library_id, file, &fingerprint).await?;
+    }
+    let film = seed_movie_for_file(&db.pool, library_id, &files[0]).await?;
+    sqlx::query("UPDATE media_files SET media_id = $1")
+        .bind(film)
+        .execute(&db.pool)
+        .await?;
+    let texts: Arc<dyn IntelligenceRepository> =
+        Arc::new(PostgresIntelligenceRepository::new(db.pool.clone()));
+    texts
+        .refresh_media_read_model(
+            library_id,
+            MediaID::Movie(MovieID(film)),
+            None,
+        )
+        .await?;
+
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+    let dispatcher = harness
+        .dispatcher
+        .with_intelligence_repository(texts.clone());
+    let media = Arc::new(PostgresMediaRepository::new(db.pool.clone()));
+    let settler = MissingMediaSettler::new(media, Duration::ZERO)
+        .with_intelligence_repository(texts);
+    // Each time, this is the file that the film goes by.
+    for (index, status) in [(0, "active"), (2, "active"), (1, "invalidated")] {
+        let file = files[index].clone();
+        tokio::fs::remove_file(&file).await?;
+        if index == 0 {
+            let folders = [&folder];
+            scan_folders(
+                &harness.queue,
+                &dispatcher,
+                library_id,
+                &root,
+                folders,
+            )
+            .await?;
+        } else {
+            let gone = [file];
+            let settled = settler.settle_deleted(library_id, &gone, Utc::now());
+            assert_eq!(settled.await?.tombstoned, 1);
+        }
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT status::text FROM intelligence_search_documents",
+        )
+        .fetch_all(&db.pool)
+        .await?;
+        assert_eq!(found, [status], "without {}", files[index].display());
+    }
 
     db.cleanup().await?;
     Ok(())

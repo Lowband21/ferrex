@@ -876,7 +876,9 @@ impl Chosen {
         was: Was,
         taken: &Taken,
     ) -> Result<()> {
-        if self.goes_back {
+        // From another library, it can come with the title that was chosen, and
+        // then it had another one before that.
+        if self.goes_back || Some(was.tmdb_id) == self.tmdb_id {
             return Ok(());
         }
         sqlx::query!(
@@ -1002,18 +1004,67 @@ async fn note_titles(
     Ok(())
 }
 
-/// The title that something had when somebody ignored it.
-pub(super) async fn ignored_title(
+/// The title that a film file or the folder of a series had before: when
+/// somebody ignored it, in the library that it comes from, or at the same place
+/// in a folder that this library no longer has. If several files there have
+/// different ones, nobody knows which was meant.
+pub(super) async fn title_before(
     pool: &PgPool,
     library: Uuid,
     path: &str,
 ) -> Result<Option<u64>> {
     let was = sqlx::query_scalar!(
         r#"
-        SELECT was AS "was!"
-        FROM ferrex.match_verdicts
-        WHERE library_id = $1 AND place = ferrex.place_in($1, $2)
-          AND verdict = 'ignore' AND was IS NOT NULL
+        -- Otherwise the place is worked out again for each file below.
+        WITH here AS MATERIALIZED (
+            SELECT ferrex.place_in(id, $2) AS place, ARRAY(
+                SELECT rtrim(folder, '/') || '/' FROM unnest(paths) AS folder
+            ) AS folders
+            FROM ferrex.libraries
+            WHERE id = $1
+        )
+        SELECT min(was.tmdb_id) AS "tmdb_id!"
+        FROM here
+        CROSS JOIN LATERAL (
+            SELECT 1 AS rank, said.was AS tmdb_id
+            FROM ferrex.match_verdicts said
+            WHERE said.library_id = $1 AND said.place = here.place
+              AND said.verdict = 'ignore'
+            UNION ALL
+            SELECT 2, film.tmdb_id
+            FROM ferrex.media_files file
+            JOIN ferrex.movie_references film ON film.id = file.media_id
+            WHERE file.library_id <> $1 AND file.file_path = $2
+            UNION ALL
+            SELECT 3, film.tmdb_id
+            FROM (
+                -- Each new film asks this about all files of the library. The
+                -- OFFSET lets PostgreSQL answer it from an index, without the
+                -- rest of what is known about them.
+                SELECT file_path
+                FROM ferrex.media_files
+                WHERE library_id = $1 AND is_available
+                  AND NOT file_path ^@ ANY(here.folders)
+                OFFSET 0
+            ) elsewhere
+            JOIN ferrex.media_files file USING (file_path)
+            JOIN ferrex.movie_references film ON film.id = file.media_id
+            WHERE right(file_path, length(here.place) + 1) = '/' || here.place
+            UNION ALL
+            SELECT CASE WHEN folder.library_id = $1 THEN 3 ELSE 2 END,
+                   series.tmdb_id
+            FROM ferrex.series_scan_state folder
+            JOIN ferrex.series ON series.id = folder.series_id
+            WHERE folder.library_id <> $1 AND folder.series_root_path = $2
+               OR folder.library_id = $1
+                  AND NOT folder.series_root_path ^@ ANY(here.folders)
+                  AND right(folder.series_root_path, length(here.place) + 1)
+                      = '/' || here.place
+        ) was
+        GROUP BY was.rank
+        HAVING min(was.tmdb_id) = max(was.tmdb_id)
+        ORDER BY was.rank
+        LIMIT 1
         "#,
         library,
         path,
@@ -1220,6 +1271,91 @@ pub(super) async fn look_again(
     Ok(())
 }
 
+/// What people decided about files and folders that belong to this library now
+/// comes along with them, before a scan stores them here. The way back stays
+/// behind, because it is about titles of the other library.
+pub(super) async fn come_along(
+    connection: &mut PgConnection,
+    library: Uuid,
+) -> Result<()> {
+    sqlx::query!(
+        r#"
+        WITH comes AS (
+            SELECT DISTINCT ON (here.place) said.id, here.place, one.path
+            FROM ferrex.libraries this
+            JOIN ferrex.libraries other
+              ON other.library_type = this.library_type AND other.id <> this.id
+            JOIN ferrex.match_verdicts said ON said.library_id = other.id
+            CROSS JOIN LATERAL (
+                SELECT said.path
+                UNION
+                -- It also counts for the same place on another disk, and that
+                -- is the one that comes.
+                SELECT one.path
+                FROM ferrex.paths_at(this.id, said.place) AS one(path)
+                WHERE EXISTS (
+                    SELECT
+                    FROM ferrex.media_files file
+                    WHERE file.library_id = other.id
+                      AND file.file_path = one.path
+                ) OR EXISTS (
+                    SELECT
+                    FROM ferrex.series_scan_state folder
+                    WHERE folder.library_id = other.id
+                      AND folder.series_root_path = one.path
+                )
+            ) one
+            CROSS JOIN ferrex.place_in(this.id, one.path) AS here(place)
+            WHERE this.id = $1 AND here.place <> one.path
+              AND ferrex.place_in(other.id, one.path) = one.path
+            ORDER BY here.place, one.path = said.path DESC,
+                     said.decided_at DESC
+        ),
+        came AS (
+            INSERT INTO ferrex.match_verdicts (
+                library_id, place, path, verdict, subject, tmdb_id, title,
+                year, says, file_size, file_modified, was, before, decided_by,
+                decided_at
+            )
+            SELECT $1, comes.place, comes.path, verdict, subject, tmdb_id,
+                   title, year, says,
+                   -- Nobody knows how the file on the other disk looked.
+                   CASE WHEN said.path = comes.path THEN file_size END,
+                   CASE WHEN said.path = comes.path THEN file_modified END,
+                   was,
+                   before - ARRAY[
+                       'title','decision','problems','taken','others',
+                       'goes_back'
+                   ],
+                   decided_by, decided_at
+            FROM comes
+            JOIN ferrex.match_verdicts said USING (id)
+            ON CONFLICT DO NOTHING
+            RETURNING place
+        )
+        DELETE FROM ferrex.match_verdicts said
+        USING comes JOIN came USING (place)
+        WHERE said.id = comes.id AND said.path = comes.path
+          -- The other library can still have the same on another disk.
+          AND NOT EXISTS (
+              SELECT
+              FROM ferrex.paths_at(said.library_id, said.place) AS one(path)
+              LEFT JOIN ferrex.media_files file
+                ON file.library_id = said.library_id
+               AND file.file_path = one.path AND file.is_available
+              LEFT JOIN ferrex.series_scan_state folder
+                ON folder.library_id = said.library_id
+               AND folder.series_root_path = one.path
+              WHERE COALESCE(file.library_id, folder.library_id) IS NOT NULL
+          )
+        "#,
+        library,
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// What somebody said about a film still counts when its file gets another
 /// name.
 pub(super) async fn moved(
@@ -1233,7 +1369,15 @@ pub(super) async fn moved(
         UPDATE ferrex.match_verdicts said
         SET place = ferrex.place_in($1, $3), path = $3,
             says = CASE WHEN said.says IS NULL THEN NULL ELSE $4 END
-        WHERE said.library_id = $1 AND said.place = ferrex.place_in($1, $2)
+        WHERE said.id = (
+              SELECT known.id
+              FROM ferrex.match_verdicts known
+              WHERE known.library_id = $1
+                -- The library can have other folders since then.
+                AND (known.place = ferrex.place_in($1, $2) OR known.path = $2)
+              ORDER BY known.place = ferrex.place_in($1, $2) DESC
+              LIMIT 1
+          )
           AND NOT EXISTS (
               SELECT
               FROM ferrex.match_verdicts known

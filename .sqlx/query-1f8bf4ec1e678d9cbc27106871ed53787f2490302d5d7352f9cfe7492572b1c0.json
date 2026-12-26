@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH series AS (DELETE FROM ferrex.series WHERE id = $1),\n            decisions AS (\n                DELETE FROM ferrex.match_decisions\n                WHERE media_id = $1 AND library_id = $2\n            )\n            DELETE FROM ferrex.series_scan_state WHERE series_id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f8bf4ec1e678d9cbc27106871ed53787f2490302d5d7352f9cfe7492572b1c0"
+}

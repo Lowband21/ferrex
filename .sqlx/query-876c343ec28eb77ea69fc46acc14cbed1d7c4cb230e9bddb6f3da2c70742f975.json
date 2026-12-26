@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH files AS (\n            UPDATE ferrex.media_files\n            SET media_id = $2, library_id = $3, updated_at = now()\n            WHERE id = ANY($1)\n        ),\n        status AS (\n            UPDATE ferrex.transcript_processing_status\n            SET media_id = $2, library_id = $3\n            WHERE media_file_id = ANY($1)\n        ),\n        sources AS (\n            UPDATE ferrex.transcript_sources\n            SET media_id = $2, library_id = $3\n            WHERE media_file_id = ANY($1)\n        )\n        UPDATE ferrex.transcript_segments\n        SET media_id = $2, library_id = $3\n        WHERE media_file_id = ANY($1)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "876c343ec28eb77ea69fc46acc14cbed1d7c4cb230e9bddb6f3da2c70742f975"
+}

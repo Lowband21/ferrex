@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE ferrex.playback_history SET title_id = $2\n                 WHERE title_id = $1 RETURNING id",
+  "query": "UPDATE ferrex.playback_history SET title_id = $2, library_id = $3\n             WHERE title_id = $1 RETURNING id",
   "describe": {
     "columns": [
       {
@@ -12,6 +12,7 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
         "Uuid"
       ]
     },
@@ -19,5 +20,5 @@
       false
     ]
   },
-  "hash": "78a8a476892c1b4e204a39476d03f85e950640494c26d658a4fab574936fb225"
+  "hash": "60bb5704e3637e519a36bff303e2232d393dbd53bac4cc1b3f6e48227fb6aec4"
 }

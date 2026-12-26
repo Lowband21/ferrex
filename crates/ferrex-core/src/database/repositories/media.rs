@@ -6,9 +6,12 @@ use chrono::{DateTime, Utc};
 use ferrex_contracts::id::MediaIDLike;
 use ferrex_model::media_type::VideoMediaType;
 use ferrex_model::{MediaID, MovieID};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::database::repositories::transaction_retry::{
+    TransactionIsolation, retry_transaction,
+};
 use crate::database::repository_ports::media_files::{
     MediaFileFilter, MediaFileSort, MediaFileSortField, MediaFilesReadPort,
     MediaFilesWritePort, Page, PlaybackMediaSource, SortDirection,
@@ -1215,11 +1218,25 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             .collect()
     }
 
+    async fn library_folders(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<Vec<PathBuf>> {
+        let folders = sqlx::query_scalar!(
+            "SELECT paths FROM libraries WHERE id = $1",
+            library_id.as_uuid(),
+        )
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(folders.into_iter().flatten().map(PathBuf::from).collect())
+    }
+
     async fn find_available_media_by_fingerprint(
         &self,
         library_id: LibraryId,
         fingerprint: &MediaFingerprint,
         excluding_path_norm: &str,
+        place: &str,
     ) -> Result<Vec<StoredMediaFile>> {
         if fingerprint.size == 0 {
             return Ok(Vec::new());
@@ -1238,17 +1255,33 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             WHERE library_id = $1
               AND is_available = TRUE
               AND file_path <> $2
-              AND COALESCE(fingerprint_size, file_size) = $3
-              AND ($4::bigint IS NULL OR fingerprint_mtime_ms = $4)
-              AND ($5::text IS NULL OR fingerprint_weak_hash = $5)
+              -- With COALESCE, this would read every file of the library.
+              AND (
+                  fingerprint_size = $3
+                  OR fingerprint_size IS NULL AND file_size = $3
+              )
+              AND (
+                  ($4::bigint IS NULL OR fingerprint_mtime_ms = $4)
+                      AND ($5::text IS NULL OR fingerprint_weak_hash = $5)
+                  -- Somebody can have copied it, and that is when it was made.
+                  OR right(file_path, length($6) + 1) = '/' || $6
+              )
+              -- Another library can still have the place, from before its
+              -- folder came to this one.
+              AND NOT EXISTS (
+                  SELECT
+                  FROM media_files taken
+                  WHERE taken.file_path = $2 AND taken.library_id <> $1
+              )
             ORDER BY updated_at DESC
-            LIMIT 2
+            LIMIT 8
             "#,
             library_id.as_uuid(),
             excluding_path_norm,
             fingerprint.size as i64,
             fingerprint_mtime,
-            fingerprint.weak_hash.as_deref()
+            fingerprint.weak_hash.as_deref(),
+            place,
         )
         .fetch_all(self.pool())
         .await
@@ -1306,7 +1339,8 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             return Ok(0);
         }
 
-        let result = sqlx::query!(
+        let mut transaction = self.pool().begin().await?;
+        let gone = sqlx::query_scalar!(
             r#"
             UPDATE media_files
             SET is_available = FALSE,
@@ -1316,12 +1350,13 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             WHERE library_id = $1
               AND file_path = ANY($2)
               AND is_available = TRUE
+            RETURNING id
             "#,
             library_id.as_uuid(),
             &paths,
             reason
         )
-        .execute(self.pool())
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -1329,8 +1364,10 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                 library_id, e
             ))
         })?;
+        go_by_other_files(&mut transaction, &gone).await?;
+        transaction.commit().await?;
 
-        Ok(result.rows_affected())
+        Ok(gone.len() as u64)
     }
 
     async fn mark_missing_by_paths(
@@ -1504,7 +1541,8 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             .map(|prefix| prefix.trim_end_matches('/').to_owned())
             .collect();
 
-        let result = sqlx::query!(
+        let mut transaction = self.pool().begin().await?;
+        let gone = sqlx::query_scalar!(
             r#"
             WITH target_prefixes AS (
                 SELECT root,
@@ -1520,12 +1558,13 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             WHERE mf.library_id = $1
               AND mf.is_available = TRUE
               AND (mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix))
+            RETURNING mf.id
             "#,
             library_id.as_uuid(),
             reason,
             &roots
         )
-        .execute(self.pool())
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -1533,8 +1572,10 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                 library_id, e
             ))
         })?;
+        go_by_other_files(&mut transaction, &gone).await?;
+        transaction.commit().await?;
 
-        Ok(result.rows_affected())
+        Ok(gone.len() as u64)
     }
 
     async fn delete_folder_inventory_by_prefixes(
@@ -1578,7 +1619,11 @@ impl MissingMediaRepository for PostgresMediaRepository {
               AND ($5 OR NOT EXISTS (
                   SELECT
                   FROM library_scan_runs run
-                  WHERE run.library_id = mf.library_id
+                  WHERE (
+                        run.library_id = mf.library_id
+                        OR ferrex.place_in(run.library_id, mf.file_path)
+                            <> mf.file_path
+                    )
                     AND run.mode <> 'scheduled'
                     AND (
                         run.status IN ('pending', 'running', 'paused')
@@ -1636,6 +1681,14 @@ impl MissingMediaRepository for PostgresMediaRepository {
 
         let ids: Vec<Uuid> = files.iter().map(|file| file.id).collect();
         let mut transaction = self.pool().begin().await?;
+        // Whoever stores files takes them before the catalog as well.
+        sqlx::query!(
+            "SELECT id FROM media_files WHERE id = ANY($1)
+             ORDER BY id FOR NO KEY UPDATE",
+            &ids,
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
         let tombstoned = sqlx::query_scalar!(
             r#"
             UPDATE media_files
@@ -1661,6 +1714,8 @@ impl MissingMediaRepository for PostgresMediaRepository {
                 e
             ))
         })?;
+
+        go_by_other_files(&mut transaction, &tombstoned).await?;
 
         let mut folders: BTreeMap<LibraryId, Vec<&Path>> = BTreeMap::new();
         for file in files.iter().filter(|file| tombstoned.contains(&file.id)) {
@@ -1711,4 +1766,200 @@ impl MissingMediaRepository for PostgresMediaRepository {
         self.mark_missing_by_prefixes(library_id, paths.collect())
             .await
     }
+
+    async fn miss_outside(
+        &self,
+        library_id: LibraryId,
+        library_roots: &[String],
+        places: &[String],
+    ) -> Result<u64> {
+        let library = library_id.to_uuid();
+        let places = places.iter();
+        let places: Vec<String> = places
+            .map(|place| format!("{}/", place.trim_end_matches('/')))
+            .collect();
+        let mut missed = 0;
+        loop {
+            let some = retry_transaction(
+                self.pool(),
+                TransactionIsolation::ReadCommitted,
+                "miss_outside",
+                |tx| {
+                    let roots = library_roots.to_vec();
+                    let places = places.clone();
+                    Box::pin(async move {
+                        miss_some(tx, library, &roots, &places).await
+                    })
+                },
+            )
+            .await?;
+            if some == 0 {
+                break;
+            }
+            missed += some;
+        }
+        sqlx::query!(
+            r#"
+            WITH outside AS (
+                SELECT problem.id
+                FROM ferrex.libraries library
+                JOIN ferrex.media_problems problem
+                  ON problem.library_id = library.id
+                WHERE library.id = $1 AND library.paths = $2
+                  AND problem.resolved_at IS NULL
+                  AND NOT (problem.path || '/') ^@ ANY($3::text[])
+                ORDER BY problem.path, problem.code
+                FOR UPDATE OF problem
+            )
+            UPDATE ferrex.media_problems problem
+            SET resolved_at = NOW()
+            FROM outside
+            WHERE problem.id = outside.id
+            "#,
+            library,
+            library_roots,
+            &places,
+        )
+        .execute(self.pool())
+        .await?;
+        // A series that comes back in time is as it was, so what is known
+        // about its folder goes with its last file. What was decided about a
+        // film goes with its file anyway, or comes back with it.
+        sqlx::query!(
+            r#"
+            DELETE FROM ferrex.match_decisions decision
+            USING ferrex.libraries library
+            WHERE library.id = $1 AND library.paths = $2
+              AND decision.library_id = library.id
+              AND decision.file_id IS NULL
+              AND NOT (decision.path || '/') ^@ ANY($3::text[])
+              AND NOT EXISTS (
+                  SELECT
+                  FROM ferrex.media_files file
+                  WHERE file.library_id = $1 AND file.is_available
+                    AND file.file_path ^@ (decision.path || '/')
+              )
+            "#,
+            library,
+            library_roots,
+            &places,
+        )
+        .execute(self.pool())
+        .await?;
+        sqlx::query!(
+            r#"
+            DELETE FROM ferrex.series_scan_state folder
+            USING ferrex.libraries library
+            WHERE library.id = $1 AND library.paths = $2
+              AND folder.library_id = library.id
+              AND NOT (folder.series_root_path || '/') ^@ ANY($3::text[])
+              AND NOT EXISTS (
+                  SELECT
+                  FROM ferrex.media_files file
+                  WHERE file.library_id = $1 AND file.is_available
+                    AND file.file_path ^@ (folder.series_root_path || '/')
+              )
+            "#,
+            library,
+            library_roots,
+            &places,
+        )
+        .execute(self.pool())
+        .await?;
+        sqlx::query!(
+            r#"
+            DELETE FROM ferrex.scan_cursors cursor
+            USING ferrex.libraries library
+            WHERE library.id = $1 AND library.paths = $2
+              AND cursor.library_id = library.id
+              AND NOT (cursor.folder_path_norm || '/') ^@ ANY($3::text[])
+            "#,
+            library,
+            library_roots,
+            &places,
+        )
+        .execute(self.pool())
+        .await?;
+        Ok(missed)
+    }
+}
+
+/// Marks some of the files that lie in none of these places as missing. It
+/// takes the files before the catalog, as everybody does who stores some, and
+/// lets the others have both again soon.
+async fn miss_some(
+    connection: &mut PgConnection,
+    library: Uuid,
+    library_roots: &[String],
+    places: &[String],
+) -> Result<u64> {
+    let outside = sqlx::query_scalar!(
+        r#"
+        SELECT file.id
+        FROM libraries library
+        JOIN media_files file ON file.library_id = library.id
+        WHERE library.id = $1 AND library.paths = $2
+          AND file.is_available AND file.missing_since IS NULL
+          AND NOT file.file_path ^@ ANY($3::text[])
+        ORDER BY file.id
+        LIMIT 256
+        FOR NO KEY UPDATE OF file
+        "#,
+        library,
+        library_roots,
+        places,
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    if outside.is_empty() {
+        return Ok(0);
+    }
+    let missed = sqlx::query!(
+        "UPDATE media_files
+         SET missing_since = NOW(), updated_at = NOW()
+         WHERE id = ANY($1)",
+        &outside,
+    )
+    .execute(connection)
+    .await?;
+    Ok(missed.rows_affected())
+}
+
+/// These files have left. A title that is in another file as well goes by that
+/// one from now on, so it only leaves with its last file.
+async fn go_by_other_files(
+    connection: &mut PgConnection,
+    left: &[Uuid],
+) -> Result<()> {
+    sqlx::query!(
+        r#"
+        WITH films AS (
+            UPDATE movie_references film
+            SET file_id = other.file_id
+            FROM (
+                SELECT DISTINCT ON (film.id) film.id, file.id AS file_id
+                FROM movie_references film
+                JOIN media_files file ON file.media_id = film.id
+                WHERE film.file_id = ANY($1) AND file.is_available
+                ORDER BY film.id, file.discovered_at DESC
+            ) other
+            WHERE film.id = other.id
+        )
+        UPDATE episode_references episode
+        SET file_id = other.file_id
+        FROM (
+            SELECT DISTINCT ON (episode.id) episode.id, file.id AS file_id
+            FROM episode_references episode
+            JOIN episode_file_memberships copy ON copy.episode_id = episode.id
+            JOIN media_files file ON file.id = copy.file_id
+            WHERE episode.file_id = ANY($1) AND file.is_available
+            ORDER BY episode.id, file.discovered_at DESC
+        ) other
+        WHERE episode.id = other.id
+        "#,
+        left,
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
 }

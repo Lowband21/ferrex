@@ -443,9 +443,10 @@ pub trait MatchLog: Send + Sync {
         path: &str,
     ) -> Result<Option<u64>>;
 
-    /// The title that one of them had when somebody ignored it. It goes on to
-    /// have that one, also after it was away.
-    async fn ignored(
+    /// The title that one of them had when somebody ignored it, or before its
+    /// folder came to this library or to another disk. It goes on to have that
+    /// one, also after it was away.
+    async fn before(
         &self,
         library_id: LibraryId,
         path: &str,

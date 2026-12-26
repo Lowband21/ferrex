@@ -1,11 +1,12 @@
-//! Films whose files turn out to have another title.
+//! Films whose files turn out to have another title, or come from another
+//! library.
 
 use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
 use super::{
-    Change, Tx, changed, lock_catalog, number, remove_files, set_media,
+    Change, Tx, changed, lock_catalog, number, remove_files, series, set_media,
 };
 use crate::{
     database::repositories::{
@@ -17,9 +18,10 @@ use crate::{
     types::media::MovieReference,
 };
 
-/// A film file that had another title until now.
+/// A film file that had another title until now, or was in another library.
 pub(crate) struct FilmChange {
     old: Was,
+    library: Uuid,
     /// Those that get the title.
     files: Vec<Uuid>,
     /// The old film has other files, too.
@@ -28,8 +30,9 @@ pub(crate) struct FilmChange {
     renamed: bool,
 }
 
-/// Makes room for a film if its file had another title until now. This comes
-/// before the film is stored, and [`FilmChange::finish`] comes after that.
+/// Makes room for a film if its file had another title until now, or is still
+/// in a library that has none of its folders any more. This comes before the
+/// film is stored, and [`FilmChange::finish`] comes after that.
 pub(crate) async fn prepare(
     tx: &mut Tx<'_>,
     movie: &MovieReference,
@@ -38,14 +41,15 @@ pub(crate) async fn prepare(
     let path = movie.file.path.to_string_lossy();
     let path: &str = &path;
     let tmdb_id = number(movie.tmdb_id)?;
-    let old = sqlx::query_scalar!(
+    let file = sqlx::query!(
         r#"
-        SELECT film.id
+        SELECT file.id, file.library_id, film.id AS "film?"
         FROM ferrex.media_files file
-        JOIN ferrex.movie_references film
+        LEFT JOIN ferrex.movie_references film
           ON film.id = file.media_id AND film.library_id = file.library_id
-        WHERE file.library_id = $1 AND file.file_path = $2
-          AND film.tmdb_id <> $3
+        WHERE file.file_path = $2
+          AND CASE WHEN file.library_id = $1 THEN film.tmdb_id <> $3
+              ELSE ferrex.place_in(file.library_id, $2) = $2 END
         "#,
         library,
         path,
@@ -53,7 +57,14 @@ pub(crate) async fn prepare(
     )
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(old) = old else { return Ok(None) };
+    let Some(file) = file else { return Ok(None) };
+    let Some(old) = file.film else {
+        // It was an episode there, and nothing about that is true for a film.
+        series::take_over(tx, library, path).await?;
+        remove_files(tx, &[file.id]).await?;
+        return Ok(None);
+    };
+    let is_here = file.library_id == library;
 
     // Whoever stores a title locks its files first, then the catalog, and then
     // the title and accounts. What people decided comes after that.
@@ -66,7 +77,7 @@ pub(crate) async fn prepare(
     .fetch_optional(&mut **tx)
     .await?;
     let old = match film {
-        Some(now) if now == tmdb_id => return Ok(None),
+        Some(now) if now == tmdb_id && is_here => return Ok(None),
         Some(now) => Was {
             id: old,
             tmdb_id: now.unsigned_abs(),
@@ -82,7 +93,18 @@ pub(crate) async fn prepare(
     .fetch_optional(&mut **tx)
     .await?;
     carried::lock_accounts(tx).await?;
-    let renamed = !stays && known.is_none();
+    if !is_here {
+        // This library has decided for itself what they are.
+        sqlx::query!(
+            "DELETE FROM ferrex.match_decisions
+             WHERE file_id = ANY($1) AND library_id = $2",
+            &files,
+            file.library_id,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    let renamed = is_here && !stays && known.is_none();
     if renamed {
         sqlx::query!(
             "UPDATE ferrex.movie_references SET tmdb_id = $2 WHERE id = $1",
@@ -94,6 +116,7 @@ pub(crate) async fn prepare(
     }
     Ok(Some(FilmChange {
         old,
+        library,
         files,
         stays,
         renamed,
@@ -149,8 +172,8 @@ pub(crate) async fn take_away(
 
 /// Locks the files of a film. Returns those that go where this one goes, and
 /// whether there are others. Versions of the film beside it go along, unless
-/// somebody wants another title for them, and a file that is gone does not
-/// hold a film back.
+/// somebody wants another title for them, or they are still in another library.
+/// A file that is gone does not hold a film back.
 async fn files_of(
     tx: &mut Tx<'_>,
     film: Uuid,
@@ -159,8 +182,17 @@ async fn files_of(
     let library = movie.library_id.to_uuid();
     let path = movie.file.path.to_string_lossy();
     let files = sqlx::query!(
-        "SELECT id, file_path, is_available FROM ferrex.media_files
-         WHERE media_id = $1 ORDER BY id FOR UPDATE",
+        r#"
+        SELECT id, file_path, library_id,
+               is_available AND (
+                   missing_since IS NULL
+                   OR ferrex.place_in(library_id, file_path) <> file_path
+               ) AS "counts!"
+        FROM ferrex.media_files
+        WHERE media_id = $1
+        ORDER BY id
+        FOR UPDATE
+        "#,
         film,
     )
     .fetch_all(&mut **tx)
@@ -173,7 +205,8 @@ async fn files_of(
         let chosen =
             chosen_on(tx, library, Subject::Film, &file.file_path).await?;
         let goes = match chosen {
-            _ if !file.is_available || file.file_path == path => true,
+            _ if !file.counts || file.file_path == path => true,
+            _ if file.library_id != library => false,
             Some(chosen) => chosen.tmdb_id == Some(movie.tmdb_id),
             None => same_film(&file.file_path, &path),
         };
@@ -265,11 +298,12 @@ impl FilmChange {
         chosen: Option<&Chosen>,
     ) -> Result<()> {
         if !self.renamed {
-            set_media(tx, &self.files, film.id).await?;
+            set_media(tx, &self.files, film.id, self.library).await?;
         }
         let change = Change {
             old: self.old,
             new: film.id,
+            library: self.library,
             seasons: Vec::new(),
             moves: vec![Move {
                 from: Watchable::film(self.old.id, self.old.tmdb_id),

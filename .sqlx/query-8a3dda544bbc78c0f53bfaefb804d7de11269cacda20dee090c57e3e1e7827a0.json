@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM ferrex.series_scan_state folder\n            USING ferrex.libraries library\n            WHERE library.id = $1 AND library.paths = $2\n              AND folder.library_id = library.id\n              AND NOT (folder.series_root_path || '/') ^@ ANY($3::text[])\n              AND NOT EXISTS (\n                  SELECT\n                  FROM ferrex.media_files file\n                  WHERE file.library_id = $1 AND file.is_available\n                    AND file.file_path ^@ (folder.series_root_path || '/')\n              )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a3dda544bbc78c0f53bfaefb804d7de11269cacda20dee090c57e3e1e7827a0"
+}

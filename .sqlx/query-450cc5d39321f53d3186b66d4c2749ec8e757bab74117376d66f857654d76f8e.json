@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH target_prefixes AS (\n                SELECT root,\n                       root || '/' AS child_prefix\n                FROM UNNEST($3::text[]) AS root\n            )\n            UPDATE media_files AS mf\n            SET is_available = FALSE,\n                tombstoned_at = COALESCE(tombstoned_at, NOW()),\n                tombstone_reason = $2,\n                updated_at = NOW()\n            FROM target_prefixes AS p\n            WHERE mf.library_id = $1\n              AND mf.is_available = TRUE\n              AND (mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix))\n            RETURNING mf.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "450cc5d39321f53d3186b66d4c2749ec8e757bab74117376d66f857654d76f8e"
+}

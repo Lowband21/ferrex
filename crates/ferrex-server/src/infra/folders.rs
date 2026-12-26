@@ -11,8 +11,9 @@ use ferrex_core::{
         content_access::AuthorizedCorpus, scan::actors::folder::is_hidden,
     },
     error::Result,
-    types::LibraryId,
+    types::{Library, LibraryId},
 };
+use futures::future::join_all;
 use rustix::fs::{Access, access};
 use sqlx::PgPool;
 use std::{
@@ -302,6 +303,30 @@ impl LibraryFolders {
             .peekable();
         near.peek().is_some() && near.all(|(_, seen)| !seen)
     }
+}
+
+/// One of `mine` that another library has as well, or that lies around or in one
+/// of its folders, and the name of that one there. A link does not hide where
+/// it leads.
+pub async fn shared<'a>(
+    others: impl Iterator<Item = &'a Library>,
+    mine: &'a [PathBuf],
+) -> Option<(&'a Library, &'a Path, &'a Path)> {
+    if mine.is_empty() {
+        return None;
+    }
+    let all: Vec<_> = others
+        .flat_map(|other| other.paths.iter().map(move |path| (other, path)))
+        .collect();
+    let real = join_all(all.iter().map(|(_, path)| really(path))).await;
+    all.iter().zip(&real).find_map(|(&(other, theirs), real)| {
+        let one = mine.iter().find(|one| {
+            [theirs, real].iter().any(|theirs| {
+                one.starts_with(theirs) || theirs.starts_with(one)
+            })
+        })?;
+        Some((other, theirs.as_path(), one.as_path()))
+    })
 }
 
 /// Where a path leads, or the path itself if nobody can tell.

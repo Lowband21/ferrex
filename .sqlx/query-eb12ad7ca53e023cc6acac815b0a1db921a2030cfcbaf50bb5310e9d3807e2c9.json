@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM ferrex.match_decisions decision\n            USING ferrex.libraries library\n            WHERE library.id = $1 AND library.paths = $2\n              AND decision.library_id = library.id\n              AND decision.file_id IS NULL\n              AND NOT (decision.path || '/') ^@ ANY($3::text[])\n              AND NOT EXISTS (\n                  SELECT\n                  FROM ferrex.media_files file\n                  WHERE file.library_id = $1 AND file.is_available\n                    AND file.file_path ^@ (decision.path || '/')\n              )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb12ad7ca53e023cc6acac815b0a1db921a2030cfcbaf50bb5310e9d3807e2c9"
+}

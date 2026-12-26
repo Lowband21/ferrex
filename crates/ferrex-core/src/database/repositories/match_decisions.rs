@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     match_hints,
-    match_verdicts::{chosen_on, found, ignored_title},
+    match_verdicts::{chosen_on, found, title_before},
 };
 use crate::{
     domain::scan::actors::provider::{
@@ -565,12 +565,12 @@ impl MatchLog for MatchDecisions {
         Ok(chosen.and_then(|chosen| chosen.tmdb_id))
     }
 
-    async fn ignored(
+    async fn before(
         &self,
         library_id: LibraryId,
         path: &str,
     ) -> Result<Option<u64>> {
-        ignored_title(&self.pool, library_id.to_uuid(), path).await
+        title_before(&self.pool, library_id.to_uuid(), path).await
     }
 
     async fn hinted(&self, path: &str) -> Result<Vec<ProviderId>> {

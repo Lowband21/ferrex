@@ -4,18 +4,21 @@
 //! of an episode, and the other series has it, the episode gets its details at
 //! once. All other files leave the library for the moment, and the next scan
 //! finds out what they are.
+//!
+//! To another library, a series goes file by file, as a scan stores them there.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    Change, Tx, changed, lock_catalog, number, remove_files, set_media,
+    Change, Tx, changed, film, lock_catalog, number, remove_files, set_media,
 };
 use crate::{
     database::{
@@ -38,24 +41,36 @@ use crate::{
     error::Result,
     types::{
         details::{EpisodeDetails, SeasonDetails},
-        ids::SeriesID,
+        ids::{EpisodeID, SeriesID},
+        media::EpisodeReference,
     },
 };
 
 /// An episode, and one of the files that it is in.
 struct Held {
     episode: Uuid,
+    season_id: Uuid,
     season: i16,
     number: i16,
     file: Uuid,
     path: String,
     is_available: bool,
+    /// The file is about to leave, because its folder has left the library.
+    is_leaving: bool,
     /// The file goes by this episode, and not by another one that is in it.
     is_first: bool,
     /// How the file says which episode it is.
     source: Option<Value>,
     /// Somebody made it up, so that no catalog has it.
     is_local: bool,
+}
+
+impl Held {
+    /// This episode, or the one with the same number of another series.
+    fn watchable(&self, id: Uuid, series: u64) -> Watchable {
+        let season = self.season.unsigned_abs();
+        Watchable::episode(id, series, season, self.number.unsigned_abs())
+    }
 }
 
 /// Gives the folder of a series the title that somebody chose for it.
@@ -154,6 +169,7 @@ pub(crate) async fn retitle(
     let change = Change {
         old,
         new: id,
+        library,
         seasons: seasons.into_iter().map(|row| (row.old, row.new)).collect(),
         moves,
         stays,
@@ -265,6 +281,11 @@ async fn leave(tx: &mut Tx<'_>, series: Uuid, files: &[Uuid]) -> Result<()> {
             FROM ferrex.episode_file_memberships member
             JOIN ferrex.media_files file ON file.id = member.file_id
             WHERE member.file_id <> ALL($2)
+              AND member.episode_id IN (
+                  SELECT id
+                  FROM ferrex.episode_references
+                  WHERE series_id = $1 AND file_id = ANY($2)
+              )
             ORDER BY member.episode_id, file.is_available DESC,
                      member.file_id
         ) other
@@ -332,9 +353,13 @@ async fn held(tx: &mut Tx<'_>, series: Uuid) -> Result<Vec<Held>> {
     Ok(sqlx::query_as!(
         Held,
         r#"
-        SELECT episode.id AS episode, episode.season_number AS season,
+        SELECT episode.id AS episode, episode.season_id,
+               episode.season_number AS season,
                episode.episode_number AS number, file.id AS file,
                file.file_path AS path, file.is_available,
+               file.missing_since IS NOT NULL
+                   AND ferrex.place_in(file.library_id, file.file_path)
+                       = file.file_path AS "is_leaving!",
                file.media_id = episode.id AS "is_first!",
                copy.source AS "source?",
                COALESCE(about.tmdb_id = 0, false) AS "is_local!"
@@ -509,14 +534,9 @@ impl<'a> Retitling<'a> {
                 let tmdb_id = self.found.series.tmdb_id;
                 persist_episode_metadata(tx, into.id, tmdb_id, details).await?;
             }
-            let watchable = |series, id| {
-                let season = one.season.unsigned_abs();
-                let number = one.number.unsigned_abs();
-                Watchable::episode(id, series, season, number)
-            };
             self.moves.push(Move {
-                from: watchable(self.old.tmdb_id, one.episode),
-                into: watchable(self.found.series.tmdb_id, into.id),
+                from: one.watchable(one.episode, self.old.tmdb_id),
+                into: one.watchable(into.id, self.found.series.tmdb_id),
             });
         }
         Ok(())
@@ -689,7 +709,7 @@ impl<'a> Retitling<'a> {
         .await?;
         let first = files.iter().filter(|held| held.is_first);
         let first: Vec<_> = first.map(|held| held.file).collect();
-        set_media(tx, &first, id).await?;
+        set_media(tx, &first, id, self.library).await?;
         Ok(Moved {
             id,
             is_new: known.is_none(),
@@ -701,4 +721,182 @@ struct Moved {
     id: Uuid,
     /// The other series did not have it.
     is_new: bool,
+}
+
+/// An episode file that was in another library until now.
+pub(crate) struct Arrival {
+    file: Uuid,
+    /// The series there, and the episodes of it that are in this file.
+    old: Was,
+    /// When that series was new.
+    added: DateTime<Utc>,
+    episodes: Vec<Held>,
+    /// Episodes of that series that are in other files, too.
+    stay: HashSet<Uuid>,
+}
+
+/// Takes an episode file out of another library that has none of its folders
+/// any more. This comes before it is stored, and [`Arrival::finish`] comes
+/// after that.
+pub(crate) async fn take_over(
+    tx: &mut Tx<'_>,
+    library: Uuid,
+    path: &str,
+) -> Result<Option<Arrival>> {
+    let file = sqlx::query!(
+        r#"
+        SELECT file.id, file.library_id, episode.series_id AS "series?"
+        FROM ferrex.media_files file
+        LEFT JOIN ferrex.episode_references episode
+          ON episode.id = file.media_id
+        WHERE file.file_path = $2 AND file.library_id <> $1
+          AND ferrex.place_in(file.library_id, $2) = $2
+        "#,
+        library,
+        path,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(file) = file else { return Ok(None) };
+    let Some(series) = file.series else {
+        // It was a film there, and nothing about that is true for an episode.
+        film::take_away(tx, file.library_id, &[path.to_owned()]).await?;
+        remove_files(tx, &[file.id]).await?;
+        return Ok(None);
+    };
+    sqlx::query!(
+        "SELECT id FROM ferrex.media_files
+         WHERE id IN (
+             SELECT other.file_id
+             FROM ferrex.episode_file_memberships own
+             JOIN ferrex.episode_file_memberships other USING (episode_id)
+             WHERE own.file_id = $1
+         )
+         ORDER BY id FOR UPDATE",
+        file.id,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    lock_catalog(tx).await?;
+    let known = sqlx::query!(
+        r#"
+        SELECT COALESCE(tmdb_id, 0) AS "tmdb_id!", discovered_at
+        FROM ferrex.series
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        series,
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(changed)?;
+    let old = Was {
+        id: series,
+        tmdb_id: known.tmdb_id.unsigned_abs(),
+    };
+    carried::lock_accounts(tx).await?;
+    let (episodes, others): (Vec<_>, Vec<_>) = held(tx, series)
+        .await?
+        .into_iter()
+        .partition(|one| one.file == file.id);
+    if episodes.is_empty() {
+        return Err(changed());
+    }
+    leave(tx, series, &[file.id]).await?;
+    sqlx::query!(
+        "DELETE FROM ferrex.episode_file_memberships WHERE file_id = $1",
+        file.id,
+    )
+    .execute(&mut **tx)
+    .await?;
+    if others.is_empty() {
+        sqlx::query!(
+            r#"
+            WITH series AS (DELETE FROM ferrex.series WHERE id = $1),
+            decisions AS (
+                DELETE FROM ferrex.match_decisions
+                WHERE media_id = $1 AND library_id = $2
+            )
+            DELETE FROM ferrex.series_scan_state WHERE series_id = $1
+            "#,
+            series,
+            file.library_id,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    let stay = others.iter();
+    let stay = stay.filter(|one| one.is_available && !one.is_leaving);
+    Ok(Some(Arrival {
+        file: file.id,
+        old,
+        added: known.discovered_at,
+        episodes,
+        stay: stay.map(|one| one.episode).collect(),
+    }))
+}
+
+impl Arrival {
+    /// Takes everything about the episodes along to those that were stored.
+    /// With the last ones goes what is about the series itself.
+    pub(crate) async fn finish(
+        self,
+        tx: &mut Tx<'_>,
+        stored: &[EpisodeReference],
+        ids: &[EpisodeID],
+    ) -> Result<()> {
+        let library = stored[0].library_id.to_uuid();
+        let tmdb_id = stored[0].tmdb_series_id;
+        set_media(tx, &[self.file], ids[0].to_uuid(), library).await?;
+        let (mut seasons, mut moves) = (Vec::new(), Vec::new());
+        for (episode, id) in stored.iter().zip(ids) {
+            let into = Watchable::episode(
+                id.to_uuid(),
+                tmdb_id,
+                episode.season_number.value(),
+                episode.episode_number.value(),
+            );
+            let mut all = self.episodes.iter();
+            let same =
+                all.find(|one| one.watchable(into.id(), tmdb_id) == into);
+            if let Some(one) = same {
+                let from = one.watchable(one.episode, self.old.tmdb_id);
+                moves.push(Move { from, into });
+                seasons.push((one.season_id, episode.season_id.to_uuid()));
+            }
+        }
+        // What people watched is known by the number at TMDB as well. If that
+        // is another one now, it can still count in a third library.
+        let (copied, moved): (Vec<_>, Vec<_>) =
+            moves.iter().copied().partition(|one| {
+                tmdb_id != self.old.tmdb_id
+                    || self.stay.contains(&one.from.id())
+            });
+        let change = Change {
+            old: self.old,
+            new: stored[0].series_id.to_uuid(),
+            library,
+            seasons,
+            moves,
+            stays: !self.stay.is_empty(),
+            is_elsewhere: false,
+        };
+        change.change_collections(tx).await?;
+        change.change_history(tx).await?;
+        // It is not new, it only was somewhere else.
+        sqlx::query!(
+            "UPDATE ferrex.series SET discovered_at = $2
+             WHERE id = $1 AND discovered_at > $2",
+            change.new,
+            self.added,
+        )
+        .execute(&mut **tx)
+        .await?;
+        for (moves, stays) in [(moved, false), (copied, true)] {
+            if !moves.is_empty() {
+                carried::carry(tx, &moves, stays).await?;
+            }
+        }
+        Ok(())
+    }
 }

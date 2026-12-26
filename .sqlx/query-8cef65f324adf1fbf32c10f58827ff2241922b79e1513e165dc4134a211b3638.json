@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH going AS (\n            SELECT event.owner_id, event.event_id, event.media_id,\n                   move.into_key, move.into_media, move.number,\n                   event.kind = 'baseline' AND EXISTS (\n                       SELECT\n                       FROM ferrex.watch_events known\n                       WHERE known.owner_id = event.owner_id\n                         AND known.canonical_media_key = move.into_key\n                         AND known.kind = 'baseline'\n                         AND known.event_id <> event.event_id\n                   ) AS repeated\n            FROM unnest($1::text[], $2::jsonb[], $3::text[], $4::jsonb[])\n                 WITH ORDINALITY\n                 AS move(from_key, from_media, into_key, into_media, number)\n            JOIN ferrex.watch_events event\n              ON event.canonical_media_key = move.from_key\n             AND event.media_id = move.from_media\n            -- One command can have been about both of them.\n            WHERE NOT EXISTS (\n                SELECT\n                FROM ferrex.watch_events known\n                WHERE known.owner_id = event.owner_id\n                  AND known.command_id = event.command_id\n                  AND known.canonical_media_key = move.into_key\n                  AND known.event_id <> event.event_id\n            )\n        )\n        UPDATE ferrex.watch_events event\n        SET canonical_media_key = going.into_key,\n            media_id = going.into_media,\n            kind = CASE WHEN going.repeated THEN 'legacy_watched'\n                   ELSE event.kind END,\n            count_contribution = CASE WHEN going.repeated THEN 0\n                                 ELSE event.count_contribution END\n        FROM going\n        WHERE event.owner_id = going.owner_id\n          AND event.event_id = going.event_id\n        RETURNING event.owner_id, event.event_id,\n                  going.media_id AS \"media_id!\", going.number AS \"number!\",\n                  going.repeated AS \"repeated!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "event_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "number!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "repeated!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "JsonbArray",
+        "TextArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "8cef65f324adf1fbf32c10f58827ff2241922b79e1513e165dc4134a211b3638"
+}

@@ -2448,6 +2448,17 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
                 UNION ALL
                 SELECT * FROM trgm
             ) combined
+            -- A text can outlive its title, such as when the folder has gone to
+            -- another library.
+            WHERE EXISTS (
+                SELECT 1 FROM movie_references WHERE id = combined.media_id
+                UNION ALL
+                SELECT 1 FROM series WHERE id = combined.media_id
+                UNION ALL
+                SELECT 1 FROM season_references WHERE id = combined.media_id
+                UNION ALL
+                SELECT 1 FROM episode_references WHERE id = combined.media_id
+            )
             GROUP BY media_id, media_type, library_id, title, summary, search_excerpt
             ORDER BY max(rank) DESC, title ASC, media_id ASC
             LIMIT $5
@@ -2474,22 +2485,16 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
             let rank = row.rank;
 
             let media_id = media_id_from_parts(&media_type, media_uuid);
-            let media_ref_row = fetch_media_ref_row(
+            let Some(media_ref_row) = fetch_media_ref_row(
                 pool,
                 &media_id,
                 Some(LibraryId(library_id)),
             )
             .await?
-            .unwrap_or(MediaRefRow {
-                media_id,
-                library_id: LibraryId(library_id),
-                title: title.clone(),
-                year: None,
-                poster_iid: None,
-                overview: None,
-                runtime_seconds: None,
-                release_date: None,
-            });
+            else {
+                // It has gone just now.
+                continue;
+            };
             let artifact_ids = if request.include_artifacts {
                 active_artifact_ids_for_media(
                     pool,

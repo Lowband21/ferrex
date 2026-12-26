@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM scan_cursors\n                 WHERE library_id = $1\n                   AND (folder_path_norm || '/') ^@ ANY($2::text[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8827d44f16ce837c1016963ed67c4292d9faa5839d865611da6eea01cb4a8dfb"
+}

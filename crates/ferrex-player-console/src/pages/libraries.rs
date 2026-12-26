@@ -389,6 +389,11 @@ fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
             .align_y(Alignment::Center);
         ruled(kit, line).into()
     });
+    let leaving = draft.leaving().map(|words| {
+        surface(Paint::none(), prose(kit, words, Type::Small, Ink::Dim))
+            .padding(kit.pad(space::GAP, space::EDGE))
+            .width(Length::Fill)
+    });
     let look = action(kit, "Add a folder")
         .icon(Icon::FolderPlus)
         .id("library:folder")
@@ -457,6 +462,7 @@ fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
         .push(head)
         .push(title(kit, "Folders"))
         .extend(folders)
+        .push(leaving)
         .push(chooser)
         .push(title(kit, "Scanning"))
         .push(rules);

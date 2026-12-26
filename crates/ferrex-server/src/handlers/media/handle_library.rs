@@ -45,6 +45,7 @@ use crate::infra::{
     content_negotiation::{AcceptedFormat, RKYV_OCTET_STREAM_MIME, WireFormat},
     demo_mode,
     errors::AppError,
+    folders,
 };
 
 use ferrex_core::domain::scan::orchestration::LibraryActorConfig;
@@ -1157,6 +1158,23 @@ async fn configured_roots(
     Ok(resolved)
 }
 
+/// What speaks against the folders of a library if another one has them too. A
+/// file can only be in one.
+async fn belongs_to_another(
+    state: &AppState,
+    library: &Library,
+) -> Option<String> {
+    let all = state.unit_of_work().libraries.list_libraries().await;
+    let all = match all {
+        Ok(all) => all,
+        Err(error) => return Some(error.to_string()),
+    };
+    let others = all.iter().filter(|other| other.id != library.id);
+    let (_, _, mine) = folders::shared(others, &library.paths).await?;
+    let folder = mine.display();
+    Some(format!("Files in {folder} belong to another library"))
+}
+
 /// Create a new library
 pub async fn create_library_handler(
     State(state): State<AppState>,
@@ -1206,6 +1224,9 @@ pub async fn create_library_handler(
         max_retry_attempts: request.max_retry_attempts,
         movie_ref_batch_size,
     };
+    if let Some(message) = belongs_to_another(&state, &library).await {
+        return Ok(Json(ApiResponse::error(message)));
+    }
 
     match add_library(&state, &author, library, request.start_scan).await {
         Ok(id) => Ok(Json(ApiResponse::success(id.to_string()))),
@@ -1245,20 +1266,25 @@ pub(crate) async fn add_library(
     info!(%id, name = library.name, scan, "library created");
     state.connections().look_soon();
     if scan {
-        let started = scans
-            .start_library_scan(id, None, ScanRunMode::Manual)
-            .await;
-        match started {
-            Ok(scan) => warn_unrecorded(
-                record_scan(state, author, id, ScanCommand::Start, Some(&scan))
-                    .await,
-            ),
-            Err(error) => {
-                warn!(%id, %error, "cannot scan the new library yet");
-            }
-        }
+        scan_folders(state, author, id).await;
     }
     Ok(id)
+}
+
+/// Scans a library that has other folders than before. It has them even if
+/// nobody can scan it yet.
+async fn scan_folders(state: &AppState, author: &Author, id: LibraryId) {
+    match state.scan_control().scan_anew(id).await {
+        Ok(scan) if scan.disposition == ScanStartDisposition::Created => {
+            let start = ScanCommand::Start;
+            warn_unrecorded(
+                record_scan(state, author, id, start, Some(&scan)).await,
+            );
+        }
+        // Somebody else has just started one.
+        Ok(_) => {}
+        Err(error) => warn!(%id, %error, "cannot scan the library yet"),
+    }
 }
 
 /// Update an existing library
@@ -1314,6 +1340,9 @@ pub async fn update_library_handler(
             .eq(was.paths.iter().map(PathBuf::as_path))
         {
             library.paths = configured_roots(paths).await?;
+            if let Some(message) = belongs_to_another(&state, &library).await {
+                return Ok(Json(ApiResponse::error(message)));
+            }
         }
     }
     if let Some(scan_interval) = request.scan_interval_minutes {
@@ -1362,13 +1391,15 @@ pub(crate) async fn change_library(
     library: Library,
 ) -> Result<(), AppError> {
     let (id, watch) = (library.id, library.watch_for_changes);
-    let moved = was.paths != library.paths || was.watch_for_changes != watch;
+    let moved = was.paths != library.paths;
+    // Its folders can also have changed while it was off.
+    let scan = library.enabled && (moved || !was.enabled);
     let actor_config = actor_config_for_library(state, &library);
     let orchestrator = state.scan_control().orchestrator();
     libraries_by(state, author.clone())
         .update_library(was, library)
         .await?;
-    if moved {
+    if moved || was.watch_for_changes != watch {
         orchestrator.unregister_library_watch(id).await;
     }
     if let Err(error) = orchestrator.register_library(actor_config, watch).await
@@ -1381,6 +1412,11 @@ pub(crate) async fn change_library(
     }
     info!(%id, "library changed");
     state.connections().look_soon();
+    if scan {
+        // Whoever adds a folder waits for what is in it, and what is only in
+        // one that is left out has to leave.
+        scan_folders(state, author, id).await;
+    }
     Ok(())
 }
 

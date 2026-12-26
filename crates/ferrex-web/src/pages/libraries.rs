@@ -310,6 +310,9 @@ fn form(bench: Bench, draft: &Draft) -> Element {
             {name}
             h3 { "Folders" }
             {folders}
+            if let Some(words) = draft.leaving() {
+                p { class: "dim", "{words}" }
+            }
             if let Some(place) = &draft.place {
                 {choose_in(bench, draft, place)}
             } else {

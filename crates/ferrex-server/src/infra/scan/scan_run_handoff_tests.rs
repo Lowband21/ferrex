@@ -24,6 +24,7 @@ use ferrex_core::{
     types::{LibraryReference, LibraryType},
 };
 use sqlx::PgPool;
+use std::path::Path;
 
 struct ScanFixture {
     _tempdir: tempfile::TempDir,
@@ -1142,6 +1143,127 @@ async fn a_film_in_a_folder_to_skip_leaves_its_library(pool: PgPool) {
     orchestrator.shutdown().await.unwrap();
 }
 
+/// A film that the library knows from another folder.
+async fn insert_film(pool: &PgPool, library_id: LibraryId, film: &Path) {
+    let about = std::fs::metadata(film).unwrap();
+    let written: chrono::DateTime<Utc> = about.modified().unwrap().into();
+    sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size,fingerprint_mtime_ms) VALUES($1,$2,'movie',$3,'film.mkv',$4,$5)")
+        .bind(library_id.to_uuid())
+        .bind(Uuid::now_v7())
+        .bind(film.to_str().unwrap())
+        .bind(about.len() as i64)
+        .bind(written.timestamp_millis())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Whether the films are missed, by their paths.
+async fn missed(pool: &PgPool) -> Vec<(String, bool)> {
+    sqlx::query_as(
+        "SELECT file_path,missing_since IS NOT NULL FROM media_files WHERE is_available ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Somebody has moved the films of a library into other folders. A sweep does
+/// not come to all of them at once.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_sweep_misses_what_is_outside_when_it_has_read_all_folders(
+    pool: PgPool,
+) {
+    let fixture = scan_fixture(&pool).await;
+    fixture.orchestrator.shutdown().await.unwrap();
+    let library_id = fixture.library_id;
+    std::fs::create_dir(fixture.root.join("Another Movie")).unwrap();
+    let old = fixture.root.with_file_name("old");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("film.mkv"), b"film").unwrap();
+    insert_film(&pool, library_id, &old.join("film.mkv")).await;
+    let mut config = OrchestratorConfig::default();
+    config.maintenance.tick_interval_ms = 50;
+    config.maintenance.max_root_entries_per_library = 1;
+    let orchestrator = orchestrator_with(
+        config,
+        &pool,
+        &fixture.uow,
+        library_id,
+        &fixture.root,
+    )
+    .await;
+    orchestrator.start().await.unwrap();
+    swept(&pool, library_id).await;
+    assert!(!missed(&pool).await[0].1, "one folder is left");
+    make_due(&pool, library_id).await;
+    eventually("it is missed", async || {
+        missed(&pool).await[0].1.then_some(())
+    })
+    .await;
+    orchestrator.shutdown().await.unwrap();
+}
+
+/// Somebody leaves the old folder of a library out, and that is scanned. The
+/// new folder comes while it still is. Nobody knows what is in there before it
+/// has been read, so nothing is missed until then.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_that_a_library_gets_during_a_scan_is_read_as_well(
+    pool: PgPool,
+) {
+    let fixture = scan_fixture(&pool).await;
+    fixture.orchestrator.shutdown().await.unwrap();
+    let library_id = fixture.library_id;
+    let home = fixture.root.parent().unwrap().canonicalize().unwrap();
+    let [old, new, gone] =
+        ["old/Heat", "new/Heat", "old/Rocky"].map(|name| home.join(name));
+    for (folder, film) in [(&old, "Heat"), (&gone, "Another film")] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("film.mkv"), film).unwrap();
+        insert_film(&pool, library_id, &folder.join("film.mkv")).await;
+    }
+    let film = |folder: &Path| folder.join("film.mkv").display().to_string();
+    let films = |is_missed| [(film(&new), false), (film(&gone), is_missed)];
+
+    let (orchestrator, control) = restarted(&pool, &fixture).await;
+    let paused = async || {
+        let mode = ScanRunMode::Manual;
+        let scan = control.start_library_scan(library_id, None, mode).await;
+        let scan = scan.unwrap().scan_id;
+        control.pause_scan(library_id, &scan).await.unwrap();
+        scan
+    };
+    let scan = paused().await;
+    std::fs::create_dir(home.join("new")).unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    let libraries = &fixture.uow.libraries;
+    let was = libraries.get_library(library_id).await.unwrap().unwrap();
+    let mut library = was.clone();
+    library.paths.push(home.join("new"));
+    libraries.update_library(&was, library).await.unwrap();
+    control.resume_scan(library_id, &scan).await.unwrap();
+    scan_ready_folders(&orchestrator).await;
+    assert_eq!(ended(&pool, scan).await, "completed");
+    eventually("the new folder is read", async || {
+        scan_ready_folders(&orchestrator).await;
+        (missed(&pool).await[0].0 == film(&new)).then_some(())
+    })
+    .await;
+    assert_eq!(missed(&pool).await, films(false));
+
+    // Whoever saves other folders does not wait for a scan that is paused.
+    let scan = paused().await;
+    let next = control.scan_anew(library_id).await.unwrap().scan_id;
+    assert_eq!(ended(&pool, scan).await, "canceled");
+    scan_ready_folders(&orchestrator).await;
+    assert_eq!(ended(&pool, next).await, "completed");
+    eventually("the other film is missed", async || {
+        (missed(&pool).await == films(true)).then_some(())
+    })
+    .await;
+    orchestrator.shutdown().await.unwrap();
+}
+
 /// Somebody deletes a film and starts a scan of its library. The library does
 /// not list that folder any more, so the scan itself does not come to it. While
 /// it is paused, they give the folder of another film its proper name.
@@ -1190,17 +1312,7 @@ async fn a_manual_scan_notices_a_film_whose_folder_is_gone(pool: PgPool) {
     let [old, new] = ["Heat", "Heat (1995)"].map(|name| real.join(name));
     std::fs::create_dir(&old).unwrap();
     std::fs::write(old.join("film.mkv"), b"another film").unwrap();
-    let about = std::fs::metadata(old.join("film.mkv")).unwrap();
-    let written: chrono::DateTime<Utc> = about.modified().unwrap().into();
-    sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size,fingerprint_mtime_ms) VALUES($1,$2,'movie',$3,'film.mkv',$4,$5)")
-        .bind(library_id.to_uuid())
-        .bind(Uuid::now_v7())
-        .bind(old.join("film.mkv").to_str().unwrap())
-        .bind(about.len() as i64)
-        .bind(written.timestamp_millis())
-        .execute(&pool)
-        .await
-        .unwrap();
+    insert_film(&pool, library_id, &old.join("film.mkv")).await;
 
     let (orchestrator, control) = restarted(&pool, &fixture).await;
     let start = async || {

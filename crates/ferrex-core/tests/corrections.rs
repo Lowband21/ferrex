@@ -1,10 +1,12 @@
 #![cfg(all(feature = "database", feature = "scan-runtime"))]
-//! Films and series get the title that somebody chose, and take it back.
+//! Films and series get the title that somebody chose, take it back, and go to
+//! another library with everything that is about them.
 
 use chrono::Utc;
 use ferrex_core::{
     database::{
         repositories::{
+            library::PostgresLibraryRepository,
             match_decisions::MatchDecisions,
             match_verdicts::{
                 ChosenTitle, KeptVerdict, MatchVerdicts, Place, Verdict,
@@ -13,8 +15,12 @@ use ferrex_core::{
             media_problems::MediaProblems,
             media_references::PostgresMediaReferencesRepository,
         },
-        repository_ports::media_references::{
-            FoundSeason, FoundSeries, MediaReferencesRepository,
+        repository_ports::{
+            library::LibraryRepository,
+            media_references::{
+                ANOTHER_LIBRARY_HAS_IT, FoundSeason, FoundSeries,
+                MediaReferencesRepository,
+            },
         },
     },
     domain::scan::{
@@ -23,9 +29,13 @@ use ferrex_core::{
             decision::{Candidate, Decision, Grade, MatchLog, Reason},
             evidence::{Said, Subject},
         },
-        orchestration::{FolderDeltaRepository, problem::MediaProblemLog},
+        orchestration::{
+            FolderDeltaRepository,
+            missing::MissingMediaRepository,
+            problem::{FileStamp, Ignored, IgnoredFile, MediaProblemLog},
+        },
     },
-    error::Result,
+    error::{MediaError, Result},
     traits::prelude::MediaIDLike,
     types::{
         details::{
@@ -35,6 +45,7 @@ use ferrex_core::{
         files::MediaFile,
         ids::{EpisodeID, LibraryId, MovieID, SeasonID, SeriesID},
         image::MediaImages,
+        library::Library,
         media::{EpisodeReference, MovieReference, SeasonReference, Series},
         titles::{MovieTitle, SeriesTitle},
         urls::{EpisodeURL, MovieURL, SeasonURL, SeriesURL, UrlLike},
@@ -68,17 +79,22 @@ struct Shelf {
     ben: Uuid,
 }
 
+async fn add_library(pool: &PgPool, kind: &str, folder: &str) -> LibraryId {
+    let library = LibraryId::new();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,$3,ARRAY[$4])")
+        .bind(library.to_uuid())
+        .bind(format!("shelf-{library}"))
+        .bind(kind)
+        .bind(folder)
+        .execute(pool)
+        .await
+        .unwrap();
+    library
+}
+
 impl Shelf {
     async fn of(pool: PgPool, kind: &str, folder: &str) -> Self {
-        let library = LibraryId::new();
-        sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,$3,ARRAY[$4])")
-            .bind(library.to_uuid())
-            .bind(format!("shelf-{library}"))
-            .bind(kind)
-            .bind(folder)
-            .execute(&pool)
-            .await
-            .unwrap();
+        let library = add_library(&pool, kind, folder).await;
         let mut people = Vec::new();
         for name in ["ann", "ben"] {
             let id = Uuid::now_v7();
@@ -114,10 +130,87 @@ impl Shelf {
         Self::of(pool, "movies", "/films").await
     }
 
+    /// Another library for the same people.
+    async fn other(&self, kind: &str, folder: &str) -> Self {
+        let pool = self.pool.clone();
+        Self {
+            library: add_library(&pool, kind, folder).await,
+            titles: PostgresMediaReferencesRepository::new(pool.clone()),
+            matches: MatchDecisions::new(pool.clone()),
+            verdicts: MatchVerdicts::new(pool.clone()),
+            pool,
+            ..*self
+        }
+    }
+
+    /// Somebody says which folders the library has.
+    async fn have(&self, folders: &[&str]) {
+        let libraries = PostgresLibraryRepository::new(self.pool.clone());
+        let was = libraries.get_library(self.library).await.unwrap().unwrap();
+        let library = Library {
+            paths: folders.iter().map(Into::into).collect(),
+            ..was.clone()
+        };
+        libraries.update_library(&was, library).await.unwrap();
+    }
+
+    /// Everything that can be played in the library, by its number at TMDB.
+    async fn catalog(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            r#"
+            SELECT concat_ws(' ', film.tmdb_id, file.file_path)
+            FROM movie_references film
+            JOIN media_files file
+              ON file.media_id = film.id AND file.library_id = film.library_id
+            JOIN media_files own
+              ON own.id = film.file_id AND own.media_id = film.id
+             AND own.is_available
+            WHERE film.library_id = $1 AND file.is_available
+              AND file.media_type = 'movie'
+            UNION ALL
+            SELECT concat_ws(' ', episode.tmdb_series_id,
+                             episode.season_number, episode.episode_number,
+                             file.file_path)
+            FROM series
+            JOIN episode_references episode ON episode.series_id = series.id
+            JOIN media_files own
+              ON own.id = episode.file_id AND own.is_available
+            JOIN episode_file_memberships member
+              ON member.episode_id = episode.id
+            JOIN media_files file
+              ON file.id = member.file_id
+             AND file.library_id = series.library_id
+            WHERE series.library_id = $1 AND file.is_available
+              AND file.media_type = 'episode'
+            ORDER BY 1
+            "#,
+        )
+        .bind(self.library.to_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Somebody has watched every file once.
+    async fn play(&self, who: Uuid) {
+        self.run("INSERT INTO playback_history(user_id,library_id,media_file_id,title_id,title,plays,converted) SELECT $1,file.library_id,file.id,COALESCE(episode.series_id,file.media_id),'The Fall','original',false FROM media_files file LEFT JOIN episode_references episode ON episode.id=file.media_id", &[who]).await;
+    }
+
+    /// Every file has subtitles with one line.
+    async fn add_subtitles(&self) {
+        for sql in [
+            "INSERT INTO transcript_processing_status(library_id,media_id,media_type,media_file_id) SELECT library_id,media_id,media_type,id FROM media_files",
+            "INSERT INTO transcript_sources(library_id,media_id,media_type,media_file_id,source_kind,source_key,source_content_hash) SELECT library_id,media_id,media_type,id,'manual','1',repeat('0',64) FROM media_files",
+            "INSERT INTO transcript_segments(transcript_source_id,library_id,media_id,media_type,media_file_id,cue_index,start_ms,end_ms,cue_text,segment_hash) SELECT id,library_id,media_id,media_type,media_file_id,0,0,1000,'Once upon a time',repeat('0',64) FROM transcript_sources",
+        ] {
+            self.run(sql, &[]).await;
+        }
+    }
+
     /// Gives the library another disk.
     async fn add_disk(&self) {
-        let add = "UPDATE libraries SET paths=array_append(paths,'/more')";
-        self.run(add, &[]).await;
+        let add = "UPDATE libraries SET paths=paths||'{/more}' WHERE id=$1";
+        self.run(add, &[self.library.to_uuid()]).await;
     }
 
     async fn run(&self, sql: &str, ids: &[Uuid]) {
@@ -434,8 +527,9 @@ impl Shelf {
                     FROM collection_manual_memberships
                 ),
                 'history', (
-                    SELECT jsonb_agg(jsonb_build_array(id, title_id)
-                           ORDER BY id)
+                    SELECT jsonb_agg(jsonb_build_array(
+                        id, title_id, library_id
+                    ) ORDER BY id)
                     FROM playback_history
                 ),
                 'decisions', (
@@ -443,7 +537,8 @@ impl Shelf {
                            ORDER BY id)
                     FROM match_decisions decision
                 ),
-                'verdicts', (SELECT count(*) FROM match_verdicts)
+                'verdicts', (SELECT count(*) FROM match_verdicts),
+                'subtitles', (SELECT count(*) FROM transcript_segments)
             )
             "#,
         )
@@ -555,8 +650,7 @@ async fn a_film_joins_the_same_one_and_the_further_position_counts(
     shelf.begin(ben, right, 2000).await;
     let one = shelf.collect("one", "movie", &[wrong]).await;
     let both = shelf.collect("both", "movie", &[wrong, right]).await;
-    let watched = "INSERT INTO playback_history(user_id,library_id,media_file_id,title_id,title,plays,converted) SELECT $1,library_id,id,media_id,'The Fall','original',false FROM media_files";
-    shelf.run(watched, &[ann]).await;
+    shelf.play(ann).await;
     let before = shelf.everything().await;
 
     shelf.choose(Subject::Film, FILE, RIGHT).await;
@@ -1131,6 +1225,18 @@ async fn a_verdict_follows_its_file(pool: PgPool) {
     let mounted = moved.replace("/films", "/mnt/films");
     assert_eq!(shelf.chosen(&mounted).await, Some(RIGHT));
 
+    // It gets another name there before the next scan.
+    let renamed = "/mnt/films/The Fall/The Fall.mkv";
+    media
+        .move_media_by_path_impl(shelf.library, moved, renamed, &fingerprint)
+        .await
+        .unwrap();
+    assert_eq!(shelf.chosen(renamed).await, Some(RIGHT));
+    media
+        .move_media_by_path_impl(shelf.library, renamed, &mounted, &fingerprint)
+        .await
+        .unwrap();
+
     // A scan has found it there, and then the library gets a folder further
     // up.
     shelf.doubt(Subject::Film, &mounted, RIGHT).await;
@@ -1300,6 +1406,449 @@ async fn a_file_waits_only_while_it_is_there(pool: PgPool) {
     assert_eq!(shelf.waiting().await, [FILE]);
 }
 
+/// The same about other titles, or in another library.
+fn instead(all: &Value, others: &[(Uuid, Uuid)]) -> Value {
+    let mut all = all.to_string();
+    for (one, other) in others {
+        all = all.replace(&one.to_string(), &other.to_string());
+    }
+    all.parse().unwrap()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_goes_to_another_library_with_all_that_is_about_it(
+    pool: PgPool,
+) {
+    let shelf = Shelf::films(pool.clone()).await;
+    let other = shelf.other("movies", "/other").await;
+    let film = shelf.store(FILE, RIGHT).await.unwrap();
+    shelf.begin(shelf.ann, film, 3000).await;
+    shelf.finish(shelf.ben, film, RIGHT).await;
+    shelf.collect("favourites", "movie", &[film]).await;
+    shelf.play(shelf.ann).await;
+    shelf.add_subtitles().await;
+    let before = shelf.everything().await;
+    shelf.doubt(Subject::Film, FILE, RIGHT).await;
+
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/films"]).await;
+    let there = other.store(FILE, RIGHT).await.unwrap();
+    let moved = [
+        (film, there),
+        (shelf.library.to_uuid(), other.library.to_uuid()),
+    ];
+    assert_eq!(other.everything().await, instead(&before, &moved));
+    assert_eq!(other.catalog().await, [format!("{RIGHT} {FILE}")]);
+    assert!(shelf.catalog().await.is_empty());
+
+    // On the way back it was in neither of them for a while.
+    other.have(&["/other"]).await;
+    let gone = vec![FILE.to_owned()];
+    PostgresMediaRepository::new(pool)
+        .mark_unavailable_by_paths(other.library, gone, "missing")
+        .await
+        .unwrap();
+    shelf.have(&["/empty", "/films"]).await;
+    let back = shelf.store(FILE, RIGHT).await.unwrap();
+    let back = instead(&before, &[(film, back)]);
+    assert_eq!(shelf.everything().await, back);
+    assert_eq!(shelf.catalog().await, [format!("{RIGHT} {FILE}")]);
+    assert!(other.catalog().await.is_empty());
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_version_of_a_film_goes_to_another_library(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let (ann, ben) = (shelf.ann, shelf.ben);
+    shelf.add_disk().await;
+    let other = shelf.other("movies", "/other").await;
+    let film = shelf.store(FILE, RIGHT).await.unwrap();
+    assert_eq!(shelf.store(COPY, RIGHT).await.unwrap(), film);
+    shelf.begin(ann, film, 3000).await;
+    shelf.finish(ben, film, RIGHT).await;
+    let favourites = shelf.collect("favourites", "movie", &[film]).await;
+    shelf.play(ann).await;
+    let once = [(format!("v1:tmdb:movie:{RIGHT}"), 1)];
+
+    shelf.have(&["/films"]).await;
+    other.have(&["/other", "/more"]).await;
+    let there = other.store(COPY, RIGHT).await.unwrap();
+    assert_ne!(there, film);
+    assert_eq!(shelf.catalog().await, [format!("{RIGHT} {FILE}")]);
+    assert_eq!(other.catalog().await, [format!("{RIGHT} {COPY}")]);
+    // Nobody knows which of the two they watched.
+    for film in [film, there] {
+        assert_eq!(shelf.position(ann, film).await, Some(3000.0));
+    }
+    let all = shelf.everything().await;
+    assert_eq!(all["completed"].as_array().unwrap().len(), 2);
+    assert_eq!(shelf.seen(ben).await, once);
+    assert_eq!(shelf.members(favourites).await, [film]);
+    let title_of = |all: &Value| -> Vec<Value> {
+        let history = all["history"].as_array().unwrap().iter();
+        history.map(|entry| entry[1].clone()).collect()
+    };
+    assert_eq!(title_of(&all), [json!(film), json!(film)]);
+
+    // The other one follows.
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/more", "/films"]).await;
+    assert_eq!(other.store(FILE, RIGHT).await.unwrap(), there);
+    assert!(shelf.catalog().await.is_empty());
+    let both = [FILE, COPY].map(|file| format!("{RIGHT} {file}"));
+    assert_eq!(other.catalog().await, both);
+    assert_eq!(shelf.position(ann, film).await, None);
+    assert_eq!(shelf.position(ann, there).await, Some(3000.0));
+    let all = shelf.everything().await;
+    assert_eq!(all["films"].as_array().unwrap().len(), 1);
+    assert_eq!(all["completed"].as_array().unwrap().len(), 1);
+    assert_eq!(shelf.seen(ben).await, once);
+    assert_eq!(shelf.members(favourites).await, [there]);
+    assert_eq!(title_of(&all), [json!(there), json!(there)]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_from_another_library_joins_the_one_that_is_there(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let (ann, ben) = (shelf.ann, shelf.ben);
+    let other = shelf.other("movies", "/other").await;
+    let own = "/other/The Fall (2006)/film.mkv";
+    let there = other.store(own, RIGHT).await.unwrap();
+    let film = shelf.store(FILE, RIGHT).await.unwrap();
+    shelf.begin(ann, film, 3000).await;
+    shelf.begin(ann, there, 1000).await;
+    let both = shelf.collect("both", "movie", &[film, there]).await;
+    // The scan of this library had found another title.
+    let dune = "/films/Dune/Dune.mkv";
+    let wrong = shelf.store(dune, 841).await.unwrap();
+    shelf.finish(ben, wrong, 841).await;
+
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/films"]).await;
+    assert_eq!(other.store(FILE, RIGHT).await.unwrap(), there);
+    let dunes = other.store(dune, 438631).await.unwrap();
+    let all = [
+        format!("{RIGHT} {FILE}"),
+        format!("{RIGHT} {own}"),
+        format!("438631 {dune}"),
+    ];
+    assert_eq!(other.catalog().await, all);
+    assert!(shelf.catalog().await.is_empty());
+    assert_eq!(shelf.position(ann, there).await, Some(3000.0));
+    assert_eq!(shelf.members(both).await, [there]);
+    let now = ("v1:tmdb:movie:438631".to_owned(), 1);
+    assert_eq!(shelf.seen(ben).await, [now]);
+    let all = shelf.everything().await;
+    assert_eq!(all["films"].as_array().unwrap().len(), 2);
+    assert_eq!(all["completed"][0]["media_uuid"], json!(dunes));
+}
+
+/// The older interface lets two libraries have the same folder. Each scan
+/// would take its films away from the other one.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_stays_in_the_library_that_still_has_its_folder(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let other = shelf.other("movies", "/films/The Fall").await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+    let before = shelf.everything().await;
+    let refused = async |library: &Shelf| {
+        let why = library.store(FILE, RIGHT).await.unwrap_err();
+        let expected = MediaError::Conflict(ANOTHER_LIBRARY_HAS_IT.into());
+        assert_eq!(why.to_string(), expected.to_string());
+    };
+    refused(&other).await;
+    assert_eq!(shelf.everything().await, before);
+
+    // An old job of the first one can come late.
+    shelf.have(&["/empty"]).await;
+    other.store(FILE, RIGHT).await.unwrap();
+    refused(&shelf).await;
+    assert_eq!(other.catalog().await, [format!("{RIGHT} {FILE}")]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_in_a_library_of_the_wrong_kind_can_go_to_the_right_one(
+    pool: PgPool,
+) {
+    let shows = Shelf::of(pool, "tvshows", "/shows").await;
+    let films = shows.other("movies", "/other").await;
+    let folder = "/shows/The Fall";
+    let series = shows.store_series(folder, US, &[(1, 1), (1, 2)]).await;
+    let first = "/shows/The Fall/Season 1/S01E01.mkv";
+    let second = "/shows/The Fall/Season 1/S01E02.mkv";
+
+    shows.have(&["/empty"]).await;
+    films.have(&["/other", "/shows"]).await;
+    films.store(first, RIGHT).await.unwrap();
+    assert_eq!(films.catalog().await, [format!("{RIGHT} {first}")]);
+    assert_eq!(shows.catalog().await, [format!("{US} 1 2 {second}")]);
+
+    films.have(&["/other"]).await;
+    shows.have(&["/empty", "/shows"]).await;
+    let back = shows.store_series(folder, US, &[(1, 1)]).await;
+    assert_eq!(back, series);
+    assert!(films.catalog().await.is_empty());
+    let both = [(1, first), (2, second)];
+    let both = both.map(|(number, file)| format!("{US} 1 {number} {file}"));
+    assert_eq!(shows.catalog().await, both);
+    let all = shows.everything().await;
+    assert_eq!(all["films"], Value::Null);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_somebody_decided_goes_along_with_the_folder(pool: PgPool) {
+    let shelf = Shelf::films(pool.clone()).await;
+    let other = shelf.other("movies", "/other").await;
+    let shows = shelf.other("tvshows", "/shows").await;
+    let quiet = "/films/Quiet Water/Quiet Water.mkv";
+    let stays = "/films/Dune/Dune.mkv";
+    let own = "/other/Dune/Dune.mkv";
+    let film = shelf.store(FILE, WRONG).await.unwrap();
+    shelf.begin(shelf.ann, film, 3000).await;
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+    shelf.choose(Subject::Film, stays, 841).await;
+    let ben = shelf.ben;
+    shelf
+        .verdicts
+        .ignore(shelf.library, quiet, None, ben)
+        .await
+        .unwrap();
+    // The other library has something at the same place already.
+    other.choose(Subject::Film, own, 438631).await;
+    let ignored = async |library: LibraryId| -> Vec<String> {
+        sqlx::query_scalar("SELECT path FROM match_verdicts WHERE library_id=$1 AND verdict='ignore'")
+            .bind(library.to_uuid())
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+
+    // A series is no film, whatever its folder.
+    shelf.have(&["/empty"]).await;
+    shows.have(&["/shows", "/films"]).await;
+    assert_eq!(shows.chosen(FILE).await, None);
+    shows.have(&["/shows"]).await;
+
+    other.have(&["/other", "/films"]).await;
+    assert_eq!(other.chosen(FILE).await, Some(RIGHT));
+    assert_eq!(ignored(other.library).await, [quiet]);
+    assert!(ignored(shelf.library).await.is_empty());
+    assert_eq!(other.chosen(own).await, Some(438631));
+
+    // It is still known what the title was before.
+    other.store(FILE, RIGHT).await.unwrap();
+    assert!(other.store(FILE, WRONG).await.is_err());
+    other.take_back(FILE).await;
+    let was = [format!("{WRONG} {FILE}")];
+    assert_eq!(other.catalog().await, was);
+    assert_eq!(other.chosen(FILE).await, None);
+    let now: Uuid = sqlx::query_scalar("SELECT id FROM movie_references")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(shelf.position(shelf.ann, now).await, Some(3000.0));
+
+    // The library that had them first gets everything back.
+    other.choose(Subject::Film, FILE, RIGHT).await;
+    other.have(&["/other"]).await;
+    shelf.have(&["/empty", "/films"]).await;
+    assert_eq!(shelf.chosen(FILE).await, Some(RIGHT));
+    assert_eq!(shelf.chosen(stays).await, Some(841));
+    assert_eq!(ignored(shelf.library).await, [quiet]);
+    assert_eq!(other.chosen(own).await, Some(438631));
+}
+
+/// The same can be on several disks of a library, and a decision about one of
+/// them counts for all.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_new_library_gets_what_was_decided_about_its_folders(pool: PgPool) {
+    let films = Shelf::films(pool.clone()).await;
+    let shows = films.other("tvshows", "/series").await;
+    let libraries = PostgresLibraryRepository::new(pool);
+    for (shelf, subject, own, name) in [
+        (&films, Subject::Film, "/films", "The Fall/The Fall.mkv"),
+        (&shows, Subject::Series, "/series", "The Office"),
+    ] {
+        let disks = [own, "/more", "/third"];
+        shelf.have(&disks).await;
+        let paths = disks.map(|disk| format!("{disk}/{name}"));
+        for path in &paths {
+            if subject == Subject::Film {
+                shelf.store(path, US).await.unwrap();
+            } else {
+                shelf.store_series(path, US, &[(1, 1)]).await;
+            }
+        }
+        let [first, second, third] = &paths;
+        shelf.choose(subject, first, US).await;
+        // Nobody said anything about the second one itself, and it goes first.
+        for (goes, path, stay) in [
+            ("/more", second, &[own, "/third"][..]),
+            (own, first, &["/third"][..]),
+        ] {
+            shelf.have(stay).await;
+            let like = libraries.get_library(shelf.library).await.unwrap();
+            let new = Library {
+                id: LibraryId::new(),
+                name: format!("{subject:?} {goes}"),
+                paths: vec![goes.into()],
+                ..like.unwrap()
+            };
+            let new = libraries.create_library(new).await.unwrap();
+            for (library, path) in [(new, path), (shelf.library, third)] {
+                let chosen = shelf.matches.chosen(library, subject, path);
+                assert_eq!(chosen.await.unwrap(), Some(US), "{path}");
+            }
+        }
+    }
+}
+
+/// Nobody knows how the file on the other disk looked when somebody ignored
+/// this one.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_copy_of_an_ignored_film_is_ignored_elsewhere(pool: PgPool) {
+    let shelf = Shelf::films(pool.clone()).await;
+    let other = shelf.other("movies", "/other").await;
+    shelf.add_disk().await;
+    for path in [FILE, COPY] {
+        shelf.store(path, RIGHT).await.unwrap();
+    }
+    let stamp = FileStamp {
+        size: 5,
+        modified: 7,
+    };
+    shelf
+        .verdicts
+        .ignore(shelf.library, FILE, Some(stamp), shelf.ann)
+        .await
+        .unwrap();
+
+    shelf.have(&["/films"]).await;
+    other.have(&["/other", "/more"]).await;
+    let problems = MediaProblems::new(pool);
+    for (shelf, path, stamp) in
+        [(&shelf, FILE, Some(stamp)), (&other, COPY, None)]
+    {
+        let folder = path.rsplit_once('/').unwrap().0;
+        let ignored = problems.ignored_in_folder(shelf.library, folder);
+        let has_title = true;
+        let expected = [(path.into(), IgnoredFile { stamp, has_title })];
+        assert_eq!(ignored.await.unwrap(), Ignored::from(expected));
+    }
+}
+
+/// They come there one after the other, with the title that somebody chose.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn every_version_gets_its_title_back_in_another_library(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let other = shelf.other("movies", "/other").await;
+    let small = "/films/Classics/Dune.1984.720p.mkv";
+    let versions = ["/films/Classics/Dune.1984.2160p.mkv", small];
+    for path in versions {
+        shelf.store(path, WRONG).await.unwrap();
+    }
+    shelf.choose(Subject::Film, small, 841).await;
+    for path in versions {
+        shelf.store(path, 841).await.unwrap();
+    }
+
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/films"]).await;
+    for path in versions {
+        other.store(path, 841).await.unwrap();
+    }
+    let both = |id: u64| versions.map(|path| format!("{id} {path}"));
+    assert_eq!(other.catalog().await, both(841));
+    other.take_back(small).await;
+    assert_eq!(other.catalog().await, both(WRONG));
+}
+
+/// Nobody said anything about it, and its name alone can mean another one by
+/// now.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_title_that_was_only_kept_is_known_elsewhere(pool: PgPool) {
+    let films = Shelf::films(pool).await;
+    let shows = films.other("tvshows", "/series").await;
+    films.store(FILE, WRONG).await.unwrap();
+    shows.store_series(FOLDER, US, &[(1, 1)]).await;
+    let before = async |shelf: &Shelf, path: &str| {
+        shelf.matches.before(shelf.library, path).await.unwrap()
+    };
+    for (shelf, kind, own, path, copy, tmdb_id) in [
+        (&films, "movies", "/films", FILE, COPY, WRONG),
+        (&shows, "tvshows", "/series", FOLDER, "/more/The Office", US),
+    ] {
+        // While the library has both folders, these can be two titles.
+        shelf.have(&[own, "/more"]).await;
+        assert_eq!(before(shelf, copy).await, None, "{kind}");
+        shelf.have(&["/more"]).await;
+        assert_eq!(before(shelf, copy).await, Some(tmdb_id), "{kind}");
+        let other = shelf.other(kind, own).await;
+        assert_eq!(before(&other, path).await, Some(tmdb_id), "{kind}");
+    }
+
+    // It was on two disks, with a title each.
+    let another = "/third/The Fall/The Fall.mkv";
+    films.store(another, RIGHT).await.unwrap();
+    assert_eq!(before(&films, COPY).await, None);
+}
+
+/// Nothing in it has to have changed since the library had it before.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_that_comes_back_is_read_again(pool: PgPool) {
+    let shelf = Shelf::films(pool.clone()).await;
+    // The name of another folder can begin like that of this one.
+    shelf.have(&["/films", "/films 2"]).await;
+    for folder in ["/films", "/films/The Fall", "/films 2/The Fall"] {
+        shelf.scanned(folder).await;
+    }
+    shelf.have(&["/films 2"]).await;
+    shelf.have(&["/films 2", "/films"]).await;
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT folder_path_norm FROM scan_cursors")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(known, ["/films 2/The Fall"]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn two_scans_that_share_out_films_never_wait_for_each_other(
+    pool: PgPool,
+) {
+    let shelf = Shelf::films(pool.clone()).await;
+    let other = shelf.other("movies", "/other").await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/films"]).await;
+    let file = format!("media_files WHERE file_path='{FILE}'");
+    let later = ["catalog_index_state", "movie_references", "users"];
+    let media = PostgresMediaRepository::new(pool.clone());
+    let empty = ["/empty".to_owned()];
+    let miss = media.miss_outside(shelf.library, &empty, &empty);
+    let missed = beside(&pool, &file, &later, miss).await;
+    assert_eq!(missed.unwrap(), 1);
+    let now = Utc::now() + Duration::from_secs(60);
+    let gone = media.list_missing_before(now, None, 9, true).await.unwrap();
+    let leave = media.tombstone_missing(&gone, now, "missing");
+    let left = beside(&pool, &file, &later, leave).await;
+    assert_eq!(left.unwrap().len(), 1);
+    let store = other.store(FILE, RIGHT);
+    beside(&pool, &file, &later, store).await.unwrap();
+}
+
+/// They are taken some at a time, so that nobody waits long for the catalog.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_with_many_films_is_missed_as_a_whole(pool: PgPool) {
+    let shelf = Shelf::films(pool.clone()).await;
+    shelf.run("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size) SELECT id,uuidv7(),'movie','/gone/'||n,n,1 FROM libraries,generate_series(1,600) AS n", &[]).await;
+    let media = PostgresMediaRepository::new(pool);
+    let folders = ["/films".to_owned()];
+    let missed = media.miss_outside(shelf.library, &folders, &folders).await;
+    assert_eq!(missed.unwrap(), 600);
+}
+
 const FOLDER: &str = "/series/The Office";
 
 /// The seasons that a series has at TMDB, with so many episodes each.
@@ -1393,65 +1942,81 @@ impl Shelf {
         tmdb_id: u64,
         files: &[(u16, u16)],
     ) -> Uuid {
-        let titles = &self.titles;
-        let mut series = self.series(tmdb_id);
-        let id = titles.store_series_reference(&series).await.unwrap();
-        series.id = SeriesID(id.to_uuid());
+        let series = self.series(tmdb_id);
+        let id = self.titles.store_series_reference(&series).await.unwrap();
+        let id = id.to_uuid();
         for &(season, number) in files {
-            let found = seasons(tmdb_id, &[(season, number)]).remove(0);
-            let reference = SeasonReference {
-                id: SeasonID::new(),
-                library_id: self.library,
-                season_number: season.into(),
-                series_id: series.id,
-                tmdb_series_id: tmdb_id,
-                details: found.details,
-                endpoint: SeasonURL::from_string("/season".into()),
-                discovered_at: Utc::now(),
-                created_at: Utc::now(),
-                theme_color: None,
-            };
-            let season_id =
-                titles.store_season_reference(&reference).await.unwrap();
-            let episode = EpisodeID::new();
-            let path = format!(
-                "{folder}/Season {season}/S{season:02}E{number:02}.mkv"
-            );
-            let source = json!({
-                "address": {
-                    "kind": "numbered", "season": season, "first": number,
-                    "last": number,
-                },
-                "order": "tmdb-aired",
-                "sidecar": null,
-            });
-            let episode = EpisodeReference {
-                id: episode,
-                library_id: self.library,
-                episode_number: number.into(),
-                season_number: season.into(),
-                season_id: SeasonID(season_id.to_uuid()),
-                series_id: series.id,
-                tmdb_series_id: tmdb_id,
-                details: found.episodes[usize::from(number) - 1].clone(),
-                endpoint: EpisodeURL::from_string("/episode".into()),
-                file: self.file(MediaID::Episode(episode), &path),
-                discovered_at: Utc::now(),
-                created_at: Utc::now(),
-            };
-            titles
-                .store_episode_bundle(&[episode], Some(&source), None)
-                .await
-                .unwrap();
+            let series = (id, tmdb_id);
+            self.store_episodes(folder, series, season, &[number]).await;
         }
         sqlx::query("INSERT INTO series_scan_state(library_id,series_root_path,status,series_id) VALUES($1,$2,'resolved',$3) ON CONFLICT(library_id,series_root_path) DO UPDATE SET series_id=EXCLUDED.series_id")
             .bind(self.library.to_uuid())
             .bind(folder)
-            .bind(series.id.to_uuid())
+            .bind(id)
             .execute(&self.pool)
             .await
             .unwrap();
-        series.id.to_uuid()
+        id
+    }
+
+    /// Stores a file of a series with all the episodes that are in it.
+    async fn store_episodes(
+        &self,
+        folder: &str,
+        (series, tmdb_id): (Uuid, u64),
+        season: u16,
+        numbers: &[u16],
+    ) {
+        let titles = &self.titles;
+        let (first, last) = (numbers[0], numbers[numbers.len() - 1]);
+        let found = seasons(tmdb_id, &[(season, last)]).remove(0);
+        let reference = SeasonReference {
+            id: SeasonID::new(),
+            library_id: self.library,
+            season_number: season.into(),
+            series_id: SeriesID(series),
+            tmdb_series_id: tmdb_id,
+            details: found.details,
+            endpoint: SeasonURL::from_string("/season".into()),
+            discovered_at: Utc::now(),
+            created_at: Utc::now(),
+            theme_color: None,
+        };
+        let season_id =
+            titles.store_season_reference(&reference).await.unwrap();
+        let name: String = numbers
+            .iter()
+            .map(|number| format!("E{number:02}"))
+            .collect();
+        let path = format!("{folder}/Season {season}/S{season:02}{name}.mkv");
+        let source = json!({
+            "address": {
+                "kind": "numbered", "season": season, "first": first,
+                "last": last,
+            },
+            "order": "tmdb-aired",
+            "sidecar": null,
+        });
+        let file = self.file(MediaID::Episode(EpisodeID::new()), &path);
+        let episode = |&number: &u16| EpisodeReference {
+            id: EpisodeID::new(),
+            library_id: self.library,
+            episode_number: number.into(),
+            season_number: season.into(),
+            season_id: SeasonID(season_id.to_uuid()),
+            series_id: SeriesID(series),
+            tmdb_series_id: tmdb_id,
+            details: found.episodes[usize::from(number) - 1].clone(),
+            endpoint: EpisodeURL::from_string("/episode".into()),
+            file: file.clone(),
+            discovered_at: Utc::now(),
+            created_at: Utc::now(),
+        };
+        let episodes: Vec<_> = numbers.iter().map(episode).collect();
+        titles
+            .store_episode_bundle(&episodes, Some(&source), None)
+            .await
+            .unwrap();
     }
 
     async fn retitle(&self, tmdb_id: u64, all: &[(u16, u16)]) -> Uuid {
@@ -1522,6 +2087,44 @@ impl Shelf {
             .fetch_one(&self.pool)
             .await
             .unwrap()
+    }
+
+    /// A series, its seasons and its episodes.
+    async fn parts(&self, series: Uuid) -> Vec<Uuid> {
+        sqlx::query_scalar("SELECT id FROM (SELECT id,-1 AS season,-1 AS number FROM series WHERE id=$1 UNION ALL SELECT id,season_number,-1 FROM season_references WHERE series_id=$1 UNION ALL SELECT id,season_number,episode_number FROM episode_references WHERE series_id=$1) part ORDER BY season,number")
+            .bind(series)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Somebody is in the middle of an episode. This says which one it is in
+    /// the library, and at TMDB.
+    async fn begin_episode(
+        &self,
+        who: Uuid,
+        series: Uuid,
+        (season, number): (u16, u16),
+    ) -> Uuid {
+        let episode = self.episode(series, (season, number)).await;
+        self.run("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,600,1800,600,1)", &[who, episode]).await;
+        self.run("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,tmdb_series_id,season_number,episode_number,600,1800,600,false,id FROM episode_references WHERE id=$2", &[who, episode]).await;
+        episode
+    }
+
+    /// Somebody has seen an episode to the end.
+    async fn finish_episode(
+        &self,
+        who: Uuid,
+        series: Uuid,
+        (season, number): (u16, u16),
+    ) -> Uuid {
+        let episode = self.episode(series, (season, number)).await;
+        self.run("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,3,7)", &[who, episode]).await;
+        self.run("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,tmdb_series_id,season_number,episode_number,1800,1800,700,true,id FROM episode_references WHERE id=$2", &[who, episode]).await;
+        let key = format!("episode:{US}:{season}:{number}");
+        self.saw(who, json!({"Episode": episode}), &key).await;
+        episode
     }
 }
 
@@ -1758,4 +2361,330 @@ async fn the_seasons_of_a_folder_are_found_among_many_episodes(pool: PgPool) {
     let seasons = shelf.titles.seasons_in_folder(shelf.library, FOLDER);
     let seasons = tokio::time::timeout(Duration::from_secs(5), seasons).await;
     assert_eq!(seasons.expect("it takes no time").unwrap(), [1, 3]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_series_goes_to_another_library_with_all_that_is_about_it(
+    pool: PgPool,
+) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let other = shelf.other("tvshows", "/other").await;
+    let ann = shelf.ann;
+    let store = async |shelf: &Shelf| {
+        let files = [(1, 1), (1, 2), (3, 1)];
+        let series = shelf.store_series(FOLDER, US, &files).await;
+        // One file has two episodes.
+        shelf.store_episodes(FOLDER, (series, US), 2, &[1, 2]).await;
+        series
+    };
+    let series = store(&shelf).await;
+    let first = shelf.finish_episode(ann, series, (1, 1)).await;
+    let last = shelf.begin_episode(ann, series, (2, 2)).await;
+    let seasons =
+        [shelf.season(series, 1).await, shelf.season(series, 2).await];
+    shelf.collect("shows", "series", &[series]).await;
+    shelf.collect("seasons", "season", &seasons).await;
+    shelf.collect("episodes", "episode", &[first, last]).await;
+    shelf.play(ann).await;
+    shelf.add_subtitles().await;
+    shelf.choose(Subject::Series, FOLDER, US).await;
+    let before = shelf.everything().await;
+    let parts = shelf.parts(series).await;
+    shelf.doubt(Subject::Series, FOLDER, US).await;
+    let since = "UPDATE series SET discovered_at='2020-01-01'";
+    shelf.run(since, &[]).await;
+
+    // There and back.
+    for (from, to, folders, is_back) in [
+        (&shelf, &other, ["/other", "/series"], false),
+        (&other, &shelf, ["/empty", "/series"], true),
+    ] {
+        from.have(&["/nothing"]).await;
+        if is_back {
+            // It was in neither of them for a while.
+            shelf.run("UPDATE media_files SET is_available=false,tombstoned_at=now()", &[]).await;
+        }
+        to.have(&folders).await;
+        let chosen = to.matches.chosen(to.library, Subject::Series, FOLDER);
+        assert_eq!(chosen.await.unwrap(), Some(US));
+        let series = store(to).await;
+        let now = to.parts(series).await;
+        assert_eq!(now.len(), parts.len());
+        let mut moved: Vec<_> = parts.iter().copied().zip(now).collect();
+        moved.push((shelf.library.to_uuid(), to.library.to_uuid()));
+        assert_eq!(to.everything().await, instead(&before, &moved));
+        assert_eq!(to.catalog().await.len(), 5);
+        assert!(from.catalog().await.is_empty());
+        // What the other one knew of the folder names a series that is gone.
+        let known: Vec<Uuid> =
+            sqlx::query_scalar("SELECT library_id FROM series_scan_state")
+                .fetch_all(&shelf.pool)
+                .await
+                .unwrap();
+        assert_eq!(known, [to.library.to_uuid()]);
+        // It is not new there.
+        let is_old: bool =
+            sqlx::query_scalar("SELECT discovered_at='2020-01-01' FROM series")
+                .fetch_one(&shelf.pool)
+                .await
+                .unwrap();
+        assert!(is_old);
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn one_of_two_folders_of_a_series_goes_to_another_library(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    shelf.add_disk().await;
+    let other = shelf.other("tvshows", "/other").await;
+    let ann = shelf.ann;
+    let more = "/more/The Office";
+    let store_more = async |shelf: &Shelf| {
+        let series = shelf.store_series(more, US, &[(2, 1)]).await;
+        shelf.store_episodes(more, (series, US), 1, &[1, 2]).await;
+        series
+    };
+    let series = shelf.store_series(FOLDER, US, &[(1, 1)]).await;
+    assert_eq!(store_more(&shelf).await, series);
+    shelf.choose(Subject::Series, more, US).await;
+    let pilot = shelf.finish_episode(ann, series, (1, 1)).await;
+    shelf.begin_episode(ann, series, (1, 2)).await;
+    let next = shelf.episode(series, (2, 1)).await;
+    let first = shelf.season(series, 1).await;
+    let second = shelf.season(series, 2).await;
+    let shows = shelf.collect("shows", "series", &[series]).await;
+    let seasons = shelf.collect("seasons", "season", &[first, second]).await;
+    let episodes = shelf.collect("episodes", "episode", &[pilot, next]).await;
+    shelf.play(ann).await;
+    let once = [(format!("v1:tmdb:episode:{US}:1:1"), 1)];
+
+    shelf.have(&["/series"]).await;
+    other.have(&["/other", "/more"]).await;
+    // Somebody had chosen the title for both folders.
+    for (shelf, folder) in [(&shelf, FOLDER), (&other, more)] {
+        let series = Subject::Series;
+        let chosen = shelf.matches.chosen(shelf.library, series, folder);
+        assert_eq!(chosen.await.unwrap(), Some(US));
+    }
+    let there = store_more(&other).await;
+    let stays = format!("{US} 1 1 {FOLDER}/Season 1/S01E01.mkv");
+    assert_eq!(shelf.catalog().await, [stays]);
+    let both = format!("{more}/Season 1/S01E01E02.mkv");
+    let went = [
+        format!("{US} 1 1 {both}"),
+        format!("{US} 1 2 {both}"),
+        format!("{US} 2 1 {more}/Season 2/S02E01.mkv"),
+    ];
+    assert_eq!(other.catalog().await, went);
+    // The first episode is in both of them, and it was seen once.
+    let all = shelf.everything().await;
+    let ids = |all: &Value, what: &str, key: &str| -> Vec<Uuid> {
+        let rows = all[what].as_array().into_iter().flatten();
+        let id = |row: &Value| row[key].as_str().unwrap().parse().unwrap();
+        rows.map(id).collect()
+    };
+    let there_too = other.episode(there, (1, 1)).await;
+    let mut seen = ids(&all, "completed", "media_uuid");
+    seen.sort();
+    let mut expected = [pilot, there_too];
+    expected.sort();
+    assert_eq!(seen, expected);
+    assert_eq!(shelf.seen(ann).await, once);
+    let begun = other.episode(there, (1, 2)).await;
+    assert_eq!(ids(&all, "progress", "media_uuid"), [begun]);
+    // This is what goes on when somebody presses play.
+    assert_eq!(ids(&all, "state", "last_media_uuid"), [pilot, begun]);
+    assert_eq!(shelf.members(shows).await, [series]);
+    let second = other.season(there, 2).await;
+    assert_eq!(shelf.members(seasons).await, [first, second]);
+    let next = other.episode(there, (2, 1)).await;
+    assert_eq!(shelf.members(episodes).await, [pilot, next]);
+
+    // The other folder follows.
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/more", "/series"]).await;
+    let joins = other.store_series(FOLDER, US, &[(1, 1)]).await;
+    assert_eq!(joins, there);
+    assert!(shelf.catalog().await.is_empty());
+    assert_eq!(other.catalog().await.len(), 4);
+    let all = shelf.everything().await;
+    assert_eq!(all["series"].as_array().unwrap().len(), 1);
+    assert_eq!(ids(&all, "completed", "media_uuid"), [there_too]);
+    let played = [there_too, begun];
+    assert_eq!(ids(&all, "state", "last_media_uuid"), played);
+    assert_eq!(shelf.seen(ann).await, once);
+    assert_eq!(shelf.members(shows).await, [there]);
+    let first = other.season(there, 1).await;
+    assert_eq!(shelf.members(seasons).await, [first, second]);
+    assert_eq!(shelf.members(episodes).await, [there_too, next]);
+    let history = all["history"].as_array().unwrap();
+    assert!(history.iter().all(|entry| {
+        entry[1] == json!(there) && entry[2] == json!(other.library)
+    }));
+}
+
+/// The last files can take an hour to get there, and some never do.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_series_goes_before_its_last_file(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let other = shelf.other("tvshows", "/other").await;
+    let files = [(1, 1), (1, 2), (1, 3)];
+    let series = shelf.store_series(FOLDER, US, &files).await;
+    let shows = shelf.collect("shows", "series", &[series]).await;
+    shelf.play(shelf.ann).await;
+
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/series"]).await;
+    let there = other.store_series(FOLDER, US, &files[..1]).await;
+    assert_eq!(shelf.members(shows).await, [series]);
+    shelf
+        .run("UPDATE media_files SET missing_since=now()", &[])
+        .await;
+    other.store_series(FOLDER, US, &files[1..2]).await;
+    assert_eq!(shelf.members(shows).await, [there]);
+    let all = shelf.everything().await;
+    let history = all["history"].as_array().unwrap();
+    assert!(history.iter().all(|entry| entry[1] == json!(there)));
+    // It can still be played.
+    let last = format!("{US} 1 3 {FOLDER}/Season 1/S01E03.mkv");
+    assert_eq!(shelf.catalog().await, [last]);
+}
+
+/// A third library can have the old one as well, and what people watched counts
+/// for all of them.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_folder_can_be_another_series_in_its_new_library(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let other = shelf.other("tvshows", "/other").await;
+    let third = shelf.other("tvshows", "/third").await;
+    shelf.store_series(FOLDER, US, &[(1, 1)]).await;
+    third.store_series("/third/The Office", US, &[(1, 1)]).await;
+    let ann = shelf.ann;
+    shelf.watch_episode(ann, US, (1, 1), 600, false).await;
+
+    shelf.have(&["/empty"]).await;
+    other.have(&["/other", "/series"]).await;
+    other.store_series(FOLDER, UK, &[(1, 1)]).await;
+    for series in [US, UK] {
+        let seen = [(1, 1, 600.0, false)];
+        assert_eq!(shelf.states(ann, series).await, seen, "{series}");
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_is_outside_of_all_folders_is_missed_and_forgotten(pool: PgPool) {
+    let shelf = Shelf::of(pool.clone(), "tvshows", "/series").await;
+    // The name of a folder can begin like that of another one.
+    let folders = ["/more/", "/series/The Off"];
+    shelf.have(&folders).await;
+    let more = "/more/The Office";
+    for folder in [FOLDER, more] {
+        shelf.store_series(folder, US, &[(1, 1)]).await;
+        shelf.scanned(folder).await;
+        shelf.doubt(Subject::Series, folder, US).await;
+        sqlx::query("INSERT INTO media_problems(library_id,path,code,kind,message,source,finding) VALUES($1,$2,'folder_unreadable','unreadable','','',true)")
+            .bind(shelf.library.to_uuid())
+            .bind(folder)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let left = async |sql: &str| -> Vec<String> {
+        sqlx::query_scalar(sql).fetch_all(&pool).await.unwrap()
+    };
+    let folders = folders.map(String::from);
+    let media = PostgresMediaRepository::new(pool.clone());
+    let miss = async |roots: &[String]| {
+        let missed = media.miss_outside(shelf.library, roots, &folders).await;
+        missed.unwrap()
+    };
+    let cursors = "SELECT folder_path_norm FROM scan_cursors ORDER BY 1";
+    let problems =
+        "SELECT path FROM media_problems WHERE resolved_at IS NULL ORDER BY 1";
+    let states = "SELECT series_root_path FROM series_scan_state ORDER BY 1";
+    let decisions = "SELECT path FROM match_decisions ORDER BY 1";
+    let all = [cursors, problems, states, decisions];
+
+    // Somebody has given the library another folder since the scan looked.
+    assert_eq!(miss(&folders[..1]).await, 0);
+    for sql in all {
+        assert_eq!(left(sql).await, [more, FOLDER], "{sql}");
+    }
+
+    for missed in [1, 0] {
+        assert_eq!(miss(&folders).await, missed);
+    }
+    let missing =
+        "SELECT file_path FROM media_files WHERE missing_since IS NOT NULL";
+    let gone = format!("{FOLDER}/Season 1/S01E01.mkv");
+    assert_eq!(left(missing).await, [gone.as_str()]);
+    for sql in [cursors, problems] {
+        assert_eq!(left(sql).await, [more], "{sql}");
+    }
+    // For a while they can still be played, and a series that comes back is as
+    // it was.
+    assert_eq!(shelf.catalog().await.len(), 2);
+    for sql in [states, decisions] {
+        assert_eq!(left(sql).await, [more, FOLDER], "{sql}");
+    }
+
+    let gone = media.mark_unavailable_by_paths(shelf.library, vec![gone], "");
+    assert_eq!(gone.await.unwrap(), 1);
+    assert_eq!(miss(&folders).await, 0);
+    for sql in all {
+        assert_eq!(left(sql).await, [more], "{sql}");
+    }
+}
+
+/// Two disks can have the same titles.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_title_leaves_with_its_last_file(pool: PgPool) {
+    let films = Shelf::films(pool.clone()).await;
+    let shows = films.other("tvshows", "/series").await;
+    let more = "/more/The Office";
+    let media = PostgresMediaRepository::new(pool);
+    let episode = |folder: &str| format!("{folder}/Season 1/S01E01.mkv");
+    // A folder job takes files out by itself if nobody waits for them.
+    let leave = async |way: &str, library: LibraryId, file: &str| {
+        let count = match way {
+            "file" => {
+                let files = vec![file.to_owned()];
+                media.mark_unavailable_by_paths(library, files, way).await
+            }
+            "folder" => {
+                let folder = Path::new(file).parent().unwrap();
+                let folders = vec![folder.to_string_lossy().into_owned()];
+                media
+                    .mark_unavailable_by_prefixes(library, folders, way)
+                    .await
+            }
+            _ => {
+                media.mark_missing(library, &[file.into()]).await.unwrap();
+                let now = Utc::now() + Duration::from_secs(60);
+                let gone = media.list_missing_before(now, None, 9, true);
+                let gone = gone.await.unwrap();
+                let gone = media.tombstone_missing(&gone, now, way).await;
+                gone.map(|gone| gone.len() as u64)
+            }
+        };
+        assert_eq!(count.unwrap(), 1, "{way}");
+    };
+
+    for way in ["file", "folder", "wait"] {
+        for (film, folder) in [(COPY, more), (FILE, FOLDER)] {
+            films.store(film, RIGHT).await.unwrap();
+            shows.store_series(folder, US, &[(1, 1)]).await;
+        }
+        // This is the disk that was read last.
+        leave(way, films.library, FILE).await;
+        leave(way, shows.library, &episode(FOLDER)).await;
+        assert_eq!(films.catalog().await, [format!("{RIGHT} {COPY}")], "{way}");
+        let other = [format!("{US} 1 1 {}", episode(more))];
+        assert_eq!(shows.catalog().await, other, "{way}");
+        leave(way, films.library, COPY).await;
+        leave(way, shows.library, &episode(more)).await;
+        assert!(films.catalog().await.is_empty(), "{way}");
+        assert!(shows.catalog().await.is_empty(), "{way}");
+    }
 }

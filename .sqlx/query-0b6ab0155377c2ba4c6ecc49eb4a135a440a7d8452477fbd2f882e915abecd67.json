@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM ferrex.scan_cursors cursor\n            USING ferrex.libraries library\n            WHERE library.id = $1 AND library.paths = $2\n              AND cursor.library_id = library.id\n              AND NOT (cursor.folder_path_norm || '/') ^@ ANY($3::text[])\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0b6ab0155377c2ba4c6ecc49eb4a135a440a7d8452477fbd2f882e915abecd67"
+}

@@ -400,6 +400,45 @@ async fn candidate_search_is_bounded_and_ordered(pool: PgPool) {
         scripts("test_libraries", "intelligence_base")
     )
 )]
+async fn a_search_finds_no_film_that_is_gone(pool: PgPool) {
+    let repo = repo(&pool);
+    repo.refresh_library_read_models(lib_a(), None)
+        .await
+        .unwrap();
+    let request = IntelligenceCandidateSearchRequest {
+        query: "science fiction".to_string(),
+        library_ids: vec![lib_a()],
+        media_kinds: vec![IntelligenceMediaKind::Movie],
+        pagination: IntelligencePagination::default(),
+        caps: IntelligenceCaps {
+            candidate_limit: 1,
+            ..Default::default()
+        },
+        include_artifacts: false,
+        include_transcript_grounding: false,
+    };
+    let found = async || {
+        let response = repo.candidate_search(&request, None).await.unwrap();
+        let mut found = response.candidates.into_iter();
+        found.next().map(|candidate| candidate.media.title)
+    };
+    let best = found().await.unwrap();
+    sqlx::query("DELETE FROM movie_references WHERE title = $1")
+        .bind(&best)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // It does not take the place of the other one that fits.
+    assert_ne!(found().await.unwrap(), best);
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(
+        path = "../fixtures",
+        scripts("test_libraries", "intelligence_base")
+    )
+)]
 async fn library_overview_counts_facets_and_caps(pool: PgPool) {
     let repo = repo(&pool);
     repo.refresh_library_read_models(lib_a(), None)

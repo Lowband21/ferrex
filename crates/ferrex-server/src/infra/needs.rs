@@ -723,7 +723,8 @@ fn unusable(library: &Library, at: usize, why: Wrong) -> Found {
         title: format!("A folder of {library} {why}"),
         detail: format!(
             "{folder} cannot be scanned. Its titles stay in the library for \
-             now, but they do not play."
+             now, but they do not play. Titles of a folder that you took out \
+             stay until this one can be scanned."
         ),
         remedy: None,
         unnamed: None,

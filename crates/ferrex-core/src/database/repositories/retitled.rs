@@ -4,6 +4,9 @@
 //! that hangs on it stays. If the library has the right one already, the files
 //! join it, and it takes over what people watched. All of it is part of the
 //! transaction that stores the title, whether a scan or a person wants it.
+//!
+//! The same happens when a folder goes to another library, and a scan stores
+//! its files there. Until then, they stay where they were.
 
 pub(crate) mod film;
 pub(crate) mod series;
@@ -19,14 +22,20 @@ use super::{
     match_verdicts::{Chosen, Taken, Was},
     watch_status::carried::{self, Move},
 };
-use crate::error::{MediaError, Result};
+use crate::{
+    database::repository_ports::media_references::TITLE_CHANGED,
+    error::{MediaError, Result},
+};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-/// A film or a series whose files have another title now.
+/// A film or a series whose files have another title now, or are in another
+/// library.
 struct Change {
     old: Was,
     new: Uuid,
+    /// The library that has the new one.
+    library: Uuid,
     /// Seasons of both that have the same number.
     seasons: Vec<(Uuid, Uuid)>,
     moves: Vec<Move>,
@@ -57,17 +66,7 @@ impl Change {
         }
         // What somebody has watched meanwhile goes along, too.
         let watched = carried::carry(tx, &self.moves, stays).await?;
-        let mut history = Vec::new();
-        if !self.stays && self.old.id != self.new {
-            history = sqlx::query_scalar!(
-                "UPDATE ferrex.playback_history SET title_id = $2
-                 WHERE title_id = $1 RETURNING id",
-                self.old.id,
-                self.new,
-            )
-            .fetch_all(&mut **tx)
-            .await?;
-        }
+        let history = self.change_history(tx).await?;
         if let (Some(chosen), None) = (chosen, back) {
             let taken = Taken {
                 at: Utc::now(),
@@ -79,6 +78,23 @@ impl Change {
             chosen.remember(tx, self.old, &taken).await?;
         }
         Ok(())
+    }
+
+    /// Lets the history be about the new title, unless the old one stays.
+    /// Returns the entries.
+    async fn change_history(&self, tx: &mut Tx<'_>) -> Result<Vec<Uuid>> {
+        if self.stays || self.old.id == self.new {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_scalar!(
+            "UPDATE ferrex.playback_history SET title_id = $2, library_id = $3
+             WHERE title_id = $1 RETURNING id",
+            self.old.id,
+            self.new,
+            self.library,
+        )
+        .fetch_all(&mut **tx)
+        .await?)
     }
 
     /// The title, its seasons and its episodes, each with what has taken its
@@ -263,32 +279,38 @@ async fn tell_collections(tx: &mut Tx<'_>, changed: &[Uuid]) -> Result<()> {
     Ok(())
 }
 
-/// Gives files to another film or episode. What was read from their subtitles
-/// names both, so that all of it has to change at once.
-async fn set_media(tx: &mut Tx<'_>, files: &[Uuid], media: Uuid) -> Result<()> {
+/// Gives files to a film or an episode of this library. What was read from
+/// their subtitles names both, so that all of it has to change at once.
+async fn set_media(
+    tx: &mut Tx<'_>,
+    files: &[Uuid],
+    media: Uuid,
+    library: Uuid,
+) -> Result<()> {
     sqlx::query!(
         r#"
         WITH files AS (
             UPDATE ferrex.media_files
-            SET media_id = $2, updated_at = now()
+            SET media_id = $2, library_id = $3, updated_at = now()
             WHERE id = ANY($1)
         ),
         status AS (
             UPDATE ferrex.transcript_processing_status
-            SET media_id = $2
+            SET media_id = $2, library_id = $3
             WHERE media_file_id = ANY($1)
         ),
         sources AS (
             UPDATE ferrex.transcript_sources
-            SET media_id = $2
+            SET media_id = $2, library_id = $3
             WHERE media_file_id = ANY($1)
         )
         UPDATE ferrex.transcript_segments
-        SET media_id = $2
+        SET media_id = $2, library_id = $3
         WHERE media_file_id = ANY($1)
         "#,
         files,
         media,
+        library,
     )
     .execute(&mut **tx)
     .await?;
@@ -311,9 +333,8 @@ async fn lock_catalog(tx: &mut Tx<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Another try finds everything as it is then.
 pub(crate) fn changed() -> MediaError {
-    MediaError::Internal("the title of this file changed meanwhile".into())
+    MediaError::Internal(TITLE_CHANGED.into())
 }
 
 fn number(tmdb_id: u64) -> Result<i64> {

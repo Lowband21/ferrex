@@ -406,7 +406,7 @@ impl TmdbMetadataActor {
             Some(tmdb_id) => Choice::known(tmdb_id, How::Correction),
             None => {
                 let kept =
-                    self.matches.ignored(library_id, root.as_str()).await?;
+                    self.matches.before(library_id, root.as_str()).await?;
                 let region = hint.region.as_deref();
                 choose(&*self.tmdb, subject, &said, kept, region).await?
             }
@@ -2252,7 +2252,7 @@ impl TmdbMetadataActor {
                     .known_movie_tmdb_id(library_id, command.analyzed.media_id)
                     .await?;
                 if known.is_none() {
-                    known = self.matches.ignored(library_id, path_norm).await?;
+                    known = self.matches.before(library_id, path_norm).await?;
                 }
                 choose(&*self.tmdb, subject, &said, known, None).await?
             }

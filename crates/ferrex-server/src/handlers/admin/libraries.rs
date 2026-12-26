@@ -132,18 +132,12 @@ pub async fn change(
         watch_for_changes: wanted.watches,
         ..was.clone()
     };
-    let mut paths = library.paths.iter();
-    let new = library.enabled && paths.any(|one| !was.paths.contains(one));
     info!(
         name = library.name,
         by = user.display_name,
         "changing a library"
     );
     change_library(&state, &author, &was, library).await?;
-    if new {
-        // Whoever adds a folder waits for what is in it.
-        order(&state, &author, LibraryId(id), Order::Start).await?;
-    }
     state.needs().soon();
     read(State(state), Extension(user)).await
 }
@@ -369,11 +363,13 @@ async fn checked(
         let words = format!("Files in {folder} belong to another library");
         AppError::conflict(words)
     };
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for folder in &wanted.folders {
-        let path = PathBuf::from(folder);
+    let had = was.map(|was| was.paths.as_slice()).unwrap_or_default();
+    let asked: Vec<_> = wanted.folders.iter().map(PathBuf::from).collect();
+    let is_exchange = had.iter().any(|path| !asked.contains(path));
+    let (mut paths, mut new) = (Vec::new(), Vec::new());
+    for (folder, path) in wanted.folders.iter().zip(asked) {
         // What it has already may be away for a moment.
-        if was.is_some_and(|was| was.paths.contains(&path)) {
+        if had.contains(&path) {
             paths.push(path);
             continue;
         }
@@ -385,35 +381,35 @@ async fn checked(
         if hidden.hide(&path).await {
             return Err(in_another(folder));
         }
-        // An empty folder can still be filled.
-        let said = state.folders().ask(&path).await;
-        if let Some(why) = said.wrong.filter(|why| *why != folders::EMPTY) {
-            return Err(refuse(format!("The folder {folder} {why}")));
+        match state.folders().ask(&path).await.wrong {
+            // Nobody could tell which titles have come along.
+            Some(folders::EMPTY) if is_exchange => {
+                return Err(refuse(format!(
+                    "The folder {folder} is empty. Is its disk connected?"
+                )));
+            }
+            // It can still be filled.
+            Some(folders::EMPTY) | None => {}
+            Some(why) => {
+                return Err(refuse(format!("The folder {folder} {why}")));
+            }
         }
         let path = resolve_configured_root(&path).await.map_err(|error| {
             refuse(format!("The folder {folder} cannot be used: {error}"))
         })?;
         if !paths.contains(&path) {
-            paths.push(path);
+            paths.push(path.clone());
+            new.push(path);
         }
     }
     // A file can only be in one library.
-    for other in others() {
-        let shared = other.paths.iter().find_map(|theirs| {
-            let mut mine = paths.iter();
-            let one = mine
-                .find(|one| one.starts_with(theirs) || theirs.starts_with(one));
-            Some((theirs, one?))
-        });
-        if let Some((theirs, mine)) = shared {
-            if !corpus.permits_library(other.id) {
-                return Err(in_another(&mine.display().to_string()));
-            }
-            let place = theirs.display();
-            let words =
-                format!("{} has the folder {place} already", other.name);
-            return Err(AppError::conflict(words));
+    if let Some((other, theirs, mine)) = folders::shared(others(), &new).await {
+        if !corpus.permits_library(other.id) {
+            return Err(in_another(&mine.display().to_string()));
         }
+        let place = theirs.display();
+        let words = format!("{} has the folder {place} already", other.name);
+        return Err(AppError::conflict(words));
     }
     Ok(paths)
 }

@@ -36,13 +36,24 @@ In Docker, use the path **inside the container**. A mount of `/srv/video:/media:
 
 Keep **Scan regularly** enabled to catch missed files and removals. If you turn it off when creating the library, you can defer the first scan and start it manually.
 
-**Pause** keeps a scan's place across restarts and defers removals until the scan finishes. **Stop** ends the scan and keeps what it already found. Check **Last scans** for problems before starting another one.
+**Pause** keeps a scan's place across restarts and defers removals until the scan finishes. **Stop** ends the scan and keeps what it already found. Changing the folders restarts a running or paused scan with the new ones. Check **Last scans** for problems before starting another one.
 
 ## Leave files out
 
 An empty `.ignore` skips a folder. To skip only matching files, put one pattern per line in it. Ferrex also reads `.plexignore`. Use **All settings → Skip folders** for exclusions that apply to every library.
 
 A deleted or newly excluded title can remain visible for a while. Ferrex waits for the scan to finish, then checks again after a [grace period](/operator/settings/#scanningmissingkeep) of 15 minutes by default. If you undo the rule in time, the entry stays.
+
+## Move or remove a folder
+
+Select the library and choose **Change**. Use the **×** beside a folder to leave it out. Its titles disappear after the same grace period and come back as they were if you add it again. The files stay on disk.
+
+Titles stay longer while another folder of the library is empty or cannot be read, because its disk may be off. **Overview** names that folder.
+
+- **To another disk:** Mount it and copy the files first. Leave the old folder out and add the new one before choosing **Save**. Titles remain available and keep their history and matches.
+- **To another library of the same type:** Leave the folder out and save. Then add it to the other library. Its titles bring along their watch history, places in collections and your decisions.
+
+A library needs at least one folder. To join two libraries with one folder each, start with the one you no longer need and replace its folder with any other that contains a file. Add the original folder to the library you keep. Delete the other library when that scan has finished. Deleting it earlier loses your decisions about its titles and their places in collections.
 
 ## How Ferrex chooses a title
 

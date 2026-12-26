@@ -9,7 +9,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::database::repositories::{match_verdicts::Was, retitled};
-use crate::database::repository_ports::media_references::FoundSeries;
+use crate::database::repository_ports::media_references::{
+    ANOTHER_LIBRARY_HAS_IT, FoundSeries,
+};
 use crate::database::repository_ports::tmdb_metadata_batch_bulk::load_movie_details_for_batch;
 use crate::database::repository_ports::tmdb_metadata_bulk::{
     load_episode_details_bulk, load_movie_details_bulk,
@@ -222,7 +224,8 @@ impl<'a> TmdbMetadataRepository<'a> {
         })?;
 
         let change = retitled::film::prepare(&mut tx, movie).await?;
-        let actual_file_id = store_media_file(&mut tx, &movie.file).await?;
+        let actual_file_id =
+            store_media_file(&mut tx, &movie.file, change.is_some()).await?;
         let chosen = retitled::film::chosen(&mut tx, movie).await?;
 
         // This may be a newly generated UUID; if a row already exists for
@@ -401,7 +404,12 @@ impl<'a> TmdbMetadataRepository<'a> {
             )
         });
         let mut tx = self.pool.begin().await?;
-        let actual_file_id = store_media_file(&mut tx, &first.file).await?;
+        let library = first.library_id.to_uuid();
+        let path = first.file.path.to_string_lossy();
+        let arrival =
+            retitled::series::take_over(&mut tx, library, &path).await?;
+        let actual_file_id =
+            store_media_file(&mut tx, &first.file, arrival.is_some()).await?;
         // The series can have got another title since its episodes were
         // looked up.
         let is_same = sqlx::query_scalar!(
@@ -498,6 +506,10 @@ impl<'a> TmdbMetadataRepository<'a> {
             return Err(MediaError::Conflict(
                 "episode_identity_conflict".into(),
             ));
+        }
+
+        if let Some(arrival) = arrival {
+            arrival.finish(&mut tx, episodes, &ids).await?;
         }
 
         // The legacy file field identifies the primary member. Every member
@@ -3058,10 +3070,12 @@ impl PersonLike for CrewMember {
     }
 }
 
-/// Store or update media file row.
+/// Store or update media file row. Unless it `comes` from another library, that
+/// one keeps what it has.
 async fn store_media_file(
     tx: &mut Transaction<'_, Postgres>,
     media_file: &MediaFile,
+    comes: bool,
 ) -> Result<Uuid> {
     let technical_metadata = media_file
         .media_file_metadata
@@ -3084,7 +3098,7 @@ async fn store_media_file(
 
     let media_type: VideoMediaType = media_file.media_id.media_type();
 
-    let actual_id = sqlx::query_scalar!(
+    let actual = sqlx::query!(
         r#"
         INSERT INTO media_files (
             id, media_id, media_type, library_id, file_path, filename, file_size, created_at,
@@ -3097,7 +3111,7 @@ async fn store_media_file(
             technical_metadata = EXCLUDED.technical_metadata,
             parsed_info = EXCLUDED.parsed_info,
             updated_at = NOW()
-        RETURNING id
+        RETURNING id, library_id
         "#,
         media_file.id,
         media_file.media_id.as_uuid(),
@@ -3115,6 +3129,10 @@ async fn store_media_file(
     .map_err(|e| {
         MediaError::Internal(format!("Failed to upsert media file: {}", e))
     })?;
+    let actual_id = actual.id;
+    if !comes && actual.library_id != media_file.library_id.to_uuid() {
+        return Err(MediaError::Conflict(ANOTHER_LIBRARY_HAS_IT.into()));
+    }
 
     sqlx::query!(
         r#"

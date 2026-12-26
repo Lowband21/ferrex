@@ -503,6 +503,9 @@ impl MaintenanceScheduler {
             .orchestrator
             .durable_job_states(sweep.sweep_id, &[])
             .await?;
+        if sweep.last_error.is_none() {
+            self.orchestrator.finish_sweep(sweep.library_id).await?;
+        }
         match sweep_outcome(sweep, &jobs) {
             Some(outcome) => self.sweeps.finish(outcome).await,
             None => self.sweeps.discard(sweep.sweep_id).await,

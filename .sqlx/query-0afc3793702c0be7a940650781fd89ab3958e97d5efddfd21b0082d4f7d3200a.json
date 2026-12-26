@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id\n        FROM libraries library\n        JOIN media_files file ON file.library_id = library.id\n        WHERE library.id = $1 AND library.paths = $2\n          AND file.is_available AND file.missing_since IS NULL\n          AND NOT file.file_path ^@ ANY($3::text[])\n        ORDER BY file.id\n        LIMIT 256\n        FOR NO KEY UPDATE OF file\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0afc3793702c0be7a940650781fd89ab3958e97d5efddfd21b0082d4f7d3200a"
+}

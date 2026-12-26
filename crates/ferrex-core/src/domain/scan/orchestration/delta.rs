@@ -94,11 +94,20 @@ pub trait FolderDeltaRepository: Send + Sync {
         folder_path_norm: &str,
     ) -> Result<Vec<StoredMediaFile>>;
 
+    /// The folders of a library, as somebody entered them.
+    async fn library_folders(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<Vec<PathBuf>>;
+
+    /// What a new file could have been before: files that are as large and as
+    /// old, or as large and at the same `place` in another folder.
     async fn find_available_media_by_fingerprint(
         &self,
         library_id: LibraryId,
         fingerprint: &MediaFingerprint,
         excluding_path_norm: &str,
+        place: &str,
     ) -> Result<Vec<StoredMediaFile>>;
 
     async fn move_media_by_path(
@@ -173,11 +182,19 @@ impl FolderDeltaRepository for NoopFolderDeltaRepository {
         Ok(Vec::new())
     }
 
+    async fn library_folders(
+        &self,
+        _library_id: LibraryId,
+    ) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
     async fn find_available_media_by_fingerprint(
         &self,
         _library_id: LibraryId,
         _fingerprint: &MediaFingerprint,
         _excluding_path_norm: &str,
+        _place: &str,
     ) -> Result<Vec<StoredMediaFile>> {
         Ok(Vec::new())
     }

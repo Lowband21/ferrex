@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.episode_references episode\n        SET file_id = other.file_id\n        FROM (\n            SELECT DISTINCT ON (member.episode_id)\n                   member.episode_id, member.file_id\n            FROM ferrex.episode_file_memberships member\n            JOIN ferrex.media_files file ON file.id = member.file_id\n            WHERE member.file_id <> ALL($2)\n              AND member.episode_id IN (\n                  SELECT id\n                  FROM ferrex.episode_references\n                  WHERE series_id = $1 AND file_id = ANY($2)\n              )\n            ORDER BY member.episode_id, file.is_available DESC,\n                     member.file_id\n        ) other\n        WHERE episode.series_id = $1 AND episode.file_id = ANY($2)\n          AND other.episode_id = episode.id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a3426f9b28e496c99f8619b3e919b7d146e448e4e5716700e99101ee74bc852e"
+}

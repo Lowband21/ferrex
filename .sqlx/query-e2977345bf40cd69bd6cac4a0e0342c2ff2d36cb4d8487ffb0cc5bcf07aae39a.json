@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE media_files\n            SET is_available = FALSE,\n                tombstoned_at = COALESCE(tombstoned_at, NOW()),\n                tombstone_reason = $3,\n                updated_at = NOW()\n            WHERE library_id = $1\n              AND file_path = ANY($2)\n              AND is_available = TRUE\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e2977345bf40cd69bd6cac4a0e0342c2ff2d36cb4d8487ffb0cc5bcf07aae39a"
+}

@@ -5,6 +5,7 @@
 //! completed run updates library metadata.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
@@ -319,20 +320,33 @@ pub async fn plan_maintenance_sweep_from_summaries(
     Ok(plan)
 }
 
-/// Scans for the folders directly in a library that nobody has read yet. A full
-/// scan lists them only when it begins, so they can have come since then, or
-/// have got another name.
+/// Scans for the folders directly in a library that nobody has read yet, and
+/// whether all of them have been read. A full scan lists them only when it
+/// begins, so they can have come since then, or have got another name.
 pub async fn plan_new_folders(
     library: &MaintenanceLibrary,
     known: &HashSet<String>,
     now: DateTime<Utc>,
-) -> Vec<EnqueueRequest> {
+) -> (Vec<EnqueueRequest>, bool) {
     let new = discover_new_root_folders(library, known, usize::MAX, now).await;
-    // Every scan reports those in the wrong place by itself.
-    let requests = new.folders.into_iter();
-    let requests = requests
-        .filter_map(|folder| maintenance_request(library, folder, now).ok());
-    requests.collect()
+    let mut scans = Vec::new();
+    for folder in new.folders {
+        // Every scan reports those that it may not read, or that are in the
+        // wrong place, by itself. There is no use in waiting for them.
+        if !is_shut(&folder).await {
+            scans.extend(maintenance_request(library, folder, now).ok());
+        }
+    }
+    let is_known = scans.is_empty() && new.errors.is_empty();
+    (scans, is_known)
+}
+
+/// Whether nobody can look into a folder, because the server may not, or because
+/// its name is none that can be written down.
+async fn is_shut(folder: &str) -> bool {
+    let read = fs::read_dir(folder).await;
+    let why = read.err().map(|error| error.kind());
+    matches!(why, Some(ErrorKind::PermissionDenied | ErrorKind::NotFound))
 }
 
 fn maintenance_request(
@@ -769,6 +783,50 @@ mod tests {
         };
         assert_eq!(job.scan_reason, ScanReason::MaintenanceSweep);
         assert!(job.context.folder_path_norm().ends_with("New Movie"));
+    }
+
+    /// What a library seems to miss can be in such a folder by now.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_library_is_not_known_before_all_its_folders_are_read() {
+        use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().canonicalize().expect("a real folder");
+        let (films, share) = (home.join("films"), home.join("share"));
+        let film = films.join("Heat (1995)");
+        std::fs::create_dir_all(&film).expect("film");
+        let mut library = test_library(films, None, false);
+        library.paths.push(share.clone());
+        let read = HashSet::from([film.to_string_lossy().into_owned()]);
+        let look = async |known: &HashSet<String>| {
+            let new = plan_new_folders(&library, known, Utc::now()).await;
+            (new.0.len(), new.1)
+        };
+
+        assert_eq!(look(&read).await, (0, false), "the share is missing");
+        std::fs::create_dir(&share).expect("share");
+        assert_eq!(look(&HashSet::new()).await, (1, false));
+        assert_eq!(look(&read).await, (0, true));
+
+        // A disk can refuse such a name as well.
+        let name = std::ffi::OsStr::from_bytes(b"Am\xe9lie (2001)");
+        if std::fs::create_dir(share.join(name)).is_ok() {
+            assert_eq!(look(&read).await, (0, true));
+        }
+
+        // Nothing is closed to root.
+        let closed = share.join("Ronin (1998)");
+        std::fs::create_dir(&closed).expect("closed folder");
+        let allow = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&closed, mode).expect("rights");
+        };
+        allow(0o000);
+        if std::fs::read_dir(&closed).is_err() {
+            assert_eq!(look(&read).await, (0, true));
+        }
+        allow(0o700);
+        assert_eq!(look(&read).await, (1, false));
     }
 
     #[tokio::test]

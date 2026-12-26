@@ -12,6 +12,13 @@ use crate::{
     },
 };
 
+/// Why a store refuses a file that lies in a folder of another library.
+pub const ANOTHER_LIBRARY_HAS_IT: &str = "another library has this file";
+
+/// Why a store gives up if somebody else has just stored the same file, or
+/// others of its title. Another try finds everything as it is then.
+pub const TITLE_CHANGED: &str = "the title of this file changed meanwhile";
+
 /// The title that the folder of a series turned out to have, and what TMDB
 /// says about the seasons in it.
 #[derive(Debug)]

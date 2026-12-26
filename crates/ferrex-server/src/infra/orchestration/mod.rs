@@ -378,15 +378,62 @@ impl ScanOrchestrator {
 
     /// Looks after what a full scan did not come to, because that lists the
     /// folders of the library only when it begins: scans those that are new, and
-    /// notices which ones are gone.
+    /// notices which ones are gone, and what lies in none of them.
     pub(crate) async fn finish_full_scan(
         &self,
         library_id: LibraryId,
     ) -> Result<()> {
+        let Some((library, known)) = self.library_now(library_id).await? else {
+            return Ok(());
+        };
+        // They go first. A film whose folder only has another name now keeps
+        // its title if somebody reads it there before its old file has left.
+        let now = chrono::Utc::now();
+        let (new, is_known) = plan_new_folders(&library, &known, now).await;
+        for request in new {
+            self.enqueue(request).await?;
+        }
+        let (files, roots) = (&self.missing_files, folders_of(&library));
+        // The films of a folder that was taken out can be in one that nobody
+        // has read yet. The next scan or sweep says what is still missing.
+        if is_known {
+            files.miss_outside(library_id, &roots).await?;
+        }
+        let gone = files.miss_gone_folders(library_id, &roots, known).await?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.forget_folders(library_id, gone).await
+    }
+
+    /// Notices what lies in none of the folders of a library, once sweeps have
+    /// read all of them. It can have moved to one that nobody has read yet.
+    pub(crate) async fn finish_sweep(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<()> {
+        let Some((library, known)) = self.library_now(library_id).await? else {
+            return Ok(());
+        };
+        let now = chrono::Utc::now();
+        let (_, is_known) = plan_new_folders(&library, &known, now).await;
+        if is_known {
+            let roots = folders_of(&library);
+            self.missing_files.miss_outside(library_id, &roots).await?;
+        }
+        Ok(())
+    }
+
+    /// A library as it is now, with the names of all folders that somebody has
+    /// read in it. There is none if it is switched off.
+    async fn library_now(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<Option<(MaintenanceLibrary, HashSet<String>)>> {
         let libraries = &self.unit_of_work.libraries;
         let library = libraries.get_library(library_id).await?;
         let Some(library) = library.filter(|library| library.enabled) else {
-            return Ok(());
+            return Ok(None);
         };
         let library = MaintenanceLibrary {
             file_filters: self.file_filters().clone(),
@@ -394,22 +441,7 @@ impl ScanOrchestrator {
         };
         let known = self.cursors.list_by_library(library_id).await?;
         let known = known.into_iter().map(|one| one.folder_path_norm);
-        let known: HashSet<String> = known.collect();
-        // They go first. A film whose folder only has another name now keeps
-        // its title if somebody reads it there before its old file has left.
-        let now = chrono::Utc::now();
-        for request in plan_new_folders(&library, &known, now).await {
-            self.enqueue(request).await?;
-        }
-        let roots = library.paths.iter();
-        let roots = roots.map(|root| root.to_string_lossy().into_owned());
-        let roots: Vec<String> = roots.collect();
-        let files = &self.missing_files;
-        let gone = files.miss_gone_folders(library_id, &roots, known).await?;
-        if gone.is_empty() {
-            return Ok(());
-        }
-        self.forget_folders(library_id, gone).await
+        Ok(Some((library, known.collect())))
     }
 
     /// Queue a command without waiting for the library to get to it.
@@ -923,6 +955,14 @@ impl ScanOrchestrator {
             file_filters,
         )
     }
+}
+
+/// The folders of a library as somebody entered them.
+fn folders_of(library: &MaintenanceLibrary) -> Vec<String> {
+    let folders = library.paths.iter();
+    folders
+        .map(|one| one.to_string_lossy().into_owned())
+        .collect()
 }
 
 pub struct ActorSystem {

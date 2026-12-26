@@ -60,10 +60,11 @@ pub trait MissingMediaRepository: Send + Sync {
     /// Available files marked missing at or before `cutoff`, ordered by
     /// `(missing_since, id)`, starting after `after`.
     ///
-    /// Unless this is `despite_scans`, those of a library wait until its scan
-    /// has ended, and what was marked while it ran waits until that is before
-    /// `cutoff` as well. Such a file can have moved to a folder that nobody has
-    /// read yet, and once it has left, nobody recognizes it there.
+    /// Unless this is `despite_scans`, a file waits until the scan of its
+    /// library has ended, or that of another one that has its folder by now. If
+    /// it was marked while that ran, the end has to be before `cutoff` as well.
+    /// The file can have moved to a folder that nobody has read yet, and once it
+    /// has left, nobody recognizes it there.
     async fn list_missing_before(
         &self,
         cutoff: DateTime<Utc>,
@@ -92,6 +93,17 @@ pub trait MissingMediaRepository: Send + Sync {
         &self,
         library_id: LibraryId,
         paths: &[PathBuf],
+    ) -> Result<u64>;
+
+    /// Mark the available files of a library that lie in none of these places
+    /// as missing, and forget what scans noted about folders out there once no
+    /// file of theirs is left. Nothing happens if somebody has given the
+    /// library other folders than `library_roots` meanwhile.
+    async fn miss_outside(
+        &self,
+        library_id: LibraryId,
+        library_roots: &[String],
+        places: &[String],
     ) -> Result<u64>;
 }
 
@@ -205,6 +217,33 @@ impl MissingMediaSettler {
         let paths: Vec<_> = gone.iter().map(PathBuf::from).collect();
         self.files.mark_missing(library_id, &paths).await?;
         Ok(gone)
+    }
+
+    /// Mark what lies in none of the folders of a library, because somebody has
+    /// left its folder out. Files have the name that a link leads to, so nobody
+    /// can say that before each of the folders tells where it is. One that
+    /// lists nothing can belong to a share that is off, and what seems to be
+    /// gone may have moved there.
+    pub async fn miss_outside(
+        &self,
+        library_id: LibraryId,
+        library_roots: &[String],
+    ) -> Result<u64> {
+        let mut roots = HashMap::new();
+        let mut places = library_roots.to_vec();
+        for folder in library_roots {
+            let root = self.ask_once(&mut roots, folder).await;
+            let real = root.real.as_ref().filter(|_| root.filled);
+            let Some(real) = real else {
+                return Ok(0);
+            };
+            places.push(real.to_string_lossy().into_owned());
+        }
+        if places.is_empty() {
+            return Ok(0);
+        }
+        let files = &self.files;
+        files.miss_outside(library_id, library_roots, &places).await
     }
 
     /// Clear files that are back and tombstone files missing since before
@@ -330,8 +369,8 @@ impl MissingMediaSettler {
     ///
     /// Nobody can say anything about what is in one that cannot be listed, or
     /// lists nothing: the share may be unmounted. What is outside every folder
-    /// of its library is gone, but not while one of them is a link that leads
-    /// nowhere. It could be from there.
+    /// of its library is gone, but not while one of them is like that. It could
+    /// be from there, if that is a link, or could have moved there.
     async fn around<'a>(
         &self,
         path: &Path,
@@ -356,7 +395,7 @@ impl MissingMediaSettler {
                     around.push(name.to_owned());
                     place = Some(folder);
                 }
-                None if root.real.is_none() => outside = OnDisk::Unknown,
+                None if !root.filled => outside = OnDisk::Unknown,
                 None => {}
             }
         }
@@ -415,11 +454,12 @@ impl MissingMediaSettler {
                 {
                     continue;
                 }
+                // Searches still find a title that is in another file as well.
                 intelligence
-                    .invalidate_media_catalog_change(
+                    .refresh_media_read_model(
                         file.library_id,
                         file.media_id,
-                        MISSING_AFTER_GRACE,
+                        None,
                     )
                     .await?;
             }
@@ -501,6 +541,8 @@ mod tests {
     #[derive(Default)]
     struct MemoryFiles {
         files: Mutex<Vec<(MissingMediaFile, bool)>>,
+        /// The places that it was told of to miss everything outside.
+        places: Mutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -565,6 +607,16 @@ mod tests {
         ) -> Result<u64> {
             Ok(0)
         }
+
+        async fn miss_outside(
+            &self,
+            _library_id: LibraryId,
+            _library_roots: &[String],
+            places: &[String],
+        ) -> Result<u64> {
+            self.places.lock().await.extend_from_slice(places);
+            Ok(0)
+        }
     }
 
     fn missing(
@@ -615,18 +667,19 @@ mod tests {
         };
         std::fs::create_dir(home.join("unmounted")).unwrap();
         std::fs::create_dir_all(home.join("mounted/Other Movie")).unwrap();
-        let deleted = gone_from("mounted");
+        let (away, deleted) = (gone_from("unmounted"), gone_from("mounted"));
         let taken_out = MissingMediaFile {
             library_roots: deleted.library_roots.clone(),
             ..missing(&home.join("elsewhere"), "Movie/gone.mkv", long_ago)
         };
-        let files = [
-            gone_from("unmounted"),
-            gone_from("nowhere"),
-            deleted,
-            taken_out,
-        ];
-        assert_eq!(leave(files).await, [false, false, true, true]);
+        // It can have moved to the folder that is away.
+        let mut moved = MissingMediaFile {
+            id: Uuid::now_v7(),
+            ..taken_out.clone()
+        };
+        moved.library_roots.extend(away.library_roots.clone());
+        let files = [away, gone_from("nowhere"), deleted, taken_out, moved];
+        assert_eq!(leave(files).await, [false, false, true, true, false]);
     }
 
     #[cfg(unix)]
@@ -854,6 +907,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(gone, [name("films/Rocky (1976)")]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_outside_while_a_folder_cannot_be_found() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let names = ["films", "link", "share"].map(|name| home.join(name));
+        let [films, link, share] = &names;
+        std::fs::create_dir_all(films.join("Heat (1995)")).unwrap();
+        std::os::unix::fs::symlink(share, link).unwrap();
+        let [films, link, share] = names
+            .each_ref()
+            .map(|one| one.to_string_lossy().into_owned());
+        let roots = [films.clone(), link.clone()];
+        let library = LibraryId(Uuid::nil());
+        let files = Arc::new(MemoryFiles::default());
+        let grace = std::time::Duration::from_secs(15 * 60);
+        let mut settler = MissingMediaSettler::new(files.clone(), grace);
+
+        // A film on the share has the name that it has there, and nobody
+        // knows that yet.
+        settler.miss_outside(library, &roots).await.unwrap();
+        settler.miss_outside(library, &[]).await.unwrap();
+        // The folder of a share that is off is empty. Its films may be there.
+        std::fs::create_dir(&share).unwrap();
+        settler.miss_outside(library, &roots).await.unwrap();
+        std::fs::create_dir(Path::new(&share).join("Ronin (1998)")).unwrap();
+        settler.patience = std::time::Duration::ZERO;
+        let (answer, wait) = oneshot::channel();
+        assert!(settler.ask(&link, wait).await.is_none());
+        settler.patience = PATIENCE;
+        settler.miss_outside(library, &roots).await.unwrap();
+        assert!(files.places.lock().await.is_empty());
+
+        answer.send(()).unwrap();
+        while settler.ask(&link, async {}).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+        settler.miss_outside(library, &roots).await.unwrap();
+        let known = files.places.lock().await.clone();
+        assert!([films, link, share].iter().all(|one| known.contains(one)));
     }
 
     #[tokio::test]

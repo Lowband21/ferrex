@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        -- Otherwise the place is worked out again for each file below.\n        WITH here AS MATERIALIZED (\n            SELECT ferrex.place_in(id, $2) AS place, ARRAY(\n                SELECT rtrim(folder, '/') || '/' FROM unnest(paths) AS folder\n            ) AS folders\n            FROM ferrex.libraries\n            WHERE id = $1\n        )\n        SELECT min(was.tmdb_id) AS \"tmdb_id!\"\n        FROM here\n        CROSS JOIN LATERAL (\n            SELECT 1 AS rank, said.was AS tmdb_id\n            FROM ferrex.match_verdicts said\n            WHERE said.library_id = $1 AND said.place = here.place\n              AND said.verdict = 'ignore'\n            UNION ALL\n            SELECT 2, film.tmdb_id\n            FROM ferrex.media_files file\n            JOIN ferrex.movie_references film ON film.id = file.media_id\n            WHERE file.library_id <> $1 AND file.file_path = $2\n            UNION ALL\n            SELECT 3, film.tmdb_id\n            FROM (\n                -- Each new film asks this about all files of the library. The\n                -- OFFSET lets PostgreSQL answer it from an index, without the\n                -- rest of what is known about them.\n                SELECT file_path\n                FROM ferrex.media_files\n                WHERE library_id = $1 AND is_available\n                  AND NOT file_path ^@ ANY(here.folders)\n                OFFSET 0\n            ) elsewhere\n            JOIN ferrex.media_files file USING (file_path)\n            JOIN ferrex.movie_references film ON film.id = file.media_id\n            WHERE right(file_path, length(here.place) + 1) = '/' || here.place\n            UNION ALL\n            SELECT CASE WHEN folder.library_id = $1 THEN 3 ELSE 2 END,\n                   series.tmdb_id\n            FROM ferrex.series_scan_state folder\n            JOIN ferrex.series ON series.id = folder.series_id\n            WHERE folder.library_id <> $1 AND folder.series_root_path = $2\n               OR folder.library_id = $1\n                  AND NOT folder.series_root_path ^@ ANY(here.folders)\n                  AND right(folder.series_root_path, length(here.place) + 1)\n                      = '/' || here.place\n        ) was\n        GROUP BY was.rank\n        HAVING min(was.tmdb_id) = max(was.tmdb_id)\n        ORDER BY was.rank\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tmdb_id!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "15c87a459b5c24b131de379b6b26e75823940b0c48db41e888bac6f85d00d31a"
+}

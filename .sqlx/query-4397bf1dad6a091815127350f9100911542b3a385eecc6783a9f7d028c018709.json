@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ferrex.media_files\n         WHERE id IN (\n             SELECT other.file_id\n             FROM ferrex.episode_file_memberships own\n             JOIN ferrex.episode_file_memberships other USING (episode_id)\n             WHERE own.file_id = $1\n         )\n         ORDER BY id FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4397bf1dad6a091815127350f9100911542b3a385eecc6783a9f7d028c018709"
+}

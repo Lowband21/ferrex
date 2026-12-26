@@ -435,10 +435,17 @@ async fn carry_ids(tx: &mut Tx<'_>, moves: &[Move], stays: bool) -> Result<()> {
             completed AS (
                 DELETE FROM ferrex.user_completed_media
                 WHERE media_uuid = ANY($1)
+            ),
+            episodes AS (
+                UPDATE ferrex.user_episode_state seen
+                SET last_media_uuid = move.new
+                FROM unnest($1::uuid[], $2::uuid[]) AS move(old, new)
+                WHERE seen.last_media_uuid = move.old
             )
             DELETE FROM ferrex.user_resume_movies WHERE media_uuid = ANY($1)
             "#,
             &old,
+            &new,
         )
         .execute(&mut **tx)
         .await?;
@@ -575,6 +582,7 @@ async fn move_events(tx: &mut Tx<'_>, moves: &[Move]) -> Result<Vec<Moved>> {
                        WHERE known.owner_id = event.owner_id
                          AND known.canonical_media_key = move.into_key
                          AND known.kind = 'baseline'
+                         AND known.event_id <> event.event_id
                    ) AS repeated
             FROM unnest($1::text[], $2::jsonb[], $3::text[], $4::jsonb[])
                  WITH ORDINALITY
@@ -589,6 +597,7 @@ async fn move_events(tx: &mut Tx<'_>, moves: &[Move]) -> Result<Vec<Moved>> {
                 WHERE known.owner_id = event.owner_id
                   AND known.command_id = event.command_id
                   AND known.canonical_media_key = move.into_key
+                  AND known.event_id <> event.event_id
             )
         )
         UPDATE ferrex.watch_events event

@@ -1,5 +1,9 @@
 use std::{
-    any::type_name, collections::HashSet, fmt, path::PathBuf, sync::Arc,
+    any::type_name,
+    collections::HashSet,
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use crate::api::types::MarkSystemCollectionsStaleRequest;
@@ -7,6 +11,7 @@ use crate::database::repository_ports::{
     collections::CollectionRepository,
     intelligence::IntelligenceRepository,
     library::LibraryRepository,
+    media_references::{ANOTHER_LIBRARY_HAS_IT, TITLE_CHANGED},
     transcripts::{
         TranscriptProcessingState, TranscriptProcessingStatusUpdate,
         TranscriptRepository,
@@ -69,7 +74,7 @@ use ferrex_model::{Media, MediaFile, MediaID, VideoMediaType};
 use tracing::{Instrument, debug, debug_span, warn};
 use uuid::Uuid;
 
-async fn path_exists(path: &str) -> bool {
+async fn path_exists(path: impl AsRef<Path>) -> bool {
     tokio::fs::try_exists(path).await.unwrap_or(false)
 }
 
@@ -283,6 +288,12 @@ where
 fn classify_media_error(err: MediaError) -> DispatchStatus {
     match err {
         MediaError::Cancelled(_) => DispatchStatus::Cancelled,
+        // The folder went there after the job had begun. To the library of the
+        // job, the file is gone.
+        MediaError::Conflict(why) if why == ANOTHER_LIBRARY_HAS_IT => {
+            debug!("another library has the file of a job by now");
+            DispatchStatus::Success
+        }
         MediaError::InvalidMedia(msg)
         | MediaError::NotFound(msg)
         | MediaError::Conflict(msg) => {
@@ -330,7 +341,8 @@ fn classify_media_error(err: MediaError) -> DispatchStatus {
         }
         MediaError::Internal(msg) => {
             let lower = msg.to_lowercase();
-            let is_transient = lower.contains("timeout")
+            let is_transient = msg == TITLE_CHANGED
+                || lower.contains("timeout")
                 || lower.contains("timed out")
                 || lower.contains("temporar")
                 || lower.contains("connection")
@@ -841,15 +853,16 @@ where
         Ok(())
     }
 
-    async fn invalidate_intelligence_catalog_change(
+    /// A file of a title has left. Searches still find the title if it is in
+    /// another file as well.
+    async fn refresh_intelligence_read_model(
         &self,
         library_id: crate::types::ids::LibraryId,
         media_id: MediaID,
-        reason: &str,
     ) -> Result<()> {
         if let Some(intelligence) = &self.intelligence {
             intelligence
-                .invalidate_media_catalog_change(library_id, media_id, reason)
+                .refresh_media_read_model(library_id, media_id, None)
                 .await?;
         }
         Ok(())
@@ -898,9 +911,7 @@ where
             }
             for media_id in affected_media {
                 if let Err(err) = self
-                    .invalidate_intelligence_catalog_change(
-                        library_id, media_id, reason,
-                    )
+                    .refresh_intelligence_read_model(library_id, media_id)
                     .await
                 {
                     return classify_media_error(err);
@@ -1038,6 +1049,30 @@ where
         Ok(wanted)
     }
 
+    /// Whether a file is no longer where its library had it: it is gone from
+    /// there, or somebody has taken its folder out of the library. That one can
+    /// still be there, on the old disk.
+    async fn has_left(
+        &self,
+        library_id: crate::types::ids::LibraryId,
+        path: &Path,
+    ) -> Result<bool> {
+        if !path_exists(path).await {
+            return Ok(true);
+        }
+        for folder in self.deltas.library_folders(library_id).await? {
+            // Files have the name that a link leads to. Nobody knows it while
+            // the disk is away.
+            let real = tokio::fs::canonicalize(&folder).await;
+            if path.starts_with(&folder)
+                || real.map_or(true, |real| path.starts_with(real))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     async fn reconcile_folder_delta(
         &self,
         context: &FolderScanContext,
@@ -1083,29 +1118,39 @@ where
 
         let mut additions_requiring_pipeline = Vec::new();
         for mut media in delta.additions.into_iter() {
+            let path = Path::new(&media.path_norm);
+            let place = path.strip_prefix(context.library_root_path());
+            let place = place.unwrap_or(path);
             let candidates = self
                 .deltas
                 .find_available_media_by_fingerprint(
                     library_id,
                     &media.fingerprint,
                     &media.path_norm,
+                    &place.to_string_lossy(),
                 )
                 .await
                 .map_err(classify_media_error)?;
 
-            let matching_candidates: Vec<_> = candidates
-                .into_iter()
-                .filter(|candidate| {
-                    fingerprints_equivalent(
+            let mut left = Vec::new();
+            for candidate in candidates {
+                let was_at = Path::new(&candidate.path_norm);
+                let is_this = was_at.ends_with(place)
+                    || fingerprints_equivalent(
                         &candidate.fingerprint,
                         &media.fingerprint,
-                    )
-                })
-                .collect();
+                    );
+                if is_this
+                    && self
+                        .has_left(library_id, was_at)
+                        .await
+                        .map_err(classify_media_error)?
+                {
+                    left.push(candidate);
+                }
+            }
 
-            if let [candidate] = matching_candidates.as_slice()
-                && !path_exists(&candidate.path_norm).await
-            {
+            if let [candidate] = left.as_slice() {
                 self.deltas
                     .move_media_by_path(
                         library_id,
@@ -1184,10 +1229,9 @@ where
                 {
                     continue;
                 }
-                self.invalidate_intelligence_catalog_change(
+                self.refresh_intelligence_read_model(
                     library_id,
                     removed.media_id,
-                    "folder_delta_file_missing",
                 )
                 .await
                 .map_err(classify_media_error)?;
@@ -5028,6 +5072,21 @@ mod tests {
         assert_eq!(enqueued.len(), 5);
         assert!(matches!(enqueued[4].payload, JobPayload::MetadataEnrich(_)));
         assert_eq!(enqueued[4].correlation_id, Some(parent_correlation));
+    }
+
+    /// A job can begin before somebody takes its folder out of the library.
+    #[test]
+    fn a_file_that_another_library_has_by_now_is_no_problem() {
+        let refused = MediaError::Conflict(ANOTHER_LIBRARY_HAS_IT.into());
+        assert_eq!(classify_media_error(refused), DispatchStatus::Success);
+    }
+
+    /// Two versions of a film can be stored at the same time.
+    #[test]
+    fn a_file_whose_title_changed_meanwhile_is_tried_again() {
+        let changed = MediaError::Internal(TITLE_CHANGED.into());
+        let again = classify_media_error(changed);
+        assert!(matches!(again, DispatchStatus::Retry { .. }), "{again:?}");
     }
 
     #[tokio::test]

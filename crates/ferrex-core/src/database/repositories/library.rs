@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
-use super::known_titles;
+use super::{known_titles, match_verdicts};
 use crate::{
     database::repository_ports::library::LibraryRepository,
     domain::server_changes::{Author, Change, Target},
@@ -217,6 +217,7 @@ impl LibraryRepository for PostgresLibraryRepository {
         )
         .after(settings(&library));
         self.author.record(&mut *tx, change).await?;
+        match_verdicts::come_along(&mut tx, library.id.to_uuid()).await?;
         tx.commit().await?;
 
         Ok(library.id)
@@ -371,6 +372,26 @@ impl LibraryRepository for PostgresLibraryRepository {
             |names| format!("Changed the library {}: {names}", library.name),
         );
         self.author.record(&mut *tx, change).await?;
+        let new = library.paths.iter();
+        let new = new.filter(|folder| !before.paths.contains(folder));
+        let new: Vec<_> = new
+            .map(|folder| folder.to_string_lossy())
+            .map(|folder| format!("{}/", folder.trim_end_matches('/')))
+            .collect();
+        if !new.is_empty() {
+            match_verdicts::come_along(&mut tx, id.to_uuid()).await?;
+            // The library can have had them before. What is in them can have
+            // been in another one since, or nowhere.
+            sqlx::query!(
+                "DELETE FROM scan_cursors
+                 WHERE library_id = $1
+                   AND (folder_path_norm || '/') ^@ ANY($2::text[])",
+                id.as_uuid(),
+                &new,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
 
         Ok(())

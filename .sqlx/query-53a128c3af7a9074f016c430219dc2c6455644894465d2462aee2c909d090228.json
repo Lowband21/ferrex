@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.match_decisions\n             WHERE file_id = ANY($1) AND library_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53a128c3af7a9074f016c430219dc2c6455644894465d2462aee2c909d090228"
+}

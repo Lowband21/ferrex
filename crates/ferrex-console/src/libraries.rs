@@ -925,6 +925,28 @@ impl Draft {
         self.place = None;
     }
 
+    /// What it means that somebody has left folders out.
+    pub fn leaving(&self) -> Option<String> {
+        let was = self.began.folders.iter().map(String::as_str);
+        let stays = |was: &str| self.folders.iter().any(|one| holds(one, was));
+        let gone: Vec<_> = was.filter(|was| !stays(was)).collect();
+        // A new library has no titles yet.
+        if gone.is_empty() || self.id.is_none() {
+            return None;
+        }
+        let gone = gone.join(" and ");
+        Some(if self.on {
+            format!(
+                "Titles that are only in {gone} leave this library after a while. Their files stay where they are."
+            )
+        } else {
+            // Nothing is scanned, so nothing leaves.
+            format!(
+                "Titles that are only in {gone} stay in this library until it is kept up to date again."
+            )
+        })
+    }
+
     /// What to send, or what is still missing.
     pub fn wanted(&self) -> Result<Wanted, &'static str> {
         let name = self.name.trim();
@@ -1150,6 +1172,41 @@ mod tests {
         let wanted = serde_json::to_string(&draft.wanted().unwrap()).unwrap();
         let new: New = serde_json::from_str(&wanted).unwrap();
         assert_eq!((new.library, new.scan), (draft.wanted().unwrap(), true));
+    }
+
+    #[test]
+    fn a_form_says_what_leaves_with_a_folder() {
+        let mut draft = Draft::of(&library());
+        assert_eq!(draft.leaving(), None);
+        draft.edit(Edit::Take("/mnt/new".into()));
+        draft.edit(Edit::Leave("/mnt/films".into()));
+        let one = "Titles that are only in /mnt/films leave this library";
+        assert!(draft.leaving().unwrap().starts_with(one));
+        draft.edit(Edit::On(false));
+        let off = "Titles that are only in /mnt/films stay in this library";
+        assert!(draft.leaving().unwrap().starts_with(off));
+        draft.edit(Edit::On(true));
+        // All of it is in the folder around it.
+        draft.edit(Edit::Take("/mnt".into()));
+        assert_eq!(draft.leaving(), None);
+
+        let mut seen = library();
+        for path in ["/mnt/more", "/mnt/last"] {
+            let first = seen.folders[0].clone();
+            let path = path.into();
+            seen.folders.push(Folder { path, ..first });
+        }
+        let mut draft = Draft::of(&seen);
+        for path in ["/mnt/films", "/mnt/more"] {
+            draft.edit(Edit::Leave(path.into()));
+        }
+        let two = "Titles that are only in /mnt/films and /mnt/more leave";
+        assert!(draft.leaving().unwrap().starts_with(two));
+        // A library that is not there yet has nothing.
+        let mut new = Draft::new();
+        new.edit(Edit::Take("/mnt/films".into()));
+        new.edit(Edit::Leave("/mnt/films".into()));
+        assert_eq!(new.leaving(), None);
     }
 
     #[test]

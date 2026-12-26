@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH outside AS (\n                SELECT problem.id\n                FROM ferrex.libraries library\n                JOIN ferrex.media_problems problem\n                  ON problem.library_id = library.id\n                WHERE library.id = $1 AND library.paths = $2\n                  AND problem.resolved_at IS NULL\n                  AND NOT (problem.path || '/') ^@ ANY($3::text[])\n                ORDER BY problem.path, problem.code\n                FOR UPDATE OF problem\n            )\n            UPDATE ferrex.media_problems problem\n            SET resolved_at = NOW()\n            FROM outside\n            WHERE problem.id = outside.id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7ce7de9c3e12f476693b9e14eecded12e8ce8be133fbbf2f3e75a8c461e737e0"
+}

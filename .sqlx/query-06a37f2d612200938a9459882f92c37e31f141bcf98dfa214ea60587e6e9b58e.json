@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(tmdb_id, 0) AS \"tmdb_id!\", discovered_at\n        FROM ferrex.series\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tmdb_id!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "discovered_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "06a37f2d612200938a9459882f92c37e31f141bcf98dfa214ea60587e6e9b58e"
+}
