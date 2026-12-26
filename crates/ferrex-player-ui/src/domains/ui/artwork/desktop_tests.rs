@@ -1,6 +1,6 @@
 //! The desktop's editor for artwork, used like a person would.
 use super::{native_input::session, *};
-use crate::testing::stage::Stage;
+use crate::testing::{stage::Stage, tour::Tour};
 use ferrex_player_kit::focus;
 use iced::{
     Element, Rectangle, Size,
@@ -169,6 +169,14 @@ async fn tab_reaches_everything_and_brings_it_into_sight() {
         let mut stage = Stage::new(size.width, size.height);
         assert_eq!(reached(&mut stage, &state), all, "{size:?} at {scale}");
     }
+}
+
+#[tokio::test]
+async fn the_editor_can_be_used_with_the_keyboard_alone() {
+    let mut state = searched().await;
+    let mut tour = Tour::new();
+    tour.visit(&mut state, "Crop and position");
+    tour.end();
 }
 
 #[tokio::test]

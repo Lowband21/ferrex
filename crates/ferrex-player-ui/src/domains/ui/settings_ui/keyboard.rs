@@ -1,9 +1,6 @@
 //! Settings owns page Escape only after its child surface yields the event.
 use crate::{
-    common::{
-        input_focus,
-        messages::{DomainMessage, DomainUpdateResult},
-    },
+    common::messages::{DomainMessage, DomainUpdateResult},
     domains::{
         settings::sections::theme::background,
         ui::{
@@ -13,7 +10,6 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_kit::focus;
 use iced::{Event, Subscription, Task, event, keyboard, window};
 
 pub(crate) fn owner(state: &State) -> Option<window::Id> {
@@ -22,22 +18,6 @@ pub(crate) fn owner(state: &State) -> Option<window::Id> {
         && !state.domains.search.state.presentation.is_open())
     .then(|| state.windows.get(WindowKind::Main))
     .flatten()
-}
-
-/// Tab goes to the next thing on the page that can be used, and brings it
-/// into view.
-pub(crate) fn walk(state: &State, backwards: bool) -> Task<DomainMessage> {
-    use iced::advanced::widget::{Operation, operate, operation::scope};
-    let Some(window) = state.windows.get(WindowKind::Main) else {
-        return Task::none();
-    };
-    let page = input_focus::scope_id(window, state.focus.input_generation());
-    let step: Box<dyn Operation<()>> = if backwards {
-        Box::new(focus::previous())
-    } else {
-        Box::new(focus::next())
-    };
-    operate(scope(page, step)).map(|()| DomainMessage::NoOp)
 }
 
 pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {

@@ -85,6 +85,42 @@ pub fn scope_id(window: window::Id, generation: u64) -> Id {
     Id::from(format!("input-scene:{window:?}:{generation}"))
 }
 
+/// Tab goes to the next control of the open page and brings it into view.
+/// After the last one comes the first.
+pub(crate) fn walk(state: &State, backwards: bool) -> Task<DomainMessage> {
+    use ferrex_player_kit::focus;
+    let Some(window) = state.windows.get(WindowKind::Main) else {
+        return Task::none();
+    };
+    let page = scope_id(window, state.focus.input_generation());
+    let step: Box<dyn Operation<()>> = if backwards {
+        Box::new(focus::previous())
+    } else {
+        Box::new(focus::next())
+    };
+    iced::advanced::widget::operate(operation::scope(page, step))
+        .map(|()| DomainMessage::NoOp)
+}
+
+/// Whether all of the open page is laid out, so that [`walk`] can scroll it.
+/// A long list of titles holds only the rows around the window, and a title
+/// there would lose the keyboard if the list moved along with it.
+pub(crate) fn is_whole(state: &State) -> bool {
+    use crate::domains::ui::{shell_ui::Scope, types::ViewState};
+    let ui = &state.domains.ui.state;
+    match ui.view {
+        ViewState::UserSettings
+        | ViewState::LoadingVideo { .. }
+        | ViewState::VideoError { .. } => true,
+        ViewState::Library => ui.scope == Scope::Collections,
+        // The editor for artwork takes the place of the titles.
+        ViewState::CollectionDetail { .. } | ViewState::Channels => {
+            ui.artwork.editor.is_some()
+        }
+        _ => false,
+    }
+}
+
 /// Only structure/lifetime participates here, never draft text, loading or
 /// validation feedback. Adding a new input-bearing route requires a scene key.
 pub fn synchronize(state: &mut State) {

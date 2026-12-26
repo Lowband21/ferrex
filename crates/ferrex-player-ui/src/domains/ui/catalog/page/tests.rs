@@ -2,11 +2,12 @@
 //! answers are those of a server, written down here.
 use super::*;
 use crate::{
+    common::messages::DomainMessage,
     domains::ui::{
         settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
-        update::update_ui,
+        update::update_ui, views::settings,
     },
-    testing::connection,
+    testing::{connection, tour::Tour},
 };
 use ferrex_core::player_prelude::UserPermissions;
 use ferrex_player_api::{
@@ -249,6 +250,43 @@ async fn back_closes_the_form_for_a_library_and_stays_in_the_settings() {
     drop(update_ui(&mut state, back).task);
     assert!(new_library(&state, &kit).is_none());
     assert!(on_page(&state));
+}
+
+#[tokio::test]
+async fn the_page_can_be_used_with_the_keyboard_alone() {
+    let mut state = signed_in();
+    let mut tour = Tour::new();
+    tour.visit(&mut state, "Concerts");
+
+    open(&mut state, "Family videos");
+    let people = json!({
+        "result": "people",
+        "library": FAMILY,
+        "entries": [{
+            "account_id": Uuid::from_u128(9),
+            "username": "ben",
+            "revision": 1,
+            "shared": false,
+            "eligible": true,
+        }],
+        "more": false,
+    });
+    answer(&mut state, None, people);
+    tour.visit(&mut state, "ben");
+
+    send(&mut state, Action::Back);
+    press(&mut state, "Add videos");
+    let folders = json!({
+        "result": "folders",
+        "parent": "",
+        "entries": [{"name": "Camera", "selectable": true}],
+        "more": false,
+    });
+    answer(&mut state, None, folders);
+    tour.visit_only(&mut state, "Camera", |state| {
+        settings::view(state).map(DomainMessage::Ui)
+    });
+    tour.end();
 }
 
 #[tokio::test]

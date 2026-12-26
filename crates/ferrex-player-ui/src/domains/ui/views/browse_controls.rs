@@ -1,6 +1,9 @@
 //! Desktop Browse header. Query and Save owners retain authority.
 pub(crate) mod native;
-use super::{components::primitives, header, library_surface};
+use super::{
+    components::primitives, header, library_filter_panel::FILTERS,
+    library_surface,
+};
 use crate::domains::ui::catalog;
 use crate::{
     common::{
@@ -21,10 +24,11 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_kit::{item, menu, popup};
+use ferrex_player_kit::{focus, item, menu, popup};
 use iced::{
     Element, Length, Task,
-    widget::{Space, button, container, row, scrollable, text, tooltip},
+    advanced::widget::{operate, operation::scope},
+    widget::{Id, Space, button, container, row, scrollable, text, tooltip},
 };
 use lucide_icons::Icon;
 
@@ -690,9 +694,11 @@ pub fn traverse_task(state: &State, backwards: bool) -> Task<DomainMessage> {
         } else {
             Box::new(iced::advanced::widget::operation::focusable::focus_next())
         };
-    iced::advanced::widget::operate(iced::advanced::widget::operation::scope(
-        input_focus::scope_id(window, state.focus.input_generation()),
-        operation,
-    ))
-    .map(|()| DomainMessage::NoOp)
+    let scene = input_focus::scope_id(window, state.focus.input_generation());
+    let step = operate(scope(scene.clone(), operation));
+    // The filters scroll to what the keyboard reached. The titles below them
+    // stay where they are, see [`input_focus::is_whole`].
+    let reveal = scope(Id::new(FILTERS), focus::reveal::<()>());
+    step.chain(operate(scope(scene, reveal)))
+        .map(|()| DomainMessage::NoOp)
 }

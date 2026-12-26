@@ -236,3 +236,67 @@ pub(super) fn action<'a>(
     });
     keyboard_action_with_ring(content, message, sizes.scale, id, ring)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Message, controller, party::Input, update};
+    use crate::{
+        common::messages::DomainMessage,
+        domains::ui::windows::WindowKind,
+        state::State,
+        testing::{connection, tour::Tour},
+    };
+    use ferrex_remote_core::party::PARTY_VERSION;
+    use iced::{Element, Length, widget::Space};
+    use serde_json::{Value, json};
+    use std::time::Instant;
+    use uuid::Uuid;
+
+    /// Something plays on a television, and two more devices are there.
+    fn connected() -> State {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        connection::sign_in(&mut state);
+        let main = iced::window::Id::unique();
+        state.windows.set(WindowKind::Main, main);
+        let frames = include_str!("../../../../fixtures/remote/server-v1.json");
+        let mut frames: Vec<Value> = serde_json::from_str(frames).unwrap();
+        frames.truncate(2);
+        frames[0]["Welcome"]["party_version"] = json!(PARTY_VERSION);
+        let devices = &mut frames[1]["Roster"]["devices"];
+        let devices = devices.as_array_mut().unwrap();
+        for (at, name) in [(3, "Kitchen"), (4, "Bedroom")] {
+            let mut device = devices[0].clone();
+            device["key"]["client_device_id"] = json!(Uuid::from_u128(at));
+            device["display_name"] = json!(name);
+            device["state"]["session"] = Value::Null;
+            devices.push(device);
+        }
+        drop(update(&mut state, Message::Connected));
+        for frame in frames {
+            let frame = serde_json::from_value(frame).unwrap();
+            let received = Instant::now();
+            drop(update(&mut state, Message::Wire { frame, received }));
+        }
+        state
+    }
+
+    /// The panel, without the page that it lies on.
+    fn panel(state: &State) -> Element<'_, DomainMessage> {
+        let main = state.windows.get(WindowKind::Main).unwrap();
+        // The panel gets the room of what lies below it.
+        let page = Space::new().width(Length::Fill).height(Length::Fill);
+        controller::wrap(state, page.into(), main)
+    }
+
+    #[tokio::test]
+    async fn devices_and_parties_can_be_used_with_the_keyboard_alone() {
+        let mut state = connected();
+        let mut tour = Tour::new();
+        drop(update(&mut state, Message::OpenController));
+        tour.visit_only(&mut state, "Kitchen", panel);
+        let party = Message::Party(Box::new(Input::Open));
+        drop(update(&mut state, party));
+        tour.visit_only(&mut state, "Join with a code", panel);
+        tour.end();
+    }
+}

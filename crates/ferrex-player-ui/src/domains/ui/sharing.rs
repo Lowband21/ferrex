@@ -966,8 +966,9 @@ mod tests {
         assert!(state.domains.ui.state.sharing.is_none());
     }
 
-    #[tokio::test]
-    async fn a_press_on_a_name_chooses_the_person() {
+    /// Somebody shares a collection on the desktop, and the server has named
+    /// the people.
+    async fn sharing() -> (Box<State>, Vec<SharingUser>) {
         let mut state = Box::new(
             crate::domains::ui::home_rows::runtime::layout::tests::fixture()
                 .await,
@@ -991,7 +992,23 @@ mod tests {
         answer(&mut state, &|asked| {
             Message::Users(asked, Ok(users.clone()))
         });
+        (state, users)
+    }
 
+    #[tokio::test]
+    async fn people_are_chosen_with_the_keyboard_alone() {
+        let (mut state, _) = sharing().await;
+        let mut tour = crate::testing::tour::Tour::new();
+        tour.visit_only(&mut state, "@account2", |state| {
+            let editor = editor_view(state).expect("the editor is open");
+            editor.map(crate::common::messages::DomainMessage::Ui)
+        });
+        tour.end();
+    }
+
+    #[tokio::test]
+    async fn a_press_on_a_name_chooses_the_person() {
+        let (state, users) = sharing().await;
         let mut window = iced_test::Simulator::with_size(
             iced::Settings::default(),
             iced::Size::new(760.0, 530.0),

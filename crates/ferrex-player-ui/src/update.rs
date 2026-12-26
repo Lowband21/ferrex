@@ -353,39 +353,29 @@ pub fn update(
                         use crate::domains::ui::{
                             channels, types::ViewState, views::browse_controls,
                         };
+                        let search = &state.domains.search.state.presentation;
+                        let saves =
+                            state.domains.ui.state.collection_save.visible;
                         // Native desktop targets share the current input scope.
                         // Keep managed fields and overlay traversal with their owners.
-                        if !state.interface_mode.is_tenfoot()
-                            && !state
-                                .domains
-                                .search
-                                .state
-                                .presentation
-                                .is_open()
-                            && !state.domains.ui.state.collection_save.visible
-                            && (matches!(
-                                state.domains.ui.state.view,
-                                ViewState::Library
-                                    | ViewState::MovieDetail { .. }
-                                    | ViewState::SeriesDetail { .. }
-                                    | ViewState::SeasonDetail { .. }
-                                    | ViewState::EpisodeDetail { .. }
-                                    | ViewState::LoadingVideo { .. }
-                                    | ViewState::VideoError { .. }
-                                    | ViewState::UserSettings
-                                    | ViewState::CollectionDetail { .. }
-                            ) || channels::finite_review_tab_active(state))
+                        if state.interface_mode.is_tenfoot()
+                            || search.is_open()
+                            || saves
                         {
-                            if matches!(
-                                state.domains.ui.state.view,
-                                ViewState::UserSettings
-                            ) {
-                                crate::domains::ui::settings_ui::keyboard::walk(
-                                    state, backwards,
-                                )
-                            } else {
-                                browse_controls::traverse_task(state, backwards)
-                            }
+                            Task::none()
+                        } else if input_focus::is_whole(state) {
+                            input_focus::walk(state, backwards)
+                        } else if matches!(
+                            state.domains.ui.state.view,
+                            ViewState::Library
+                                | ViewState::MovieDetail { .. }
+                                | ViewState::SeriesDetail { .. }
+                                | ViewState::SeasonDetail { .. }
+                                | ViewState::EpisodeDetail { .. }
+                                | ViewState::CollectionDetail { .. }
+                        ) || channels::finite_review_tab_active(state)
+                        {
+                            browse_controls::traverse_task(state, backwards)
                         } else {
                             Task::none()
                         }

@@ -14,6 +14,8 @@ pub fn preloaded_catalogue(state: &mut crate::state::State) {
 #[cfg(test)]
 #[path = "../../ferrex-player-kit/tests/stage/mod.rs"]
 pub(crate) mod stage;
+#[cfg(test)]
+pub(crate) mod tour;
 
 /// Connection lifecycle fixtures.
 pub mod connection {

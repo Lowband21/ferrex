@@ -2,6 +2,8 @@
 //! draws it, all with the real renderer. The tests and the gallery share it.
 #![allow(dead_code)]
 
+pub mod walk;
+
 use iced::advanced::renderer::{Headless, Style};
 use iced::advanced::widget::{Operation, operation};
 use iced::keyboard::{

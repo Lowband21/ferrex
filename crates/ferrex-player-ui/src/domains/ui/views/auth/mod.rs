@@ -5,6 +5,8 @@ mod parts;
 mod server;
 mod setup;
 mod sign_in;
+#[cfg(test)]
+mod tests;
 mod waiting;
 
 use crate::{

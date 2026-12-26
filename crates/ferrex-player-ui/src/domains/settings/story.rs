@@ -264,6 +264,14 @@ fn handle(state: &mut State, m: Message) -> Task<DomainMessage> {
     )
 }
 
+/// As if the server had just said that Story is on.
+#[cfg(test)]
+pub(crate) fn answer_on(state: &mut State) {
+    drop(refresh(state));
+    let asked = current(state).expect("the server was asked").id;
+    drop(handle(state, Message::Finished(asked, Ok(true))));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

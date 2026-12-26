@@ -903,3 +903,72 @@ async fn input_ownership_includes_fields_outside_the_previous_allowlist() {
     );
     assert!(probe.focused);
 }
+
+/// What the app shows, by the name that Tab knows it by.
+fn scene<'a>(
+    app: &State,
+    page: Element<'a, crate::domains::ui::messages::UiMessage>,
+) -> Element<'a, DomainMessage> {
+    let window = app.windows.get(WindowKind::Main).expect("a window");
+    let scene = input_focus::scope_id(window, app.focus.input_generation());
+    container(page.map(DomainMessage::from)).id(scene).into()
+}
+
+/// The settings with more on a page than a small window has room for.
+fn long_page(app: &State) -> Element<'_, DomainMessage> {
+    scene(app, crate::domains::ui::views::settings::view(app))
+}
+
+fn filters(app: &State) -> Element<'_, DomainMessage> {
+    use crate::domains::ui::views::library_filter_panel::library_filter_panel;
+    scene(app, library_filter_panel(app))
+}
+
+#[tokio::test]
+async fn tab_brings_into_sight_what_it_reaches() {
+    use crate::{
+        common::focus::FocusMessage,
+        domains::settings::{SettingsSection, update::refresh_scaled_runtime},
+        testing::stage::{Stage, walk::Walk},
+    };
+    let mut app = Field::new(Draft::Password, "").app;
+    app.domains.search.state.presentation = SearchPresentation::Hidden;
+    app.domains.settings.current_section = SettingsSection::Performance;
+    app.domains.settings.fine_tuning = true;
+    app.domains.ui.state.scaling_context.set_user_scale(1.5);
+    refresh_scaled_runtime(&mut app);
+    let mut stage = Stage::new(900.0, 560.0);
+    let size = stage.size;
+    app.window_size = size;
+    let pages: [(ViewState, fn(&State) -> Element<'_, DomainMessage>); 2] = [
+        (ViewState::UserSettings, long_page),
+        (ViewState::Library, filters),
+    ];
+    for (view, page) in pages {
+        app.domains.ui.state.view = view;
+        input_focus::synchronize(&mut app);
+        stage.reset(size);
+        let mut reached = 0;
+        for backwards in [false, true] {
+            for _ in 0..30 {
+                let step = FocusMessage::Traverse { backwards };
+                let step = DomainMessage::Focus(step);
+                let task = crate::update::update(&mut app, step);
+                let task = iced_runtime::task::into_stream(task);
+                let mut steps = task.expect("the keyboard moves");
+                while let Some(step) = steps.next().await {
+                    if let iced_runtime::Action::Widget(step) = step {
+                        stage.operate(page(&app), step);
+                    }
+                }
+                let seen = stage.with(page(&app), |page, renderer, _| {
+                    Walk::new(page, renderer, size).sees()
+                });
+                let view = &app.domains.ui.state.view;
+                assert_ne!(seen, Some(false), "{view:?}, back: {backwards}");
+                reached += usize::from(seen.is_some());
+            }
+        }
+        assert!(reached > 40, "{reached}");
+    }
+}

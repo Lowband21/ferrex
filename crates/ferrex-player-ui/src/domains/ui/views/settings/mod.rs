@@ -4,6 +4,8 @@
 //! its console.
 
 mod sections;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     domains::{

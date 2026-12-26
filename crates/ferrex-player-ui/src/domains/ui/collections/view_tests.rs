@@ -10,7 +10,7 @@ use crate::{
         tabs::CollectionsLoadState,
         views::library::view_library,
     },
-    testing::stage::Stage,
+    testing::{stage::Stage, tour::Tour},
 };
 use ferrex_core::{
     api::types::collections::{CollectionId, CollectionIdentity},
@@ -171,6 +171,17 @@ async fn a_new_collection_is_made_with_the_keyboard_alone() {
         ),
         "{said:?}"
     );
+}
+
+#[tokio::test]
+async fn the_collections_can_be_used_with_the_keyboard_alone() {
+    let mut state = shelves(9).await;
+    let mut tour = Tour::new();
+    tour.visit(&mut state, "Shelf 8");
+    let open = DomainMessage::Ui(M::ToggleCreateForm.into());
+    hear(&mut state, vec![open]);
+    tour.visit(&mut state, "Create collection");
+    tour.end();
 }
 
 /// The places of all controls that take the keyboard.

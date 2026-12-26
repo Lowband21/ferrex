@@ -18,6 +18,9 @@ use iced::{
     widget::{Column, Row, container},
 };
 
+/// The band with the filters, for whoever looks for a control in it.
+pub(super) const FILTERS: &str = "browse-filter-panel";
+
 /// The band with the filters. It reaches across the library, so that it takes
 /// as little of its height as it can.
 pub fn library_filter_panel(state: &State) -> Element<'_, UiMessage> {
@@ -134,6 +137,7 @@ pub fn library_filter_panel(state: &State) -> Element<'_, UiMessage> {
     let most =
         (state.window_size.height - super::header::actual_height(state)) * 0.8;
     container(surface(frame, panel).padding(1.0).width(Length::Fill))
+        .id(FILTERS)
         .max_height(most.max(1.0))
         .into()
 }
