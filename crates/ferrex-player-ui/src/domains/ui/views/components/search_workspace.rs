@@ -5,6 +5,7 @@ mod card;
 use super::search_input_scope::{
     ABOUT_DRAFT, considered_id, result_id, tab_id,
 };
+use crate::domains::ui::views::components::metadata::{fact, facts};
 use crate::{
     common::messages::DomainMessage as Message,
     domains::{
@@ -230,12 +231,17 @@ fn strip<'a>(
         .on_press(Message::Ui(UiShellMessage::PopOutSearch.into()));
     // The sign and the word on the button already say that it is a search.
     let named = workspace.builder() && room >= kit.px(760.0);
+    let draft = &state.domains.ui.state.exploration;
+    let start = workspace.builder()
+        && draft.current.is_none()
+        && draft.pending().is_none();
     bar(kit, if named { workspace.title() } else { "" })
         .back(back)
         .asks(query(state, kit, room))
+        .action(start.then(|| submit(state, kit, room)))
         .action(history)
         .action((!detached).then_some(pop_out))
-        .action(submit(state, kit, room))
+        .action((!start).then(|| submit(state, kit, room)))
         .action(close)
         .into()
 }
@@ -260,12 +266,13 @@ fn submit<'a>(
         // The draft itself leads now.
         let another = search_sessions::Message::New;
         let submit = action(kit, "New draft")
+            .only_icon(Icon::Plus)
             .id("collection-build-action")
             .on_press(Message::Ui(UiMessage::SearchSession(another)));
         (submit, Icon::Plus)
     } else {
         let builds = sends(SearchMessage::Discover);
-        let submit = action(kit, "Build draft")
+        let submit = action(kit, "Build")
             .explained("Build draft · Enter")
             .id("collection-build-action")
             .on_press_maybe(builds.filter(|_| draft.can_start()));
@@ -275,7 +282,7 @@ fn submit<'a>(
         } else {
             submit.lead()
         };
-        (submit, Icon::Sparkles)
+        (submit, Icon::ArrowRight)
     };
     if room < kit.px(670.0) {
         submit.only_icon(sign)
@@ -299,7 +306,16 @@ fn summary<'a>(
         } else {
             bar(kit, "Review picks")
         };
-        return shown.then(|| match status(state, kit) {
+        let picks =
+            match crate::domains::ui::channels::personal_root::returning_channel(
+                state,
+            ) {
+                Some(channel) => {
+                    picks.note(format!("For {channel} · Private collection"))
+                }
+                None => picks,
+            };
+        return shown.then(|| match status(state, kit, room) {
             Some(status) => picks.trail(status).into(),
             None => picks.into(),
         });
@@ -309,7 +325,7 @@ fn summary<'a>(
         tip(kit, key_cap(kit, "Ctrl Tab"), words).into()
     });
     let trail = Row::new()
-        .push(status(state, kit))
+        .push(status(state, kit, room))
         .push(keys)
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
@@ -339,7 +355,11 @@ fn kinds<'a>(state: &'a State, kit: &Kit) -> bar::Tabs<'a, Message> {
 }
 
 /// What is going on, or how much of all there is can be seen.
-fn status<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
+fn status<'a>(
+    state: &'a State,
+    kit: &Kit,
+    room: f32,
+) -> Option<Element<'a, Message>> {
     let search = &state.domains.search.state;
     let ui = &state.domains.ui.state;
     let words = |words: Cow<'a, str>| {
@@ -379,7 +399,27 @@ fn status<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
             "{} scanned · {} eligible · {} considered",
             seen.scanned_works, seen.eligible_works, seen.candidate_works,
         );
-        return Some(tip(kit, words(short.into()), whole).stop().into());
+        let summary: Element<'_, Message> =
+            if room >= kit.px(960.) && !state.interface_mode.is_tenfoot() {
+                let mut items = vec![
+                    fact(
+                        Icon::Sparkles,
+                        format!("{} suggested", proposal.choices.len()),
+                    )
+                    .primary(),
+                    fact(
+                        Icon::Layers,
+                        format!("{} considered", seen.candidate_works),
+                    ),
+                ];
+                if !seen.complete {
+                    items.push(fact(Icon::FileScan, "Partial scan"));
+                }
+                facts(kit, items)
+            } else {
+                words(short.into()).into()
+            };
+        return Some(tip(kit, summary, whole).stop().into());
     }
     let (shown, all) = (search.loaded_groups, search.total_results);
     let count = if all > shown {

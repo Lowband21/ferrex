@@ -1,4 +1,5 @@
 //! Versioned channels: authoring has no playback side effects.
+pub mod builder;
 pub mod collection_source;
 pub mod directory;
 pub mod personal;
@@ -301,6 +302,9 @@ pub struct ChannelCapabilities {
     pub retained_resume_version: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory_version: Option<u16>,
+    /// A planner is available for new drafts. Never needed to play or edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_version: Option<u16>,
 }
 impl Default for ChannelCapabilities {
     fn default() -> Self {
@@ -318,6 +322,7 @@ impl Default for ChannelCapabilities {
             item_navigation_version: None,
             retained_resume_version: None,
             directory_version: None,
+            builder_version: None,
         }
     }
 }

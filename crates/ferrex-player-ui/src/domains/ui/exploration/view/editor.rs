@@ -6,7 +6,10 @@ use super::super::{
 };
 use super::{
     Message, QUALITY_INPUT, REFINEMENT_INPUT, SAVE_TITLE_INPUT, action_key,
-    choice_title, input, is_showing, message, step, turn,
+    choice_title, input, is_showing, message, step, tool_toggle, turn,
+};
+use crate::domains::ui::views::components::metadata::{
+    explanation, fact, facts,
 };
 use crate::{
     common::messages::DomainMessage,
@@ -17,12 +20,12 @@ use ferrex_core::api::types::semantic_discovery::{
 };
 use ferrex_model::MediaID;
 use ferrex_player_kit::{
-    Ink, Kit, Type, action::Action, attention, bar, ends, field, footer, label,
-    paint::Paint, press::Press, prose, ruled, scroll, space, surface, switch,
-    tip, tone,
+    Icon, Ink, Kit, Type, action::Action, attention, bar, ends, field, footer,
+    icon, label, paint::Paint, press::Press, prose, ruled, scroll, space,
+    surface, switch, tip, tone,
 };
 use iced::{
-    Element, Length,
+    Alignment, Element, Length,
     widget::{Column, Row, column, container, responsive, row},
 };
 
@@ -96,7 +99,12 @@ pub(super) fn inline<'a>(
         .note
         .map(|note| label(kit, note).size(Type::Heading).ink(Ink::Soft).fill());
     let head = Row::new().push(name).push(note).spacing(kit.px(space::GAP));
-    let ways = row![form.send, form.leave].spacing(kit.px(space::SMALL));
+    let ways = row![
+        iced::widget::Space::new().width(Length::Fill),
+        form.leave.quiet(),
+        form.send
+    ]
+    .spacing(kit.px(space::SMALL));
     let lines = column![head]
         .extend(form.lines)
         .push(ways)
@@ -178,6 +186,36 @@ fn saving<'a>(
         let words = "A collection is refreshed by hand.";
         lines.push(attention(kit, title, words).action(manual).into());
     }
+    let channel =
+        crate::domains::ui::channels::personal_root::returning_channel(state);
+    if let Some(channel) = channel {
+        let note = format!("For “{channel}”");
+        lines.push(facts(kit, [fact(Icon::MonitorPlay, note).primary()]));
+    }
+    if state.interface_mode.is_tenfoot() {
+        lines.push(
+            row![
+                icon(kit, Icon::Lock).ink(Ink::Soft),
+                prose(
+                    kit,
+                    "Private · Saves to Collections",
+                    Type::Small,
+                    Ink::Soft
+                ),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(kit.px(space::SMALL))
+            .into(),
+        );
+    } else {
+        lines.push(facts(
+            kit,
+            [
+                fact(Icon::Lock, "Private"),
+                fact(Icon::Layers, "Saves to Collections"),
+            ],
+        ));
+    }
     let name = input(
         state,
         kit,
@@ -193,9 +231,13 @@ fn saving<'a>(
     let small = |words: String, ink| prose(kit, words, Type::Small, ink);
     let filters =
         ferrex_player_search::types::describe_discovery_filters(&rule.filters);
-    let mut asked =
-        column![prose(kit, rule.prompt.as_str(), Type::Body, Ink::Text)]
-            .spacing(kit.px(space::TINY));
+    let prompt = rule.prompt.as_str();
+    let idea = if state.interface_mode.is_tenfoot() {
+        prose(kit, prompt, Type::Body, Ink::Text).into()
+    } else {
+        explanation(kit, prompt)
+    };
+    let mut asked = column![idea].spacing(kit.px(space::TINY));
     if !filters.is_empty() {
         asked = asked.push(small(filters.join(" · "), Ink::Live));
     }
@@ -212,7 +254,17 @@ fn saving<'a>(
     let sent = e.pending().filter(|_| e.busy);
     let sent =
         sent.is_some_and(|one| matches!(one.command, Command::Create(_)));
-    let create = step(kit, "Create collection", Message::Create, ready);
+    let create = if channel.is_some() {
+        step(kit, "Save & return", Message::Create, ready)
+            .icon(Icon::Check)
+            .explained("Save privately and return to the channel")
+    } else if state.interface_mode.is_tenfoot() {
+        step(kit, "Create collection", Message::Create, ready)
+    } else {
+        step(kit, "Save", Message::Create, ready)
+            .icon(Icon::Check)
+            .explained("Save private collection")
+    };
     Form {
         name: "Save collection",
         note: None,
@@ -239,19 +291,34 @@ fn candidates<'a>(
         let take = format!("save-choice:{}", action_key(&takes, ""));
         let keep = format!("save-pin:{}", action_key(&keeps, ""));
         let title = named(state, id);
-        let pin = format!("Pin {title} through refreshes");
+        let pinned = save.pinned.contains(&id);
+        let pin = if pinned {
+            format!("Unpin {title}")
+        } else {
+            format!("Pin {title} through refreshes")
+        };
         let turned = message(takes);
         let take = switch(kit, included, move |_| turned.clone())
             .named(title)
             .id(take)
             .disabled(!usable);
-        let pinned = save.pinned.contains(&id);
-        let keep = turn(kit, "Pin", pinned, keeps, usable && included)
-            .named(pin.clone())
-            .id(keep);
-        let line = ends(take, tip(kit, keep, pin))
-            .gap(kit.px(space::GAP))
-            .keep(kit.px(120.0));
+        let keep = if state.interface_mode.is_tenfoot() {
+            let keep = turn(kit, "Pin", pinned, keeps, usable && included)
+                .named(pin.clone())
+                .id(keep);
+            tip(kit, keep, pin).into()
+        } else {
+            tool_toggle(
+                kit,
+                keep,
+                pin,
+                Icon::Pin,
+                pinned,
+                keeps,
+                usable && included,
+            )
+        };
+        let line = ends(take, keep).gap(kit.px(space::GAP)).keep(kit.px(120.0));
         let line = ruled(kit, line).padding(kit.pad(3.0, space::GAP));
         rows = rows.push(if all == 0 { line.first() } else { line });
         all += 1;
@@ -265,15 +332,18 @@ fn candidates<'a>(
         small("Titles".to_owned()).ink(Ink::Soft).fill(),
         small(count).ink(ink),
     );
-    let words = "Only you see this collection. Pinned titles stay in it when \
-                 you refresh it from Collections.";
+    let words = "Pinned titles stay after a refresh.";
     let rows = surface(Paint::none(), rows)
         .width(Length::Fill)
         .padding(1.0)
         .outline(tone::SEAM);
     column![
         head,
-        prose(kit, words, Type::Small, Ink::Dim),
+        if state.interface_mode.is_tenfoot() {
+            prose(kit, words, Type::Small, Ink::Dim).into()
+        } else {
+            facts(kit, [fact(Icon::Pin, words)])
+        },
         Column::new().push((all > 0).then_some(rows)),
     ]
     .spacing(kit.px(6.0))

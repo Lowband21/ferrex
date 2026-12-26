@@ -692,14 +692,19 @@ pub(super) fn desktop_primary_parts<'a>(
         crate::domains::ui::shell_ui::destinations::active(state)
     };
     let mut navigation = row![];
-    // Entry and history already own a Back button in the editor toolbar.
-    use crate::domains::ui::search_sessions::Route;
-    if state.domains.ui.state.navigation.depth() > 1
-        && !matches!(
-            state.domains.ui.state.view,
-            ViewState::Search(Route::Entry(_) | Route::History)
-        )
-    {
+    // The editor toolbar already has Back, including while reviewing picks.
+    // A detached window owns only its Close button.
+    use crate::domains::{
+        search::types::SearchPresentation, ui::search_sessions::Route,
+    };
+    let editor_back = match state.domains.ui.state.view {
+        ViewState::Search(Route::Entry(_) | Route::History) => true,
+        ViewState::Search(Route::Results(_)) => {
+            state.domains.search.state.presentation == SearchPresentation::Page
+        }
+        _ => false,
+    };
+    if state.domains.ui.state.navigation.depth() > 1 && !editor_back {
         navigation = navigation.push(header_icon(
             Icon::ArrowLeft,
             "Back",

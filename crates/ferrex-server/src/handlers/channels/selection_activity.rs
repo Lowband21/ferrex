@@ -41,9 +41,7 @@ fn validate(
     })
 }
 async fn available(activity: bool) -> Result<(), ChannelTransportError> {
-    let primary = super::capabilities().await.0.data.ok_or_else(|| {
-        AppError::internal("Channel capabilities unavailable")
-    })?;
+    let primary = super::authoring_capabilities();
     let descriptor = super::standard_desktop_capabilities(Query(
         StandardDesktopChannelsQueryV1 { version: 1 },
     ))

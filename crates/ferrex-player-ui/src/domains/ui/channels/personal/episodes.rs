@@ -344,7 +344,7 @@ pub(super) fn view<'a>(
     .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(move |_| p.panel(p.background))
+    .style(move |_| c.page())
     .into()
 }
 

@@ -13,6 +13,8 @@ pub use visual::{
 };
 #[path = "personal/activity.rs"]
 pub mod activity;
+#[path = "personal/builder.rs"]
+pub mod builder;
 #[path = "personal/directory.rs"]
 mod directory;
 #[path = "personal_watch.rs"]
@@ -47,6 +49,7 @@ pub mod standard;
 mod standard_tests;
 #[path = "turn_board.rs"]
 mod turn_board;
+pub(crate) use turn_board::board_navigation;
 #[path = "personal_view.rs"]
 mod visual;
 pub use visual::{activity_label, activity_subtitle, selection_label};
@@ -61,6 +64,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum ReadRequest {
     Directory,
+    Build(Box<ferrex_core::api::types::channels::builder::ChannelBuildRequest>),
     Session(Uuid),
     Forecast {
         channel_id: Uuid,
@@ -91,11 +95,15 @@ pub enum ReadRequest {
 }
 #[derive(Debug, Clone)]
 pub enum ReadResponse {
+    Built(
+        Box<ferrex_core::api::types::channels::builder::ChannelBuildResponse>,
+    ),
     Directory {
         limits: Option<Limits>,
         channels: Vec<ChannelRow>,
     },
     DirectoryStandard {
+        builder: bool,
         collection_lineups: bool,
         item_navigation: bool,
         facts: guide::GuideFacts,
@@ -215,6 +223,8 @@ pub enum Effect {
         change: guide::Archive,
     },
     Lineup(guide::LineupStart),
+    BuildCollection,
+    BuildLineup(builder::Lineup),
     Details(MediaID),
     OpenFinite(Uuid),
     /// Root opens Channels first, then feeds Open while visible. No playback.
@@ -241,6 +251,7 @@ pub enum Message {
         generation: Uuid,
     },
     Guide(guide::Action),
+    Builder(builder::Action),
     Programme(programme::Action),
     Bind(Authority),
     Visible(bool),
@@ -343,6 +354,8 @@ pub struct PersonalState {
     /// Only an exact v1 response for this authority enables item controls.
     pub item_navigation: bool,
     pub collection_lineups: bool,
+    pub builder_available: bool,
+    pub builder: builder::Builder,
     pub capability_checked: bool,
     pub standard: Option<
         ferrex_player_api::channels::StandardDesktopChannelsCapabilityV1,
@@ -418,6 +431,9 @@ impl PersonalState {
         self.last_entry = None;
         self.guide.finding = None;
         self.guide.follow_choice = None;
+        if self.presentation.route == Route::Builder {
+            builder::suspend(self);
+        }
         self.presentation = saved.token.presentation.clone();
         if matches!(self.presentation.route, Route::Directory)
             && let Some(FocusKey::Channel(id)) = self.presentation.focus
@@ -712,6 +728,9 @@ impl PersonalState {
         self.guide.follow_choice = None;
         self.episodes = None;
         self.discard = None;
+        if self.presentation.route == Route::Builder {
+            builder::suspend(self);
+        }
         self.presentation.route = route;
         self.presentation.focus = Some(focus.clone());
         self.scene = Uuid::new_v4();
@@ -872,6 +891,7 @@ impl PersonalState {
             Route::WatchRecord(id) => {
                 self.request(ReadTarget::Watch(id), ReadRequest::Watch(id))
             }
+            Route::Builder => builder::resume(self),
             Route::Directory => {
                 self.request(ReadTarget::Directory, ReadRequest::Directory)
             }
@@ -952,6 +972,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         Message::Noop | Message::OpenDesktopEditor => Vec::new(),
         Message::Programme(action) => programme::update(state, action),
         Message::Guide(action) => guide::update(state, action),
+        Message::Builder(action) => builder::update(state, action),
         Message::EditField(target) => entry::begin(state, target),
         Message::Enter(id, key) => entry::press(state, id, key),
         Message::Episodes(change) => episodes::update(state, change),
@@ -978,6 +999,9 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.guide.confirm = None;
             state.entry = None;
             state.last_entry = None;
+            if !visible {
+                builder::suspend(state);
+            }
             state.visible = visible;
             state.scene = Uuid::new_v4();
             state.reads.leave_scene();
@@ -1797,6 +1821,10 @@ fn read_completed(
         return Vec::new();
     };
     let mut effects = Vec::new();
+    if apply && matches!(key.target, ReadTarget::Build | ReadTarget::FindSource)
+    {
+        return builder::completed(state, key.target, result);
+    }
     if apply {
         match result {
             Ok(ReadResponse::Directory { limits, channels })
@@ -1807,6 +1835,7 @@ fn read_completed(
                 state.capability_checked = true;
                 state.item_navigation = false;
                 state.collection_lineups = false;
+                state.builder_available = false;
                 state.standard = None;
                 state.guide.facts.clear();
                 state.guide.confirm = None;
@@ -1814,6 +1843,7 @@ fn read_completed(
                 state.error = None;
             }
             Ok(ReadResponse::DirectoryStandard {
+                builder,
                 item_navigation,
                 collection_lineups,
                 facts,
@@ -1827,6 +1857,7 @@ fn read_completed(
                 state.standard = standard;
                 state.item_navigation = item_navigation;
                 state.collection_lineups = collection_lineups;
+                state.builder_available = builder;
                 state.guide.facts = facts;
                 state.guide.confirm = None;
                 state.selection.missing_route = false;
@@ -2307,6 +2338,7 @@ pub fn view<'a>(
             | Route::SourceSettings(_, _)
             | Route::TurnSettings(_) => sources::view(state, context),
             Route::Picker(_) => source_picker::view(state, context),
+            Route::Builder => builder::view(state, context),
             Route::WatchRecord(_) => sources::watch_record(state, context),
         }
     })
@@ -2884,6 +2916,7 @@ mod tests {
 pub fn focus_id(key: &FocusKey) -> iced::widget::Id {
     let id = match key {
         FocusKey::NewChannel => "personal-new".into(),
+        FocusKey::Builder => "channel-builder-input".into(),
         FocusKey::Channel(id) => format!("personal-channel:{id}"),
         FocusKey::Name(id) => format!("personal-name:{id:?}"),
         FocusKey::AddSource(_) => "personal-add-source".into(),
@@ -2917,6 +2950,7 @@ pub fn focus_id(key: &FocusKey) -> iced::widget::Id {
 pub fn action_id(message: &Message) -> iced::widget::Id {
     match message {
         Message::New => focus_id(&FocusKey::NewChannel),
+        Message::Builder(action) => action.id(),
         Message::OpenDesktopEditor => {
             iced::widget::Id::from("tenfoot-channel-editor")
         }

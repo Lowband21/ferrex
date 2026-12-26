@@ -1,7 +1,8 @@
 //! Local editor state lives beside the finite draft. Confirmation never
 //! changes a channel, starts playback, or submits a save.
 use super::*;
-use ferrex_player_kit::{action, dialog, dialog::Dialog};
+use crate::domains::ui::views::components::metadata::{fact, media_icon};
+use ferrex_player_kit::{Icon, action, dialog, dialog::Dialog, ends};
 use iced::widget::column;
 pub(super) mod changes;
 pub mod collection;
@@ -28,6 +29,7 @@ pub(crate) struct Workspace {
     entry: Option<tv::Entry>,
     pub(super) collections: Option<collection::Picker>,
     picked: Option<collection::Picked>,
+    pub(super) suggested_preview: Option<Uuid>,
     pub search: Option<Uuid>,
     pub searched: bool,
     pub pending: Option<(Uuid, Intent)>,
@@ -632,6 +634,70 @@ fn card(c: Context<'_>, question: Question) -> Element<'_, UiMessage> {
         .into()
 }
 
+/// Keep the longer names for focus, hints and assistive tools. The TV
+/// interface and consequential choices in dialogs retain visible labels.
+fn desktop_tool(
+    c: Context<'_>,
+    title: &str,
+    intent: &ChannelsMessage,
+) -> Option<ferrex_player_kit::action::Action<'static, UiMessage>> {
+    if c.root.interface_mode.is_tenfoot() {
+        return None;
+    }
+    let kit = c.root.domains.ui.state.size_provider.kit();
+    let sign = match intent {
+        ChannelsMessage::Refresh => Icon::RefreshCw,
+        ChannelsMessage::Programme(_) => Icon::Info,
+        ChannelsMessage::PersonalDirectory
+        | ChannelsMessage::Collection(collection::Message::Close(_)) => {
+            Icon::ArrowLeft
+        }
+        ChannelsMessage::New(_) => Icon::Plus,
+        ChannelsMessage::Collection(collection::Message::Undo(_))
+        | ChannelsMessage::UndoTail
+        | ChannelsMessage::Lineup(Action::RestoreSource) => Icon::Undo2,
+        ChannelsMessage::Collection(collection::Message::Use(..)) => {
+            Icon::ChevronRight
+        }
+        ChannelsMessage::Move(_, true) => Icon::ArrowUp,
+        ChannelsMessage::Move(_, false) => Icon::ArrowDown,
+        ChannelsMessage::TailMove(..) => match title {
+            "Up" => Icon::ArrowUp,
+            "Down" => Icon::ArrowDown,
+            "To start" => Icon::ArrowUpToLine,
+            "To end" => Icon::ArrowDownToLine,
+            _ => return None,
+        },
+        ChannelsMessage::Remove(_) | ChannelsMessage::TailRemove(_) => Icon::X,
+        ChannelsMessage::EditTail => Icon::Pencil,
+        ChannelsMessage::TailDiscardPrompt(true) => Icon::Trash2,
+        ChannelsMessage::ReviewTail | ChannelsMessage::ApplyTail => {
+            let button = if matches!(intent, ChannelsMessage::ReviewTail) {
+                action(&kit, "Review").icon(Icon::ChevronRight)
+            } else {
+                action(&kit, "Apply").icon(Icon::Check)
+            };
+            return Some(
+                button
+                    .lead()
+                    .named(title.to_owned())
+                    .explained(title.to_owned()),
+            );
+        }
+        ChannelsMessage::Add(item)
+            if c.root.domains.ui.state.channels.draft.as_ref().is_some_and(
+                |draft| draft.items.iter().any(|(id, _)| *id == item.media_id),
+            ) =>
+        {
+            Icon::Check
+        }
+        ChannelsMessage::Add(_) => Icon::Plus,
+        ChannelsMessage::Search => Icon::Search,
+        _ => return None,
+    };
+    Some(action(&kit, title.to_owned()).only_icon(sign).quiet())
+}
+
 pub(super) fn control<'a>(
     c: authoring::personal::PresentationContext<'a>,
     title: impl Into<String>,
@@ -695,6 +761,9 @@ pub(super) fn control<'a>(
         ChannelsMessage::Library(id) => format!("library:{id:?}"),
         _ => title.to_owned(),
     };
+    // Resolve the appearance here, then bind it to the same version of
+    // the draft as a labeled control before exposing the action.
+    let tool = desktop_tool(c, &title, &intent);
     let intent = match c.root.domains.ui.state.channels.upcoming.as_ref() {
         Some(draft)
             if matches!(
@@ -722,6 +791,10 @@ pub(super) fn control<'a>(
     } else {
         intent.into()
     };
+    let id = iced::widget::Id::from(format!("lineup:{key}"));
+    if let Some(tool) = tool {
+        return tool.id(id).on_press_maybe(enabled.then_some(event)).into();
+    }
     let b = button(
         text(title)
             .size(
@@ -747,7 +820,6 @@ pub(super) fn control<'a>(
             },
         )
     });
-    let id = iced::widget::Id::from(format!("lineup:{key}"));
     if !enabled {
         b.into()
     } else if c.tv_editor() && chosen {
@@ -811,14 +883,32 @@ pub(super) fn editor<'a>(
                 enabled.then_some(|v| ChannelsMessage::Title(v).into()),
             ),
     );
-    let mut body=column![
+    let mut body = column![
         row![
-            c.label(if d.editing.is_some(){"Edit saved lineup"}else{"Build a lineup"},25.).width(Length::Fill),
-            control(c,"Reload channels",ChannelsMessage::Refresh,!s.busy,false)
-        ].spacing(c.scale(10.)).align_y(Alignment::Center),
-        c.muted("Name the channel and choose what plays. Review the order before saving.",15.),
+            c.label(
+                if d.editing.is_some() {
+                    "Edit saved lineup"
+                } else {
+                    "Build a lineup"
+                },
+                25.
+            )
+            .width(Length::Fill),
+            control(
+                c,
+                "Reload channels",
+                ChannelsMessage::Refresh,
+                !s.busy,
+                false
+            )
+        ]
+        .spacing(c.scale(10.))
+        .align_y(Alignment::Center),
+        c.muted("Channel name", 15.),
         name
-    ].spacing(c.scale(12.)).width(Length::Fill);
+    ]
+    .spacing(c.scale(12.))
+    .width(Length::Fill);
     let limits = row![
         c.label("Lineup limit", 16.),
         if enabled && !c.tv_editor() && bounds.width > c.scale(500.) {
@@ -861,13 +951,30 @@ pub(super) fn editor<'a>(
     .spacing(c.scale(10.))
     .wrap();
     if let Some(picked) = &s.lineup.picked {
-        let selected=column![
-            c.label("From collection",16.).color(c.palette.accent),
-            c.label(&picked.choice.title,20.),
-            c.muted("Review the current collection as a fixed lineup. Future changes to this collection won’t change the saved order.",15.),
-            limits,
-            control(c,"Undo collection choice",ChannelsMessage::Collection(collection::Message::Undo(s.draft_generation)),enabled,false),
-        ].spacing(c.scale(10.));
+        let undo = control(
+            c,
+            "Undo collection choice",
+            ChannelsMessage::Collection(collection::Message::Undo(
+                s.draft_generation,
+            )),
+            enabled,
+            false,
+        );
+        let name = column![
+            c.label("From collection", 16.).color(c.palette.accent),
+            c.label(&picked.title, 20.),
+        ]
+        .spacing(c.scale(6.));
+        let details = c.muted(
+            "The saved lineup keeps this order even if the collection changes.",
+            15.,
+        );
+        let selected = if c.tv_editor() {
+            column![name, details, limits, undo]
+        } else {
+            column![ends(name, undo).gap(c.scale(10.)).wraps(), details, limits]
+        }
+        .spacing(c.scale(10.));
         return body.push(panel(c, selected)).into();
     }
     if let Some(label) = d.protected_source() {
@@ -997,7 +1104,7 @@ pub(super) fn editor<'a>(
     } else {
         let filters=column![
             c.label("Match all filters",18.),
-            c.muted("Leave a field blank to include anything. The server orders the results and expands available unwatched episodes, excluding specials.",15.),
+            c.explanation("Leave a field blank to include anything. The server orders the results and expands available unwatched episodes, excluding specials.",15.),
             c.label("Title contains",14.),
             tv::input(c,tv::Field::Title,enabled,text_input("Any title",&d.filter_title).style(crate::domains::ui::theme::TextInput::style()).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::FilterTitle(v).into()))),
             c.label("Genre",14.),
@@ -1101,39 +1208,42 @@ fn selected<'a>(
 ) -> Element<'a, UiMessage> {
     let mut content=column![
         c.label(format!("Play order  ·  {} of {CHANNEL_MAX_ENTRIES}",draft.items.len()),18.),
-        c.muted(if draft.items.len() > usize::from(draft.policy.max_entries) {
+        c.explanation(if draft.items.len() > usize::from(draft.policy.max_entries) {
             "Some picks won’t fit. Raise the lineup limit or check which ones fit in the preview."
         } else {
             "A series adds unwatched episodes. Pick an individual episode to rewatch it."
         },14.)
     ].spacing(c.scale(12.)).width(Length::Fill);
     for (index, (id, title)) in draft.items.iter().enumerate() {
-        let tools = row![
-            control(
-                c,
-                "Up",
-                ChannelsMessage::Move(index, true),
-                enabled && index > 0,
-                false
-            ),
-            control(
-                c,
-                "Down",
-                ChannelsMessage::Move(index, false),
-                enabled && index + 1 < draft.items.len(),
-                false
-            ),
-            control(
-                c,
-                "Remove",
-                ChannelsMessage::Remove(index),
-                enabled,
-                false
-            )
-        ]
-        .spacing(c.scale(8.))
-        .wrap();
-        let mut detail = format!("{:02}   ·   {}", index + 1, kind(*id));
+        let mut tools = row![].spacing(c.scale(4.));
+        if draft.items.len() > 1 || c.tv_editor() {
+            tools = tools
+                .push(control(
+                    c,
+                    "Up",
+                    ChannelsMessage::Move(index, true),
+                    enabled && index > 0,
+                    false,
+                ))
+                .push(control(
+                    c,
+                    "Down",
+                    ChannelsMessage::Move(index, false),
+                    enabled && index + 1 < draft.items.len(),
+                    false,
+                ));
+        }
+        let tools = tools.push(control(
+            c,
+            "Remove",
+            ChannelsMessage::Remove(index),
+            enabled,
+            false,
+        ));
+        let mut detail = vec![fact(
+            media_icon(*id),
+            format!("{:02}   ·   {}", index + 1, kind(*id)),
+        )];
         if let Some(library) = draft.missing_library(*id) {
             let name = c
                 .root
@@ -1145,12 +1255,13 @@ fn selected<'a>(
                 .find(|l| l.enabled && l.id == library)
                 .map(|l| l.name.as_str())
                 .unwrap_or("this title’s library");
-            detail.push_str(&format!(
-                "   ·   Select {name} to include this title"
+            detail.push(fact(
+                Icon::Library,
+                format!("Select {name} to include this title"),
             ));
         }
         let group = column![
-            c.muted(detail, 14.),
+            c.facts(detail, 14.),
             c.label(
                 if matches!(id, MediaID::Series(_)) {
                     c.selected_series_title(*id)
@@ -1159,18 +1270,24 @@ fn selected<'a>(
                     title.clone()
                 },
                 17.
-            ),
-            tools
+            )
         ]
         .spacing(c.scale(6.))
         .width(Length::Fill);
-        content = content.push(group);
+        content = if c.tv_editor() {
+            content.push(group.push(tools.wrap()))
+        } else {
+            content.push(
+                ends(group, tools)
+                    .keep(c.scale(180.))
+                    .gap(c.scale(10.))
+                    .wraps(),
+            )
+        };
     }
     if draft.items.is_empty() {
-        content = content.push(c.muted(
-            "Use Add in the search results to put the first title here.",
-            15.,
-        ));
+        content =
+            content.push(c.muted("Add a title from the search results.", 15.));
     }
     panel(c, content)
 }

@@ -26,7 +26,7 @@ pub(in crate::domains::ui::channels) struct Picker {
 
 #[derive(Debug)]
 pub(super) struct Picked {
-    pub choice: Choice,
+    pub title: String,
     previous: Box<ChannelDraft>,
 }
 
@@ -158,7 +158,7 @@ pub(in crate::domains::ui::channels) fn update(
         {
             let title = std::mem::take(&mut draft.title);
             *draft = *picked.previous;
-            if !draft.title.trim().is_empty() || title != picked.choice.title {
+            if !draft.title.trim().is_empty() || title != picked.title {
                 draft.title = title;
             }
             s.draft_generation = Uuid::new_v4();
@@ -207,22 +207,34 @@ pub(in crate::domains::ui::channels) fn update(
             else {
                 return Task::none();
             };
-            let previous = Box::new(draft.clone());
-            if draft.title.trim().is_empty() {
-                draft.title.clone_from(&choice.title);
-            }
-            draft.original_source =
-                Some(ChannelSource::Collection { collection_id: id });
-            draft.manual = false;
-            s.lineup.collections = None;
-            s.lineup.picked = Some(Picked { choice, previous });
-            s.reset_picker();
-            s.draft_generation = Uuid::new_v4();
-            reset_preview(s);
+            choose(s, id, choice.title);
         }
         _ => {}
     }
     Task::none()
+}
+
+/// Shared by the manual picker and a verified channel-builder selection.
+pub(in crate::domains::ui::channels) fn choose(
+    s: &mut ChannelsState,
+    id: CollectionId,
+    title: String,
+) {
+    let Some(draft) = s.draft.as_mut() else {
+        return;
+    };
+    let previous = Box::new(draft.clone());
+    if draft.title.trim().is_empty() {
+        draft.title.clone_from(&title);
+    }
+    draft.original_source =
+        Some(ChannelSource::Collection { collection_id: id });
+    draft.manual = false;
+    s.lineup.collections = None;
+    s.lineup.picked = Some(Picked { title, previous });
+    s.reset_picker();
+    s.draft_generation = Uuid::new_v4();
+    reset_preview(s);
 }
 
 /// In every other mode the server must echo the complete request. A fixed
@@ -314,12 +326,24 @@ pub(crate) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     .align_y(Alignment::Center)
     .spacing(c.scale(14.))
     .wrap();
-    let mut body=column![
+    let mut body = column![
         header,
-        c.muted("Choose a collection you can access. The lineup is fixed when saved. Review the order again to include later changes.",15.),
-        tv::input(c,tv::Field::Collection(visit),!s.busy,text_input("Find a collection",&p.query).style(crate::domains::ui::theme::TextInput::style()).on_input(move|value|ChannelsMessage::Collection(Message::Query(visit,value)).into())
-            .padding(c.scale(10.)))
-    ].spacing(c.scale(14.)).width(Length::Fill);
+        c.muted("The saved lineup keeps the order you review.", 15.),
+        tv::input(
+            c,
+            tv::Field::Collection(visit),
+            !s.busy,
+            text_input("Find a collection", &p.query)
+                .style(crate::domains::ui::theme::TextInput::style())
+                .on_input(move |value| ChannelsMessage::Collection(
+                    Message::Query(visit, value)
+                )
+                .into())
+                .padding(c.scale(10.))
+        )
+    ]
+    .spacing(c.scale(14.))
+    .width(Length::Fill);
     let mut matches = 0;
     for row in p
         .labels

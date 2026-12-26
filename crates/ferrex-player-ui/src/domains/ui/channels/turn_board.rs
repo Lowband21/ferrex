@@ -9,13 +9,53 @@ use super::{
 use crate::domains::ui::channels::{
     personal_playback, playback_bridge::personal as bridge,
 };
-use ferrex_player_kit::Kit;
+use crate::domains::ui::views::components::metadata::{fact, media_icon};
+use ferrex_player_kit::{Icon, Kit};
 use iced::{
     Alignment, Border, Element, Length,
     font::Weight,
     widget::{column, container, progress_bar, row, scrollable},
 };
 use uuid::Uuid;
+
+fn selected_section(state: &PersonalState) -> Section {
+    if state.section == Section::Activity && !activity::advertised(state) {
+        Section::Programme
+    } else {
+        state.section
+    }
+}
+
+/// The desktop shell places this beside the visibility and artwork tools
+/// so the channel stays navigable while the programme scrolls.
+pub(crate) fn board_navigation<'a>(
+    state: &PersonalState,
+    c: Context<'a>,
+) -> Element<'a, Message> {
+    let mut nav =
+        row![c.tool("All channels", Icon::ArrowLeft, Message::Back, true)]
+            .align_y(Alignment::Center)
+            .spacing(c.scale(10.));
+    let activity = activity::advertised(state);
+    let section = selected_section(state);
+    for (value, label) in [
+        (Section::Programme, "Programme"),
+        (Section::Schedule, "Schedule"),
+        (Section::Activity, "Activity"),
+    ] {
+        if value != Section::Activity || activity {
+            nav = nav.push(c.tab(
+                label,
+                value == section,
+                Message::Programme(Action::Switch {
+                    scene: state.scene,
+                    section: value,
+                }),
+            ));
+        }
+    }
+    nav.wrap().into()
+}
 
 pub(super) fn view<'a>(
     state: &'a PersonalState,
@@ -26,12 +66,11 @@ pub(super) fn view<'a>(
         Route::Board(id) => id,
         _ => unreachable!(),
     };
-    let p = c.palette;
     let Some(board) = state.boards.get(&id) else {
         let checking = state.reads.in_flight(&ReadTarget::Session(id));
         return container(
             column![
-                c.action("All channels", Message::Back, true, false),
+                c.tool("All channels", Icon::ArrowLeft, Message::Back, true),
                 c.label(
                     if checking {
                         "Opening channel…"
@@ -65,64 +104,46 @@ pub(super) fn view<'a>(
     heading = heading.push(
         column![
             c.label(&board.title, 26.).font(Kit::font(Weight::Semibold)),
-            c.muted(
-                format!(
-                    "Personal channel  ·  {}  ·  {}",
-                    visual::order_label(board.source_order),
-                    visual::turn_label(board.turn_size)
-                ),
+            c.facts(
+                [
+                    fact(Icon::Repeat, "Personal channel").primary(),
+                    visual::order_fact(board.source_order),
+                    visual::turn_fact(board.turn_size),
+                ],
                 15.
             )
         ]
         .width(Length::Fill)
         .spacing(c.scale(5.)),
     );
-    let edit = c.action(
-        if state
-            .draft
-            .as_ref()
-            .and_then(|d| d.editing)
-            .is_some_and(|(channel, _)| channel == id)
-        {
-            "Continue draft"
-        } else {
-            "Edit sources & schedule"
-        },
-        Message::Edit(id),
-        true,
-        false,
-    );
-    let mut nav = row![c.action("All channels", Message::Back, true, false)]
-        .align_y(Alignment::Center)
-        .spacing(c.scale(10.));
-    let activity = activity::advertised(state);
-    let section = if state.section == Section::Activity && !activity {
-        Section::Programme
+    let continuing = state
+        .draft
+        .as_ref()
+        .and_then(|draft| draft.editing)
+        .is_some_and(|(channel, _)| channel == id);
+    let edit = if continuing {
+        c.action("Continue draft", Message::Edit(id), true, false)
     } else {
-        state.section
+        c.tool(
+            "Edit sources & schedule",
+            Icon::Pencil,
+            Message::Edit(id),
+            true,
+        )
     };
-    for (value, label) in [
-        (Section::Programme, "Programme"),
-        (Section::Schedule, "Schedule"),
-        (Section::Activity, "Recent activity"),
-    ] {
-        if value != Section::Activity || activity {
-            nav = nav.push(c.tab(
-                label,
-                value == section,
-                Message::Programme(Action::Switch {
-                    scene: state.scene,
-                    section: value,
-                }),
-            ));
-        }
-    }
-    let mut content = column![nav.wrap()]
+    let section = selected_section(state);
+    let mut content = column![]
+        .push(
+            c.root
+                .interface_mode
+                .is_tenfoot()
+                .then(|| board_navigation(state, c)),
+        )
         .spacing(c.scale(18.))
         .width(Length::Fill);
     if !state.guide.can_edit(id) {
         content = content.push(heading);
-    } else if narrow {
+    } else if narrow && (continuing || c.root.interface_mode.is_tenfoot()) {
         content = content.push(heading).push(edit);
     } else {
         content = content.push(heading.push(edit));
@@ -178,7 +199,7 @@ pub(super) fn view<'a>(
     .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(move |_| p.panel(p.background))
+    .style(move |_| c.page())
     .into()
 }
 
@@ -189,7 +210,7 @@ fn schedule<'a>(
 ) -> Element<'a, Message> {
     let mut content = column![
         c.label("Sources", 20.),
-        c.muted(
+        c.explanation(
             if state.guide.can_edit(board.channel_id) {
                 "Each source gets a turn. Open one to change how it plays."
             } else {
@@ -210,6 +231,42 @@ fn schedule<'a>(
             .current
             .as_ref()
             .is_some_and(|turn| turn.source_id == source.id);
+        let open = Message::EditSource {
+            channel_id: board.channel_id,
+            source_id: source.id,
+        };
+        let editable = state.guide.can_edit(board.channel_id);
+        if !c.root.interface_mode.is_tenfoot() {
+            let mut rules = vec![
+                visual::progress_fact(source.progress),
+                visual::caught_up_fact(source.caught_up),
+            ];
+            if active {
+                rules.push(fact(Icon::CircleDot, "Current turn").active());
+            }
+            let words = column![
+                c.label(format!("{:02}   {}", index + 1, source.title), 17.),
+                c.facts(rules, 14.),
+            ]
+            .width(Length::Fill)
+            .spacing(c.scale(5.));
+            let mut line =
+                row![words].align_y(Alignment::Center).spacing(c.scale(8.));
+            if editable {
+                let kit = c.root.domains.ui.state.size_provider.kit();
+                line = line.push(
+                    ferrex_player_kit::icon(&kit, Icon::ChevronRight)
+                        .ink(ferrex_player_kit::Ink::Dim),
+                );
+            }
+            content = content.push(c.choice_content(
+                line.into(),
+                active,
+                open,
+                editable,
+            ));
+            continue;
+        }
         let label = format!(
             "{:02}   {}   ·   {}{}{}",
             index + 1,
@@ -222,15 +279,7 @@ fn schedule<'a>(
             },
             if active { "   ·   Current turn" } else { "" }
         );
-        content = content.push(c.choice(
-            label,
-            active,
-            Message::EditSource {
-                channel_id: board.channel_id,
-                source_id: source.id,
-            },
-            state.guide.can_edit(board.channel_id),
-        ));
+        content = content.push(c.choice(label, active, open, editable));
     }
     if let Some(saved) = super::episodes::saved(state, c, board) {
         content = content.push(saved);
@@ -253,20 +302,20 @@ fn history<'a>(
     let rows = if matching { activity::rows(state) } else { &[] };
     let mut content = column![
         row![
-            c.label("Recent activity", 20.),
-            c.action(
+            c.label("Recent activity", 20.).width(Length::Fill),
+            c.tool(
                 if loading {
                     "Checking…"
                 } else {
                     "Refresh activity"
                 },
+                Icon::RefreshCw,
                 Message::Activity(activity::Message::Load(id)),
                 !loading,
-                false
             )
         ]
         .spacing(c.scale(12.))
-        .wrap(),
+        .align_y(Alignment::Center),
         c.muted("What played and what you skipped on this channel.", 15.)
     ]
     .spacing(c.scale(12.));
@@ -348,8 +397,9 @@ fn detail<'a>(
     index: usize,
     item: &ItemView,
 ) -> Element<'a, Message> {
-    c.action(
+    c.tool(
         "Details",
+        Icon::Info,
         Message::Programme(Action::Details {
             scene: state.scene,
             turn: turn.key.clone(),
@@ -358,17 +408,20 @@ fn detail<'a>(
             occurrence: item.occurrence_id,
         }),
         true,
-        false,
     )
 }
 
-fn labels(c: Context<'_>, item: &ItemView) -> String {
+fn labels<'a>(
+    c: Context<'a>,
+    item: &ItemView,
+    size: f32,
+) -> Element<'a, Message> {
     let mut parts = Vec::new();
     if let Some(subtitle) = c.item_subtitle(item) {
-        parts.push(subtitle);
+        parts.push(fact(media_icon(item.media_id), subtitle));
     }
-    parts.push(visual::duration(item.duration_ms));
-    parts.join("  ·  ")
+    parts.push(fact(Icon::Clock, visual::duration(item.duration_ms)));
+    c.facts(parts, size)
 }
 
 fn committed_row<'a>(
@@ -397,7 +450,7 @@ fn committed_row<'a>(
         .spacing(c.scale(4.))
         .width(Length::Fill);
     if item.occurrence_id.is_some() {
-        name = name.push(c.muted(labels(c, item), 14.));
+        name = name.push(labels(c, item, 14.));
     } else if let Some(message) = &item.subtitle {
         name = name.push(c.muted(message, 14.));
     }
@@ -436,6 +489,24 @@ fn spotlight<'a>(
     let mut controls = row![].spacing(c.scale(9.)).align_y(Alignment::Center);
     let mut poster = None;
     let takeover = state.takeover_offered(id);
+    let play = |resume: bool| -> Element<'a, Message> {
+        let (name, message) = if resume {
+            ("Resume", Message::Resume(id))
+        } else {
+            ("Play channel", Message::Play(id))
+        };
+        if c.root.interface_mode.is_tenfoot() {
+            return c.action(name, message, idle, true);
+        }
+        let kit = c.root.domains.ui.state.size_provider.kit();
+        ferrex_player_kit::action(&kit, if resume { "Resume" } else { "Play" })
+            .lead()
+            .icon(Icon::Play)
+            .named(name)
+            .id(super::action_id(&message))
+            .on_press_maybe(idle.then_some(message))
+            .into()
+    };
     if let Some(turn) = &board.current {
         let top = if local {
             "Playing here"
@@ -473,8 +544,8 @@ fn spotlight<'a>(
                 }
                 let source = c.turn_caption(turn, item);
                 body = body
-                    .push(c.muted(labels(c, item), 15.))
-                    .push(c.muted(source, 14.));
+                    .push(labels(c, item, 15.))
+                    .push(c.facts([fact(Icon::History, source)], 14.));
                 if item.position_ms >= 1000 {
                     let text = super::directory::clock(item.position_ms);
                     let mut resume = row![
@@ -515,31 +586,18 @@ fn spotlight<'a>(
                     true,
                 ));
             } else if !local {
-                controls = controls.push(c.action(
-                    if board.has_started {
-                        "Resume"
-                    } else {
-                        "Play channel"
-                    },
-                    if board.has_started {
-                        Message::Resume(id)
-                    } else {
-                        Message::Play(id)
-                    },
-                    idle,
-                    true,
-                ));
+                controls = controls.push(play(board.has_started));
             }
             if retained && (!board.replaying || state.item_navigation) {
-                controls = controls.push(c.action(
+                controls = controls.push(c.tool(
                     if board.replaying {
                         "Next title"
                     } else {
                         "Next turn"
                     },
+                    Icon::SkipForward,
                     Message::NextTurn(id),
                     idle,
-                    false,
                 ));
             }
         }
@@ -550,11 +608,11 @@ fn spotlight<'a>(
         {
             controls = controls
                 .push(detail(state, c, turn, board.item_index, item))
-                .push(c.action(
+                .push(c.tool(
                     "Watch record",
+                    Icon::History,
                     Message::Watch(item.media_id),
                     true,
-                    false,
                 ));
         }
     } else if board.sources.is_empty() && !state.guide.can_edit(id) {
@@ -596,7 +654,7 @@ fn spotlight<'a>(
             body = body
                 .push(c.label("First up  ·  Preview", 15.).color(p.accent))
                 .push(c.label(&first.title, 22.))
-                .push(c.muted(labels(c, first), 15.));
+                .push(labels(c, first, 15.));
         } else {
             body = body.push(c.label("Ready to play", 21.));
         }
@@ -604,12 +662,7 @@ fn spotlight<'a>(
             c.muted("The first turn is chosen when you press Play.", 15.),
         );
         if !takeover {
-            controls = controls.push(c.action(
-                "Play channel",
-                Message::Play(id),
-                idle,
-                true,
-            ));
+            controls = controls.push(play(false));
         }
     }
     if takeover {
@@ -691,7 +744,12 @@ pub(super) fn forecast<'a>(
         content = content.push(
             row![
                 c.label("Upcoming turns", 20.).width(Length::Fill),
-                c.action("Refresh preview", Message::Refresh, true, false)
+                c.tool(
+                    "Refresh preview",
+                    Icon::RefreshCw,
+                    Message::Refresh,
+                    true
+                )
             ]
             .spacing(c.scale(12.))
             .align_y(Alignment::Center),
@@ -710,9 +768,14 @@ pub(super) fn forecast<'a>(
             .into();
     }
     if !forecast.turns.is_empty() {
-        content = content.push(
-            c.muted("Preview  ·  What you watch can change this order.", 15.),
-        );
+        content = content.push(c.explanation(
+            if board {
+                "Preview · What you watch can change this order."
+            } else {
+                "What you watch can change this order."
+            },
+            15.,
+        ));
     } else if forecast.notices.is_empty() {
         content = content.push(c.muted("No upcoming turns to show.", 15.));
     }
@@ -721,7 +784,7 @@ pub(super) fn forecast<'a>(
         let mut group = column![
             c.label(format!("{:02}   {}", n + 1, turn.source_title), 17.)
                 .color(p.accent),
-            c.muted(visual::progress_label(turn.progress), 13.)
+            c.facts([visual::progress_fact(turn.progress)], 13.)
         ]
         .spacing(c.scale(10.))
         .width(Length::Fill);
@@ -735,12 +798,10 @@ pub(super) fn forecast<'a>(
                     40.,
                 ));
             }
-            let mut labels = column![
-                c.label(&item.title, 16.),
-                c.muted(labels(c, item), 14.)
-            ]
-            .spacing(c.scale(4.))
-            .width(Length::Fill);
+            let mut labels =
+                column![c.label(&item.title, 16.), labels(c, item, 14.)]
+                    .spacing(c.scale(4.))
+                    .width(Length::Fill);
             if item.position_ms >= 1000 {
                 labels = labels.push(c.muted(
                     format!(

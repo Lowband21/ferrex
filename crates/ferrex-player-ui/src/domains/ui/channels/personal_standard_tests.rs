@@ -389,6 +389,7 @@ fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_cap
         Message::ReadCompleted {
             key,
             result: Ok(ReadResponse::DirectoryStandard {
+                builder: false,
                 collection_lineups: false,
                 item_navigation: false,
                 facts: Default::default(),

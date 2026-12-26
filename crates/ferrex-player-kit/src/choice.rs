@@ -1440,12 +1440,42 @@ pub fn toggle<'a, Message: 'a>(
     on: bool,
     turn: Message,
 ) -> Press<'a, Message> {
-    let kit = *kit;
     let word = word.into_fragment();
     let name = word.clone().into_owned();
-    let word = label(&kit, word).size(Type::Small);
+    let word = label(kit, word).size(Type::Small);
     let word = if on { word.medium() } else { word };
-    press(&kit, word, move |status| {
+    toggle_control(kit, word, on)
+        .named(name)
+        .padding(kit.pad(0.0, 11.0))
+        .height(kit.px(30.0))
+        .on_press(turn)
+}
+
+/// A square toggle for a row of tools. Supply an accessible name even when
+/// its meaning is clear from the surrounding row.
+pub fn icon_toggle<'a, Message: 'a>(
+    kit: &Kit,
+    sign: Icon,
+    name: impl Into<String>,
+    on: bool,
+    turn: Message,
+) -> Press<'a, Message> {
+    let side = kit.px(height::CONTROL);
+    toggle_control(kit, icon(kit, sign), on)
+        .named(name)
+        .width(side)
+        .height(side)
+        .align_x(Alignment::Center)
+        .on_press(turn)
+}
+
+fn toggle_control<'a, Message: 'a>(
+    kit: &Kit,
+    content: impl Into<Element<'a, Message>>,
+    on: bool,
+) -> Press<'a, Message> {
+    let kit = *kit;
+    press(&kit, content, move |status| {
         let fill = match (status.pressed, on, status.hovered) {
             (true, ..) => tone::PRESSED,
             (_, true, _) => tone::SELECTED,
@@ -1463,10 +1493,6 @@ pub fn toggle<'a, Message: 'a>(
         };
         Paint::fill(fill).edges(Edges::all(line)).text(ink)
     })
-    .named(name)
-    .padding(kit.pad(0.0, 11.0))
-    .height(kit.px(30.0))
-    .on_press(turn)
 }
 
 /// A set of short words in a well, such as endings to skip.

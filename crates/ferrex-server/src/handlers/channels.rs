@@ -24,8 +24,61 @@ use uuid::Uuid;
 fn repo(state: &AppState) -> PostgresChannelRepository {
     PostgresChannelRepository::new(state.postgres().pool().clone())
 }
-pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
+pub async fn build(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<builder::ChannelBuildRequest>,
+) -> Result<Json<ApiResponse<builder::ChannelBuildResponse>>, AppError> {
+    use axum::http::StatusCode;
+    use ferrex_core::application::intelligence_runtime::channel_builder::ChannelBuildError;
+
+    let unavailable = || {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Channel builder unavailable",
+        )
+    };
+    let runtime = state.discovery_runtime().ok_or_else(unavailable)?;
+    let response =
+        runtime
+            .build_channel(user.id, &request)
+            .await
+            .map_err(|error| match error {
+                ChannelBuildError::InvalidRequest => {
+                    AppError::bad_request("Check the channel idea and answers")
+                }
+                ChannelBuildError::Unavailable => unavailable(),
+                ChannelBuildError::Busy => {
+                    AppError::rate_limited("Discovery is busy")
+                }
+                ChannelBuildError::Timeout => AppError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Channel builder timed out",
+                ),
+                ChannelBuildError::InvalidSuggestion => AppError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "Could not interpret the channel idea",
+                ),
+            })?;
+    Ok(Json(ApiResponse::success(response)))
+}
+
+pub async fn capabilities(
+    State(state): State<AppState>,
+) -> Json<ApiResponse<ChannelCapabilities>> {
     Json(ApiResponse::success(ChannelCapabilities {
+        builder_version: state
+            .discovery_runtime()
+            .filter(|runtime| runtime.channel_builder_available())
+            .map(|_| builder::CHANNEL_BUILDER_VERSION),
+        ..authoring_capabilities()
+    }))
+}
+
+// These scheduler features are also used when deriving desktop presets
+// and checking selection support, independently of model availability.
+fn authoring_capabilities() -> ChannelCapabilities {
+    ChannelCapabilities {
         receipt_only_version: Some(1),
         item_navigation_version: Some(1),
         retained_resume_version: Some(1),
@@ -72,7 +125,7 @@ pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
         }),
         takeover_supported: true,
         ..ChannelCapabilities::default()
-    }))
+    }
 }
 fn validate_negotiation(
     n: ChannelNegotiation,

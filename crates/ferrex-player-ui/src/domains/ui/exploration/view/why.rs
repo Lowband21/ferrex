@@ -4,6 +4,7 @@
 mod focus;
 mod overlay;
 
+use crate::domains::ui::views::components::metadata;
 use crate::{
     common::messages::DomainMessage,
     domains::ui::exploration::{
@@ -109,6 +110,7 @@ pub fn card<'a>(
     let title = title(state, &target);
     let trigger = action(&kit, format!("Why {title}?"))
         .only_icon(Icon::CircleQuestionMark)
+        .width(kit.px(height::CONTROL))
         // The reasons open there, and begin with these words.
         .explained("")
         .id(trigger_id(&target))
@@ -235,20 +237,23 @@ fn evidence<'a>(
     let mut lines: Vec<Element<'a, DomainMessage>> = Vec::new();
     if let Some(rationale) = evidence.rationale {
         let words = rationale.text.clone();
-        lines.push(prose(kit, words, Type::Body, Ink::Text).into());
+        lines.push(metadata::explanation(kit, words));
         let known = DiscoveryRationaleBasis::ModelKnowledge;
         if rationale.basis.contains(&known) {
             let words = "Includes model knowledge";
-            lines.push(prose(kit, words, Type::Small, Ink::Dim).into());
+            lines.push(metadata::facts(
+                kit,
+                [metadata::fact(Icon::Sparkles, words)],
+            ));
         }
     } else if evidence.estimated_fit.is_none()
         && evidence.catalog_facts.is_empty()
     {
         let words = "No explanation was supplied for this title.";
-        lines.push(prose(kit, words, Type::Body, Ink::Soft).into());
+        lines.push(metadata::explanation(kit, words));
     }
     let facts = catalog(state, target, evidence.catalog_facts);
-    lines.push(section(kit, "Catalog", facts));
+    lines.push(section(kit, "Catalog", metadata::facts(kit, facts)));
     let caveat = evidence
         .rationale
         .and_then(|rationale| rationale.caveat.clone())
@@ -258,17 +263,25 @@ fn evidence<'a>(
         (evidence.uncertain == Some(true)).then(|| words.to_owned())
     });
     if let Some(caveat) = caveat {
-        lines.push(section(kit, "Uncertainty", caveat));
+        let text = prose(kit, caveat, Type::Body, Ink::Soft);
+        lines.push(section(kit, "Uncertainty", text.into()));
     }
     if let Some(fit) = evidence.estimated_fit {
         let words = estimated(fit);
-        lines.push(prose(kit, words, Type::Small, Ink::Live).into());
+        lines.push(metadata::facts(
+            kit,
+            [metadata::fact(Icon::Gauge, words).active()],
+        ));
     }
     lines
 }
 
 /// What the catalog knows about the title, beginning with its kind.
-fn catalog(state: &State, target: &WhyTarget, facts: &[String]) -> String {
+fn catalog(
+    state: &State,
+    target: &WhyTarget,
+    facts: &[String],
+) -> Vec<metadata::Fact> {
     let kind = match target.media_id {
         MediaID::Movie(_) => "Movie",
         MediaID::Series(_) => "Series",
@@ -288,22 +301,37 @@ fn catalog(state: &State, target: &WhyTarget, facts: &[String]) -> String {
         .and_then(|row| row.year)
         .filter(|_| subtitle.is_none())
         .filter(|year| !facts.iter().any(|fact| named(fact) == Some(*year)));
-    let mut words = vec![kind.to_owned()];
-    words.extend(subtitle.map(str::to_owned));
-    words.extend(year.map(|year| year.to_string()));
-    words.extend(facts.iter().cloned());
-    words.join(" · ")
+    let mut details = vec![
+        metadata::fact(metadata::media_icon(target.media_id), kind).primary(),
+    ];
+    if let Some(subtitle) = subtitle {
+        details.push(metadata::fact(Icon::Info, subtitle));
+    }
+    if let Some(year) = year {
+        details.push(metadata::fact(Icon::Calendar, year.to_string()));
+    }
+    for value in facts {
+        let item = if let Some(year) = named(value) {
+            metadata::fact(Icon::Calendar, year.to_string())
+        } else if let Some(genre) =
+            value.strip_prefix("Genre: ").filter(|s| !s.is_empty())
+        {
+            metadata::fact(Icon::Tag, genre)
+        } else {
+            metadata::fact(Icon::Info, value)
+        };
+        details.push(item);
+    }
+    details
 }
 
 fn section<'a>(
     kit: &Kit,
     name: &'static str,
-    words: String,
+    content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
-    let words = column![
-        label(kit, name).size(Type::Small).ink(Ink::Dim),
-        prose(kit, words, Type::Body, Ink::Soft),
-    ];
+    let words =
+        column![label(kit, name).size(Type::Small).ink(Ink::Dim), content,];
     surface(Paint::none(), words.spacing(kit.px(space::TINY)))
         .width(Length::Fill)
         .padding(Padding::ZERO.top(kit.px(space::GAP)))

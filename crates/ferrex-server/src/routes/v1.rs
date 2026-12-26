@@ -271,6 +271,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
         .route(v1::channels::DIRECTORY, get(channels::directory))
+        .route(v1::channels::BUILD, post(channels::build)
+            .layer(axum::extract::DefaultBodyLimit::max(48 * 1024)))
         .route(v1::channels::STANDARD_DESKTOP_CAPABILITIES, get(channels::standard_desktop_capabilities))
         .route(v1::channels::HOME_SUMMARIES, post(channels::home_summaries))
         .route("/api/v1/channels/preview", post(channels::preview))

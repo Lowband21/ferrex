@@ -21,8 +21,8 @@ pub use editor::inspector;
 use ferrex_core::api::types::semantic_discovery::DiscoveryRefinementTarget;
 use ferrex_model::MediaID;
 use ferrex_player_kit::{
-    Kit, Seam, Type, action, action::Action, field, height, press::Press,
-    toggle, workbench::companion_seam,
+    Icon, Kit, Seam, Type, action, action::Action, field, height, icon_toggle,
+    press::Press, tip, toggle, workbench::companion_seam,
 };
 use iced::{
     Element, Padding,
@@ -225,6 +225,23 @@ fn turn<'a>(
         .height(kit.px(height::CONTROL))
         .on_press_maybe(usable.then_some(sends))
         .id(id)
+}
+
+/// Keep the same focus target and a readable name when a toggle changes.
+fn tool_toggle<'a>(
+    kit: &Kit,
+    id: String,
+    name: String,
+    sign: Icon,
+    on: bool,
+    sends: Message,
+    usable: bool,
+) -> Element<'a, DomainMessage> {
+    let sends = message(sends);
+    let control = icon_toggle(kit, sign, name.clone(), on, sends.clone())
+        .on_press_maybe(usable.then_some(sends))
+        .id(id);
+    tip(kit, control, name).into()
 }
 
 /// What the draft says about itself is one text: what happened, and mostly

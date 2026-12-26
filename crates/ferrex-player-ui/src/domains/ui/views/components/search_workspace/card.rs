@@ -1,6 +1,9 @@
 //! One title that was found or suggested: its artwork, what is known about it
 //! and, for a series, the episodes that matched.
 use super::{Message, UiMessage, result_id};
+use crate::domains::ui::views::components::metadata::{
+    explanation, fact, facts,
+};
 use crate::{
     domains::{
         search::{SearchMessage, SearchResponse, types::SearchMediaTab},
@@ -23,7 +26,7 @@ use crate::{
 use ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis;
 use ferrex_model::{BackdropSize, ImageRequest, MediaID};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, framed, icon, label, paint::Paint,
+    Icon, Ink, Kit, Type, action, ends, framed, icon, label, paint::Paint,
     picture::corner, prose, scroll, space, surface, tip::Place, tone,
 };
 use iced::{
@@ -203,10 +206,17 @@ impl<'a> Card<'a> {
         } else {
             (None, decision)
         };
-        let mut copy = Column::new()
-            .push(self.heading(state, kit))
-            .push(beside)
-            .spacing(kit.px(space::GAP));
+        let heading = self.heading(state, kit);
+        let mut copy = Column::new().spacing(kit.px(space::GAP));
+        copy = match beside {
+            Some(tools) if self.considered.is_none() => copy.push(
+                ends(heading, tools)
+                    .gap(kit.px(space::GAP))
+                    .keep(kit.px(300.0))
+                    .wraps(),
+            ),
+            other => copy.push(heading).push(other),
+        };
         if !explains && let Some(people) = credits(result) {
             copy = copy.push(prose(kit, people, Type::Body, Ink::Dim));
         }
@@ -218,7 +228,11 @@ impl<'a> Card<'a> {
         if explains {
             copy = copy.push(self.evidence(state, kit));
         } else if let Some(synopsis) = self.synopsis(kit) {
-            copy = copy.push(prose(kit, synopsis, Type::Body, Ink::Soft));
+            copy = if reasons {
+                copy.push(explanation(kit, synopsis))
+            } else {
+                copy.push(prose(kit, synopsis, Type::Body, Ink::Soft))
+            };
         }
 
         let episodes = self.places.start + 1..self.places.end;
@@ -270,17 +284,37 @@ impl<'a> Card<'a> {
     /// Its name and the facts that tell it from others of that name.
     fn heading(&self, state: &'a State, kit: &Kit) -> Element<'a, Message> {
         let result = self.result;
-        let facts = |words: String| {
-            let some = !words.is_empty();
-            some.then(|| prose(kit, words, Type::Body, Ink::Soft))
-        };
         let query = &state.domains.search.state.query;
-        let words = Column::new()
+        let mut words = Column::new()
             .push(title(kit, result, query, TITLE))
-            .push(facts(metadata(result)))
-            .push(facts(genres(result)))
             .spacing(kit.px(6.0))
             .width(Length::Fill);
+        if self.has_reasons(state) {
+            let info = media_facts(result);
+            if !info.is_empty() {
+                words = words.push(facts(
+                    kit,
+                    info.into_iter().map(|(icon, value)| {
+                        let item = fact(icon, value);
+                        if matches!(icon, Icon::Film | Icon::Tv | Icon::Star) {
+                            item.primary()
+                        } else {
+                            item
+                        }
+                    }),
+                ));
+            }
+            let genres = genres(result);
+            if !genres.is_empty() {
+                words = words.push(facts(kit, [fact(Icon::Tag, genres)]));
+            }
+        } else {
+            for line in [metadata(result), genres(result)] {
+                if !line.is_empty() {
+                    words = words.push(prose(kit, line, Type::Body, Ink::Soft));
+                }
+            }
+        }
         if result.media_ref.is_none() {
             return words.into();
         }
@@ -375,6 +409,11 @@ impl<'a> Card<'a> {
             let save = action(kit, word)
                 .id(format!("search-save-action:{identity}"))
                 .on_press(Message::Ui(saves.into()));
+            let save = if self.has_reasons(state) {
+                save.only_icon(Icon::BookmarkPlus).quiet()
+            } else {
+                save
+            };
             let here = self.is_selected(state) && search.save_focused;
             named(
                 format!("search-save:{}", media.as_uuid()),
@@ -900,21 +939,30 @@ fn shortened(words: &str, limit: usize) -> String {
 
 /// What kind of title it is, from when, how long and how good.
 fn metadata(result: &SearchResponse) -> String {
+    media_facts(result)
+        .into_iter()
+        .map(|(sign, value)| match sign {
+            Icon::Star => format!("★ {value}"),
+            _ => value,
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn media_facts(result: &SearchResponse) -> Vec<(Icon, String)> {
     let mut parts = Vec::new();
     let mut rating = None;
     let mut score = None;
     if !result.is_episode_match
         && let Some(media) = &result.media_ref
     {
-        parts.push(
-            match media {
-                Media::Movie(_) => "Movie",
-                Media::Series(_) => "Series",
-                Media::Season(_) => "Season",
-                Media::Episode(_) => "Episode",
-            }
-            .to_string(),
-        );
+        let kind = match media {
+            Media::Movie(_) => (Icon::Film, "Movie"),
+            Media::Series(_) => (Icon::Tv, "Series"),
+            Media::Season(_) => (Icon::Layers, "Season"),
+            Media::Episode(_) => (Icon::Tv, "Episode"),
+        };
+        parts.push((kind.0, kind.1.to_owned()));
     }
     if let Some(Media::Episode(episode)) = result.media_ref.as_ref()
         && let Some(date) = episode
@@ -923,9 +971,9 @@ fn metadata(result: &SearchResponse) -> String {
             .as_deref()
             .filter(|s| !s.is_empty())
     {
-        parts.push(date.to_owned());
+        parts.push((Icon::Calendar, date.to_owned()));
     } else if let Some(year) = result.year {
-        parts.push(year.to_string());
+        parts.push((Icon::Calendar, year.to_string()));
     }
     let duration = |minutes: u32| {
         if minutes >= 60 {
@@ -937,7 +985,7 @@ fn metadata(result: &SearchResponse) -> String {
     match &result.media_ref {
         Some(Media::Movie(movie)) => {
             if let Some(runtime) = movie.details.runtime.filter(|v| *v > 0) {
-                parts.push(duration(runtime));
+                parts.push((Icon::Clock, duration(runtime)));
             }
             rating = movie.details.content_rating.as_deref();
             score = movie.details.vote_average;
@@ -947,18 +995,22 @@ fn metadata(result: &SearchResponse) -> String {
             if let Some(available) =
                 series.details.available_seasons.filter(|n| *n > 0)
             {
-                parts.push(if total.is_some_and(|n| n > available) {
+                let seasons = if total.is_some_and(|n| n > available) {
                     format!("{available} of {} seasons", total.unwrap())
                 } else {
                     format!(
                         "{available} season{}",
                         if available == 1 { "" } else { "s" }
                     )
-                });
+                };
+                parts.push((Icon::Layers, seasons));
             } else if let Some(total) = total.filter(|n| *n > 0) {
-                parts.push(format!(
-                    "{total} season{}",
-                    if total == 1 { "" } else { "s" }
+                parts.push((
+                    Icon::Layers,
+                    format!(
+                        "{total} season{}",
+                        if total == 1 { "" } else { "s" }
+                    ),
                 ));
             }
             rating = series.details.content_rating.as_deref();
@@ -966,25 +1018,27 @@ fn metadata(result: &SearchResponse) -> String {
         }
         Some(Media::Episode(episode)) => {
             if let Some(runtime) = episode.details.runtime.filter(|v| *v > 0) {
-                parts.push(duration(runtime));
+                parts.push((Icon::Clock, duration(runtime)));
             }
             score = episode.details.vote_average;
         }
         Some(Media::Season(season)) => {
             if season.details.episode_count > 0 {
-                parts
-                    .push(format!("{} episodes", season.details.episode_count));
+                parts.push((
+                    Icon::ListVideo,
+                    format!("{} episodes", season.details.episode_count),
+                ));
             }
         }
         None => {}
     }
     if let Some(rating) = rating.filter(|v| !v.trim().is_empty()) {
-        parts.push(rating.to_owned());
+        parts.push((Icon::Ticket, rating.to_owned()));
     }
     if let Some(score) = score.filter(|v| v.is_finite() && *v > 0.0) {
-        parts.push(format!("★ {score:.1}/10"));
+        parts.push((Icon::Star, format!("{score:.1}/10")));
     }
-    parts.join(" · ")
+    parts
 }
 
 fn genres(result: &SearchResponse) -> String {

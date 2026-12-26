@@ -81,7 +81,7 @@ pub mod workbench;
 pub use action::{action, actions, footer};
 pub use arrange::{ends, joined, keyed};
 pub use bar::{bar, cell, foot, header, statement, tabs};
-pub use choice::{chips, choice, segments, switch, toggle};
+pub use choice::{chips, choice, icon_toggle, segments, switch, toggle};
 pub use dialog::{alone, dialog, over};
 pub use label::{Elide, icon, label, prose};
 pub use lucide_icons::Icon;

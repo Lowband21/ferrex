@@ -594,6 +594,14 @@ async fn start(state: &mut State, api: &TestApiService) -> DiscoveryOperation {
     state.domains.search.state.query =
         "science-fiction mysteries through 1999".into();
     let task = update_task(state, Message::Start);
+    run_seeded_query(state, api, task).await
+}
+
+async fn run_seeded_query(
+    state: &mut State,
+    api: &TestApiService,
+    task: Task<DomainMessage>,
+) -> DiscoveryOperation {
     let Command::Discover(request) = state
         .domains
         .ui
@@ -626,6 +634,326 @@ async fn restart(state: &mut State, path: &Path) {
     let (scope, grant) = authority(state).unwrap();
     let task = restore_from_store(state, scope, grant, Store::at(path.into()));
     drain(state, task).await;
+}
+
+#[tokio::test]
+async fn collection_builder_icons_keep_keyboard_focus_and_respect_locked_picks()
+{
+    use crate::testing::stage::Stage;
+    use ferrex_player_kit::focus;
+    use iced::keyboard::{Modifiers, key::Named};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) =
+        fixture(&dir.path().join("builder-tools.json")).await;
+    state.domains.ui.state.search_sessions.workspace =
+        crate::domains::ui::search_sessions::Workspace::Builder;
+    start(&mut state, &api).await;
+    let first = ids()[0];
+    let mut stage = Stage::new(460., 110.);
+    fn controls(state: &State) -> iced::Element<'_, DomainMessage> {
+        view::card_actions(state, ids()[0], 1.0)
+    }
+    let enter = |stage: &mut Stage, state: &State| {
+        stage.key(controls(state), Named::Enter, Modifiers::empty())
+    };
+    stage.operate(
+        controls(&state),
+        focus::on::<()>(format!("exploration-keep:{first}")),
+    );
+    let kept = enter(&mut stage, &state);
+    assert!(
+        matches!(kept.as_slice(), [DomainMessage::Ui(UiMessage::Exploration(Message::Keep(id)))] if *id == first)
+    );
+    act(&mut state, Message::Keep(first)).await;
+    let unlocked = enter(&mut stage, &state);
+    assert!(
+        matches!(unlocked.as_slice(), [DomainMessage::Ui(UiMessage::Exploration(Message::Keep(id)))] if *id == first)
+    );
+    stage.operate(controls(&state), focus::next::<()>());
+    let refine = enter(&mut stage, &state);
+    assert!(
+        matches!(refine.as_slice(), [DomainMessage::Ui(UiMessage::Exploration(Message::Refine(Some(id))))] if *id == first)
+    );
+    // Tab skips the disabled remove control and cycles back to the lock.
+    stage.operate(controls(&state), focus::next::<()>());
+    assert!(
+        matches!(enter(&mut stage, &state).as_slice(), [DomainMessage::Ui(UiMessage::Exploration(Message::Keep(id)))] if *id == first)
+    );
+    act(&mut state, Message::Keep(first)).await;
+    stage.operate(
+        controls(&state),
+        focus::on::<()>(format!("exploration:exclude:{first}")),
+    );
+    let remove = enter(&mut stage, &state);
+    assert!(
+        matches!(remove.as_slice(), [DomainMessage::Ui(UiMessage::Exploration(Message::Exclude(id)))] if *id == first)
+    );
+    act(&mut state, Message::ReviewSave).await;
+    stage.operate(
+        controls(&state),
+        focus::on::<()>(format!("exploration:save-member:{first}")),
+    );
+    let toggle = enter(&mut stage, &state);
+    assert!(
+        matches!(toggle.as_slice(), [DomainMessage::Ui(UiMessage::Exploration(Message::SaveMember(id)))] if *id == first)
+    );
+}
+
+#[tokio::test]
+async fn channel_builder_reviews_picks_and_returns_after_verified_private_creation()
+ {
+    for visit in [
+        SaveVisit::Embedded,
+        SaveVisit::Detached,
+        SaveVisit::OtherSearch,
+        SaveVisit::Cleared,
+    ] {
+        collection_for_channel(visit).await;
+    }
+}
+
+enum SaveVisit {
+    Embedded,
+    Detached,
+    OtherSearch,
+    Cleared,
+}
+
+async fn load_channel_source(
+    state: &mut State,
+    api: &TestApiService,
+    path: &Path,
+) -> DiscoveryOperation {
+    // Complete the initial load with an isolated journal and the same
+    // generation. The normal Loaded handler must start exactly one request.
+    let (scope, grant) = authority(state).unwrap();
+    let load = restore_from_store(state, scope, grant, Store::at(path.into()));
+    let mut messages = outputs(load).await;
+    assert_eq!(messages.len(), 1);
+    let task = crate::update::update(state, messages.pop().unwrap());
+    let calls = api.discovery_requests().len();
+    let proposal = run_seeded_query(state, api, task).await;
+    assert_eq!(api.discovery_requests().len(), calls + 1);
+    assert_eq!(proposal.rule.target_count, 6);
+    proposal
+}
+
+async fn collection_for_channel(visit: SaveVisit) {
+    use crate::domains::ui::{
+        channels::{self, ChannelsMessage, authoring::personal, personal_root},
+        search_sessions,
+        shell_ui::navigation,
+        types::ViewState,
+        windows::WindowKind,
+    };
+    use ferrex_presentation::navigation::NavDestination;
+
+    let detached = matches!(visit, SaveVisit::Detached);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) = fixture(&dir.path().join("review.json")).await;
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    drop(navigation::bind(&mut state));
+    state.domains.ui.state.view = ViewState::Channels;
+    drop(navigation::select_destination(
+        &mut state,
+        NavDestination::Channels,
+        None,
+    ));
+    drop(personal_root::synchronize(&mut state));
+    personal::builder::seed_collection_step(
+        &mut state.domains.ui.state.channels.personal,
+    );
+    let parent = state.domains.ui.state.navigation.view().top.id;
+    let other = state.domains.ui.state.search_sessions.active;
+    // Replace the initial load with a temporary store before polling it.
+    drop(channels::update(
+        &mut state,
+        ChannelsMessage::Personal(personal::Message::Builder(
+            personal::builder::Action::BuildCollection,
+        )),
+    ));
+    drop(personal_root::synchronize(&mut state));
+    let ui = &state.domains.ui.state;
+    assert!(!ui.channels.personal.visible);
+    assert_ne!(ui.search_sessions.active, other);
+    assert!(matches!(ui.view, ViewState::Search(route)
+        if route.session() == Some(ui.search_sessions.active)));
+    assert_eq!(ui.navigation.view().below.as_ref().unwrap().id, parent);
+    assert_eq!(state.domains.search.state.query, "Quiet detective dramas");
+    assert!(personal_root::returning_channel(&state).is_some());
+    assert!(ui.exploration.start_after_load.is_some());
+    assert!(api.live_create_requests().is_empty());
+    if matches!(visit, SaveVisit::Embedded) {
+        let mut stage = crate::testing::stage::Stage::new(960., 680.);
+        // The new journal still has its defaults until the load finishes.
+        let options = iced::widget::Id::new("discovery-pipeline-controls");
+        assert!(
+            stage
+                .find(search_sessions::view::view(&state), options)
+                .is_none()
+        );
+    }
+
+    let proposal =
+        load_channel_source(&mut state, &api, &dir.path().join("source.json"))
+            .await;
+    assert_eq!(proposal.rule.prompt, "Quiet detective dramas");
+    if matches!(visit, SaveVisit::Embedded) {
+        use iced::widget::Id;
+        let mut stage = crate::testing::stage::Stage::new(960., 680.);
+        let header = crate::domains::ui::views::header::view_header(&state);
+        assert!(stage.find(header, Id::new("global-Back")).is_none());
+        let page = search_sessions::view::view(&state);
+        assert!(stage.find(page, Id::new("search-close-action")).is_some());
+    }
+    if matches!(visit, SaveVisit::Cleared) {
+        let session = state.domains.ui.state.search_sessions.active;
+        drop(search_sessions::update(
+            &mut state,
+            search_sessions::Message::Removed(Ok(vec![other])),
+        ));
+        assert!(personal_root::returning_channel(&state).is_some());
+        drop(search_sessions::update(
+            &mut state,
+            search_sessions::Message::Removed(Ok(vec![session])),
+        ));
+        assert!(personal_root::returning_channel(&state).is_none());
+        drop(navigation::return_to(&mut state, parent).unwrap());
+        drop(search_sessions::reconcile(&mut state));
+        drop(personal_root::synchronize(&mut state));
+        let builder = &state.domains.ui.state.channels.personal.builder;
+        assert!(builder.handoff().is_none());
+        assert_eq!(builder.collection_prompt(), Some("Quiet detective dramas"));
+        assert!(api.live_create_requests().is_empty());
+        return;
+    }
+    if detached {
+        // Editing an already generated idea changes the session identity.
+        // An older draft must no longer be able to supply this source.
+        let old = state.domains.ui.state.search_sessions.active;
+        let query = "Detective dramas in the countryside";
+        crate::domains::ui::search_sessions::before_query_edit(
+            &mut state, query,
+        );
+        let ui = &state.domains.ui.state;
+        assert_ne!(ui.search_sessions.active, old);
+        assert!(
+            ui.channels
+                .personal
+                .builder
+                .collection_context(old)
+                .is_none()
+        );
+        assert!(
+            ui.channels
+                .personal
+                .builder
+                .collection_context(ui.search_sessions.active)
+                .is_some()
+        );
+        state.domains.search.state.query = query.into();
+        drop(update(&mut state, Message::Start));
+        let revised = load_channel_source(
+            &mut state,
+            &api,
+            &dir.path().join("edited.json"),
+        )
+        .await;
+        assert_eq!(revised.rule.prompt, query);
+    }
+    act(&mut state, Message::ReviewSave).await;
+    let review = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .save
+        .as_ref()
+        .unwrap();
+    assert_eq!(review.title, "Crime");
+    act(
+        &mut state,
+        Message::SaveTitle("My reviewed mysteries".into()),
+    )
+    .await;
+    act(&mut state, Message::SaveMember(ids()[1])).await;
+    if detached {
+        drop(crate::domains::ui::search_surface::pop_out(&mut state));
+        assert!(state.search_window_id.is_some());
+    }
+    assert!(api.live_create_requests().is_empty());
+    let selected_session = state.domains.ui.state.search_sessions.active;
+    let task = update(&mut state, Message::Create).task;
+    let collection_id = if matches!(visit, SaveVisit::OtherSearch) {
+        // A late receipt must not close the search the viewer opened next.
+        // The channel still picks up the confirmed source when they go back.
+        drop(search_sessions::fresh(
+            &mut state,
+            Some("Another idea".into()),
+        ));
+        let foreground = state.domains.ui.state.search_sessions.active;
+        assert_ne!(foreground, selected_session);
+        assert!(personal_root::returning_channel(&state).is_none());
+        drain(&mut state, task).await;
+        let ui = &state.domains.ui.state;
+        assert!(matches!(ui.view, ViewState::Search(route)
+            if route.session() == Some(foreground)));
+        assert_eq!(ui.search_sessions.active, foreground);
+        assert!(ui.channels.personal.draft.is_none());
+        assert!(ui.exploration.receipt.is_none());
+        let handoff = ui.channels.personal.builder.handoff().unwrap();
+        assert_eq!(handoff.session, selected_session);
+        let id = handoff.saved.as_ref().unwrap().0;
+        drop(navigation::return_to(&mut state, parent).unwrap());
+        drop(search_sessions::reconcile(&mut state));
+        drop(personal_root::synchronize(&mut state));
+        id
+    } else {
+        drain(&mut state, task).await;
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .receipt
+            .as_ref()
+            .unwrap()
+            .collection_id
+    };
+    let submitted = api.live_create_requests();
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(submitted[0].reviewed_media_ids, [ids()[0], ids()[2]]);
+    assert!(!submitted[0].automatic);
+    let ui = &state.domains.ui.state;
+    assert_eq!(ui.navigation.view().top.id, parent);
+    assert!(state.search_window_id.is_none());
+    assert!(matches!(ui.view, ViewState::Channels));
+    let draft = ui
+        .channels
+        .personal
+        .draft
+        .as_ref()
+        .expect("return to channel editor");
+    assert_eq!(draft.sources[0].title, "My reviewed mysteries");
+    assert_eq!(
+        draft.sources[0].target,
+        personal::model::SourceTarget::Collection(collection_id)
+    );
+    assert_eq!(
+        ui.channels.personal.presentation.route,
+        personal::model::Route::Sources(draft.id)
+    );
+    assert!(
+        ui.channels.personal.writes.is_empty()
+            && ui.channels.personal.playback_pending.is_none()
+    );
 }
 
 #[tokio::test]

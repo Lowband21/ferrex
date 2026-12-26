@@ -4,6 +4,9 @@ use super::{
     Focus, Message as Session, PAGE_SIZE, Route, history::Summary, input,
     message,
 };
+use crate::domains::ui::views::components::metadata::{
+    explanation, fact, facts,
+};
 use crate::{
     common::messages::DomainMessage,
     domains::{
@@ -199,6 +202,14 @@ fn page(state: &State, room: Size) -> Element<'_, DomainMessage> {
     input::scope(over(page, question(state, kit)), state)
 }
 
+/// A channel starts discovery as soon as the new journal is loaded. Its
+/// provisional title count isn't the one that will be sent.
+fn preparing_picks(state: &State) -> bool {
+    state.domains.ui.state.exploration.loading
+        && crate::domains::ui::channels::personal_root::returning_channel(state)
+            .is_some()
+}
+
 /// The input that all of this is about, the way back, and the way on.
 fn above_entry<'a>(
     state: &'a State,
@@ -207,7 +218,7 @@ fn above_entry<'a>(
 ) -> Element<'a, DomainMessage> {
     let workspace = state.domains.ui.state.search_sessions.workspace;
     let (focus, word, sign) = if workspace.builder() {
-        (Focus::Discover, "Build draft", Icon::Sparkles)
+        (Focus::Discover, "Build", Icon::ArrowRight)
     } else {
         (Focus::Lookup, "Search", Icon::Search)
     };
@@ -216,6 +227,13 @@ fn above_entry<'a>(
         .lead()
         .id(focus.id())
         .on_press_maybe(sends);
+    let submit = if workspace.builder() {
+        submit
+            .busy(preparing_picks(state))
+            .explained("Build draft · Enter")
+    } else {
+        submit
+    };
     let submit = if room < kit.px(425.0) {
         submit.only_icon(sign)
     } else {
@@ -314,11 +332,13 @@ fn waits<'a>(state: &State, kit: &Kit) -> Option<Element<'a, DomainMessage>> {
 fn start<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
     let s = &state.domains.ui.state.search_sessions;
     let builder = s.workspace.builder();
-    let (title, words) = if builder {
+    let preparing = builder && preparing_picks(state);
+    let (title, words) = if preparing {
+        ("Build a collection", "Getting your picks ready…")
+    } else if builder {
         (
             "Build a collection",
-            "Describe what belongs together. Review the picks from your \
-             library, refine the list and save when you’re ready.",
+            "Describe a theme, then review the picks from your library.",
         )
     } else {
         (
@@ -332,13 +352,31 @@ fn start<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
         .strong()
         .lines(2)
         .fill();
-    let about = column![title, prose(kit, words, Type::Body, Ink::Soft)]
-        .push(builder.then(|| {
-            let words =
-                "Uses your movies and series. Watch history is excluded.";
-            prose(kit, words, Type::Small, Ink::Dim)
-        }))
-        .spacing(kit.px(space::SMALL));
+    let channel =
+        crate::domains::ui::channels::personal_root::returning_channel(state);
+    let mut about = column![title].spacing(kit.px(space::SMALL));
+    if builder && !state.interface_mode.is_tenfoot() {
+        let mut details = Vec::new();
+        if let Some(name) = channel {
+            details
+                .push(fact(Icon::MonitorPlay, format!("For {name}")).primary());
+            details.push(fact(Icon::Lock, "Private collection"));
+        }
+        details.push(fact(Icon::EyeOff, "Watch history is excluded."));
+        about = about
+            .push(explanation(kit, words))
+            .push(facts(kit, details));
+    } else {
+        about = about.push(prose(kit, words, Type::Body, Ink::Soft));
+        if builder {
+            about = about.push(prose(
+                kit,
+                "Watch history is excluded.",
+                Type::Small,
+                Ink::Dim,
+            ));
+        }
+    }
     let mut sheets = column![about].spacing(kit.px(space::WIDE));
     if builder {
         let draft = &state.domains.ui.state.exploration;
@@ -348,9 +386,11 @@ fn start<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
         let status = stopped
             .then(|| exploration::view::status(state, kit.scale()))
             .flatten();
-        sheets = sheets
-            .push(exploration::view::controls(state, kit.scale()))
-            .push(status);
+        if !preparing {
+            sheets =
+                sheets.push(exploration::view::controls(state, kit.scale()));
+        }
+        sheets = sheets.push(status);
     }
     if examples(state) {
         sheets = sheets.push(ideas(kit));

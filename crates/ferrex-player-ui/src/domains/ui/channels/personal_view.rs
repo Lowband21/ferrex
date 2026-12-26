@@ -1,5 +1,6 @@
 //! Approved personal-channel visual roles through native semantic tokens.
 use super::{Message, PersonalState, model::*};
+use crate::domains::ui::views::components::metadata::{self, Fact, fact};
 use crate::{
     domains::ui::{
         theme,
@@ -14,7 +15,7 @@ use crate::{
     state::State,
 };
 use ferrex_model::{ImageSize, MediaID, SeriesID};
-use ferrex_player_kit::{tone, word};
+use ferrex_player_kit::{Icon, tone, word};
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::{
     Border, Color, Element, Font, Length, Theme,
@@ -71,6 +72,21 @@ impl<'a> Context<'a> {
             },
         }
     }
+    /// Desktop already draws the selected background behind this page.
+    /// Only the TV layout needs its own full-window fill. Keep the
+    /// foreground and the opaque surfaces of cards and dialogs intact.
+    pub fn page(self) -> container::Style {
+        container::Style {
+            background: self
+                .root
+                .interface_mode
+                .is_tenfoot()
+                .then_some(self.palette.background.into()),
+            text_color: Some(self.palette.ink),
+            ..Default::default()
+        }
+    }
+
     pub fn inset(self) -> f32 {
         let viewport = self
             .root
@@ -179,6 +195,34 @@ impl<'a> Context<'a> {
     ) -> widget::Text<'text> {
         self.label(value, size).color(self.palette.muted)
     }
+    pub(crate) fn facts<'text, M: 'text>(
+        self,
+        items: impl IntoIterator<Item = Fact>,
+        size: f32,
+    ) -> Element<'text, M> {
+        if self.root.interface_mode.is_tenfoot() {
+            self.muted(metadata::plain(items), size).into()
+        } else {
+            metadata::facts(
+                &self.root.domains.ui.state.size_provider.kit(),
+                items,
+            )
+        }
+    }
+    pub(crate) fn explanation<'text, M: 'text>(
+        self,
+        value: impl text::IntoFragment<'text>,
+        size: f32,
+    ) -> Element<'text, M> {
+        if self.root.interface_mode.is_tenfoot() {
+            self.muted(value, size).into()
+        } else {
+            metadata::explanation(
+                &self.root.domains.ui.state.size_provider.kit(),
+                value,
+            )
+        }
+    }
     pub fn action<'text>(
         self,
         title: impl text::IntoFragment<'text>,
@@ -228,6 +272,27 @@ impl<'a> Context<'a> {
             control.into()
         }
     }
+    /// Desktop actions keep their full names as hover and keyboard hints.
+    /// Shared TV pages keep words and the larger remote focus target.
+    pub fn tool(
+        self,
+        name: &'static str,
+        sign: ferrex_player_kit::Icon,
+        message: Message,
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        if self.root.interface_mode.is_tenfoot() {
+            return self.action(name, message, enabled, false);
+        }
+        let kit = self.root.domains.ui.state.size_provider.kit();
+        ferrex_player_kit::action(&kit, name)
+            .only_icon(sign)
+            .quiet()
+            .id(super::action_id(&message))
+            .on_press_maybe(enabled.then_some(message))
+            .into()
+    }
+
     pub fn choice<'text>(
         self,
         title: impl text::IntoFragment<'text>,
@@ -235,14 +300,11 @@ impl<'a> Context<'a> {
         message: Message,
         enabled: bool,
     ) -> Element<'text, Message> {
-        let p = self.palette;
-        let event = message.clone();
-        let action_id = super::action_id(&event);
         let title = self.label(title, 15.0);
         let content: Element<'text, Message> = if selected && self.tv_editor() {
             row![
                 title.width(Length::Fill),
-                self.label("Selected", 14.).color(p.accent)
+                self.label("Selected", 14.).color(self.palette.accent)
             ]
             .align_y(iced::Alignment::Center)
             .spacing(self.scale(8.))
@@ -250,6 +312,18 @@ impl<'a> Context<'a> {
         } else {
             title.into()
         };
+        self.choice_content(content, selected, message, enabled)
+    }
+    pub(super) fn choice_content<'text>(
+        self,
+        content: Element<'text, Message>,
+        selected: bool,
+        message: Message,
+        enabled: bool,
+    ) -> Element<'text, Message> {
+        let p = self.palette;
+        let event = message.clone();
+        let action_id = super::action_id(&event);
         let control = button(content)
             .padding(self.scale(12.0))
             .width(Length::Fill)
@@ -541,6 +615,37 @@ pub fn duration(ms: Option<u64>) -> String {
     ms.map(|v| format!("{} min", v.div_ceil(60_000)))
         .unwrap_or_else(|| "Duration unknown".into())
 }
+pub(crate) fn order_fact(order: SourceOrder) -> Fact {
+    let sign = match order {
+        SourceOrder::Ordered => Icon::ListOrdered,
+        SourceOrder::ShuffledRounds => Icon::Shuffle,
+    };
+    fact(sign, order_label(order))
+}
+
+pub(crate) fn turn_fact(size: TurnSize) -> Fact {
+    let sign = match size {
+        TurnSize::ApproximateTime(_) => Icon::Clock,
+        _ => Icon::ListVideo,
+    };
+    fact(sign, turn_label(size))
+}
+
+pub(crate) fn progress_fact(progress: Progress) -> Fact {
+    let sign = match progress {
+        Progress::Ordinary => Icon::Library,
+        Progress::Independent => Icon::History,
+    };
+    fact(sign, progress_label(progress))
+}
+
+pub(crate) fn caught_up_fact(behavior: CaughtUp) -> Fact {
+    match behavior {
+        CaughtUp::Repeat => fact(Icon::Repeat, "Repeat when caught up"),
+        CaughtUp::Wait => fact(Icon::Hourglass, "Wait for new releases"),
+    }
+}
+
 pub fn progress_label(progress: Progress) -> &'static str {
     match progress {
         Progress::Ordinary => "Library progress",
@@ -593,13 +698,25 @@ pub fn header<'a>(
     title: impl text::IntoFragment<'a>,
     back: bool,
 ) -> Element<'a, Message> {
-    let mut content = row![c.label(title, 28.0)]
-        .spacing(c.scale(16.0))
-        .align_y(iced::Alignment::Center);
-    if back {
-        content = content.push(c.action("Back", Message::Back, true, false));
-    }
-    content.wrap().into()
+    let heading = c.label(title, 28.0);
+    let back = back.then(|| {
+        c.tool(
+            "Back",
+            ferrex_player_kit::Icon::ArrowLeft,
+            Message::Back,
+            true,
+        )
+    });
+    let content = if c.root.interface_mode.is_tenfoot() {
+        row![heading].push(back)
+    } else {
+        row![].push(back).push(heading)
+    };
+    content
+        .spacing(c.scale(12.))
+        .align_y(iced::Alignment::Center)
+        .wrap()
+        .into()
 }
 pub fn errors<'a>(
     state: &'a PersonalState,

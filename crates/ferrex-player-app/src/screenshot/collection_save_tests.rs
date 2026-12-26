@@ -48,6 +48,15 @@ pub(super) fn click_control(
     size: Size,
     id: impl Into<iced::widget::Id>,
 ) -> String {
+    let center = control_center(state, size, id);
+    format!("click ({},{})", center.x, center.y)
+}
+
+pub(super) fn control_center(
+    state: &State,
+    size: Size,
+    id: impl Into<iced::widget::Id>,
+) -> iced::Point {
     let program = app::application_with_presets(
         AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
         vec![],
@@ -68,8 +77,7 @@ pub(super) fn click_control(
         .visible_bounds()
         .and_then(|b| b.intersection(&iced::Rectangle::with_size(size)))
         .unwrap_or_else(|| panic!("outside viewport: {id:?}"));
-    let center = bounds.center();
-    format!("click ({},{})", center.x, center.y)
+    bounds.center()
 }
 
 /// Retain the exact State and API across stages; recreate the interaction
@@ -191,7 +199,7 @@ fn run_stage(
 /// retained view with public Iced APIs lets the same renderer present three
 /// times: initial atlas transfer, texture arrival/fade, then the settled frame.
 /// This changes no application state, artwork, poster angle, or animation speed.
-fn settled_screenshot<P>(
+pub(super) fn settled_screenshot<P>(
     program: &P,
     state: &State,
     window: window::Id,

@@ -1,5 +1,6 @@
 //! UI components module
 
+pub(crate) mod metadata;
 pub mod primitives;
 pub mod search_dropdown;
 mod search_input_scope;

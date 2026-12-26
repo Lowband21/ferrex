@@ -57,6 +57,8 @@ titles. Select **Apply upcoming changes** to use that order, or **Back
 to editing** to adjust it. **Keep draft** returns to the guide. Choose
 **Continue upcoming changes** to come back.
 
+On desktop, choose **Edit upcoming** beside the playback controls. Move a title with the arrows. On longer lists, an arrow pointing at a line moves it to the start or end. **×** removes a title from this run. Choose **Review** to compare the orders, then **Apply**. The saved lineup stays the same.
+
 Opening a card, previewing changes and saving a channel leave playback alone.
 If a preview expires, refresh it and check the new order before saving again.
 

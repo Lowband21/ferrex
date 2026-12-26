@@ -29,15 +29,17 @@ pub(in crate::domains::ui::channels) fn view<'a>(
     });
     let gap = c.scale(12.);
     let mut body = column![].width(Length::Fill).spacing(gap);
-    let mut controls = row![].spacing(c.scale(8.)).align_y(Alignment::Center);
     let heading = if review {
         "Review changes"
     } else {
         "Edit upcoming"
     };
-    let mut top = row![c.label(heading, 26.).width(Length::Fill)]
-        .spacing(gap)
-        .align_y(Alignment::Center);
+    let unconfirmed = s
+        .upcoming_apply
+        .as_ref()
+        .is_some_and(|sent| sent.matches(draft));
+    let recovering = pending || stale || unconfirmed;
+    let mut top = row![].spacing(gap).align_y(Alignment::Center);
     if s.personal_finite && !c.root.interface_mode.is_tenfoot() {
         top = top.push(control(
             c,
@@ -47,7 +49,17 @@ pub(in crate::domains::ui::channels) fn view<'a>(
             false,
         ));
     }
-    body = body.push(top.wrap());
+    top = top.push(c.label(heading, 26.).width(Length::Fill));
+    if !recovering {
+        top = top.push(control(
+            c,
+            "Refresh",
+            ChannelsMessage::Refresh,
+            !s.busy,
+            false,
+        ));
+    }
+    body = body.push(top);
     if let Some(error) = &s.error {
         body = body.push(c.label(error.as_str(), 16.));
     }
@@ -57,34 +69,61 @@ pub(in crate::domains::ui::channels) fn view<'a>(
     if s.busy {
         body = body.push(c.muted("Checking your session…", 15.));
     }
-    let unconfirmed = s
-        .upcoming_apply
-        .as_ref()
-        .is_some_and(|sent| sent.matches(draft));
-    if pending || stale || unconfirmed {
+    let mut tools = row![].spacing(c.scale(8.)).align_y(Alignment::Center);
+    let controls: Element<'a, UiMessage> = if recovering {
         if pending {
-            body=body.push(c.muted(if unconfirmed {"Retry sends the same request. Reload checks the saved order before discarding your local changes."}else{"Finish the previous channel action before changing the order."},15.));
-            controls = controls.push(control(
-                c,
-                "Retry",
-                ChannelsMessage::RetryCommand,
-                !s.busy,
-                true,
-            ));
+            let note = if unconfirmed {
+                "Retry sends the same request. Reload checks the saved order before discarding your local changes."
+            } else {
+                "Finish the previous channel action before changing the order."
+            };
+            body = body.push(c.muted(note, 15.));
         } else {
             body = body.push(c.muted(
                 "This session changed. Reload it before making more changes.",
                 15.,
             ));
         }
-        controls = controls.push(control(
+        if pending {
+            tools = tools.push(control(
+                c,
+                "Retry",
+                ChannelsMessage::RetryCommand,
+                !s.busy,
+                true,
+            ));
+        }
+        tools = tools.push(control(
             c,
             "Discard changes and reload",
             ChannelsMessage::ReloadUpcoming(draft.id),
             s.upcoming_reload_allowed(draft.id),
             !pending,
         ));
+        tools.wrap().into()
     } else {
+        let (word, leave) = if draft.is_dirty() {
+            ("Discard changes…", ChannelsMessage::TailDiscardPrompt(true))
+        } else {
+            ("Cancel", ChannelsMessage::DiscardTail)
+        };
+        let leave = control(c, word, leave, editable, false);
+        tools = tools.push(control(
+            c,
+            "Undo last change",
+            ChannelsMessage::UndoTail,
+            editable && draft.can_undo(),
+            false,
+        ));
+        if review {
+            tools = tools.push(control(
+                c,
+                "Back to editing",
+                ChannelsMessage::EditTail,
+                editable,
+                false,
+            ));
+        }
         let next = if review {
             control(
                 c,
@@ -102,47 +141,12 @@ pub(in crate::domains::ui::channels) fn view<'a>(
                 true,
             )
         };
-        controls = controls.push(next);
-        if review {
-            controls = controls.push(control(
-                c,
-                "Back to editing",
-                ChannelsMessage::EditTail,
-                editable,
-                false,
-            ));
-        }
-        controls = controls
-            .push(control(
-                c,
-                "Undo last change",
-                ChannelsMessage::UndoTail,
-                editable && draft.can_undo(),
-                false,
-            ))
-            .push(control(
-                c,
-                if draft.is_dirty() {
-                    "Discard changes…"
-                } else {
-                    "Cancel"
-                },
-                if draft.is_dirty() {
-                    ChannelsMessage::TailDiscardPrompt(true)
-                } else {
-                    ChannelsMessage::DiscardTail
-                },
-                editable,
-                false,
-            ))
-            .push(control(
-                c,
-                "Refresh",
-                ChannelsMessage::Refresh,
-                !s.busy,
-                false,
-            ));
-    }
+        ends(leave, tools.push(next).wrap())
+            .gap(gap)
+            .keep(c.scale(90.))
+            .wraps()
+            .into()
+    };
     if let Some(channel) = selected {
         let session = &draft.base;
         let mut summary =
@@ -151,10 +155,33 @@ pub(in crate::domains::ui::channels) fn view<'a>(
         if session.has_started
             && let Some(entry) = session.lineup.entries.get(session.cursor)
         {
-            summary=summary.push(c.muted(format!("Current programme · {} · {}:{:02}",entry.title,session.position_ms/60_000,session.position_ms/1000%60),16.))
-                .push(c.muted("Your current title and position stay in place. These changes affect only what plays next in this session.",15.));
+            summary = summary
+                .push(
+                    c.facts(
+                        [
+                            fact(
+                                Icon::Play,
+                                format!("Current programme · {}", entry.title),
+                            )
+                            .primary(),
+                            fact(
+                                Icon::Clock,
+                                format!(
+                                    "{}:{:02}",
+                                    session.position_ms / 60_000,
+                                    session.position_ms / 1000 % 60
+                                ),
+                            ),
+                        ],
+                        16.,
+                    ),
+                )
+                .push(c.explanation(
+                    "Only the upcoming titles in this run will change.",
+                    15.,
+                ));
         } else {
-            summary=summary.push(c.muted("You can change the first title until playback starts. The saved channel keeps its original order.",15.));
+            summary=summary.push(c.explanation("You can change the first title until playback starts. The saved channel keeps its original order.",15.));
         }
         body = body.push(panel(c, summary));
         let removed = draft.removed();
@@ -178,9 +205,8 @@ pub(in crate::domains::ui::channels) fn view<'a>(
             }
             for (index, id) in draft.order.iter().enumerate() {
                 if let Some(entry) = draft.entry(*id) {
-                    body = body.push(edit_row(
-                        c, entry, index, count, editable, compact,
-                    ));
+                    body =
+                        body.push(edit_row(c, entry, index, count, editable));
                 }
             }
         }
@@ -202,12 +228,11 @@ pub(in crate::domains::ui::channels) fn view<'a>(
                 "upcoming-session-edit"
             })
             .height(Length::Fill);
-    let footer =
-        container(scrollable(controls.wrap()).id("upcoming-session-actions"))
-            .max_height((c.bounds.height * 0.4).max(c.scale(48.)))
-            .padding(c.scale(8.))
-            .width(Length::Fill)
-            .style(move |_| c.palette.panel(c.palette.panel));
+    let footer = container(scrollable(controls).id("upcoming-session-actions"))
+        .max_height((c.bounds.height * 0.4).max(c.scale(48.)))
+        .padding(c.scale(8.))
+        .width(Length::Fill)
+        .style(move |_| c.palette.panel(c.palette.panel));
     let column = column![body, footer]
         .spacing(gap)
         .max_width(c.scale(1060.))
@@ -225,21 +250,15 @@ fn edit_row<'a>(
     index: usize,
     count: usize,
     editable: bool,
-    compact: bool,
 ) -> Element<'a, UiMessage> {
+    let mut details = vec![fact(Icon::Clock, duration(entry.duration_ms))];
+    if entry.locked {
+        details
+            .push(fact(Icon::Lock, "Required title · Can be moved").primary());
+    }
     let info = column![
         c.label(format!("{:02}   {}", index + 1, entry.title), 18.),
-        c.muted(
-            if entry.locked {
-                format!(
-                    "{} · Required title · Can be moved",
-                    duration(entry.duration_ms)
-                )
-            } else {
-                duration(entry.duration_ms)
-            },
-            14.
-        )
+        c.facts(details, 14.),
     ]
     .spacing(c.scale(4.))
     .width(Length::Fill);
@@ -285,16 +304,20 @@ fn edit_row<'a>(
             editable,
             false,
         ));
+    } else if !c.root.interface_mode.is_tenfoot() {
+        // Keep each move in the same column across required and optional rows.
+        let kit = c.root.domains.ui.state.size_provider.kit();
+        actions = actions.push(
+            action(&kit, "Required title")
+                .only_icon(Icon::Lock)
+                .quiet()
+                .disabled(true),
+        );
     }
-    let row: Element<'a, UiMessage> =
-        if compact || (count >= 4 && c.bounds.width < c.scale(840.)) {
-            column![info, actions.wrap()].spacing(c.scale(8.)).into()
-        } else {
-            row![info, actions]
-                .spacing(c.scale(12.))
-                .align_y(Alignment::Center)
-                .into()
-        };
+    let row = ends(info, actions.wrap())
+        .gap(c.scale(12.))
+        .keep(c.scale(186.))
+        .wraps();
     panel(c, row)
 }
 

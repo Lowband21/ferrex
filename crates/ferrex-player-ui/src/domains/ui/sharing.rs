@@ -511,7 +511,22 @@ fn entry<'a>(
     if !state.interface_mode.is_tenfoot() {
         let kit = &state.domains.ui.state.size_provider.kit();
         let id = format!("sharing-{caption}");
-        return ferrex_player_kit::action(kit, caption)
+        let control = if matches!(target, Channel(_)) {
+            use ferrex_player_kit::{Icon, action};
+            let mark = match visibility {
+                Some(Private) => Icon::Lock,
+                Some(Public) => Icon::Globe,
+                Some(Shared) | None => Icon::Users,
+            };
+            action(kit, visibility.map_or("Visibility", label))
+                .icon(mark)
+                .quiet()
+                .named(caption)
+                .explained("Change channel visibility")
+        } else {
+            ferrex_player_kit::action(kit, caption)
+        };
+        return control
             .id(id)
             .on_press_maybe(enabled.then(|| open.into()))
             .into();

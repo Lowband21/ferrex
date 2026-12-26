@@ -258,14 +258,26 @@ fn editor<'a>(
         enter,
     );
     let with = discovery_label(model).to_lowercase();
-    let build = action(kit, "Build draft")
+    let couch = state.interface_mode.is_tenfoot();
+    let build = action(kit, if couch { "Build draft" } else { "Build" })
         .lead()
         .explained(format!("Builds with the {with}"))
         .id("exploration:submit-edited-failed")
         .on_press_maybe(send);
     let leave = step(kit, "Cancel edit", Message::CancelFailedEdit, ready);
-    let ways = row![build, leave].spacing(kit.px(space::SMALL));
-    let form = column![field, ways.wrap()].spacing(kit.px(space::SMALL));
+    let form = if couch {
+        let ways = row![build, leave].spacing(kit.px(space::SMALL));
+        column![field, ways.wrap()].spacing(kit.px(space::SMALL))
+    } else {
+        let tools = row![leave.only_icon(Icon::X).quiet(), build]
+            .spacing(kit.px(space::TINY));
+        column![
+            ferrex_player_kit::ends(field, tools)
+                .keep(kit.px(165.))
+                .gap(kit.px(space::SMALL))
+                .wraps()
+        ]
+    };
     Some(container(form).id("exploration-failed-editor").into())
 }
 

@@ -3,6 +3,7 @@ use super::{
     model::*,
     visual::{self, Context},
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Element, Length,
     widget::{column, container, responsive, row, scrollable, text_input},
@@ -56,30 +57,31 @@ fn picker<'a>(
         }
         let offer = super::standard::SeriesChoice::for_row(state, item);
         let can_choose = !following || offer.is_some();
-        result = result.push(
-            c.action(
-                if following
-                    && offer.as_ref().is_some_and(|c| c.channel.is_some())
-                {
-                    "Open Following"
-                } else if following {
-                    "Follow"
-                } else if added {
-                    "Added"
-                } else {
-                    "Add source"
-                },
-                offer
-                    .map(Message::ChooseFollowing)
-                    .unwrap_or_else(|| Message::Choose(item.clone())),
-                !added
-                    && super::standard::seed_supported(state)
-                    && can_choose
-                    && draft.sources.len()
-                        < state.limits.as_ref().map_or(0, |l| l.max_sources),
-                !added,
-            ),
-        );
+        let choose = offer
+            .as_ref()
+            .is_some_and(|choice| choice.channel.is_some());
+        let event = offer
+            .map(Message::ChooseFollowing)
+            .unwrap_or_else(|| Message::Choose(item.clone()));
+        let enabled = !added
+            && super::standard::seed_supported(state)
+            && can_choose
+            && draft.sources.len()
+                < state.limits.as_ref().map_or(0, |l| l.max_sources);
+        let add = if following || c.root.interface_mode.is_tenfoot() {
+            let word = match (following, choose, added) {
+                (true, true, _) => "Open Following",
+                (true, false, _) => "Follow",
+                (_, _, true) => "Added",
+                _ => "Add source",
+            };
+            c.action(word, event, enabled, !added)
+        } else if added {
+            c.tool("Already added", Icon::Check, event, false)
+        } else {
+            c.tool("Add source", Icon::Plus, event, enabled)
+        };
+        result = result.push(add);
         results = results.push(
             container(result)
                 .padding(c.scale(12.0))
@@ -156,6 +158,39 @@ fn picker<'a>(
             false,
         ));
     }
+    let search = super::entry::field(
+        state,
+        c,
+        super::entry::Field::Search(tab),
+        text_input(
+            if tab == PickerTab::Series {
+                "Search series"
+            } else {
+                "Search saved collections"
+            },
+            query,
+        )
+        .style(crate::domains::ui::theme::TextInput::style())
+        .id(iced::widget::Id::from(format!(
+            "personal-picker:{:?}:{tab:?}",
+            draft.id
+        )))
+        .on_input(Message::PickerQuery)
+        .on_submit(Message::PickerSearch)
+        .padding(c.scale(12.0))
+        .size(c.scale(15.0)),
+    );
+    let search = if c.root.interface_mode.is_tenfoot() {
+        search
+    } else {
+        row![
+            search,
+            c.tool("Search", Icon::Search, Message::PickerSearch, !busy)
+        ]
+        .spacing(c.scale(8.))
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
     container(
         scrollable(
             column![
@@ -185,22 +220,7 @@ fn picker<'a>(
                     ),
                 ]
                 .spacing(c.scale(8.0)))},
-                super::entry::field(state,c,super::entry::Field::Search(tab),text_input(
-                    if tab == PickerTab::Series {
-                        "Search series"
-                    } else {
-                        "Search saved collections"
-                    },
-                    query
-                ).style(crate::domains::ui::theme::TextInput::style())
-                .id(iced::widget::Id::from(format!(
-                    "personal-picker:{:?}:{tab:?}",
-                    draft.id
-                )))
-                .on_input(Message::PickerQuery)
-                .on_submit(Message::PickerSearch)
-                .padding(c.scale(12.0))
-                .size(c.scale(15.0))),
+                search,
                 results,
                 c.action(
                     if following && super::standard::pending_follow(state) {"Back to guide"} else if following { "Cancel" } else { "Done" },
@@ -225,6 +245,6 @@ fn picker<'a>(
     .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(move |_| p.panel(p.background))
+    .style(move |_| c.page())
     .into()
 }

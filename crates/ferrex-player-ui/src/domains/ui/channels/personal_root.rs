@@ -131,10 +131,17 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     if !state.interface_mode.is_tenfoot() {
         state.domains.ui.state.channels.personal.close_keypad();
     }
-    let effects = personal::update(
-        &mut state.domains.ui.state.channels.personal,
+    let personal = &mut state.domains.ui.state.channels.personal;
+    let mut effects = Vec::new();
+    if state.interface_mode.is_tenfoot()
+        && personal.presentation.route == personal::model::Route::Builder
+    {
+        effects.extend(personal::update(personal, personal::Message::Back));
+    }
+    effects.extend(personal::update(
+        personal,
         personal::Message::Visible(visible),
-    );
+    ));
     apply(state, effects)
 }
 
@@ -302,6 +309,151 @@ pub(super) fn update(
     Task::batch([bound, apply(state, effects)])
 }
 
+fn open_collection(state: &mut State) -> Task<DomainMessage> {
+    use crate::domains::ui::{exploration, search_sessions};
+    let ui = &state.domains.ui.state;
+    let parent = ui.navigation.view().top.id;
+    let builder = &ui.channels.personal.builder;
+    let Some(prompt) = builder.collection_prompt().map(str::to_owned) else {
+        return Task::none();
+    };
+    if state.interface_mode.is_tenfoot() {
+        return Task::none();
+    }
+    if let Some(handoff) = builder.handoff() {
+        let session = handoff.session;
+        if handoff.saved.is_some() {
+            return Task::none();
+        }
+        // Resuming never starts another discovery operation.
+        let resumed = search_sessions::update(
+            state,
+            search_sessions::Message::Resume(session),
+        );
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .builder
+            .begin_collection(session, parent);
+        return resumed.task;
+    }
+    let opened = search_sessions::collection_for_channel(state, prompt);
+    let session = state.domains.ui.state.search_sessions.active;
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal
+        .builder
+        .begin_collection(session, parent);
+    let started = exploration::update(state, exploration::Message::Start);
+    Task::batch([opened.task, started.task])
+}
+
+/// A saved source can belong to a draft even after the viewer moves on.
+/// Promise a return only while this visit can actually take them back.
+fn source_visit(
+    state: &State,
+    session: Uuid,
+) -> Option<&personal::builder::Handoff> {
+    let ui = &state.domains.ui.state;
+    let handoff = ui.channels.personal.builder.handoff()?;
+    ui.channels.personal.builder.collection_prompt()?;
+    let current = authority(state)?;
+    (handoff.session == session
+        && !state.interface_mode.is_tenfoot()
+        && matches!(ui.view, ViewState::Search(route) if route.session() == Some(session))
+        && ui.navigation.view().below.as_ref().is_some_and(|frame| frame.id == handoff.parent)
+        && ui.channels.personal.presentation.route == personal::model::Route::Builder
+        && ui.channels.personal.authority.as_ref() == Some(&current)
+        && ui.channels.personal_content.as_ref().is_some_and(|a| a.is_current(state)))
+        .then_some(handoff)
+}
+
+pub(crate) fn returning_channel(state: &State) -> Option<&str> {
+    let ui = &state.domains.ui.state;
+    let session = ui.search_sessions.active;
+    let (name, _) = ui.channels.personal.builder.collection_context(session)?;
+    source_visit(state, session)?;
+    Some(name)
+}
+
+pub(crate) fn collection_saved(
+    state: &mut State,
+    session: Uuid,
+) -> Task<DomainMessage> {
+    use crate::domains::ui::{search_sessions, shell_ui::navigation};
+    let Some(handoff) =
+        source_visit(state, session).filter(|h| h.saved.is_some())
+    else {
+        return Task::none();
+    };
+    let parent = handoff.parent;
+    let close = if state.domains.search.state.presentation
+        == crate::domains::search::types::SearchPresentation::DetachedWindow
+    {
+        crate::domains::ui::search_surface::close(state).task
+    } else {
+        Task::none()
+    };
+    let Some(back) = navigation::return_to(state, parent) else {
+        return close;
+    };
+    Task::batch([
+        close,
+        back,
+        search_sessions::reconcile(state),
+        synchronize(state),
+    ])
+}
+
+fn open_suggested_lineup(
+    state: &mut State,
+    lineup: personal::builder::Lineup,
+) -> Task<DomainMessage> {
+    let channels = &mut state.domains.ui.state.channels;
+    if !channels.personal.collection_lineups || channels.has_lineup_changes() {
+        channels.personal.error =
+            Some("Finish your open lineup before starting another one.".into());
+        return Task::none();
+    }
+    let Some(library) = state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .find(|l| l.enabled)
+        .map(|l| l.id)
+    else {
+        channels.personal.error =
+            Some("Enable a library to make a lineup.".into());
+        return Task::none();
+    };
+    let opened = super::update(state, ChannelsMessage::New(library));
+    let channels = &mut state.domains.ui.state.channels;
+    let Some(draft) = &mut channels.draft else {
+        channels.personal.error = Some("A channel change is still in progress. Try again when it finishes.".into());
+        return opened.task;
+    };
+    draft.title = lineup.title;
+    draft.policy.max_entries = lineup.max_entries;
+    channels.collection_supported = channels.personal.collection_lineups;
+    super::lineup::collection::choose(
+        channels,
+        lineup.id,
+        lineup.collection_title,
+    );
+    channels.lineup.suggested_preview = Some(channels.draft_generation);
+    personal::builder::finish_lineup(&mut channels.personal);
+    channels.open_lineup();
+    Task::batch([opened.task, super::refresh(state)])
+}
+
 fn mapped(task: Task<personal::Message>) -> Task<DomainMessage> {
     task.map(|message| {
         DomainMessage::Ui(ChannelsMessage::Personal(message).into())
@@ -370,6 +522,14 @@ fn apply(
                 crate::common::input_focus::main(personal::focus_id(&key)),
             ),
             personal::Effect::Restore(token) => tasks.push(restore(&token)),
+            personal::Effect::BuildCollection if visible(state) => {
+                tasks.push(open_collection(state));
+            }
+            personal::Effect::BuildLineup(lineup) if visible(state) => {
+                tasks.push(open_suggested_lineup(state, lineup));
+            }
+            personal::Effect::BuildCollection
+            | personal::Effect::BuildLineup(_) => {}
             personal::Effect::Lineup(start) => {
                 use personal::guide::LineupStart;
                 if !visible(state) {
@@ -670,6 +830,70 @@ mod tests {
         state.domains.ui.state.view = ViewState::Channels;
         let _ = synchronize(&mut state);
         state
+    }
+
+    #[tokio::test]
+    async fn channel_builder_opens_one_shot_lineup_and_previews_once_after_refresh()
+     {
+        use crate::domains::ui::channels::{GuideSupport, update as finite};
+        use ferrex_core::{
+            api::types::{channels::ChannelSource, collections::CollectionId},
+            player_prelude::{Library, LibraryType},
+        };
+        use ferrex_model::LibraryLikeMut;
+        let mut state = fixture().await;
+        state.domains.library.state.libraries =
+            vec![Library::new("Movies".into(), LibraryType::Movies, vec![])];
+        let id = CollectionId(Uuid::new_v4());
+        let lineup = personal::builder::Lineup {
+            title: "Evening".into(),
+            max_entries: 3,
+            id,
+            collection_title: "Picks".into(),
+        };
+        state.domains.ui.state.channels.personal.collection_lineups = true;
+        drop(open_suggested_lineup(&mut state, lineup.clone()));
+        let channels = &state.domains.ui.state.channels;
+        assert!(channels.personal_finite);
+        let draft = channels.draft.as_ref().unwrap();
+        assert_eq!(draft.title, "Evening");
+        assert_eq!(draft.policy.max_entries, 3);
+        assert_eq!(
+            draft.original_source,
+            Some(ChannelSource::Collection { collection_id: id })
+        );
+        assert!(
+            channels.preview_request.is_none()
+                && channels.commands.pending.is_none()
+        );
+        let refresh = channels.refresh_request.unwrap();
+        drop(finite(
+            &mut state,
+            ChannelsMessage::Loaded(
+                refresh,
+                Ok((
+                    vec![],
+                    Default::default(),
+                    Uuid::new_v4(),
+                    GuideSupport {
+                        collections: true,
+                        ..Default::default()
+                    },
+                )),
+            ),
+        ));
+        let preview = state.domains.ui.state.channels.preview_request.unwrap();
+        // Preview starts a new generation. A second handoff must preserve
+        // that preview and the draft that owns it.
+        let generation = state.domains.ui.state.channels.draft_generation;
+        drop(open_suggested_lineup(&mut state, lineup));
+        let channels = &state.domains.ui.state.channels;
+        assert_eq!(channels.draft_generation, generation);
+        assert_eq!(channels.preview_request, Some(preview));
+        assert!(
+            channels.save_attempt.is_none()
+                && channels.commands.pending.is_none()
+        );
     }
 
     #[tokio::test]

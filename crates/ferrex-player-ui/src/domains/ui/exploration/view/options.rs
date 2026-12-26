@@ -50,10 +50,15 @@ pub fn controls(
     } else {
         None
     };
-    let word = if open {
-        "Hide build options".to_owned()
-    } else {
-        format!("Build options · {} titles", journal.requested_count)
+    let label = match (state.interface_mode.is_tenfoot(), open) {
+        (true, true) => "Hide build options",
+        (true, false) => "Build options",
+        (false, _) => "Options",
+    };
+    let word = match (open, journal.requested_count.as_str()) {
+        (true, _) | (_, "") => label.to_owned(),
+        (_, "1") => format!("{label} · 1 title"),
+        (_, count) => format!("{label} · {count} titles"),
     };
     let sign = if open {
         Icon::ChevronUp

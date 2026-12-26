@@ -8,10 +8,11 @@ use super::{
     ChannelSessionStatus, ChannelsMessage, State, UiMessage, authoring,
     duration, lineup, selected_session, text_probe, upcoming_editable,
 };
+use crate::domains::ui::views::components::metadata::{fact, media_icon};
 use crate::{
     domains::ui::theme, infra::design_tokens::surfaces::SurfaceTokens,
 };
-use ferrex_player_kit::{item, menu, picture, popup, tone, word};
+use ferrex_player_kit::{Icon, item, menu, picture, popup, tone, word};
 pub use finite_tenfoot::{finite_tenfoot_preferred_focus, finite_tenfoot_view};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Size, Theme,
@@ -505,6 +506,96 @@ fn finite_control<'a>(
     }
 }
 
+/// Keep full names and scene identities for the keyboard, hints and the
+/// compact menu. Keep the consequences of a retry or takeover visible.
+fn desktop_button(
+    state: &State,
+    control: &FiniteControl,
+) -> ferrex_player_kit::action::Action<'static, UiMessage> {
+    use ferrex_player_kit::action;
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let plain = action(kit, control.title);
+    let short = |word: &'static str| {
+        action(kit, word)
+            .named(control.title)
+            .explained(control.title)
+    };
+    let tool = match control.message {
+        ChannelsMessage::Cancel => plain.only_icon(Icon::Trash2).quiet(),
+        ChannelsMessage::Edit | ChannelsMessage::EditDraft => {
+            plain.only_icon(Icon::Pencil).quiet()
+        }
+        ChannelsMessage::Preview if !control.primary => {
+            plain.only_icon(Icon::RefreshCw).quiet()
+        }
+        ChannelsMessage::Refresh => plain.only_icon(Icon::RefreshCw).quiet(),
+        ChannelsMessage::Save if control.title == "Save channel" => {
+            short("Save").icon(Icon::Check)
+        }
+        ChannelsMessage::Archive => {
+            let mark = if control.title == "Restore" {
+                Icon::ArchiveRestore
+            } else {
+                Icon::Archive
+            };
+            plain.only_icon(mark).quiet()
+        }
+        ChannelsMessage::Start if control.title == "Start again" => {
+            short("Replay").icon(Icon::RotateCcw)
+        }
+        ChannelsMessage::Start => short("Play").icon(Icon::Play),
+        ChannelsMessage::Resume => short("Resume").icon(Icon::Play),
+        ChannelsMessage::Switch => short("Switch").icon(Icon::Play),
+        ChannelsMessage::GuideNext(_) if control.title == "Next title" => {
+            plain.only_icon(Icon::SkipForward).quiet()
+        }
+        ChannelsMessage::BeginTailEdit => plain.icon(Icon::ListVideo).quiet(),
+        ChannelsMessage::Exit => plain.quiet(),
+        _ => plain,
+    };
+    let tool = if control.primary { tool.lead() } else { tool };
+    let tool = if let Some(scene) = menu_scene(state) {
+        tool.id(format!("{scene}:{}", control.title))
+    } else {
+        tool
+    };
+    tool.on_press_maybe(control.enabled.then(|| control.message.clone().into()))
+}
+
+/// Archive and editing a saved channel belong with its name. The bottom
+/// bar is for the current session, or for saving the reviewed draft.
+fn desktop_controls<'a>(
+    state: &'a State,
+    controls: &[FiniteControl],
+    status: Option<String>,
+) -> Element<'a, UiMessage> {
+    use ferrex_player_kit::{ends, space};
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let mut leading = row![].align_y(Alignment::Center);
+    let mut tools = row![]
+        .spacing(kit.px(space::SMALL))
+        .align_y(Alignment::Center);
+    let keep = if status.is_some() { 145. } else { 40. };
+    if let Some(status) = status {
+        leading = leading.push(label(state, status, 16.0).width(Length::Fill));
+    }
+    // The primary action comes first in the compact menu, last in this row.
+    for control in controls.iter().rev() {
+        match control.message {
+            ChannelsMessage::Edit | ChannelsMessage::Archive => {}
+            ChannelsMessage::Cancel => {
+                leading = leading.push(desktop_button(state, control))
+            }
+            _ => tools = tools.push(desktop_button(state, control)),
+        }
+    }
+    ends(leading, tools.wrap())
+        .gap(kit.px(space::GAP))
+        .keep(kit.px(keep))
+        .wraps()
+        .into()
+}
+
 fn finite_actions_menu<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let Some(identity) = menu_scene(state) else {
         return iced::widget::Space::new().into();
@@ -637,8 +728,44 @@ fn surface<'a>(
         && s.preview_request.is_none()
         && s.archive_request.is_none();
     let navigate = editable && !reviewing;
-    let mut rail = column![label(state, "Saved lineups", 16.0).color(p.muted)]
-        .spacing(sizes.scale(6.0));
+    let c =
+        authoring::personal::PresentationContext::new(state).measured(bounds);
+    let library = state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .find(|l| l.enabled);
+    let back = || {
+        lineup::control(
+            c,
+            "All channels",
+            ChannelsMessage::PersonalDirectory,
+            true,
+            false,
+        )
+    };
+    let add = || {
+        library.map(|l| {
+            lineup::control(
+                c,
+                "Build a lineup",
+                ChannelsMessage::New(l.id),
+                navigate,
+                false,
+            )
+        })
+    };
+    let mut rail = column![].spacing(sizes.scale(6.0));
+    if !compact && !reviewing {
+        rail = rail.push(
+            row![back(), label(state, "Lineups", 16.0).width(Length::Fill)]
+                .push(add())
+                .align_y(Alignment::Center)
+                .spacing(c.scale(6.)),
+        );
+    }
     for d in &s.definitions {
         let session = s.mode.sessions.iter().find(|v| v.channel_id == d.id);
         let selected = !reviewing && s.selected == Some(d.id);
@@ -688,26 +815,6 @@ fn surface<'a>(
                 ..Default::default()
             }),
         );
-    }
-    let library = state
-        .domains
-        .library
-        .state
-        .libraries
-        .iter()
-        .find(|l| l.enabled);
-    if let Some(library) = library {
-        rail = rail.push(if compact || reviewing {
-            Element::from(iced::widget::Space::new())
-        } else {
-            lineup::control(
-                authoring::personal::PresentationContext::new(state),
-                "Build a lineup",
-                ChannelsMessage::New(library.id),
-                navigate,
-                false,
-            )
-        });
     }
     // Keep both navigation trees in place during reflow, including the rail's
     // scroll state. Compact navigation shares the same selected ID/messages.
@@ -770,23 +877,14 @@ fn surface<'a>(
         .style(theme::Button::Disabled.style())
         .into()
     };
-    let mut navigation = row![selector].spacing(sizes.scale(8.0));
-    if short && !reviewing {
-        navigation = navigation.push(lineup::control(
-            authoring::personal::PresentationContext::new(state),
-            "All channels",
-            ChannelsMessage::PersonalDirectory,
-            true,
-            false,
-        ));
-    } else if let Some(library) = library {
-        navigation = navigation.push(action(
-            state,
-            "Build a lineup",
-            ChannelsMessage::New(library.id),
-            navigate,
-            false,
-        ));
+    let mut navigation =
+        row![].spacing(sizes.scale(8.0)).align_y(Alignment::Center);
+    if compact && !reviewing {
+        navigation = navigation.push(back());
+    }
+    navigation = navigation.push(selector);
+    if compact && !short && !reviewing {
+        navigation = navigation.push(add());
     }
     let selector = container(navigation)
         .padding(if compact && !reviewing {
@@ -805,24 +903,33 @@ fn surface<'a>(
         let preview = preview.unwrap();
         (
             &preview.request.title,
-            format!(
-                "Review lineup  ·  {} titles  ·  Stops at the end",
-                preview.entries.len()
-            ),
+            [
+                fact(Icon::ListVideo, "Review lineup").primary(),
+                fact(
+                    Icon::Layers,
+                    match preview.entries.len() {
+                        1 => "1 title".to_owned(),
+                        count => format!("{count} titles"),
+                    },
+                ),
+                fact(Icon::CircleStop, "Stops at the end"),
+            ],
         )
     } else {
         let d = definition.unwrap();
         (
             &d.preview.request.title,
-            format!(
-                "Lineup  ·  {}  ·  Stops at the end",
-                status(d, selected_session(s))
-            ),
+            [
+                fact(Icon::ListVideo, "Lineup").primary(),
+                fact(Icon::CircleDot, status(d, selected_session(s))).active(),
+                fact(Icon::CircleStop, "Stops at the end"),
+            ],
         )
     };
-    let c =
-        authoring::personal::PresentationContext::new(state).measured(bounds);
     let mut header = row![].spacing(c.scale(14.)).align_y(Alignment::Center);
+    if reviewing && !short {
+        header = header.push(back());
+    }
     if !compact && !short {
         let cover = if let Some(d) = definition.filter(|_| !reviewing) {
             authoring::personal::guide_cover(
@@ -843,57 +950,60 @@ fn surface<'a>(
         header = header.push(cover);
     }
     let header = header.push(
-        column![
-            label(state, title, 25.0),
-            label(state, subtitle, 13.0).color(p.muted)
-        ]
-        .spacing(c.scale(5.))
-        .width(Length::Fill),
+        column![label(state, title, 25.0), c.facts(subtitle, 13.)]
+            .spacing(c.scale(5.))
+            .width(Length::Fill),
     );
-    let mut tools = row![].spacing(c.scale(8.));
-    if !reviewing {
-        tools = tools.push(lineup::control(
-            c,
-            "Refresh",
-            ChannelsMessage::Refresh,
-            !s.busy && s.commands.pending.is_none(),
-            false,
-        ));
-        tools = tools.push(lineup::control(
-            c,
-            "All channels",
-            ChannelsMessage::PersonalDirectory,
-            true,
-            false,
-        ));
-    }
-    let header: Element<'_, UiMessage> = if reviewing {
-        header.into()
-    } else if short {
-        iced::widget::Space::new().into()
-    } else if compact {
-        column![tools.wrap(), header].spacing(c.scale(12.)).into()
-    } else {
-        header.push(tools).into()
-    };
     let mut content = column![].spacing(sizes.scale(8.0));
-    if let Some(d) = definition.filter(|_| !reviewing) {
-        use crate::domains::ui::artwork::{self, Entity};
-        let visibility = crate::domains::ui::sharing::channel_entry(
-            state,
-            d.id,
-            &d.preview.request.title,
-            editable,
-        );
-        let cover = artwork::entry(
-            state,
-            Entity::Channel(d.id),
-            &d.preview.request.title,
-            editable && s.personal.guide.can_edit(d.id),
-        );
-        content = content
-            .push(row![visibility, cover].spacing(sizes.scale(10.)).wrap());
-    }
+    let mut board = Vec::new();
+    let header: Element<'_, UiMessage> =
+        if let Some(d) = definition.filter(|_| !reviewing) {
+            use crate::domains::ui::artwork::{self, Entity};
+            let visibility = crate::domains::ui::sharing::channel_entry(
+                state,
+                d.id,
+                &d.preview.request.title,
+                editable,
+            );
+            let cover = artwork::entry(
+                state,
+                Entity::Channel(d.id),
+                &d.preview.request.title,
+                editable && s.personal.guide.can_edit(d.id),
+            );
+            let mut tools = row![visibility, cover]
+                .align_y(Alignment::Center)
+                .spacing(c.scale(8.));
+            if short {
+                board = short_board_controls(state, d);
+                content = content.push(tools.wrap());
+                iced::widget::Space::new().into()
+            } else {
+                board = board_controls(s, d);
+                tools = tools.push(lineup::control(
+                    c,
+                    "Refresh",
+                    ChannelsMessage::Refresh,
+                    !s.busy && s.commands.pending.is_none(),
+                    false,
+                ));
+                for control in &board {
+                    if matches!(
+                        control.message,
+                        ChannelsMessage::Edit | ChannelsMessage::Archive
+                    ) {
+                        tools = tools.push(desktop_button(state, control));
+                    }
+                }
+                ferrex_player_kit::ends(header, tools.wrap())
+                    .keep(c.scale(290.))
+                    .gap(c.scale(12.))
+                    .wraps()
+                    .into()
+            }
+        } else {
+            header.into()
+        };
     for attempt in &s.unresolved_saves {
         content = content.push(
             row![
@@ -1058,12 +1168,14 @@ fn surface<'a>(
                 false,
             ));
         }
-        controls.push(FiniteControl::new(
-            "All channels",
-            ChannelsMessage::PersonalDirectory,
-            true,
-            false,
-        ));
+        if short {
+            controls.push(FiniteControl::new(
+                "All channels",
+                ChannelsMessage::PersonalDirectory,
+                true,
+                false,
+            ));
+        }
         if phase.is_some() {
             controls.push(FiniteControl::new(
                 "Reload channels",
@@ -1091,12 +1203,12 @@ fn surface<'a>(
         }
         let copy = column![
             label(state, heading, 16.0),
-            label(state, explanation, 13.0).color(p.muted),
+            c.explanation(explanation, 13.),
         ]
         .spacing(6);
         let editing = s.reviewing_update();
         let lineup_copy = || {
-            label(state, "Resume keeps your current lineup. Exit playback to start the updated lineup.", 13.0).color(p.muted)
+            c.explanation("Resume keeps your current lineup. Exit playback to start the updated lineup.", 13.)
         };
         if short {
             // Explanations belong to the scroll body. The same immutable Save
@@ -1123,11 +1235,7 @@ fn surface<'a>(
             }
             footer = bar.width(Length::Fill).into();
         } else {
-            let controls =
-                controls.iter().fold(row![].spacing(8), |row, control| {
-                    row.push(finite_control(state, control))
-                });
-            let mut full = copy.push(controls.wrap());
+            let mut full = copy.push(desktop_controls(state, &controls, None));
             if editing {
                 full = full.push(lineup_copy());
             }
@@ -1183,13 +1291,9 @@ fn surface<'a>(
             content = content.push(label(state, "No playable entries", 16.0));
         }
         if lineup::takeover(s).is_some() {
-            content=content.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",15.));
+            content=content.push(c.explanation("Another device is using Channels. Moving playback here will stop it there.",15.));
         }
-        let controls = if short {
-            short_board_controls(state, d)
-        } else {
-            board_controls(s, d)
-        };
+        let controls = board;
         let position = session.map(|v| v.position_ms).unwrap_or(0);
         let clock = if position >= 1000 && cursor.is_some() {
             format!(
@@ -1214,14 +1318,7 @@ fn surface<'a>(
                 .width(Length::Fill)
                 .into()
         } else {
-            let controls = controls
-                .iter()
-                .fold(row![].spacing(sizes.scale(8.0)), |row, control| {
-                    row.push(finite_control(state, control))
-                });
-            column![label(state, clock, 16.0), controls.wrap()]
-                .spacing(sizes.scale(6.0))
-                .into()
+            desktop_controls(state, &controls, Some(clock))
         };
         inventory = controls;
     }
@@ -1291,7 +1388,7 @@ fn surface<'a>(
     let page = container(row![rail, details].height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| p.panel(p.background))
+        .style(move |_| c.page())
         .into();
     if let Some(scene) = menu_scene(state) {
         let close = ChannelsMessage::FiniteReviewMenu(
@@ -1431,6 +1528,13 @@ fn entry_row_with_mode<'a>(
         if tenfoot { 120. } else { 76. },
     );
     let narrow = c.bounds.width < c.scale(if tenfoot { 760. } else { 650. });
+    let mut details = vec![
+        fact(media_icon(entry.media_id), identity),
+        fact(Icon::Clock, duration(entry.duration_ms)),
+    ];
+    if entry.locked {
+        details.push(fact(Icon::Lock, "Required").primary());
+    }
     let mut description = column![
         label(
             state,
@@ -1443,17 +1547,20 @@ fn entry_row_with_mode<'a>(
                 17.0
             }
         ),
-        label(
-            state,
-            format!(
-                "{}  ·  {}{}",
-                identity,
-                duration(entry.duration_ms),
-                if entry.locked { "  ·  Required" } else { "" }
-            ),
-            if tenfoot { 22.0 } else { 14.0 }
-        )
-        .color(p.muted)
+        if tenfoot {
+            Element::from(
+                label(
+                    state,
+                    crate::domains::ui::views::components::metadata::plain(
+                        details,
+                    ),
+                    22.,
+                )
+                .color(p.muted),
+            )
+        } else {
+            c.facts(details, 14.)
+        }
     ]
     .spacing(sizes.scale(6.))
     .width(Length::Fill);

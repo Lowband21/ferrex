@@ -6,14 +6,17 @@ use super::{
     model::{ChannelRow, ReadTarget},
     visual::{self, Context},
 };
+use crate::domains::ui::views::components::metadata::{self, Fact, fact};
 use crate::domains::ui::{
     artwork::{self, Entity, Variant},
     channels::mark,
     theme,
     widgets::keyboard_action::keyboard_action_with_id,
 };
-use ferrex_player_api::channels::ChannelPresetV1;
-use ferrex_player_kit::{Kit, picture};
+use ferrex_player_api::{
+    channels::ChannelPresetV1, sharing::SharingVisibility,
+};
+use ferrex_player_kit::{Icon, Kit, picture};
 use iced::{
     Alignment, Element, Length, Size, Theme,
     font::Weight,
@@ -81,39 +84,54 @@ pub(crate) fn clock(ms: u64) -> String {
     }
 }
 
-fn details(row: &ChannelRow, facts: Option<&Facts>) -> String {
-    let mut title = if row.personal {
-        "Personal".to_owned()
+fn details(row: &ChannelRow, info: Option<&Facts>) -> Vec<Fact> {
+    let kind = if row.personal {
+        fact(Icon::Repeat, "Personal")
     } else {
-        "Lineup".to_owned()
+        fact(Icon::ListVideo, "Lineup")
     };
-    if let Some(f) = facts {
+    let mut items = vec![kind.primary()];
+    if let Some(f) = info {
         let label = match (row.personal, f.count == 1) {
             (true, true) => "source",
             (true, false) => "sources",
             (false, true) => "title",
             (false, false) => "titles",
         };
-        title.push_str(&format!("  ·  {} {label}", f.count));
+        let sign = if row.personal {
+            Icon::Layers
+        } else {
+            Icon::Film
+        };
+        items.push(fact(sign, format!("{} {label}", f.count)));
         if let Some(access) = f.access {
-            title.push_str("  ·  ");
-            title.push_str(crate::domains::ui::sharing::label(
-                access.visibility,
+            let icon = match access.visibility {
+                SharingVisibility::Private => Icon::Lock,
+                SharingVisibility::Shared => Icon::Users,
+                SharingVisibility::Public => Icon::Globe,
+            };
+            items.push(fact(
+                icon,
+                crate::domains::ui::sharing::label(access.visibility),
             ));
             if !access.is_owner {
-                title.push_str(" · View only");
+                items.push(fact(Icon::Eye, "View only"));
             }
         }
         if !row.archived
             && let Some(note) = f.note
         {
-            title.push_str(&format!("  ·  {note}"));
+            items.push(if f.selected {
+                fact(Icon::CircleDot, note).active()
+            } else {
+                fact(Icon::Info, note)
+            });
         }
     }
     if row.archived {
-        title.push_str("  ·  Archived");
+        items.push(fact(Icon::Archive, "Archived"));
     }
-    title
+    items
 }
 
 /// Install the action outside any message mapping. The controller reads
@@ -132,8 +150,21 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
     let density = if remote { 1.4 } else { 1. };
     let compact = c.bounds.width < c.scale(if remote { 720. } else { 540. });
     let mut labels = column![
-        c.label(details(channel, info), 13. * text_scale)
-            .color(if current { p.accent } else { p.muted }),
+        if remote {
+            Element::from(
+                c.label(
+                    metadata::plain(details(channel, info)),
+                    13. * text_scale,
+                )
+                .color(if current {
+                    p.accent
+                } else {
+                    p.muted
+                }),
+            )
+        } else {
+            c.facts(details(channel, info), 13.)
+        },
         c.label(&channel.title, 20. * text_scale)
             .font(Kit::font(Weight::Semibold))
     ]
@@ -230,7 +261,7 @@ fn entry<'a>(
     let guide = &state.guide;
     let info = guide.facts.get(&channel.id);
     let current = info.is_some_and(|f| f.selected);
-    let compact = c.bounds.width < c.scale(540.);
+    let compact = c.bounds.width < c.scale(390.);
     let offer = guide.offer(channel);
     let sending = guide.sending.is_some_and(|(_, a)| a.id == channel.id);
     let busy =
@@ -238,15 +269,19 @@ fn entry<'a>(
     let confirm = guide.confirm.filter(|change| change.id == channel.id);
     let mut panel = column![].spacing(c.scale(12.)).width(Length::Fill);
     let option = offer.filter(|_| confirm.is_none()).map(|change| {
-        c.action(
+        c.tool(
             if channel.archived {
                 "Restore"
             } else {
                 "Archive"
             },
+            if channel.archived {
+                Icon::ArchiveRestore
+            } else {
+                Icon::Archive
+            },
             send(Action::Ask(change)),
             !busy,
-            false,
         )
     });
     let body = programme_link(state, c, channel, std::convert::identity);
@@ -324,6 +359,7 @@ fn starter<'a>(
     enabled: bool,
 ) -> Element<'a, Message> {
     let style = match message {
+        Message::Builder(_) => mark::Starter::Builder,
         Message::New => mark::Starter::Personal,
         Message::Guide(Action::CollectionLineup) => mark::Starter::Collection,
         Message::NewPreset(ChannelPresetV1::FavoriteReruns) => {
@@ -354,6 +390,28 @@ fn creation<'a>(
         .any(|l| l.enabled);
     let mut choices =
         column![c.label("Make a channel", 21.)].spacing(c.scale(12.));
+    if state.builder_available
+        && state.limits.is_some()
+        && state.draft.is_none()
+        && !c.root.interface_mode.is_tenfoot()
+    {
+        let resume = state.builder.in_progress();
+        choices = choices.push(starter(
+            c,
+            if resume {
+                "Continue building"
+            } else {
+                "Build a channel"
+            },
+            if resume {
+                "Resume your idea."
+            } else {
+                "Describe what you want to watch."
+            },
+            Message::Builder(super::builder::Action::Open),
+            has_library,
+        ));
+    }
     if let Some(draft) = &state.draft {
         choices = choices
             .push(c.muted(
@@ -371,8 +429,13 @@ fn creation<'a>(
                 true,
             ));
     } else if state.limits.is_some() {
-        choices=choices.push(starter(c,"Personal channel",
-            "Take turns across series and collections. New episodes can join as you watch.",Message::New,true));
+        choices = choices.push(starter(
+            c,
+            "Personal channel",
+            "Rotate shows and collections.",
+            Message::New,
+            true,
+        ));
     } else if state.capability_checked {
         choices = choices
             .push(c.muted("This server supports fixed lineups only.", 15.));
@@ -382,8 +445,11 @@ fn creation<'a>(
         && super::standard::descriptor(state, reruns).is_some()
     {
         choices = choices.push(starter(
-            c, "Favorite reruns", "Shuffle favorites one title at a time. Keep progress just for this channel.",
-            Message::NewPreset(reruns), super::standard::available(state, reruns),
+            c,
+            "Favorite reruns",
+            "Shuffle with separate progress.",
+            Message::NewPreset(reruns),
+            super::standard::available(state, reruns),
         ));
     }
     if s.has_lineup_changes() {
@@ -398,14 +464,22 @@ fn creation<'a>(
             true,
         ));
     } else {
-        choices=choices.push(starter(c,"Build a lineup",if has_library{
-            "Pick titles or filter by genre, name and runtime. The lineup stops at the end."
-        }else{"Enable a library to make a lineup."},send(Action::NewLineup),has_library&&!s.busy));
+        choices = choices.push(starter(
+            c,
+            "Build a lineup",
+            if has_library {
+                "Play a fixed selection once."
+            } else {
+                "Enable a library to make a lineup."
+            },
+            send(Action::NewLineup),
+            has_library && !s.busy,
+        ));
         if state.collection_lineups && has_library {
             choices = choices.push(starter(
                 c,
                 "Lineup from a collection",
-                "Start with a collection and review the play order.",
+                "Play a saved collection once.",
                 send(Action::CollectionLineup),
                 !s.busy,
             ));
@@ -417,8 +491,11 @@ fn creation<'a>(
     {
         let available = super::standard::available(state, follow);
         choices = choices.push(starter(
-            c, "Follow a series", "Keep new episodes together in Following, using your regular watch progress.",
-            send(Action::FindSeries), available,
+            c,
+            "Follow a series",
+            "Keep up with new episodes.",
+            send(Action::FindSeries),
+            available,
         ));
         if state.following_channel.is_some() {
             choices = choices.push(c.action(
@@ -441,11 +518,11 @@ pub(super) fn view<'a>(
     let loading = state.reads.in_flight(&ReadTarget::Directory);
     let wide = c.bounds.width >= c.scale(910.);
     let rows = guide.rows(&state.channels);
-    let mut header = row![c.action(
+    let mut header = row![c.tool(
         if loading { "Refreshing…" } else { "Refresh" },
+        Icon::RefreshCw,
         Message::Load,
         !loading,
-        false
     )]
     .spacing(c.scale(12.))
     .align_y(Alignment::Center);
@@ -514,11 +591,11 @@ pub(super) fn view<'a>(
             .spacing(c.scale(8.))
             .align_y(Alignment::Center);
             if !guide.query.is_empty() {
-                search = search.push(c.action(
+                search = search.push(c.tool(
                     "Clear",
+                    Icon::X,
                     send(Action::Search(String::new())),
                     true,
-                    false,
                 ));
             }
             content = content.push(search);
@@ -572,6 +649,6 @@ pub(super) fn view<'a>(
         .padding(c.inset())
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| p.panel(p.background))
+        .style(move |_| c.page())
         .into()
 }

@@ -240,17 +240,53 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     state.api_service = api.clone();
     let size = Size::new(1280.0, 900.0);
     use Step::Input as I;
-    state = stage(state, &[], &evidence.join("01-paused-upcoming.png"), size);
-
-    // Move Copper Harbor after episode 2, then omit episode 3 from this session.
     state = stage(
         state,
-        &[
-            message(ChannelsMessage::TailMove(1, 2)),
-            message(ChannelsMessage::TailRemove(3)),
-        ],
+        &[I("click \"Edit upcoming\"")],
+        &evidence.join("01-paused-upcoming.png"),
+        size,
+    );
+
+    // Use each occurrence's actual control. Moving a title changes the
+    // order and invalidates the previous set of buttons.
+    let id = |state: &State, name: &str, index: usize| {
+        let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+        let occurrence = draft.order.get(index).unwrap();
+        format!("lineup:{name}:Some({occurrence})")
+    };
+    // The third upcoming title is required. Its arrows should stay in
+    // the same column as the arrows above it even though it has no remove.
+    assert!(original.lineup.entries[3].locked);
+    let arrow_x = |row| {
+        collection_save_tests::control_center(
+            &state,
+            size,
+            id(&state, "Down", row),
+        )
+        .x
+    };
+    assert!((arrow_x(1) - arrow_x(2)).abs() < 1.0);
+    let down = collection_save_tests::click_control(
+        &state,
+        size,
+        id(&state, "Down", 1),
+    );
+    state = stage(state, &[I(&down)], &evidence.join("01-moved.png"), size);
+    let remove = collection_save_tests::click_control(
+        &state,
+        size,
+        id(&state, "Remove", 3),
+    );
+    state = stage(
+        state,
+        &[I(&remove)],
         &evidence.join("02-local-changes.png"),
         size,
+    );
+    let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+    assert_eq!(
+        draft.order,
+        [1, 3, 2].map(|i| original.lineup.entries[i].occurrence_id)
     );
     assert!(api.channel_fixture_requests().is_empty());
     state = stage(
@@ -367,10 +403,10 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     fs::write(evidence.join("native-channel-upcoming-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "services":"isolated TestApiService with production apply_channel_command; no network, persistence or playback",
         "verified":["local move/remove/Undo before any request", "explicit review before Apply", "actual API acknowledgment changes only future occurrences", "saved definition unchanged", "current cursor, position, status and ticket retained", "concurrent API command produces real revision conflict", "rejected draft retained", "explicit Reload discards draft and loads authority", "no playback directive or watch observation emitted"],
-        "input":"Undo, Review, Apply and discard/reload use native pointer; occurrence-specific move/remove use production messages",
+        "input":"Native pointer for Edit upcoming, move, remove, undo, review, apply and recovery. Production messages repeat the changes and stage the second edit.",
         "renderer_recreated_between_captures":true,
         "same_application_and_api_state_retained":true,
-        "screenshots":7,
+        "screenshots":8,
         "not_established":["live server", "engine playback", "arbitrary keyboard/remote navigation", "progress-checkpoint concurrency", "proposed intent-preserving reconciliation", "human visual acceptance"]
     })).unwrap()).unwrap();
 }

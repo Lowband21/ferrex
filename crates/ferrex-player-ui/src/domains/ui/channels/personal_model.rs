@@ -312,6 +312,7 @@ pub enum PickerTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Directory,
+    Builder,
     Board(Uuid),
     Sources(DraftId),
     Picker(DraftId),
@@ -322,6 +323,7 @@ pub enum Route {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FocusKey {
     NewChannel,
+    Builder,
     Channel(Uuid),
     Name(DraftId),
     AddSource(DraftId),
@@ -344,6 +346,7 @@ pub enum FocusKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FocusScene {
     Directory,
+    Builder,
     Board(Uuid),
     Draft(DraftId),
     Picker(DraftId, PickerTab),
@@ -355,6 +358,7 @@ impl Route {
     pub fn focus_scene(&self, tab: PickerTab) -> FocusScene {
         match *self {
             Self::Directory => FocusScene::Directory,
+            Self::Builder => FocusScene::Builder,
             Self::Board(id) => FocusScene::Board(id),
             Self::Sources(id) => FocusScene::Draft(id),
             Self::Picker(id) => FocusScene::Picker(id, tab),
@@ -414,6 +418,8 @@ pub struct GuardedReturn {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ReadTarget {
     Directory,
+    Build,
+    FindSource,
     Forecast(Uuid),
     Session(Uuid),
     Preview(DraftId),
@@ -841,28 +847,33 @@ impl Board {
         draft.title = self.title.clone();
         draft.sources = self.sources.clone();
         draft.source_order = self.source_order;
-        match self.turn_size {
-            TurnSize::OneItem => draft.turn_kind = TurnKind::OneItem,
+        draft.set_turn_size(self.turn_size);
+        draft
+    }
+}
+impl Draft {
+    pub(super) fn set_turn_size(&mut self, size: TurnSize) {
+        match size {
+            TurnSize::OneItem => self.turn_kind = TurnKind::OneItem,
             TurnSize::EpisodeCount(n) => {
-                draft.turn_kind = TurnKind::EpisodeCount;
-                draft.episode_input = n.to_string();
+                self.turn_kind = TurnKind::EpisodeCount;
+                self.episode_input = n.to_string();
             }
             TurnSize::ApproximateTime(ms) => {
-                draft.turn_kind = TurnKind::ApproximateTime;
+                self.turn_kind = TurnKind::ApproximateTime;
                 let whole = ms / 60_000;
                 let fraction =
                     (u128::from(ms % 60_000) * 1_000_000 + 30_000) / 60_000;
-                draft.minute_input = if fraction == 0 {
+                self.minute_input = if fraction == 0 {
                     whole.to_string()
                 } else {
                     format!("{whole}.{fraction:06}")
                         .trim_end_matches('0')
                         .to_owned()
                 };
-                draft.imported_time = Some((draft.minute_input.clone(), ms));
+                self.imported_time = Some((self.minute_input.clone(), ms));
             }
         }
-        draft
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

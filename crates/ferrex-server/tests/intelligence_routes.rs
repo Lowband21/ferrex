@@ -32,6 +32,8 @@ use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[path = "intelligence_routes/channel_builder.rs"]
+mod channel_builder;
 mod common;
 use common::{
     build_test_app_with_hooks,

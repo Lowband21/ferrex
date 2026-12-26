@@ -665,7 +665,7 @@ fn builder_capabilities() -> DiscoveryPipelineCapabilities {
     }
 }
 
-fn reviewed_fixture() -> State {
+pub(super) fn reviewed_fixture() -> State {
     use ferrex_player_ui::common::messages::ContentTaskAuthority;
     let mut state = discovery_fixture();
     let snapshot = ContentTaskAuthority::capture(&state)
@@ -1090,7 +1090,7 @@ fn native_reviewed_discovery_controls() {
     state = stage(
         state,
         &[
-            Step::Input("click \"Refine picks\""),
+            Step::Input("click \"Refine\""),
             Step::Input("type \"A little more mysterious\""),
             Step::Frames(4),
         ],
@@ -1139,7 +1139,7 @@ fn native_reviewed_discovery_controls() {
         state,
         &[
             Step::Input("type escape"),
-            Step::Input("click \"Review & save\""),
+            Step::Input("click \"Review\""),
             Step::Frames(4),
         ],
         &evidence.join("03-save.png"),
@@ -2952,7 +2952,7 @@ fn native_reliability_reviewed_membership() {
             .considered_open
     );
     let options = format!(
-        "click \"Build options · {} titles\"",
+        "click \"Options · {} titles\"",
         state
             .domains
             .ui
@@ -2970,7 +2970,7 @@ fn native_reliability_reviewed_membership() {
             Step::Frames(4),
             Step::Input("click \"Hosted model\""),
             Step::Frames(4),
-            Step::Input("click \"Hide build options\""),
+            Step::Input("click \"Options\""),
             Step::Frames(4),
         ],
         &evidence.join("01-main-picks.png"),
@@ -3116,7 +3116,7 @@ fn native_reliability_reviewed_membership() {
     state = stage(
         state,
         &[
-            Step::Input("click \"Refine picks\""),
+            Step::Input("click \"Refine\""),
             Step::Input("type \"A little more mysterious\""),
             Step::Frames(4),
         ],
@@ -3142,7 +3142,7 @@ fn native_reliability_reviewed_membership() {
         state,
         &[
             Step::Input("type escape"),
-            Step::Input("click \"Review & save\""),
+            Step::Input("click \"Review\""),
             Step::Frames(4),
         ],
         &evidence.join("05-reviewed-save.png"),

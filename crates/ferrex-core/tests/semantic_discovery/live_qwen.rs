@@ -606,6 +606,259 @@ async fn direct_interpretation_respects_scope_and_never_guesses_a_namesake(
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 #[ignore = "Requires the local Qwen chat socket and isolated PostgreSQL"]
+async fn channel_builder_collection_to_lineup(pool: PgPool) {
+    let runtime = local_runtime(&pool);
+    check_reviewed_channel(&pool, &runtime).await;
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn channel_builder_private_collection_feeds_snapshot_and_rotation(
+    pool: PgPool,
+) {
+    let provider = ScriptedProvider::new(vec![
+        Step::MediaIntent(json!({"step":{
+            "kind":"lineup","title":"Movie night","max_entries":3,
+            "collection":{"kind":"build_collection","title":"Class of 2001",
+                "prompt":"Movies from 2001","target_count":3}
+        }})),
+        Step::MediaIntent(json!({"limit":0,"branches":[{
+            "kind":"movie","clause":"Features from 2001","sources":[0],
+            "catalog":[{"quote":"2001","expression":"eq('release_year',2001)"}],
+            "story":[],"facts":[]
+        }]})),
+        Step::MediaIntent(json!({"step":{
+            "kind":"personal","title":"On repeat","order":"ordered",
+            "sources":[{"idea":{"kind":"saved_collection","title":"Class of 2001"},
+                "turn_unit":"titles","turn_size":1,
+                "position":"first_episode","progress":"separate","repeat":true,"rotation":"after_turn"}]
+        }})),
+    ]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    check_reviewed_channel(&pool, &runtime).await;
+    assert!(provider.steps.lock().unwrap().is_empty());
+}
+
+async fn check_reviewed_channel(
+    pool: &PgPool,
+    runtime: &IntelligenceRunManager,
+) {
+    use ferrex_core::{
+        api::types::{
+            channels::{builder::*, *},
+            live_collections::CreateLiveCollectionFromProposalRequest,
+        },
+        database::repositories::{
+            channels::PostgresChannelRepository,
+            live_collections::LiveCollectionRepository,
+        },
+    };
+    let mut f = catalog(pool).await;
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let collections = LiveCollectionRepository::new(pool.clone());
+    let version = Some(COLLECTION_SOURCE_VERSION);
+    let idea = ChannelBuildRequest {
+        request_id: Uuid::new_v4(),
+        prompt: "A one-time lineup of three movies from 2001, then stop."
+            .into(),
+        answers: vec![],
+        use_defaults: false,
+    };
+    let response = runtime.build_channel(f.owner, &idea).await.unwrap();
+    assert!(response.valid_for(&idea));
+    let ChannelSuggestion::Lineup {
+        title,
+        max_entries,
+        collection:
+            SourceIdea::BuildCollection {
+                title: collection_title,
+                prompt,
+                target_count,
+            },
+    } = response.suggestion
+    else {
+        panic!("expected a new collection for a lineup")
+    };
+    assert_eq!(max_entries, 3);
+    f.request.target_count = usize::from(target_count.unwrap_or(max_entries));
+    assert_eq!(f.request.target_count, 3);
+
+    let op = run(runtime, &f, "channel-source", &prompt, None).await;
+    let proposal = op.record.proposal.as_ref().unwrap();
+    assert_eq!(proposal.choices.len(), 3);
+    let mut actual = titles(&op);
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        ["Ocean's Eleven", "Spirited Away", "The Royal Tenenbaums"]
+    );
+
+    // The viewer removes a pick and keeps the other two in the reviewed order.
+    let reviewed: Vec<_> = proposal
+        .choices
+        .iter()
+        .skip(1)
+        .map(|p| p.media_id)
+        .collect();
+    let receipt = collections
+        .create_from_proposal(
+            &f.corpus,
+            CreateLiveCollectionFromProposalRequest {
+                request_id: Uuid::new_v4(),
+                authority: op.authority.clone(),
+                proposal_id: op.record.proposal_id,
+                proposal_revision: op.proposal_revision.unwrap(),
+                evidence_revision: proposal
+                    .evaluation
+                    .as_ref()
+                    .map(|e| e.revision.clone()),
+                reviewed_media_ids: reviewed.clone(),
+                rule: op.rule,
+                title: collection_title.clone(),
+                refresh_interval_minutes: 60,
+                automatic: false,
+                pinned_media_ids: vec![],
+                excluded_media_ids: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(receipt.collection_available);
+    let collection_id = receipt.collection_id;
+    let private: bool = sqlx::query_scalar("SELECT visibility='private' AND owner_user_id=$2 FROM collection_definitions WHERE id=$1")
+        .bind(collection_id.0).bind(f.owner).fetch_one(pool).await.unwrap();
+    assert!(private);
+    let preview = channels
+        .collection_preview(
+            f.owner,
+            CollectionChannelPreviewRequest {
+                title,
+                collection_id,
+                policy: ChannelPolicy {
+                    max_entries,
+                    ..Default::default()
+                },
+            },
+            version,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        preview
+            .entries
+            .iter()
+            .map(|e| e.media_id)
+            .collect::<Vec<_>>(),
+        reviewed
+    );
+    assert!(
+        channels
+            .list_qualified(f.owner, version)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let saved = channels
+        .save_qualified(
+            f.owner,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::new_v4(),
+            },
+            version,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.preview.request.source,
+        ChannelSource::Collection { collection_id }
+    );
+    assert_eq!(
+        collections
+            .state(f.owner, collection_id)
+            .await
+            .unwrap()
+            .members,
+        reviewed
+    );
+    assert_eq!(
+        channels.list_qualified(f.owner, version).await.unwrap()[0].id,
+        saved.id
+    );
+
+    // A second channel can refer to the saved collection by name. Check
+    // that the scheduler actually forecasts the reviewed picks using the
+    // independent progress and replay settings, without starting playback.
+    let replay = ChannelBuildRequest {
+        request_id: Uuid::new_v4(),
+        prompt: format!(
+            "Keep looping my saved collection \"{collection_title}\" from the beginning, one movie at a time. Keep library progress separate."
+        ),
+        answers: vec![],
+        use_defaults: false,
+    };
+    let ChannelSuggestion::Personal {
+        title,
+        source_order,
+        turn_length,
+        sources,
+    } = runtime
+        .build_channel(f.owner, &replay)
+        .await
+        .unwrap()
+        .suggestion
+    else {
+        panic!("expected an ongoing schedule for the saved collection")
+    };
+    let [source] = sources.as_slice() else {
+        panic!("expected the saved collection alone")
+    };
+    assert!(matches!(&source.idea, SourceIdea::SavedCollection { title }
+        if title == &collection_title));
+    assert_eq!(turn_length, TurnLength::OneItem);
+    assert_eq!(source.progress_policy, ChannelProgressPolicy::Independent);
+    assert_eq!(source.independent_start, Some(IndependentStart::Beginning));
+    assert_eq!(source.caught_up, CaughtUpBehavior::Repeat);
+    let preview = channels
+        .personal_preview(
+            f.owner,
+            PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft: PersonalChannelDraft {
+                    title,
+                    source_order,
+                    turn_length,
+                    sources: vec![SourceEntry {
+                        source_id: Uuid::new_v4(),
+                        source: PersonalChannelSource::Collection {
+                            collection_id,
+                        },
+                        collection_processing: source.collection_processing,
+                        progress_policy: source.progress_policy,
+                        independent_start: source.independent_start,
+                        caught_up: source.caught_up,
+                    }],
+                },
+            },
+            ChannelNegotiation {
+                personal_channels_version: Some(PERSONAL_CHANNELS_VERSION),
+                collection_source_version: version,
+            },
+        )
+        .await
+        .unwrap();
+    let turns = &preview.forecast.turns;
+    assert!(turns.len() >= 2);
+    for (turn, id) in turns.iter().zip(&reviewed) {
+        assert_eq!(turn.items.len(), 1);
+        assert_eq!(turn.items[0].media_id, *id);
+        assert_eq!(turn.progress_policy, ChannelProgressPolicy::Independent);
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "Requires the local Qwen chat socket and isolated PostgreSQL"]
 async fn setting_and_revision(pool: PgPool) {
     let f = catalog(&pool).await;
     let runtime = local_runtime(&pool);

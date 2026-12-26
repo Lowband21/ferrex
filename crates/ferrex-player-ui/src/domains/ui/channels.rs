@@ -1394,6 +1394,7 @@ pub fn update(
                 .take()
                 .filter(|(request, _)| *request == id);
             s.refresh_request = None;
+            let suggested_preview = s.lineup.suggested_preview.take();
             s.busy = s.preview_request.is_some()
                 || s.archive_request.is_some()
                 || s.save_attempt.as_ref().is_some_and(|a| {
@@ -1421,6 +1422,17 @@ pub fn update(
                         }
                     } else if discard.is_some() {
                         s.error=Some("The session changed during reload. Check it again.".into());
+                    }
+                    if suggested_preview == Some(s.draft_generation)
+                        && s.personal_finite
+                        && s.draft.is_some()
+                        && support.collections
+                        && matches!(
+                            state.domains.ui.state.view,
+                            ViewState::Channels
+                        )
+                    {
+                        return update(state, ChannelsMessage::Preview);
                     }
                 }
                 Err(e) => {
@@ -2657,11 +2669,39 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     if !state.interface_mode.is_tenfoot()
         && !state.domains.ui.state.channels.personal_finite
     {
-        let view = authoring::personal::view(
-            &state.domains.ui.state.channels.personal,
-            state,
-        )
-        .map(|message| ChannelsMessage::Personal(message).into());
+        use authoring::personal::{self, model::Route};
+        let personal = &state.domains.ui.state.channels.personal;
+        let dispatch =
+            |message| UiMessage::from(ChannelsMessage::Personal(message));
+        let view = personal::view(personal, state).map(dispatch);
+        let view = if let Route::Board(id) = personal.presentation.route
+            && let Some(board) = personal.boards.get(&id)
+        {
+            let c = personal::PresentationContext::new(state);
+            let navigation =
+                personal::board_navigation(personal, c).map(dispatch);
+            let artwork = super::artwork::entry(
+                state,
+                super::artwork::Entity::Channel(id),
+                &board.title,
+                personal.guide.can_edit(id),
+            );
+            let visibility =
+                super::sharing::channel_entry(state, id, &board.title, true);
+            let tools = row![visibility, artwork]
+                .align_y(iced::Alignment::Center)
+                .spacing(c.scale(8.))
+                .wrap();
+            let header = ferrex_player_kit::ends(navigation, tools)
+                .keep(c.scale(395.))
+                .gap(c.scale(12.))
+                .wraps();
+            column![container(header).padding([c.scale(8.), c.inset()]), view]
+                .height(Length::Fill)
+                .into()
+        } else {
+            view
+        };
         let playback = &state.domains.ui.state.channels.personal_playback;
         if playback.error.is_some() && playback.retry_available() {
             let again = personal_playback::Message::Retry;
@@ -2674,34 +2714,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 again,
             );
             return column![notice, view].height(Length::Fill).into();
-        }
-        use authoring::personal::model::Route;
-        if let Route::Board(id) =
-            state.domains.ui.state.channels.personal.presentation.route
-        {
-            if let Some(board) =
-                state.domains.ui.state.channels.personal.boards.get(&id)
-            {
-                let entry = super::artwork::entry(
-                    state,
-                    super::artwork::Entity::Channel(id),
-                    &board.title,
-                    state.domains.ui.state.channels.personal.guide.can_edit(id),
-                );
-                let visibility = super::sharing::channel_entry(
-                    state,
-                    id,
-                    &board.title,
-                    true,
-                );
-                return column![
-                    container(row![visibility, entry].spacing(10).wrap())
-                        .padding([8, 28]),
-                    view
-                ]
-                .height(Length::Fill)
-                .into();
-            }
         }
         return view;
     }
@@ -3034,32 +3046,43 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             }
         }
         let hint = draft.hint();
-        actions = actions
-            .push(lineup::control(
-                c,
-                if s.preview.is_some() {
-                    "Refresh preview"
-                } else {
-                    "Review lineup"
-                },
-                ChannelsMessage::Preview,
-                authoring_editable && hint.is_none(),
-                true,
-            ))
-            .push(lineup::control(
-                c,
-                "Keep draft & return",
-                ChannelsMessage::PersonalDirectory,
-                !s.busy,
-                false,
-            ))
-            .push(lineup::control(
-                c,
-                "Discard draft",
-                ChannelsMessage::Cancel,
-                authoring_editable,
-                false,
-            ));
+        let kit = &state.domains.ui.state.size_provider.kit();
+        let discard = ferrex_player_kit::action(kit, "Discard draft")
+            .only_icon(ferrex_player_kit::Icon::Trash2)
+            .quiet()
+            .id("lineup:Discard draft")
+            .on_press_maybe(
+                authoring_editable.then(|| ChannelsMessage::Cancel.into()),
+            );
+        let keep = ferrex_player_kit::action(kit, "Keep draft")
+            .quiet()
+            .explained("Keep draft and return to Channels")
+            .id("lineup:Keep draft & return")
+            .on_press_maybe(
+                (!s.busy).then(|| ChannelsMessage::PersonalDirectory.into()),
+            );
+        let review = if s.preview.is_some() {
+            ferrex_player_kit::action(kit, "Refresh")
+                .icon(ferrex_player_kit::Icon::RefreshCw)
+                .id("lineup:Refresh preview")
+                .explained("Refresh preview")
+        } else {
+            ferrex_player_kit::action(kit, "Review")
+                .icon(ferrex_player_kit::Icon::ChevronRight)
+                .id("lineup:Review lineup")
+                .explained("Review lineup before saving")
+        };
+        let review = review.lead().on_press_maybe(
+            (authoring_editable && hint.is_none())
+                .then(|| ChannelsMessage::Preview.into()),
+        );
+        let actions = ferrex_player_kit::ends(
+            discard,
+            actions.push(keep).push(review).wrap(),
+        )
+        .gap(c.scale(8.))
+        .keep(c.scale(40.))
+        .wraps();
         let mut footer = column![].spacing(c.scale(8.));
         if let Some(hint) = hint {
             footer = footer.push(c.muted(hint, 14.));
@@ -3072,7 +3095,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                 14.,
             ));
         }
-        footer = footer.push(actions.wrap());
+        footer = footer.push(actions);
         if let Some(attempt) = &s.save_attempt {
             footer = footer.push(
                 text(format!(
@@ -3134,7 +3157,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
     .padding(sizes.scale(if compact { 12.0 } else { 24.0 }))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(move |_| c.palette.panel(c.palette.background))
+    .style(move |_| c.page())
     .into()
 }
 fn duration(ms: Option<u64>) -> String {

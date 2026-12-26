@@ -29,6 +29,7 @@ enum PreparedWrite {
 /// feature owns preparation; the shared root retains playback/navigation effects.
 #[derive(Debug)]
 pub struct Io {
+    build: Option<PlanningRequest>,
     pub authority: Authority,
     api: PersonalChannelApi,
     service: Arc<dyn ApiService>,
@@ -36,6 +37,16 @@ pub struct Io {
     prepared: HashMap<Uuid, PreparedWrite>,
     labels: HashMap<SourceTarget, String>,
 }
+/// Navigating away, cancelling, or dropping the captured login releases
+/// the in-flight inference request. The normal read gate also rejects races.
+#[derive(Debug)]
+struct PlanningRequest(futures::future::AbortHandle);
+impl Drop for PlanningRequest {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl Io {
     pub fn new(
         authority: Authority,
@@ -48,6 +59,7 @@ impl Io {
             api,
             service,
             search,
+            build: None,
             prepared: HashMap::new(),
             labels: HashMap::new(),
         }
@@ -113,13 +125,27 @@ impl Io {
                 let search = self.search.clone();
                 let account_id = self.authority.account_id;
                 let reply = key.clone();
-                Ok(Task::perform(
-                    read(api, service, search, request, account_id),
-                    move |result| Message::ReadCompleted {
+                let future = read(api, service, search, request, account_id);
+                if matches!(key.target, ReadTarget::Build) {
+                    let (work, handle) = futures::future::abortable(future);
+                    self.build = Some(PlanningRequest(handle));
+                    return Ok(Task::perform(
+                        work,
+                        move |result| match result {
+                            Ok(result) => Message::ReadCompleted {
+                                key: reply.clone(),
+                                result,
+                            },
+                            Err(_) => Message::Noop,
+                        },
+                    ));
+                }
+                Ok(Task::perform(future, move |result| {
+                    Message::ReadCompleted {
                         key: reply.clone(),
                         result,
-                    },
-                ))
+                    }
+                }))
             }
             Effect::Write {
                 authority,
@@ -173,6 +199,9 @@ impl Io {
         }
     }
     pub fn settled(&mut self, state: &super::PersonalState) {
+        if !state.reads.in_flight(&ReadTarget::Build) {
+            self.build = None;
+        }
         self.prepared.retain(|id, _| {
             state.writes.get(id).is_some_and(|a| a.unresolved())
         });
@@ -467,6 +496,10 @@ async fn read_current(
     account_id: Uuid,
 ) -> PersonalResult<ReadResponse> {
     match request {
+        ReadRequest::Build(request) => api
+            .build_channel(&request)
+            .await
+            .map(|result| ReadResponse::Built(Box::new(result))),
         ReadRequest::Directory => {
             let capabilities = match api.presentation_capabilities().await {
                 Ok(capabilities) => capabilities,
@@ -522,6 +555,8 @@ async fn read_current(
             };
             api.check_current()?;
             Ok(ReadResponse::DirectoryStandard {
+                builder: capabilities.builder_version
+                    == Some(wire::builder::CHANNEL_BUILDER_VERSION),
                 collection_lineups: capabilities.schema_version
                     == wire::CHANNEL_SCHEMA_VERSION
                     && capabilities
@@ -631,8 +666,23 @@ async fn read_current(
                                         ),
                                         title: c.title,
                                         subtitle: Some(format!(
-                                            "{} items",
-                                            c.item_count
+                                            "{} {} · {}updated {}",
+                                            c.item_count,
+                                            if c.item_count == 1 {
+                                                "item"
+                                            } else {
+                                                "items"
+                                            },
+                                            if c.owner.user_id
+                                                == Some(account_id)
+                                            {
+                                                "Yours · "
+                                            } else {
+                                                ""
+                                            },
+                                            c.timestamps
+                                                .updated_at
+                                                .format("%b %-d, %Y"),
                                         )),
                                     })
                                     .collect(),
@@ -669,7 +719,15 @@ async fn read_current(
                                 target: SourceTarget::Series(series.id),
                                 series_key: series_key(series.tmdb_id),
                                 title: r.title,
-                                subtitle: r.subtitle,
+                                subtitle: match (r.subtitle, r.year) {
+                                    (Some(label), Some(year)) => {
+                                        Some(format!("{label} · {year}"))
+                                    }
+                                    (None, Some(year)) => {
+                                        Some(year.to_string())
+                                    }
+                                    (label, None) => label,
+                                },
                             })
                         })
                         .collect();
@@ -1121,20 +1179,43 @@ async fn write(
         _ => Err(protocol(true)),
     }
 }
-fn progress(value: ChannelProgressPolicy) -> Progress {
+pub(super) fn start_at(value: wire::IndependentStart) -> StartAt {
+    match value {
+        wire::IndependentStart::FromOrdinary => StartAt::FromOrdinary,
+        wire::IndependentStart::Beginning => StartAt::Beginning,
+    }
+}
+pub(super) fn caught_up(value: wire::CaughtUpBehavior) -> CaughtUp {
+    match value {
+        wire::CaughtUpBehavior::Wait => CaughtUp::Wait,
+        wire::CaughtUpBehavior::Repeat => CaughtUp::Repeat,
+    }
+}
+pub(super) fn turn_size(value: wire::TurnLength) -> TurnSize {
+    match value {
+        wire::TurnLength::OneItem => TurnSize::OneItem,
+        wire::TurnLength::EpisodeCount { episodes } => {
+            TurnSize::EpisodeCount(episodes)
+        }
+        wire::TurnLength::ApproximateTime { target_ms } => {
+            TurnSize::ApproximateTime(target_ms)
+        }
+    }
+}
+pub(super) fn progress(value: ChannelProgressPolicy) -> Progress {
     match value {
         ChannelProgressPolicy::Ordinary => Progress::Ordinary,
         ChannelProgressPolicy::Independent => Progress::Independent,
     }
 }
-fn processing(value: wire::CollectionProcessing) -> Processing {
+pub(super) fn processing(value: wire::CollectionProcessing) -> Processing {
     match value {
         wire::CollectionProcessing::AfterEpisode => Processing::AfterEpisode,
         wire::CollectionProcessing::AfterTurn => Processing::AfterTurn,
         wire::CollectionProcessing::AfterSeries => Processing::AfterSeries,
     }
 }
-fn order(value: wire::SourceOrder) -> SourceOrder {
+pub(super) fn order(value: wire::SourceOrder) -> SourceOrder {
     match value {
         wire::SourceOrder::Ordered => SourceOrder::Ordered,
         wire::SourceOrder::ShuffledRounds => SourceOrder::ShuffledRounds,
@@ -1257,17 +1338,9 @@ pub fn board(
                 }),
                 target,
                 progress: progress(s.progress_policy),
-                start: s.independent_start.map(|v| match v {
-                    wire::IndependentStart::FromOrdinary => {
-                        StartAt::FromOrdinary
-                    }
-                    wire::IndependentStart::Beginning => StartAt::Beginning,
-                }),
+                start: s.independent_start.map(start_at),
                 processing: processing(s.collection_processing),
-                caught_up: match s.caught_up {
-                    wire::CaughtUpBehavior::Wait => CaughtUp::Wait,
-                    wire::CaughtUpBehavior::Repeat => CaughtUp::Repeat,
-                },
+                caught_up: caught_up(s.caught_up),
             })
         })
         .collect::<PersonalResult<_>>()?;
@@ -1334,15 +1407,7 @@ pub fn board(
         title: definition.title.clone(),
         sources,
         source_order: order(definition.source_order),
-        turn_size: match definition.turn_length {
-            wire::TurnLength::OneItem => TurnSize::OneItem,
-            wire::TurnLength::EpisodeCount { episodes } => {
-                TurnSize::EpisodeCount(episodes)
-            }
-            wire::TurnLength::ApproximateTime { target_ms } => {
-                TurnSize::ApproximateTime(target_ms)
-            }
-        },
+        turn_size: turn_size(definition.turn_length),
         status: match session.map(|s| s.status) {
             Some(wire::PersonalSessionStatus::Playing) => {
                 PlaybackStatus::Playing

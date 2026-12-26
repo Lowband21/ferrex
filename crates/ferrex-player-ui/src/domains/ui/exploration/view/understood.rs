@@ -9,6 +9,9 @@ use super::{
     Message, REFINEMENT_INPUT, editor, input, is_showing, message, progress,
     step,
 };
+use crate::domains::ui::views::components::metadata::{
+    explanation, fact, facts,
+};
 use crate::{
     common::messages::DomainMessage, domains::ui::search_sessions::view::sheet,
     state::State,
@@ -120,7 +123,7 @@ fn meaning<'a>(
     let summary = plan.assumptions.iter().find(|one| one.id == "summary");
     if let Some(summary) = summary {
         let words = summary.interpretation.as_str();
-        lines = lines.push(line(words.into(), Type::Heading, Ink::Text));
+        lines = lines.push(explanation(kit, words));
     }
     if let Some(last) = shown.rule.steering.last() {
         let words = format!("Last change · {}", last.instruction);
@@ -303,6 +306,8 @@ fn change<'a>(
         sends.clone(),
     );
     let preview = action(kit, "Preview picks")
+        .only_icon(Icon::ArrowRight)
+        .explained("Preview picks · Enter")
         .id("exploration-preview")
         .on_press_maybe(sends);
     // The same change that stopped is tried again above.
@@ -311,27 +316,35 @@ fn change<'a>(
     } else {
         preview
     };
-    let line = ends(field, preview)
+    let clear = draft.map(|_| {
+        step(kit, "Clear change", Message::CloseRefine, true)
+            .only_icon(Icon::X)
+            .quiet()
+    });
+    let tools = Row::new()
+        .push(clear)
+        .push(preview)
+        .spacing(kit.px(space::TINY));
+    let line = ends(field, tools)
         .gap(kit.px(space::SMALL))
-        .keep(kit.px(200.0));
+        .keep(kit.px(120.0));
     // The input stays where it is when the first letter turns the hint into
     // what else can be done.
     let below: Element<'a, DomainMessage> = if draft.is_some() {
-        let words = label(kit, "Locked picks stay in the draft.")
-            .size(Type::Small)
-            .ink(Ink::Dim);
+        let words =
+            facts(kit, [fact(Icon::Lock, "Locked picks stay in the draft.")]);
         let some = Message::SelectionScope(true);
-        let some = step(kit, "Change selected titles", some, true);
-        let clear = step(kit, "Clear", Message::CloseRefine, true);
-        row![words, some.quiet(), clear.quiet()]
+        let some = step(kit, "Select titles", some, true);
+        row![words, some.quiet()]
             .spacing(kit.px(space::SMALL))
             .align_y(Alignment::Center)
             .wrap()
             .into()
     } else {
-        let words = "Lock favorites for the next refinement. Remove any \
-                     titles you don’t want to save.";
-        prose(kit, words, Type::Small, Ink::Dim).into()
+        facts(
+            kit,
+            [fact(Icon::Lock, "Locked picks stay when you refine.")],
+        )
     };
     let below = surface(Paint::none(), below)
         .width(Length::Fill)

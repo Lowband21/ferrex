@@ -19,6 +19,15 @@ use ferrex_core::api::types::channels::{
 };
 use ferrex_player_ui::domains::ui::channels::ChannelDraft;
 
+/// Supply the same catalog as the desktop guide preset after returning
+/// from settings. The offline API has no personal channel read endpoint.
+#[cfg(test)]
+pub(crate) fn refresh_builder_guide(state: &mut State) {
+    state.domains.ui.state.channels.personal.channels.clear();
+    guide::seed(state, PlayerScenario::DesktopChannelsBrowse);
+    state.domains.ui.state.channels.personal.builder_available = true;
+}
+
 fn id(index: u128) -> Uuid {
     Uuid::from_u128(0x64910000000000000000000000000000 + index)
 }

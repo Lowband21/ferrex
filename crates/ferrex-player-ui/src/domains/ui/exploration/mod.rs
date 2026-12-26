@@ -2193,14 +2193,25 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     }
     let save = !matches!(&msg, Message::Persisted { .. });
+    let created_before = state.domains.ui.state.exploration.receipt.is_some();
     let id = state.domains.ui.state.search_sessions.active;
     let task =
         update_task(state, msg).map(move |m| search_sessions::bind(id, m));
     let focus = search_sessions::result_route(state, false)
         .map(move |m| search_sessions::bind(id, m));
+    // The verified save remains in its own session. Return outside the
+    // session-bound task mapper so navigation keeps its original authority.
+    let returned = if !created_before
+        && state.domains.ui.state.exploration.receipt.is_some()
+    {
+        super::channels::personal_root::collection_saved(state, id)
+    } else {
+        Task::none()
+    };
     DomainUpdateResult::task(Task::batch([
         task,
         focus,
+        returned,
         if save {
             search_sessions::persist(state)
         } else {
@@ -2729,6 +2740,16 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let start =
                 state.domains.ui.state.exploration.start_after_load.take();
             if start == Some(state.domains.search.state.generation) {
+                let ui = &mut state.domains.ui.state;
+                if let Some(count) = ui
+                    .channels
+                    .personal
+                    .builder
+                    .collection_count(ui.search_sessions.active)
+                    && let Some(journal) = &mut ui.exploration.journal
+                {
+                    journal.requested_count = count.to_string();
+                }
                 return update_task(state, Message::Start);
             }
             if restoring_history
@@ -3524,6 +3545,13 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 state.domains.settings.reopen(&view::SAVE_SEAM);
                 return asks;
             }
+            let ui = &state.domains.ui.state;
+            let suggested_title = ui
+                .channels
+                .personal
+                .builder
+                .collection_context(ui.search_sessions.active)
+                .map(|(_, title)| title.to_owned());
             let e = &mut state.domains.ui.state.exploration;
             if !e.can_edit()
                 || e.journal.as_ref().is_some_and(|j| j.save.is_some())
@@ -3537,15 +3565,16 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let journal = e.journal.as_mut().unwrap();
             journal.draft = None;
             journal.save = Some(SaveDraft {
-                title: e
-                    .current
-                    .as_ref()
-                    .unwrap()
-                    .rule
-                    .prompt
-                    .chars()
-                    .take(100)
-                    .collect(),
+                title: suggested_title.unwrap_or_else(|| {
+                    e.current
+                        .as_ref()
+                        .unwrap()
+                        .rule
+                        .prompt
+                        .chars()
+                        .take(100)
+                        .collect()
+                }),
                 reviewed,
                 pinned: vec![],
                 automatic: false,
@@ -3657,7 +3686,10 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 !eligible_ids.contains(id) || journal.excluded.contains(id)
             }) || save.pinned.iter().any(|id| !save.reviewed.contains(id))
             {
-                state.domains.ui.state.exploration.error = Some("The reviewed membership changed. Reopen Review & save before creating the collection.".into());
+                state.domains.ui.state.exploration.error = Some(
+                    "The picks changed. Review them again before saving."
+                        .into(),
+                );
                 return Task::none();
             }
             let reviewed = save.reviewed.clone();
@@ -3963,6 +3995,20 @@ fn finish(
             journal.pending = None;
             journal.save = None;
             e.receipt = Some(receipt.clone());
+            let session = state.domains.ui.state.search_sessions.active;
+            let builder = &mut state.domains.ui.state.channels.personal.builder;
+            if receipt.collection_available
+                && receipt.collection_revision > 0
+                && !receipt.collection_id.0.is_nil()
+            {
+                builder.saved(
+                    session,
+                    receipt.collection_id,
+                    request.title.clone(),
+                );
+            } else {
+                builder.unavailable(session);
+            }
             state.domains.search.state.is_discovering = false;
         }
     }

@@ -91,6 +91,33 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+        if request
+            .response_schema
+            .as_ref()
+            .is_some_and(|schema| schema.pointer("/properties/step").is_some())
+        {
+            // The channel planner is a single tool-free call outside the
+            // collection pipeline's inspection and cancellation protocol.
+            assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+            assert!(request.tools.is_empty());
+            assert_eq!(options.max_retries, Some(0));
+            let Some(Step::MediaIntent(reply)) =
+                self.steps.lock().unwrap().pop_front()
+            else {
+                panic!("expected a channel planning step")
+            };
+            let content = reply.to_string();
+            self.typed_calls.lock().unwrap().push(request);
+            return Ok(DiscoveryChatTurnResponse {
+                message: json!({"role":"assistant","content":content}),
+                content: Some(content),
+                tool_calls: vec![],
+                model_snapshot: "channel-fixture".into(),
+                response_model: self.model.clone(),
+                provider: self.provider.clone(),
+                usage: Value::Null,
+            });
+        }
         assert_eq!(
             options.max_retries, None,
             "router configuration owns the bounded retry policy"

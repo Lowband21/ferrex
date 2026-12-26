@@ -1,7 +1,10 @@
 //! What can be done with one title of a draft, and the titles that it
 //! considered and did not pick.
 use super::super::presentation::why;
-use super::{Message, is_showing, message, slot, step, turn};
+use super::{
+    Message, action_key, choice_title, is_showing, message, slot, step,
+    tool_toggle, turn,
+};
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::semantic_discovery::{
     DiscoveryConsideredSort, DiscoveryRefinementScope,
@@ -233,6 +236,7 @@ pub fn card_actions(
     let e = &state.domains.ui.state.exploration;
     let usable = e.can_edit();
     let journal = e.journal.as_ref();
+    let couch = state.interface_mode.is_tenfoot();
     if let Some(save) = journal.and_then(|journal| journal.save.as_ref()) {
         let included = save.reviewed.contains(&id);
         let word = if included {
@@ -241,15 +245,62 @@ pub fn card_actions(
             "Include in save"
         };
         let usable = usable && !e.is_excluded(id);
-        return turn(kit, word, included, Message::SaveMember(id), usable)
-            .into();
+        let sends = Message::SaveMember(id);
+        if couch {
+            return turn(kit, word, included, sends, usable).into();
+        }
+        let title = choice_title(state, id);
+        let (name, sign) = if included {
+            (format!("Exclude {title} from this save"), Icon::Check)
+        } else {
+            (format!("Include {title} in this save"), Icon::Plus)
+        };
+        return tool_toggle(
+            kit,
+            action_key(&sends, word),
+            name,
+            sign,
+            included,
+            sends,
+            usable,
+        );
     }
     let kept = e.is_kept(id);
     let word = if kept { "Locked" } else { "Lock" };
-    let keep = turn(kit, word, kept, Message::Keep(id), usable)
-        .id(format!("exploration-keep:{id}"));
+    let key = format!("exploration-keep:{id}");
     let refine = step(kit, "Refine", Message::Refine(Some(id)), usable);
     let remove = step(kit, "Remove", Message::Exclude(id), usable && !kept);
+    let (keep, refine, remove) = if couch {
+        (
+            turn(kit, word, kept, Message::Keep(id), usable)
+                .id(key)
+                .into(),
+            refine,
+            remove,
+        )
+    } else {
+        let title = choice_title(state, id);
+        let (name, sign) = if kept {
+            (format!("Unlock {title}"), Icon::Lock)
+        } else {
+            (format!("Lock {title} during refinements"), Icon::LockOpen)
+        };
+        let keep =
+            tool_toggle(kit, key, name, sign, kept, Message::Keep(id), usable);
+        let refine = refine
+            .only_icon(Icon::SlidersHorizontal)
+            .named(format!("Refine from {title}"))
+            .explained("Refine from this pick");
+        let remove = remove
+            .only_icon(Icon::X)
+            .named(format!("Remove {title} from draft"))
+            .explained(if kept {
+                "Unlock to remove"
+            } else {
+                "Remove from draft"
+            });
+        (keep, refine, remove)
+    };
     let proposal = e.displayed().and_then(|op| op.record.proposal.as_ref());
     let uncertain = proposal.is_some_and(|proposal| {
         let mut choices = proposal.choices.iter();

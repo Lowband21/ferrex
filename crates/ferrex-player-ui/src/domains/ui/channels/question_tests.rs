@@ -61,7 +61,7 @@ type Ahead = fn(&M) -> bool;
 const QUESTIONS: [(&str, &str, Open, Ahead); 6] = [
     (
         "Discard this draft?",
-        "Keep draft & return",
+        "Keep draft",
         |state| {
             hear(state, M::Edit);
             M::Cancel
@@ -70,7 +70,7 @@ const QUESTIONS: [(&str, &str, Open, Ahead); 6] = [
     ),
     (
         "Replace the saved source?",
-        "Keep draft & return",
+        "Keep draft",
         |state| {
             hear(state, M::Edit);
             M::Lineup(Action::AskToReplace)
@@ -111,7 +111,7 @@ const QUESTIONS: [(&str, &str, Open, Ahead); 6] = [
     ),
     (
         "Discard this draft?",
-        "Edit schedule",
+        "Keep draft",
         |state| {
             let s = &mut state.domains.ui.state.channels;
             s.personal_finite = false;

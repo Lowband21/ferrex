@@ -2052,6 +2052,44 @@ impl PersonalChannelApi {
         )
         .await
     }
+    /// One viewer action, one planning request. A missing capability must
+    /// never turn a normal search or editor visit into model work.
+    pub async fn build_channel(
+        &self,
+        request: &builder::ChannelBuildRequest,
+    ) -> PersonalResult<builder::ChannelBuildResponse> {
+        if !request.valid() {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::NotDispatched,
+            ));
+        }
+        if self.presentation_capabilities().await?.builder_version
+            != Some(builder::CHANNEL_BUILDER_VERSION)
+        {
+            return Err(PersonalChannelError::unsupported());
+        }
+        let body = serde_json::to_vec(request).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        let response: builder::ChannelBuildResponse = self
+            .client
+            .personal_request_bounded(
+                &self.lineage,
+                reqwest::Method::POST,
+                ferrex_core::api::routes::v1::channels::BUILD,
+                &[],
+                Some(&body),
+                false,
+                64 * 1024,
+            )
+            .await?;
+        if !response.valid_for(request) {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            ));
+        }
+        Ok(response)
+    }
     pub async fn preview(
         &self,
         request: &PersonalChannelPreviewRequest,

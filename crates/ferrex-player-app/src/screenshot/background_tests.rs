@@ -13,6 +13,7 @@ use std::{
 enum Message {
     Production(DomainMessage),
     ScrollAppearance,
+    ControlledChannelGuide,
     PublicationFault(
         Option<ferrex_player_ui::infra::background::store::Fault>,
         bool,
@@ -117,6 +118,10 @@ where
                     .as_ref()
                     .unwrap()
                     .testing_publication(fault, hold);
+                iced::Task::none()
+            }
+            Message::ControlledChannelGuide => {
+                presets::channels::refresh_builder_guide(state);
                 iced::Task::none()
             }
             Message::ControlledDiscovery(proposal) => {
@@ -310,7 +315,7 @@ fn capture<P: Program<Theme = Theme> + 'static>(
     rgba
 }
 // Dedicated native image-layer capture for direct source/pixel comparison.
-fn render_pair(
+pub(super) fn render_pair(
     pair: &ferrex_player_ui::infra::background::Pair,
     size: Size,
 ) -> Vec<u8> {
@@ -390,7 +395,12 @@ fn capture_pair(
 // Uncovered right-edge samples compare the actual assembled route to the
 // selected image rendered at the same full-window cover crop. This catches an
 // opaque/old feature background even when controller identity is unchanged.
-fn visible_background(actual: &[u8], selected: &[u8], size: Size, label: &str) {
+pub(super) fn visible_background(
+    actual: &[u8],
+    selected: &[u8],
+    size: Size,
+    label: &str,
+) {
     let width = size.width as usize;
     let height = size.height as usize;
     for y in (height * 3 / 5..height * 9 / 10).step_by(10) {
@@ -570,6 +580,81 @@ where
 }
 fn shell(message: UiShellMessage) -> DomainMessage {
     DomainMessage::Ui(message.into())
+}
+
+#[test]
+#[ignore = "native renderer and isolated XDG directories required"]
+fn native_channel_background_follows_appearance_selection() {
+    use ferrex_player_ui::domains::{
+        settings::{sections::theme::background, state::SettingsSection},
+        ui::settings_ui::SettingsUiMessage,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_owned());
+    fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9")
+        .with_test_stubs(true)
+        .with_background_store(temp.path().into());
+    let state = PlayerScenario::DesktopChannelsBrowse.build(&config);
+    let latest = Rc::new(RefCell::new(json!({})));
+    let pair = Rc::new(RefCell::new(None));
+    let size = Size::new(1440., 900.);
+    let program = harness(state, config, latest.clone(), pair.clone());
+    let (mut emulator, mut receiver) = begin(&program, size);
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        "initial background",
+        |s| s["loaded"] == true && s["transported"].is_string(),
+    );
+    let original = latest.borrow()["normal"].clone();
+    // Exercise the real color worker and the settings slider's message.
+    // The result must survive navigation and be visible under the guide.
+    for change in [
+        SettingsUiMessage::ShowSettings,
+        SettingsUiMessage::NavigateToSection(SettingsSection::Theme),
+        SettingsUiMessage::Background(background::Message::SetHue(14564)),
+    ] {
+        send(&mut emulator, &program, DomainMessage::Ui(change.into()));
+        settle(&mut emulator, &program, &mut receiver, 100).unwrap();
+    }
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        "recolored selection",
+        |s| s["material"]["hue_turn_u16"] == 14564,
+    );
+    let recolored = latest.borrow()["normal"].clone();
+    assert_ne!(original, recolored);
+    let selected = render_pair(pair.borrow().as_ref().unwrap(), size);
+    send(
+        &mut emulator,
+        &program,
+        shell(UiShellMessage::SelectDestination(Destination::Channels)),
+    );
+    settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+    assert_eq!(latest.borrow()["view"], "Channels");
+    assert_eq!(latest.borrow()["normal"], recolored);
+    // The worker and selection are live. Only replace the unavailable
+    // catalog response with the same fixture used for the default hue.
+    emulator.update(&program, Message::ControlledChannelGuide);
+    assert_eq!(latest.borrow()["normal"], recolored);
+    let pixels = capture(
+        &emulator,
+        &program,
+        &output.join("07-channels-same-selection.png"),
+        size,
+        false,
+    );
+    visible_background(&pixels, &selected, size, "Channels");
 }
 
 #[test]

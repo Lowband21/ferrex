@@ -50,9 +50,17 @@ pub fn entry<'a>(
     if !state.interface_mode.is_tenfoot() {
         use ferrex_player_kit::{Ink, Type, action, prose, space};
         let kit = &sizes.kit();
-        let entry = action(kit, words)
-            .id(id)
-            .on_press_maybe(enabled.then(|| message.into()));
+        let entry = action(kit, words);
+        let entry = if matches!(entity, Entity::Channel(_))
+            && !failed
+            && art.recovery.is_none()
+        {
+            entry.only_icon(ferrex_player_kit::Icon::Image).quiet()
+        } else {
+            entry
+        };
+        let entry =
+            entry.id(id).on_press_maybe(enabled.then(|| message.into()));
         let note = note.map(|note| prose(kit, note, Type::Small, Ink::Dim));
         return iced::widget::Column::new()
             .push(entry)

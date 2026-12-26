@@ -14,9 +14,7 @@ pub async fn standard_desktop_capabilities(
         .into());
     }
     // Use the actual primary producer so this leaf cannot promote M2 by itself.
-    let primary = super::capabilities().await.0.data.ok_or_else(|| {
-        AppError::internal("Channel capabilities unavailable")
-    })?;
+    let primary = super::authoring_capabilities();
     let mut presets = Vec::new();
     if let Some(personal) = primary.personal_channels.filter(|personal| {
         personal.version == PERSONAL_CHANNELS_VERSION

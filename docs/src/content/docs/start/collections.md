@@ -22,11 +22,11 @@ To see what’s distinctive about a collection and find more titles like it, [ex
 This option depends on the server's [discovery settings](/developer/semantic-discovery/#provider-settings). Ordinary [title search](/start/playback/) works independently.
 
 1. Open **Collections → Build a collection**. Try “Three seaside mysteries for a rainy evening.” A sample fills in the box so you can edit it first.
-2. Choose **Build draft**. Ferrex looks through titles you can access. Watch history is off by default. You can browse while the draft runs.
+2. Choose **Build** or press **Enter** on desktop. Ferrex looks through titles you can access. Watch history is off by default. You can browse while the draft runs.
 3. Review the picks. Remove a title or refine the idea, for example “Keep the mystery, but make it funny and under 100 minutes.” If a refinement fails, the previous picks remain available.
-4. Choose **Review & save**, check the included titles, give the collection a name and confirm. The collection starts private and refreshes manually.
+4. Choose **Review**, check the included titles, give the collection a name and choose **Save**. If you came from [Build a channel](/start/channels/#build-a-channel-from-an-idea), **Save & return** attaches the collection to your channel draft. The collection starts private and refreshes manually.
 
-On desktop and Android, **Lock** keeps a pick during refinements. **Pin** keeps it through later refreshes of the saved collection. **Also considered** shows alternatives. If Ferrex reviewed only part of the library, **Review more titles** continues the same search.
+On desktop, the lock beside a title keeps it during refinements. Use the sliders to refine from a pick or **×** to remove it. In the save panel, pin a title to keep it through later refreshes. On Android, use **Lock** and **Pin**. **Also considered** shows alternatives. If Ferrex reviewed only part of the library, **Review more titles** continues the same search.
 
 ## Share a collection or channel
 

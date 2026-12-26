@@ -107,6 +107,7 @@ pub(crate) fn mark<'a, M: 'a>(
 /// the heading and explanation, with one focus target per offered choice.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Starter {
+    Builder,
     Personal,
     Lineup,
     Collection,
@@ -133,6 +134,7 @@ impl Starter {
         let scale = if remote { 1.5 } else { 1. };
         let p = c.palette;
         let (glyph, ink) = match self {
+            Self::Builder => (Icon::Sparkles, p.accent),
             Self::Personal => (Icon::Repeat, Color::from_rgb8(114, 221, 204)),
             Self::Reruns => (Icon::Star, Color::from_rgb8(243, 181, 137)),
             Self::Following => (Icon::Tv, Color::from_rgb8(195, 220, 145)),

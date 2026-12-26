@@ -557,6 +557,10 @@ impl ApiClient {
             .request(method, self.build_url(path))
             .query(query)
             .bearer_auth(&token.access_token);
+        // A cold-started local discovery provider has a 180 second deadline.
+        if path == ferrex_core::api::routes::v1::channels::BUILD {
+            builder = builder.timeout(Duration::from_secs(195));
+        }
         if let Some(bytes) = body {
             if bytes.len() > 1024 * 1024 {
                 return Err(PersonalChannelError::protocol(

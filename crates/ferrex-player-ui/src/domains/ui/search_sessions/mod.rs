@@ -793,6 +793,15 @@ pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
     new_editor(state, seed, Workspace::Search)
 }
 
+/// Keep the source draft separate from the viewer’s other collection work.
+/// The caller records this session ID and waits for a verified creation.
+pub(crate) fn collection_for_channel(
+    state: &mut State,
+    prompt: String,
+) -> DomainUpdateResult {
+    new_editor(state, Some(prompt), Workspace::Builder)
+}
+
 fn new_editor(
     state: &mut State,
     seed: Option<String>,
@@ -870,9 +879,24 @@ pub fn before_query_edit(state: &mut State, query: &str) {
             && !matches!(state.domains.ui.state.view, ViewState::Search(_));
         let presentation = state.domains.search.state.presentation;
         let mode = state.domains.search.state.mode;
+        let previous = state.domains.ui.state.search_sessions.active;
+        let edit_source = builder
+            && state.domains.ui.state.exploration.pending().is_none()
+            && matches!(state.domains.ui.state.view, ViewState::Search(route)
+                if route.session() == Some(previous));
         retain_active(state);
         let s = &mut state.domains.ui.state.search_sessions;
         s.active = Uuid::new_v4();
+        if edit_source {
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .builder
+                .collection_edited(previous, s.active);
+        }
         s.legacy = false;
         s.generation = s.generation.wrapping_add(1);
         state.domains.search.state = draft.restore(s.generation);
@@ -1407,6 +1431,16 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                     for id in ids {
                         if s.active == id || s.retained.contains_key(&id) {
                             s.cleared_drafts.insert(id);
+                            // Keep recovery in memory, but don't offer a
+                            // cleared proposal as this channel's next step.
+                            state
+                                .domains
+                                .ui
+                                .state
+                                .channels
+                                .personal
+                                .builder
+                                .unavailable(id);
                         }
                     }
                     if let Some(store) = &s.store {

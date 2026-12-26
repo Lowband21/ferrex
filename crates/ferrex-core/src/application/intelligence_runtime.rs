@@ -62,6 +62,7 @@ use crate::{
     error::{MediaError, Result},
 };
 
+pub mod channel_builder;
 mod discovery_settings;
 mod lab;
 pub use discovery_settings::PreparedDiscoveryModelSettings;

@@ -112,9 +112,21 @@ fn decides<'a>(
     if e.has_more_to_review() {
         ways.push(step(kit, "Review more titles", Message::Continue, edits));
     }
-    ways.push(step(kit, "Refine picks", Message::Refine(None), edits));
+    let couch = state.interface_mode.is_tenfoot();
+    let refine = if couch {
+        step(kit, "Refine picks", Message::Refine(None), edits)
+    } else {
+        step(kit, "Refine", Message::Refine(None), edits)
+            .icon(Icon::SlidersHorizontal)
+            .explained("Refine the draft")
+    };
+    ways.push(refine);
     let saves = edits && count > 0;
-    let save = step(kit, "Review & save", Message::ReviewSave, saves);
+    let save = if couch {
+        step(kit, "Review & save", Message::ReviewSave, saves)
+    } else {
+        review(kit, saves)
+    };
     // A change that is being written leads to its own preview, and one that
     // stopped to another try.
     let save = if journal.draft.is_none() && !e.failed_leads() {
@@ -132,6 +144,12 @@ fn decides<'a>(
     Some(bar.summary(summary).into())
 }
 
+fn review<'a>(kit: &Kit, enabled: bool) -> Action<'a, DomainMessage> {
+    step(kit, "Review", Message::ReviewSave, enabled)
+        .icon(Icon::ChevronRight)
+        .explained("Review titles before saving")
+}
+
 /// The way back to the form for a collection, which somebody pushed shut.
 fn waits<'a>(
     state: &State,
@@ -143,7 +161,7 @@ fn waits<'a>(
         0 => "None included in save".to_owned(),
         count => format!("{count} included in save"),
     };
-    let back = step(kit, "Review & save", Message::ReviewSave, true).lead();
+    let back = review(kit, true).lead();
     let bar = setting::decision(kit, words, [back]);
     bar.summary(format!("{count} in draft")).into()
 }

@@ -50,6 +50,7 @@ pub mod v1 {
         pub const UPLOAD: &str = v1_path!("/artwork/uploads/{id}");
     }
     pub mod channels {
+        pub const BUILD: &str = v1_path!("/channels/build");
         pub const DIRECTORY: &str = v1_path!("/channels/directory");
         pub const COLLECTION_PREVIEW: &str =
             "/api/v1/channels/collection-preview";

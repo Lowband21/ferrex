@@ -222,6 +222,79 @@ fn manual_definition() -> ChannelDefinition {
     d
 }
 
+fn channel_idea() -> builder::ChannelBuildRequest {
+    builder::ChannelBuildRequest {
+        request_id: Uuid::new_v4(),
+        prompt: "A movie night".into(),
+        answers: vec![],
+        use_defaults: false,
+    }
+}
+
+#[tokio::test]
+async fn channel_builder_one_authenticated_post_is_bound_to_its_request() {
+    for stale in [false, true] {
+        let mut caps = modern_capabilities();
+        caps.builder_version = Some(1);
+        let request = channel_idea();
+        let answer = builder::ChannelBuildResponse {
+            request_id: if stale {
+                Uuid::new_v4()
+            } else {
+                request.request_id
+            },
+            suggestion: builder::ChannelSuggestion::Question {
+                question: "How should the night end?".into(),
+                choices: vec![
+                    "Stop after a few movies".into(),
+                    "Keep playing".into(),
+                ],
+            },
+        };
+        let (client, server) = fixture(vec![
+            Exchange::read("/api/v1/channels/capabilities", &caps),
+            Exchange::write(
+                "POST",
+                "/api/v1/channels/build",
+                &request,
+                &answer,
+            ),
+        ])
+        .await;
+        let api = client.personal_channel_api().unwrap();
+        let result = bounded(api.build_channel(&request)).await;
+        if stale {
+            assert_eq!(result.unwrap_err().code, PersonalChannelCode::Protocol);
+        } else {
+            assert_eq!(result.unwrap(), answer);
+        }
+        assert_eq!(bounded(server).await.unwrap(), 2);
+    }
+}
+
+#[tokio::test]
+async fn channel_builder_never_sends_ideas_to_an_unsupported_server() {
+    for version in [None, Some(2)] {
+        let mut caps = modern_capabilities();
+        caps.builder_version = version;
+        let (client, server) = fixture(vec![Exchange::read(
+            "/api/v1/channels/capabilities",
+            &caps,
+        )])
+        .await;
+        let api = client.personal_channel_api().unwrap();
+        let mut request = channel_idea();
+        request.prompt.clear();
+        assert_eq!(
+            bounded(api.build_channel(&request)).await.unwrap_err().code,
+            PersonalChannelCode::Protocol
+        );
+        let result = bounded(api.build_channel(&channel_idea())).await;
+        assert_eq!(result.unwrap_err().code, PersonalChannelCode::Unsupported);
+        assert_eq!(bounded(server).await.unwrap(), 1);
+    }
+}
+
 fn modern_capabilities() -> ChannelCapabilities {
     ChannelCapabilities {
         collection_source: Some(CollectionSourceCapability::default()),
