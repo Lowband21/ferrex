@@ -36,6 +36,7 @@ struct LibraryScreen: View {
             }
         }
         .background(BrowsePalette.canvas)
+        .connectionsPresentation(.browse(.libraries))
         .overlay { if folder != nil && phase != .active { Color.black.ignoresSafeArea() } }
         .task(id: store.bindingRevision) { await model.loadIfNeeded() }
         .task(id: store.features?.session?.generation) {
@@ -211,7 +212,10 @@ struct LibraryContent: View {
                         .padding(.top, 8)
                         .accessibilityLabel(model.accessibleSummary)
                     LibraryGrid(cards: page.cards, layout: model.layout, images: store.images,
-                                viewportKey: key, viewports: store.viewports, onPlay: playAction) { (card: BrowseCard) in
+                                viewportKey: key, viewports: store.viewports, canExplore: { card in
+                        guard let route = card.route, model.viewportKey == key else { return false }
+                        return model.route(forCard: card.key) == route
+                    }, onPlay: playAction) { (card: BrowseCard) in
                         let caller = navigator.caller
                         guard let route = model.route(forCard: card.key) else { return }
                         navigator.openDetail(route, title: card.title, caller: caller,
@@ -252,6 +256,7 @@ struct LibraryGrid: View {
     let viewports: BrowseViewportRetention
     let canOpen: (BrowseCard) -> Bool
     let canPlay: (BrowseCard) -> Bool
+    let canExplore: (@MainActor (BrowseCard) -> Bool)?
     let onPlay: (@MainActor (BrowseCard) -> Void)?
     let onOpen: @MainActor (BrowseCard) -> Void
     private let restoreTarget: String?
@@ -261,6 +266,7 @@ struct LibraryGrid: View {
          viewports: BrowseViewportRetention,
          canOpen: @escaping (BrowseCard) -> Bool = { $0.route != nil },
          canPlay: @escaping (BrowseCard) -> Bool = { $0.route != nil },
+         canExplore: (@MainActor (BrowseCard) -> Bool)? = nil,
          onPlay: (@MainActor (BrowseCard) -> Void)? = nil,
          onOpen: @escaping @MainActor (BrowseCard) -> Void) {
         self.cards = cards
@@ -270,6 +276,7 @@ struct LibraryGrid: View {
         self.viewports = viewports
         self.canOpen = canOpen
         self.canPlay = canPlay
+        self.canExplore = canExplore
         self.onPlay = onPlay
         self.onOpen = onOpen
         let target = viewports.viewport(for: viewportKey)?.target(in: cards.map(\.key))
@@ -307,9 +314,31 @@ struct LibraryGrid: View {
     @ViewBuilder
     private func cell(_ card: BrowseCard) -> some View {
         switch layout {
-        case .posters: BrowsePosterCard(card: card, images: images, open: openAction(card))
-        case .wide: BrowseWideCard(card: card, images: images, open: openAction(card), play: playAction(card))
+        case .posters: posterCell(card)
+        case .wide: wideCell(card)
         }
+    }
+
+    @ViewBuilder
+    private func posterCell(_ card: BrowseCard) -> some View {
+        let front = BrowsePosterCard(card: card, images: images, open: openAction(card))
+        if let admitted = exploreAction(card) {
+            front.modifier(TurnablePoster(title: card.title, target: card.route, route: .browse(.libraries),
+                                          cover: card.poster, admitted: admitted))
+        } else {
+            front
+        }
+    }
+
+    private func wideCell(_ card: BrowseCard) -> BrowseWideCard {
+        BrowseWideCard(card: card, images: images, open: openAction(card), play: playAction(card),
+                       canExplore: exploreAction(card))
+    }
+
+    /// Recheck the exact occurrence when the user acts on the reverse.
+    private func exploreAction(_ card: BrowseCard) -> (@MainActor () -> Bool)? {
+        guard canOpen(card), let canExplore else { return nil }
+        return { canExplore(card) }
     }
 
     /// The card's Play, when a player owner is injected and the card opens details.

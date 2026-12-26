@@ -260,11 +260,18 @@ struct BrowseWideCard: View {
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
     var play: (@MainActor () -> Void)? = nil
+    var canExplore: (@MainActor () -> Bool)? = nil
     @ScaledMetric(relativeTo: .headline) private var artWidth: CGFloat = 84
 
     var body: some View {
         HStack(alignment: .top, spacing: 4) {
-            openButton
+            if let canExplore, open != nil {
+                openButton.modifier(TurnablePoster(title: card.title, target: card.route,
+                                                   route: .browse(.libraries), corner: .topLeading,
+                                                   cover: card.poster, admitted: canExplore))
+            } else {
+                openButton
+            }
             if let play {
                 Button(action: play) {
                     Image(systemName: "play.circle")

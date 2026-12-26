@@ -32,8 +32,11 @@ final class HomeCardActionTests: XCTestCase {
         let card = try XCTUnwrap(row.cards.first)
         let open = try XCTUnwrap(actions.open(card))
         let play = try XCTUnwrap(actions.play(card))
+        let connections = actions.connections(card)
+        XCTAssertTrue(connections())
         let unavailable = try XCTUnwrap(row.cards.last)
         XCTAssertNil(actions.open(unavailable))
+        XCTAssertFalse(actions.connections(unavailable)())
         XCTAssertNil(actions.play(unavailable))
         open()
         let route = BrowseDetailRoute(kind: .episode, media: BrowseFixture.id(32), series: BrowseFixture.id(31),
@@ -52,6 +55,7 @@ final class HomeCardActionTests: XCTestCase {
         play()
         navigator.caller = CallerToken(frame: 8, visit: 4, epoch: 1)
         // A button from the leaving view cannot adopt the caller that replaced it.
+        XCTAssertFalse(connections())
         open()
         play()
         for _ in 0..<4 { await Task.yield() }
@@ -60,6 +64,7 @@ final class HomeCardActionTests: XCTestCase {
         navigator.caller = selected.caller
         store.bind(BrowseFixture.authority(account: "another"))
         await model.loadIfNeeded()
+        XCTAssertFalse(connections())
         open()
         play()
         for _ in 0..<4 { await Task.yield() }
@@ -80,6 +85,7 @@ final class HomeCardActionTests: XCTestCase {
         let card = try XCTUnwrap(row.cards.first)
         XCTAssertNil(actions.play(card), "A store without a player uses the detail route")
         let old = try XCTUnwrap(actions.open(card))
+        let oldConnections = actions.connections(card)
         let target = BrowseMediaRef(kind: .episode, media: BrowseFixture.id(49), series: BrowseFixture.id(31),
                                     library: BrowseFixture.shows.id)
         let next = HomeFeedItem(id: card.key, media: card.item.media, title: card.title,
@@ -89,6 +95,7 @@ final class HomeCardActionTests: XCTestCase {
         ]))
         await model.refresh()
         old()
+        XCTAssertFalse(oldConnections())
         XCTAssertTrue(navigator.opened.isEmpty)
         let replacement = try XCTUnwrap(model.presentation.rows.first?.cards.first)
         let open = try XCTUnwrap(actions.open(replacement))

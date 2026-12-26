@@ -65,7 +65,7 @@ struct DetailScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .topLeading) { backButton }
         .overlay(alignment: .topTrailing) {
-            MediaConnectionsButton(route: .detail(model.item))
+            MediaConnectionsButton(route: .detail(model.item), cover: model.content?.hero.poster?.connectionCover)
                 .buttonStyle(.plain)
                 .foregroundStyle(ShellPalette.text)
                 .padding(.horizontal, 12)
@@ -73,6 +73,7 @@ struct DetailScreen: View {
                 .padding(.trailing, 12)
                 .padding(.leading, 68)
         }
+        .connectionsPresentation(.detail(model.item))
         .background { DetailPalette.canvas.ignoresSafeArea() }
         .foregroundStyle(DetailPalette.text)
     }
@@ -97,7 +98,7 @@ struct DetailScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 DetailHeroView(hero: content.hero, title: content.title, images: images)
                 VStack(alignment: .leading, spacing: 18) {
-                    DetailIdentity(content: content, images: images)
+                    DetailIdentity(content: content, images: images, connections: .detail(model.item))
                     if content.kind == .missing {
                         missing(content)
                     } else {
@@ -246,6 +247,7 @@ struct DetailHeroView: View {
 struct DetailIdentity: View {
     let content: DetailContent
     let images: (any DetailImageSource)?
+    var connections: ShellRoute? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Fixed artwork width, as Android's; text grows, the poster does not.
     let posterWidth: CGFloat = 92
@@ -263,6 +265,8 @@ struct DetailIdentity: View {
                               placeholder: content.hero.posterIsStill ? "tv" : "film", images: images)
                     .frame(width: width, height: content.hero.posterIsStill ? width * 9 / 16 : width * 3 / 2)
                     .clipShape(RoundedRectangle(cornerRadius: 3))
+                    .modifier(DetailConnectionsArtwork(route: connections, title: content.title,
+                                                       cover: poster.connectionCover))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(content.title)

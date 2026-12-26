@@ -24,6 +24,15 @@ struct HomeCardActions {
         }
     }
 
+    func connections(_ card: HomeCard) -> @MainActor () -> Bool {
+        let caller = navigator.caller
+        let revision = model.readRevision
+        return {
+            guard navigator.caller == caller, model.readRevision == revision, let route = card.open else { return false }
+            return model.route(row: row, card: card.key) == route
+        }
+    }
+
     func play(_ card: HomeCard) -> (@MainActor () -> Void)? {
         guard let launcher = store.playback, let action = card.play else { return nil }
         let revision = model.readRevision

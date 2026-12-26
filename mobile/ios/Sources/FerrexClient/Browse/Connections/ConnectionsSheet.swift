@@ -1,55 +1,6 @@
 import SwiftUI
 import FerrexPresentationCore
 
-/// The frame owns the path. The sheet owns this visit's response. Returning
-/// from Details reopens the same path and reads it again.
-struct MediaConnectionsButton: View {
-    @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
-    @Environment(BrowseStore.self) private var store: BrowseStore?
-    let route: ShellRoute
-
-    var body: some View {
-        if let shell, let store, let features = store.features, let session = features.session,
-           let origin = MediaConnections.Node.origin(route), ShellRoute(shell.view) == route, shell.view.playback == nil {
-            let caller = shell.view.caller
-            let frame = shell.view.top.id
-            let presented = Binding<MediaConnections.Trail?>(
-                get: {
-                    guard shell.isCurrent(caller), features.session == session,
-                          let trail = features.connectionTrails[frame], trail.origin == origin else { return nil }
-                    return trail
-                },
-                set: { next in
-                    guard next == nil, shell.isCurrent(caller), features.session == session else { return }
-                    features.connectionTrails.remove(frame)
-                })
-            Button {
-                guard shell.isCurrent(caller), features.session == session else { return }
-                features.connectionTrails.set(frame, MediaConnections.Trail(origin: origin))
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label("Connections", systemImage: "point.3.connected.trianglepath.dotted")
-                        .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                }
-                .font(.callout.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Connections")
-            .accessibilityHint("Explore shared credits, paths and suggestions")
-            .accessibilityIdentifier("media-connections")
-            .sheet(item: presented) { trail in
-                if shell.isCurrent(caller), features.session == session {
-                    ConnectionsSheet(trail: trail, features: features, session: session,
-                                     shell: shell, caller: caller, images: store.images,
-                                     close: { presented.wrappedValue = nil })
-                }
-            }
-        }
-    }
-}
-
 /// A new query rebuilds the page even when SwiftUI retains the same sheet.
 struct ConnectionsSheet: View {
     let trail: MediaConnections.Trail
@@ -80,6 +31,14 @@ private struct ConnectionsVisit: View {
     @State private var message: String?
     @State private var busy = true
     @State private var text = ""
+    @State private var turned: MediaConnections.Place?
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var movement: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.22)
+    }
 
     private var current: Bool {
         features.session == session && shell.isCurrent(caller) && trail.visit == visit
@@ -87,7 +46,12 @@ private struct ConnectionsVisit: View {
     }
 
     private func back() {
-        if current && !trail.back() { close() }
+        guard current else { return }
+        if turned != nil {
+            withAnimation(movement) { turned = nil }
+        } else if !trail.back() {
+            close()
+        }
     }
 
     var body: some View {
@@ -99,6 +63,9 @@ private struct ConnectionsVisit: View {
                     ProgressView("Checking your library…")
                 } else if let page {
                     results(page)
+                        .opacity(appeared || reduceMotion ? 1 : 0.65)
+                        .offset(x: appeared || reduceMotion ? 0 : (trail.returning ? -28 : 28))
+                        .onAppear { withAnimation(movement) { appeared = true } }
                 } else {
                     ContentUnavailableView {
                         Label("Connections unavailable", systemImage: "exclamationmark.triangle")
@@ -121,6 +88,7 @@ private struct ConnectionsVisit: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Close", action: close) }
             }
             .accessibilityAction(.escape) { back() }
+            .interactiveDismissDisabled(turned != nil)
         }
         .preferredColorScheme(.dark)
         .tint(ShellPalette.accent)
@@ -139,137 +107,209 @@ private struct ConnectionsVisit: View {
         }
     }
 
+
     private func results(_ page: MediaConnections.Page) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(page.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    if !page.detail.isEmpty { Text(page.detail).foregroundStyle(ShellPalette.muted) }
-                    if let notice = page.notice { Text(notice).foregroundStyle(ShellPalette.accent) }
-                    if let message { Text(message).foregroundStyle(ShellPalette.accent) }
-                    if let hint = page.searchHint {
-                        HStack {
-                            TextField(hint, text: $text)
-                                .textFieldStyle(.roundedBorder)
-                                .autocorrectionDisabled()
-                                .submitLabel(.search)
-                                .onSubmit(search)
-                            Button("Search", action: search)
-                        }
-                    }
-                    actions(page.actions, context: page.title)
+                VStack(alignment: .leading, spacing: 24) {
+                    origin(page)
                     ForEach(page.groups.indices, id: \.self) { i in
-                        section(page.groups[i])
+                        section(page, index: i)
+                            .padding(.horizontal, 16)
                     }
-                    let c = page.coverage
-                    Text("Credits in your library   ·   \(c.moviesWithCredits)/\(c.movies) films   ·   \(c.seriesWithCredits)/\(c.series) series   ·   \(c.episodesWithCredits)/\(c.episodes) episodes   ·   \(c.episodesWithGuests) episodes with guest credits")
-                        .font(.footnote).foregroundStyle(ShellPalette.muted)
+                    coverage(page.coverage).padding(.horizontal, 16)
                 }
-                .padding()
+                .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
-                if let selected = trail.selection {
-                    reader.scrollTo(selected, anchor: .center)
+                if let place = trail.place {
+                    reader.scrollTo(place, anchor: .center)
+                }
+            }
+            .onChange(of: turned) { old, next in
+                withAnimation(movement) {
+                    if let next {
+                        reader.scrollTo(Expansion(place: next), anchor: .bottom)
+                    } else if let old {
+                        reader.scrollTo(old, anchor: .center)
+                    }
                 }
             }
         }
+    }
+
+    private struct Expansion: Hashable {
+        let place: MediaConnections.Place
+    }
+
+    private func origin(_ page: MediaConnections.Page) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 14) {
+                if let cover = trail.cover, !type.isAccessibilitySize {
+                    let landscape = cover.category != .poster
+                    let width: CGFloat = landscape ? 88 : 54
+                    BrowseArtwork(key: cover, images: images, width: width)
+                        .frame(width: width, height: landscape ? 50 : 81)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .rotation3DEffect(.degrees(appeared || reduceMotion ? 0 : (trail.returning ? 36 : -36)),
+                                          axis: (x: 0, y: 1, z: 0))
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    if page.detail == ConnectionCopy.related {
+                        Text("What to watch after").font(.subheadline.weight(.medium)).foregroundStyle(ShellPalette.accent)
+                    }
+                    Text(page.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    if !page.detail.isEmpty && page.detail != ConnectionCopy.related {
+                        Text(page.detail).font(.subheadline).foregroundStyle(ShellPalette.muted)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let notice = page.notice { Text(notice).foregroundStyle(ShellPalette.accent) }
+            if let message { Text(message).foregroundStyle(ShellPalette.accent) }
+            if let hint = page.searchHint {
+                ViewThatFits(in: .horizontal) {
+                    HStack { field(hint); searchButton.fixedSize() }
+                    VStack(alignment: .leading) { field(hint); searchButton }
+                }
+            }
+            actions(page.actions, context: page.title)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ConnectionStyle.wash)
+    }
+
+    private func field(_ hint: String) -> some View {
+        TextField(hint, text: $text)
+            .textFieldStyle(.roundedBorder)
+            .autocorrectionDisabled()
+            .submitLabel(.search)
+            .onSubmit(search)
+    }
+
+    private var searchButton: some View {
+        Button("Search", action: search).frame(minHeight: 44)
     }
 
     private func search() {
         if current && !busy { trail.read(trail.query.searching(text)) }
     }
 
-    private func actions(_ choices: [MediaConnections.Action], context: String) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading) {
-            ForEach(choices.indices, id: \.self) { i in
-                let choice = choices[i]
-                Button {
-                    if current && !busy { trail.read(choice.request) }
-                } label: {
-                    Text(choice.label).multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("\(choice.label), \(context)")
+    @ViewBuilder
+    private func actions(_ choices: [MediaConnections.Action], context: String,
+                         from place: MediaConnections.Place? = nil, card: MediaConnections.Card? = nil) -> some View {
+        if !choices.isEmpty {
+            ConnectionActions(choices: choices, context: context, card: card) { request in
+                if current && !busy { trail.read(request, from: place, card: card?.open) }
             }
         }
     }
 
-    private func section(_ group: MediaConnections.Group) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider().overlay(ShellPalette.line)
-            Text(kindLabel(group.kind)).font(.caption.weight(.bold)).foregroundStyle(ShellPalette.accent)
-            Text(group.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            if !group.detail.isEmpty { Text(group.detail).foregroundStyle(ShellPalette.muted) }
-            if !group.actions.isEmpty { actions(group.actions, context: group.title) }
+    private func section(_ page: MediaConnections.Page, index: Int) -> some View {
+        let group = page.groups[index]
+        return VStack(alignment: .leading, spacing: 10) {
+            ConnectionHeading(group: group, index: index, count: page.groups.count, title: page.title)
+            ForEach(group.items.indices, id: \.self) { i in
+                row(page, group: index, item: i)
+            }
+            if !group.items.isEmpty && (!group.actions.isEmpty || group.interest != nil) {
+                Divider().overlay(ShellPalette.line)
+            }
+            actions(group.actions, context: group.title)
             if let change = group.interest, session.fullAccess {
-                let label = change.follow ? "Follow this reason" : "Unfollow"
+                let label = change.follow ? "Follow this connection" : "Unfollow"
                 Button { follow(change) } label: {
-                    Label(label, systemImage: change.follow ? "plus.circle" : "minus.circle").frame(minHeight: 44)
+                    Label(label, systemImage: change.follow ? "bookmark" : "bookmark.slash")
+                        .font(.callout.weight(.semibold)).frame(minHeight: 44)
                 }
                 .accessibilityLabel("\(label), \(group.title)")
             }
-            ForEach(group.items.indices, id: \.self) { i in
-                let item = group.items[i]
-                if let route = item.open?.route {
-                    card(item).id(route)
-                } else {
-                    card(item)
-                }
-            }
         }
     }
 
-    private func kindLabel(_ kind: String) -> String {
-        switch kind {
-        case "shared": "IN COMMON"
-        case "credits": "CREDITS"
-        case "path": "CREDIT PATH"
-        case "interest": "FOLLOWING"
-        case "choice": "CHOICES"
-        default: "SUGGESTIONS"
-        }
-    }
-
-    private func card(_ card: MediaConnections.Card) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 12) {
-                if let link = card.open, let poster = link.poster {
-                    BrowseArtwork(key: poster, images: images, width: 66)
-                        .frame(width: 66, height: poster.category == .episode ? 40 : 99)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+    private func row(_ page: MediaConnections.Page, group index: Int, item position: Int) -> some View {
+        let group = page.groups[index]
+        let card = group.items[position]
+        let place = MediaConnections.Place(group: index, item: position, route: card.open?.route)
+        let path = group.kind == "path"
+        let canTurn = !path && card.open?.route != nil && !card.actions.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                if path { ConnectionStep(index: position, count: group.items.count) }
+                VStack(alignment: .leading, spacing: 8) {
+                    ConnectionTitle(card: card, images: images, canTurn: canTurn, expanded: turned == place,
+                                    turn: { toggle(place) }, details: { open(card, at: place) })
+                    if !canTurn { actions(card.actions, context: card.title, from: place, card: card) }
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(card.title).font(.headline)
-                    if !card.subtitle.isEmpty {
-                        Text(card.subtitle).font(.subheadline).foregroundStyle(ShellPalette.muted)
-                    }
-                    ForEach(card.reasons.indices, id: \.self) { i in Text(card.reasons[i]).font(.callout) }
-                    if let route = card.open?.route {
-                        Button {
-                            guard current && !busy, session.scope.permits(route.library.value) else { return }
-                            trail.selection = route
-                            if !shell.open(.detail(item: route.item), caller: caller, title: card.title) {
-                                trail.selection = nil
-                                message = "This title couldn’t be opened. Check access and try another result."
-                            }
-                        } label: {
-                            Label("Details", systemImage: "chevron.right.circle").frame(minHeight: 44)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    ZStack {
+                        ShellPalette.bar
+                        if canTurn, let poster = card.open?.poster {
+                            BrowseArtwork(key: poster, images: images, width: 92)
+                                .opacity(0.22)
+                                .mask(LinearGradient(colors: [.white, .white.opacity(0.18), .clear],
+                                                     startPoint: .leading, endPoint: .trailing))
                         }
-                        .accessibilityLabel("Details for \(card.title)")
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+                .overlay {
+                    if turned == place {
+                        RoundedRectangle(cornerRadius: 14).strokeBorder(ShellPalette.accent, lineWidth: 1.5)
                     }
                 }
             }
-            if !card.actions.isEmpty { actions(card.actions, context: card.title) }
+            .fixedSize(horizontal: false, vertical: true)
+            .id(place)
+            if canTurn && turned == place {
+                ConnectionReverse(card: card, origin: page.title, reason: group.title) {
+                    actions(card.actions, context: card.title, from: place, card: card)
+                }
+                .padding(.bottom, 6)
+                .id(Expansion(place: place))
+                .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+            }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ShellPalette.bar, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func toggle(_ place: MediaConnections.Place) {
+        guard current, !busy else { return }
+        withAnimation(movement) { turned = turned == place ? nil : place }
+    }
+
+    private func open(_ card: MediaConnections.Card, at place: MediaConnections.Place) {
+        guard current, !busy, let route = place.route, session.scope.permits(route.library.value) else { return }
+        trail.place = place
+        trail.selection = route
+        if !shell.open(.detail(item: route.item), caller: caller, title: card.title) {
+            trail.place = nil
+            trail.selection = nil
+            message = "This title couldn’t be opened. Check access and try another result."
+        }
+    }
+
+    private func coverage(_ c: MediaConnections.Coverage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider().overlay(ShellPalette.line)
+            Text("Credits in your library").font(.footnote.weight(.semibold))
+            if c.movies > 0 { Text("\(c.moviesWithCredits)/\(c.movies) films") }
+            if c.series > 0 { Text("\(c.seriesWithCredits)/\(c.series) series") }
+            if c.episodes > 0 {
+                Text("\(c.episodesWithCredits)/\(c.episodes) episodes · \(c.episodesWithGuests) episodes with guest credits")
+            }
+            if c.movies + c.series + c.episodes == 0 { Text("No title credits available") }
+        }
+        .font(.footnote)
+        .foregroundStyle(ShellPalette.muted)
     }
 
     private func follow(_ change: MediaConnections.Interest) {
-        guard current, !busy else { return }
+        guard current, !busy, session.fullAccess else { return }
+        turned = nil
         busy = true
         Task {
             guard current else { return }

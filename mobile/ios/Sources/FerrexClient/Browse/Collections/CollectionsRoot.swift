@@ -85,6 +85,7 @@ private struct CollectionList: View {
                     Section(header.title) {
                         if let collection {
                             MediaConnectionsButton(route: .collections(collection))
+                                .connectionsPresentation(.collections(collection))
                         }
                         if let value = header.visibility, let audience = ItemVisibility(rawValue: value) {
                             if header.owned, session.fullAccess {

@@ -58,6 +58,7 @@ struct HomeScreen: View {
             .refreshable { await model.refresh() }
         }
         .background(BrowsePalette.canvas)
+        .connectionsPresentation(.browse(.home))
         .task(id: model.readRevision) { await model.loadIfNeeded() }
     }
 
@@ -114,9 +115,13 @@ struct HomeRowView: View {
                         Group {
                             if row.kind == .continueWatching {
                                 HomeContinueCard(card: card, images: store.images, open: actions.open(card),
-                                                 hasPlayer: store.playback != nil, play: actions.play(card))
+                                                 hasPlayer: store.playback != nil, play: actions.play(card),
+                                                 canExplore: actions.connections(card))
                             } else {
                                 HomePosterCard(card: card, images: store.images, open: actions.open(card))
+                                    .modifier(TurnablePoster(title: card.title, target: card.open,
+                                                             route: .browse(.home), cover: card.poster,
+                                                             admitted: actions.connections(card)))
                             }
                         }
                         .onAppear { model.setVisible(true, row: row.key, card: card.key) }
@@ -260,6 +265,7 @@ struct HomeContinueCard: View {
     let open: (@MainActor () -> Void)?
     let hasPlayer: Bool
     let play: (@MainActor () -> Void)?
+    var canExplore: (@MainActor () -> Bool)? = nil
     /// Grows with Dynamic Type (to twice its size) so titles keep their lines.
     @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 248
 
@@ -301,6 +307,9 @@ struct HomeContinueCard: View {
                 .filter { !$0.isEmpty }.joined(separator: ", "))
             .accessibilityHint(card.availability.message ?? "Opens details")
             .accessibilityAddTraits(.isButton)
+            .modifier(TurnablePoster(title: card.title, target: canExplore == nil ? nil : card.open,
+                                     route: .browse(.home), cover: card.poster,
+                                     admitted: { canExplore?() == true }))
             if hasPlayer, let label = card.playLabel {
                 Button { play?() } label: {
                     Label(label, systemImage: "play.fill")

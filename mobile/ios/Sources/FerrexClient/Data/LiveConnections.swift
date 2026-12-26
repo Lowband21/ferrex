@@ -149,6 +149,13 @@ enum MediaConnections {
         let data: Value
     }
 
+    /// A route may occur under multiple reasons on the same page.
+    struct Place: Hashable {
+        let group: Int
+        let item: Int
+        let route: BrowseDetailRoute?
+    }
+
     /// Frame memory holds choices only. Every return reads the page again.
     @MainActor
     @Observable
@@ -157,19 +164,33 @@ enum MediaConnections {
         let origin: Node
         private(set) var query: Query
         private(set) var visit = UUID()
-        private var previous: [Query] = []
+        private var previous: [(query: Query, place: Place?, cover: BrowseImageKey?)] = []
+        private(set) var cover: BrowseImageKey?
+        private(set) var returning = false
+        var place: Place?
         var selection: BrowseDetailRoute?
 
-        init(origin: Node) {
+        init(origin: Node, cover: BrowseImageKey? = nil) {
             self.origin = origin
+            self.cover = origin.work == nil ? nil : cover
             query = Query(source: origin)
         }
 
-        func read(_ next: Query) {
+        func read(_ next: Query, from source: Place? = nil, card: Link? = nil) {
             selection = nil
+            returning = false
+            place = nil
             if next != query {
                 if previous.count >= 48 { previous.removeFirst() }
-                previous.append(query)
+                previous.append((query, source, cover))
+                // Retain only the artwork key tied to this exact work. The
+                // new read supplies all titles, actions and evidence.
+                if next.source != query.source {
+                    cover = nil
+                    if let card, card.route != nil, next.source.work == card.mediaId {
+                        cover = card.poster
+                    }
+                }
                 query = next
             }
             visit = UUID()
@@ -178,7 +199,10 @@ enum MediaConnections {
         func back() -> Bool {
             guard let prior = previous.popLast() else { return false }
             selection = nil
-            query = prior
+            query = prior.query
+            place = prior.place
+            cover = prior.cover
+            returning = true
             visit = UUID()
             return true
         }

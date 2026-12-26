@@ -91,6 +91,158 @@ final class LiveConnectionsTests: XCTestCase {
         XCTAssertNil(trail.selection)
     }
 
+    @MainActor
+    func testPosterAdmissionIsBoundToItsFrameGrantAndLibrary() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        shell.select(.home)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        let features = fixture.data.features
+        store.features = features
+        let entry = try XCTUnwrap(ConnectionEntry(shell, store, route: .browse(.home)))
+        let target = BrowseDetailRoute(kind: .movie, media: try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101))),
+                                       library: try XCTUnwrap(BrowseID(CorpusSession.movies)))
+        let unavailable = BrowseDetailRoute(kind: .movie, media: target.media,
+                                            library: try XCTUnwrap(BrowseID(LibraryFixtures.id(0x999))))
+        entry.open(unavailable)
+        XCTAssertNil(features.connectionTrails[shell.view.top.id])
+        let cover = BrowseImageKey(iid: LibraryFixtures.id(0x600), category: .poster)
+        entry.open(target, cover: cover)
+        let path = try XCTUnwrap(features.connectionTrails[shell.view.top.id])
+        XCTAssertEqual(path.origin, MediaConnections.Node.origin(.detail(target.item)))
+        XCTAssertEqual(path.cover, cover)
+        let at = MediaConnections.Place(group: 2, item: 1, route: target)
+        var next = path.query
+        next.view = "credits"
+        path.read(next, from: at)
+        XCTAssertNil(path.place)
+        XCTAssertEqual(path.cover, cover)
+        let link = MediaConnections.Link(mediaId: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x102)))],
+                                         libraryId: target.library, seriesId: nil, seasonId: nil,
+                                         posterIid: BrowseID(LibraryFixtures.id(0x601)))
+        path.read(.init(source: .init(work: link.mediaId)), card: link)
+        XCTAssertNotNil(path.cover)
+        XCTAssertEqual(path.cover, link.poster)
+        path.read(.init(source: .init(person: 42)), card: link)
+        XCTAssertNil(path.cover)
+        XCTAssertTrue(path.back())
+        XCTAssertEqual(path.cover, link.poster)
+        XCTAssertTrue(path.back())
+        XCTAssertEqual(path.cover, cover)
+        XCTAssertTrue(path.back())
+        XCTAssertTrue(path.returning)
+        XCTAssertEqual(path.place, at)
+        entry.open(target)
+        XCTAssertTrue(features.connectionTrails[shell.view.top.id] === path)
+        shell.select(.libraries)
+        entry.open(target)
+        XCTAssertNil(features.connectionTrails[shell.view.top.id])
+        let grid = try XCTUnwrap(ConnectionEntry(shell, store, route: .browse(.libraries)))
+        fixture.data.follow(.ready(CorpusSession.identity(policy: 8)))
+        grid.open(target)
+        XCTAssertNil(features.connectionTrails[shell.view.top.id])
+        XCTAssertTrue(fixture.json.requests.isEmpty)
+    }
+
+    @MainActor
+    func testTwoPickEvidenceKeepsTheTitleAndTheWholeActionLabel() throws {
+        let pick = MediaConnections.Node(work: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101)))])
+        let other = MediaConnections.Node(work: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x102)))])
+        let left = MediaConnections.Query(source: pick, other: other, topic: "credit:one")
+        let right = MediaConnections.Query(source: pick, other: other, topic: "credit:two")
+        let card = MediaConnections.Card(title: "A third film", subtitle: "116 min", reasons: [
+            "The Dunes · Part I · Ash Lane · Director", "After Hours · Rey Shore · Cast"
+        ], open: nil, actions: [
+            .init(label: "Ash Lane · Director", request: left), .init(label: "Rey Shore · Cast", request: right)
+        ])
+        XCTAssertEqual(card.evidenceSource(card.reasons[0]), "The Dunes · Part I")
+        XCTAssertEqual(card.evidenceSource(card.reasons[1]), "After Hours")
+        XCTAssertNil(card.evidenceSource("Part I · Cast"))
+        XCTAssertNil(card.evidenceSource("Ash Lane · Director"))
+
+        let original = MediaConnections.Trail(origin: pick)
+        let place = MediaConnections.Place(group: 1, item: 2, route: nil)
+        original.read(right, from: place)
+        let firstVisit = original.visit
+        original.read(left)
+        XCTAssertNotEqual(original.visit, firstVisit)
+        XCTAssertTrue(original.back())
+        XCTAssertEqual(original.query, right)
+        XCTAssertTrue(original.back())
+        XCTAssertEqual(original.place, place)
+        XCTAssertNil(original.query.topic)
+    }
+
+    @MainActor
+    func testCreditWordingRequiresTheExactCreditAndActionTarget() throws {
+        func credit(_ title: String, _ detail: String) -> MediaConnections.Group {
+            .init(kind: "credits", title: title, detail: detail, items: [], actions: [], interest: nil)
+        }
+        let direction = ConnectionCopy.heading(credit("Lisa Cholodenko · Director", "Shared credit"))
+        XCTAssertEqual(direction?.lead, "Also directed by")
+        XCTAssertEqual(direction?.title, "Lisa Cholodenko")
+        XCTAssertNil(ConnectionCopy.heading(credit("Lisa Cholodenko · Director", "Two of four titles")))
+        XCTAssertNil(ConnectionCopy.heading(credit("Unfamiliar job", "Shared credit")))
+        let work = ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101)))]
+        let link = MediaConnections.Link(mediaId: work, libraryId: try XCTUnwrap(BrowseID(CorpusSession.movies)),
+                                         seriesId: nil, seasonId: nil, posterIid: nil)
+        let card = MediaConnections.Card(title: "Arrival", subtitle: "", reasons: [], open: link, actions: [])
+        let exact = MediaConnections.Action(label: "Explore", request: .init(source: .init(work: work)))
+        let other = MediaConnections.Action(label: "Explore", request: .init(source: .init(person: 42)))
+        XCTAssertEqual(ConnectionCopy.action(exact, card: card), "Start from Arrival")
+        XCTAssertEqual(ConnectionCopy.action(other, card: card), "Explore")
+    }
+
+    @MainActor
+    func testPosterAndReverseFitAtPhoneAndAccessibilityWidths() throws {
+        let link = MediaConnections.Link(mediaId: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101)))],
+            libraryId: try XCTUnwrap(BrowseID(CorpusSession.movies)), seriesId: nil, seasonId: nil, posterIid: nil)
+        let request = MediaConnections.Query(source: .init(work: link.mediaId))
+        let card = MediaConnections.Card(title: "A long title from the library", subtitle: "2016 · 116 min",
+            reasons: ["Science Fiction", "Original music"], open: link,
+            actions: [.init(label: "Explore", request: request)])
+        let images = BrowseFixtureImages()
+        for (width, size) in [(CGFloat(390), DynamicTypeSize.large), (CGFloat(320), .accessibility2)] {
+            var frontHeight = 0
+            for expanded in [false, true] {
+                let view = VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ConnectionTitle(card: card, images: images, canTurn: true, expanded: expanded,
+                                        turn: {}, details: {})
+                    }
+                    .padding(12)
+                    .background(ShellPalette.bar, in: RoundedRectangle(cornerRadius: 14))
+                    if expanded {
+                        ConnectionReverse(card: card, origin: "Another film", reason: "Shared director") {
+                            ConnectionActions(choices: card.actions, context: card.title, card: card, read: { _ in })
+                        }
+                    }
+                }
+                .padding(16)
+                .background(ShellPalette.canvas)
+                .foregroundStyle(ShellPalette.text)
+                .environment(\.dynamicTypeSize, size)
+                .fixedSize(horizontal: false, vertical: true)
+                let renderer = ImageRenderer(content: view)
+                renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+                renderer.scale = 1
+                let image = try XCTUnwrap(renderer.uiImage)
+                XCTAssertLessThanOrEqual(image.size.width, width + 1)
+                XCTAssertGreaterThan(image.size.height, 150)
+                if expanded {
+                    XCTAssertGreaterThan(Int(image.size.height), frontHeight + 100)
+                } else {
+                    frontHeight = Int(image.size.height)
+                }
+                let capture = XCTAttachment(image: image)
+                capture.name = "Connections \(Int(width)) \(expanded ? "reverse" : "front")"
+                capture.lifetime = .keepAlways
+                add(capture)
+            }
+        }
+    }
+
     private let pagePath = "api/v1/discovery/connections"
     private let followPath = "api/v1/discovery/interests"
 
