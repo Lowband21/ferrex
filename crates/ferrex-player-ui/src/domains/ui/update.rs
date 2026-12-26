@@ -68,6 +68,17 @@ fn update_ui_inner(
                 super::connections::Message::Back,
             );
         }
+        if state.domains.player.state.story.open
+            && matches!(
+                state.domains.ui.state.view,
+                super::types::ViewState::Player
+            )
+        {
+            return crate::domains::player::update::update_player(
+                state,
+                crate::domains::player::messages::PlayerMessage::NavigateBack,
+            );
+        }
         if super::catalog::handles_back(state) {
             return super::catalog::back(state);
         }
@@ -169,6 +180,9 @@ fn update_ui_inner(
         UiMessage::Artwork(msg) => super::artwork::update(state, msg),
         UiMessage::Sharing(msg) => super::sharing::update(state, msg),
         UiMessage::Catalog(msg) => super::catalog::update(state, msg),
+        UiMessage::Story(msg) => {
+            crate::domains::player::story::update(state, msg)
+        }
         UiMessage::BulkWatch(msg) => super::bulk_watch::update(state, msg),
         UiMessage::Connections(msg) => super::connections::update(state, msg),
         UiMessage::Exploration(msg) => super::exploration::update(state, msg),

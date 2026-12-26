@@ -748,6 +748,49 @@ class RemoteAdapterCancellationTest {
         }
     }
 
+    @Test fun storyReplaysOnlyBindTheSettledPartyOccurrenceAndLiveClock() = runTest(dispatcher) {
+        val host = host(backgroundScope, native = true)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        var now = 1_000_000L
+        val media = PartyMedia(id(), id(), true, "Episode", 60_000_000u)
+        val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Episode, 3.0, false, "synthetic")
+        val room = PartySnapshot(id(), media, PartyProgramme(id(), null, 1u, emptyList(), false), null,
+            screens().map { it.copy(health = PartyHealth.READY) }, true, false,
+            PlaybackTimeline(boot, 0u, 13_000_000u, 0), 4u, 10u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
+            { error("No handoff") }, {}, { _, _ -> }, deviceState("guest", true, false, 1_000_000u, null),
+            sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, now, now, 0, 13_000_000L,
+                false, true, false, true, 1f, 1f, null) })
+        val party = WatchParty(host, backgroundScope, { clock }, { now }, playerPort(host) { route },
+            { sent.add(it as ClientFrame.Intent) }, adapter)
+        adapter.party = party
+        try {
+            party.welcome(boot, 2u)
+            party.join("ABC234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            assertNull(party.storyRoom())
+            now += 30_000
+            adapter.sample(null)
+            assertTrue(adapter.sharedObservation())
+            val observed = requireNotNull(party.storyRoom())
+            assertTrue(observed.matches(media.file, 13_000))
+            assertEquals(observed, party.storyRoom())
+            assertEquals(now, observed.clock.nowUs())
+            party.receive(PartyEvent.Changed(room.copy(sequence = 11u, members = room.members.map {
+                if (it.yours) it else it.copy(health = PartyHealth.RECONNECTING)
+            })))
+            assertNull(party.storyRoom())
+            party.disconnect()
+            assertFalse(adapter.sharedObservation())
+            assertNull(party.storyRoom())
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
     @Test fun watchPartyReclaimsThePlayingOutputAndHonorsAPauseMissedWhileOffline() = runTest(dispatcher) {
         val host = host(backgroundScope, native = true)
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }

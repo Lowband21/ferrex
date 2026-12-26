@@ -230,10 +230,9 @@ impl Runtime {
         self.transfer_checkpoint = None;
         self.transfer_input_waiting = false;
     }
-    /// All inputs which resume or mutate the transferring source share this gate.
-    /// While IO owns the driver, the pending flag keeps later inputs behind it.
-    pub fn input_requires_transfer_resolution(&mut self) -> bool {
-        let active = self.transfer_admission
+    /// Inspect ownership without starting another transfer read.
+    pub(crate) fn transfer_in_progress(&self) -> bool {
+        self.transfer_admission
             || self.transfer_work.is_some()
             || self.transfer_join_running
             || self
@@ -241,7 +240,12 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|d| d.active_transfer().is_some())
             || (!self.transfer_queue.is_empty())
-            || (self.driver.is_none() && self.transfer_input_waiting);
+            || (self.driver.is_none() && self.transfer_input_waiting)
+    }
+    /// All inputs which resume or mutate the transferring source share this gate.
+    /// While IO owns the driver, the pending flag keeps later inputs behind it.
+    pub fn input_requires_transfer_resolution(&mut self) -> bool {
+        let active = self.transfer_in_progress();
         if active {
             self.transfer_input_waiting = true;
             self.next_transfer_read = Instant::now();

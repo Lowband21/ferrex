@@ -11,6 +11,7 @@ pub mod scan_intents;
 pub mod sections;
 pub mod server_playback;
 pub mod state;
+pub mod story;
 pub mod subtitles;
 pub mod update;
 pub mod workspace;
@@ -48,6 +49,7 @@ pub struct SettingsDomain {
     pub profile: state::ProfileState,
     pub preferences: state::PreferencesState,
     pub subtitles: subtitles::StateData,
+    pub story: story::StateData,
     pub device_management_state: DeviceManagementState,
 
     /// Playback settings section state.
@@ -78,6 +80,7 @@ impl SettingsDomain {
             profile: state.profile,
             preferences: state.preferences,
             subtitles: Default::default(),
+            story: Default::default(),
             device_management_state: state.device_management_state,
             playback: state.playback,
             display: state.display,
@@ -99,12 +102,14 @@ impl SettingsDomain {
                 self.current_section = SettingsSection::Profile;
                 self.workspace = Default::default();
                 self.subtitles = Default::default();
+                self.story = Default::default();
                 self.user_permissions = Some(permissions.clone());
                 Task::none()
             }
             CrossDomainEvent::UserLoggedOut => {
                 self.workspace = Default::default();
                 self.subtitles = Default::default();
+                self.story = Default::default();
                 self.user_permissions = None;
                 Task::none()
             }

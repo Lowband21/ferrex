@@ -1,4 +1,4 @@
-use super::party_progress::PartyProgress;
+use super::{StoryParty, party_progress::PartyProgress};
 use ferrex_remote_core::{
     Effect, Event, HubCore, LinkId, Now, hub::PartyCheck, wire::*,
 };
@@ -7,8 +7,9 @@ use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Notify, Semaphore, mpsc, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 type NameSlot = Arc<Mutex<Option<Text>>>;
+type StoryRead = (DeviceKey, oneshot::Sender<Option<StoryParty>>);
 type SecurityLinks = Arc<
     Mutex<
         BTreeMap<
@@ -23,6 +24,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug)]
 pub struct RemoteHub {
     tx: mpsc::Sender<Input>,
+    stories: mpsc::Sender<StoryRead>,
     pub(crate) party_progress: PartyProgress,
     security: SecurityLinks,
     revoked: Arc<Notify>,
@@ -49,9 +51,18 @@ enum Input {
         decision: Option<super::party::Access>,
     },
 }
+/// Internal socket identity. Never print auth session IDs in actor traces.
+#[derive(Clone, Copy)]
+struct SocketLogin(Uuid);
+impl std::fmt::Debug for SocketLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SocketLogin(..)")
+    }
+}
 #[derive(Debug)]
 struct Output {
     key: DeviceKey,
+    login: SocketLogin,
     commands: mpsc::Sender<ServerFrame>,
     checks: mpsc::Sender<PartyCheck>,
     roster: watch::Sender<Option<Roster>>,
@@ -61,6 +72,7 @@ struct Output {
 pub(super) struct Registration {
     pub link: LinkId,
     pub key: DeviceKey,
+    login: SocketLogin,
     pub terminal: watch::Sender<Option<ErrorCode>>,
     pub observed: watch::Receiver<Option<ErrorCode>>,
     pub display_name: NameSlot,
@@ -80,6 +92,7 @@ pub struct Incoming {
 impl RemoteHub {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel(256);
+        let (stories, reads) = mpsc::channel(32);
         let shutdown = CancellationToken::new();
         let clock = Instant::now();
         let security = SecurityLinks::default();
@@ -87,7 +100,7 @@ impl RemoteHub {
         let cached_revocations = Arc::new(Mutex::new(BTreeMap::new()));
         let party_progress = PartyProgress::default();
         tokio::spawn(run(
-            rx,
+            (rx, reads),
             party_progress.clone(),
             security.clone(),
             revoked.clone(),
@@ -97,6 +110,7 @@ impl RemoteHub {
         ));
         Self {
             tx,
+            stories,
             party_progress,
             security,
             revoked,
@@ -111,11 +125,22 @@ impl RemoteHub {
     #[cfg(test)]
     pub(super) fn congested_for_test() -> (Self, impl Send, Arc<Notify>) {
         let (tx, rx) = mpsc::channel(1);
+        let (stories, reads) = mpsc::channel(1);
+        stories
+            .try_send((
+                DeviceKey {
+                    account_id: Uuid::new_v4(),
+                    client_device_id: Uuid::new_v4(),
+                },
+                oneshot::channel().0,
+            ))
+            .unwrap();
         tx.try_send(Input::Event(Event::Tick)).unwrap();
         let entered = Arc::new(Notify::new());
         (
             Self {
                 tx,
+                stories,
                 party_progress: PartyProgress::default(),
                 security: SecurityLinks::default(),
                 revoked: Arc::new(Notify::new()),
@@ -125,7 +150,7 @@ impl RemoteHub {
                 serialization: Arc::new(Semaphore::new(64)),
                 attach_entered: Some(entered.clone()),
             },
-            rx,
+            (rx, reads),
             entered,
         )
     }
@@ -177,6 +202,21 @@ impl RemoteHub {
     pub async fn event(&self, event: Event) -> bool {
         self.tx.send(Input::Event(event)).await.is_ok()
     }
+
+    /// An optional recap must leave ordinary transport responsive. A busy
+    /// actor or a closing socket simply means no usable snapshot.
+    pub async fn story_party(&self, key: DeviceKey) -> Option<StoryParty> {
+        let (reply, receive) = oneshot::channel();
+        self.stories.try_send((key, reply)).ok()?;
+        tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => None,
+            result = tokio::time::timeout(Duration::from_secs(1), receive) => {
+                result.ok()?.ok()?
+            }
+        }
+    }
+
     pub(super) async fn party_access(
         &self,
         link: LinkId,
@@ -214,7 +254,7 @@ impl RemoteHub {
         }
         self.revoked.notify_one();
     }
-    pub(super) fn register(&self, key: DeviceKey) -> Registration {
+    pub(super) fn register(&self, key: DeviceKey, login: Uuid) -> Registration {
         let link = LinkId(Uuid::new_v4());
         let (terminal, observed) = watch::channel(None);
         let display_name = NameSlot::default();
@@ -223,6 +263,7 @@ impl RemoteHub {
         Registration {
             link,
             key,
+            login: SocketLogin(login),
             terminal,
             observed,
             display_name,
@@ -263,6 +304,7 @@ impl RemoteHub {
                 display_name: registration.display_name.clone(),
                 output: Output {
                     key,
+                    login: registration.login,
                     commands,
                     checks,
                     roster,
@@ -279,8 +321,33 @@ impl RemoteHub {
         })
     }
 }
+fn story_snapshot(
+    core: &HubCore,
+    key: DeviceKey,
+    now_us: u64,
+    outputs: &BTreeMap<LinkId, Output>,
+    security: &SecurityLinks,
+    revoked: &Mutex<BTreeMap<DeviceKey, bool>>,
+) -> Option<StoryParty> {
+    let revoked = revoked.lock().unwrap();
+    let registered = security.lock().unwrap();
+    core.story_party(key, now_us, |member, link| {
+        let out = outputs.get(&link)?;
+        (revoked.get(&member) == Some(&false)
+            && registered.get(&link).is_some_and(|(key, terminal, _)| {
+                *key == member && terminal.borrow().is_none()
+            })
+            && out.key == member
+            && out.terminal.borrow().is_none()
+            && !out.commands.is_closed()
+            && !out.checks.is_closed()
+            && !out.roster.is_closed())
+        .then_some(out.login.0)
+    })
+}
+
 async fn run(
-    mut rx: mpsc::Receiver<Input>,
+    (mut rx, mut stories): (mpsc::Receiver<Input>, mpsc::Receiver<StoryRead>),
     party_progress: PartyProgress,
     security: SecurityLinks,
     revoked: Arc<Notify>,
@@ -338,6 +405,18 @@ async fn run(
                     party_progress.expire(last_sweep);
                 }
                 vec![Event::Tick]
+            }
+            // Reads have their own bounded queue. They cannot crowd out
+            // transport, presence ticks or committed revocations.
+            Some((key, reply)) = stories.recv() => {
+                if !reply.is_closed() {
+                    let now = clock.elapsed().as_micros() as u64;
+                    let result = story_snapshot(
+                        &core, key, now, &outputs, &security, &cached_revocations,
+                    );
+                    let _ = reply.send(result);
+                }
+                continue;
             }
         };
         let mut events = VecDeque::from(events);
@@ -418,6 +497,9 @@ async fn run(
 }
 
 #[cfg(test)]
+mod story_tests;
+
+#[cfg(test)]
 mod registration_tests {
     use super::*;
     #[tokio::test]
@@ -429,7 +511,7 @@ mod registration_tests {
             client_device_id: Uuid::new_v4(),
         };
         let registrations: Vec<_> =
-            (0..80).map(|_| hub.register(key)).collect();
+            (0..80).map(|_| hub.register(key, Uuid::new_v4())).collect();
         assert_eq!(hub.security.lock().unwrap().len(), 80);
         assert!(registrations.iter().all(|r| r.observed.borrow().is_none()));
         drop(registrations);
@@ -448,10 +530,13 @@ mod device_count_tests {
         let account_id = Uuid::new_v4();
         let mut attached = Vec::new();
         for _ in 0..80 {
-            let registration = hub.register(DeviceKey {
-                account_id,
-                client_device_id: Uuid::new_v4(),
-            });
+            let registration = hub.register(
+                DeviceKey {
+                    account_id,
+                    client_device_id: Uuid::new_v4(),
+                },
+                Uuid::new_v4(),
+            );
             let incoming = hub
                 .attach(
                     &registration,

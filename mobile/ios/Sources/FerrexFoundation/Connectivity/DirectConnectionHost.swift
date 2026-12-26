@@ -23,6 +23,9 @@ public final class DirectConnectionHost {
     private var pathObserver: PlaybackDirectPaths?
     private var route: URL?
     private var session: BoundedRequestSession?
+    /// Compiling a replay or matching an edition can outlive the ordinary
+    /// two-minute deadline. Keep its route ownership and revocation identical.
+    private var storySession: BoundedRequestSession?
     /// Long-lived sockets get their own session: the request session's
     /// 120-second resource timeout would end them.
     private var socketSession: URLSession?
@@ -52,6 +55,8 @@ public final class DirectConnectionHost {
         bridge = nil
         session?.invalidateAndCancel()
         session = nil
+        storySession?.invalidateAndCancel()
+        storySession = nil
         socketSession?.invalidateAndCancel()
         socketSession = nil
         route = nil
@@ -125,6 +130,12 @@ public final class DirectConnectionHost {
             configuration.timeoutIntervalForRequest = 30
             configuration.timeoutIntervalForResource = 120
             session = BoundedRequestSession(configuration: configuration)
+            let story = configuration.copy() as! URLSessionConfiguration
+            story.timeoutIntervalForRequest = 600
+            // A comparison reads both cuts (up to five minutes each) and
+            // allows an hour for the cancellable picture and sound match.
+            story.timeoutIntervalForResource = 4_200
+            storySession = BoundedRequestSession(configuration: story)
             let sockets = configuration.copy() as! URLSessionConfiguration
             sockets.waitsForConnectivity = false
             sockets.timeoutIntervalForRequest = 300
@@ -212,7 +223,9 @@ public final class DirectConnectionHost {
 
     private func transfer(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                           limit: Int?) async throws -> NativeExchange {
-        guard let session, let route else { throw Failure.unavailable }
+        let compiling = method == "POST" && (path == "api/v1/story/preview"
+            || path == "api/v1/story/edits" || path.hasPrefix("api/v1/story/edits/"))
+        guard let session = compiling ? storySession : session, let route else { throw Failure.unavailable }
         let attempt = generation
         return try await Self.exchange(in: session, route: route, path: path, query: query, method: method,
                                        headers: headers, body: body, limit: limit,
@@ -228,6 +241,11 @@ public final class DirectConnectionHost {
                          isCurrent: () -> Bool) async throws -> NativeExchange {
         let url = try resolve(route: route, path: path, query: query)
         var request = URLRequest(url: url)
+        if method == "POST", path.hasPrefix("api/v1/story/") {
+            if path == "api/v1/story/preview" || path.hasSuffix("/window") { request.timeoutInterval = 150 }
+            else if path == "api/v1/story/edits/align" { request.timeoutInterval = 4_200 }
+            else if path.hasPrefix("api/v1/story/edits") { request.timeoutInterval = 600 }
+        }
         request.httpMethod = method
         request.httpBody = body
         request.allHTTPHeaderFields = headers

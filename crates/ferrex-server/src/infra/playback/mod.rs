@@ -5,3 +5,4 @@ mod coverage;
 mod documents;
 pub mod inspector;
 pub mod service;
+pub(crate) mod story;

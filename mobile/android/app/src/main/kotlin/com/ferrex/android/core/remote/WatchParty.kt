@@ -73,6 +73,39 @@ internal class WatchParty(
     private val returning get() = mutable.value.run { joining && browsing && !reconnecting }
     val retained get() = active || mutable.value.joining || mutable.value.routing != null || visible.value
     private val current get() = mutable.value.current
+    private var replayClock: Pair<RemoteClock, StoryClock>? = null
+
+    internal fun observesStory(): Boolean {
+        val room = current ?: return false
+        val view = mutable.value
+        return watching && !view.reconnecting && !view.joining && !preparing.value &&
+            !finished && generation == host.nativeGeneration && follower != null && matches(room) &&
+            room.programme?.channel == null && room.programme?.blocked != true &&
+            nowUs() - observedAt in 0..1_000_000
+    }
+
+    /** Preserve the exact occurrence, screen set and live boot mapping.
+     * Neither opening nor leaving a shared replay issues party transport. */
+    internal fun storyRoom(): StoryRoom? {
+        if (!observesStory() || visible.value || mutable.value.routing != null || adapter.shared) return null
+        val room = current ?: return null
+        val media = room.media ?: return null
+        val occurrence = room.programme?.occurrence ?: return null
+        val time = clock() ?: return null
+        if (room.timeline.ratePpm != 0 || time.boot != room.timeline.clockId ||
+            room.revision > Long.MAX_VALUE.toULong() || room.members.size !in 2..10 ||
+            room.members.count { it.yours } != 1 || room.members.any {
+                it.health != PartyHealth.READY && it.health != PartyHealth.BEST_EFFORT
+            }
+        ) return null
+        val mapping = replayClock?.takeIf { it.first === time }?.second ?: StoryClock(time.boot) {
+            if (clock() === time) time.server(nowUs()) else null
+        }.also { replayClock = time to it }
+        val members = room.members.map { it.id }.toSet()
+        if (members.size != room.members.size) return null
+        return StoryRoom(room.room, room.revision.toLong(), media.file, occurrence,
+            (room.timeline.positionUs / 1_000uL).toLongUs(), members, mapping)
+    }
 
     private fun target(): PartyTarget? {
         val route = host.activeRoute ?: return null
@@ -315,6 +348,7 @@ internal class WatchParty(
     }
 
     private fun release(pause: Boolean, keep: Boolean = false) {
+        replayClock = null
         opening = null
         load?.cancel()
         load = null

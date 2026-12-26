@@ -174,6 +174,11 @@ impl Coordinator {
             .as_mut()
             .is_some_and(Runtime::input_requires_transfer_resolution)
     }
+    pub(crate) fn transfer_in_progress(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(Runtime::transfer_in_progress)
+    }
     pub fn request_transfer_stop(&mut self, player: &mut PlayerDomainState) {
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.request_transfer_stop(player);

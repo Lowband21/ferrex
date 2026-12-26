@@ -67,6 +67,21 @@ internal class PlaybackSessionHost(
     var onOrdinaryDiscontinuity: () -> Unit = {}
     /** A room owns transport only. null delegates local tracks and volume to the ordinary player. */
     internal var partyControl: ((PlaybackControl) -> Boolean?)? = null
+    internal var storyConnection: (PlaybackRouteContract) -> StoryConnection? = { null }
+    internal var storySourcePin = StorySourcePin()
+        private set
+    internal var storyScreen: StorySession? = null
+    internal val activeStory get() = storyScreen?.takeIf { !remoteSelected && it.owns(screenPlayer) }
+    internal var sharedPlayback: () -> Boolean = { false }
+    internal var sharedObservation: () -> Boolean = { false }
+    internal var storyRoom: () -> StoryRoom? = { null }
+
+    /** The main looper is the sole authority over the paused parent and its screen. */
+    internal fun admitsStory(attachment: Long, parent: Player, generation: Long): Boolean =
+        uiVisible && attached(attachment) && nativeGeneration == generation && screenPlayer === parent &&
+            !remoteSelected && sessionPlayback == null && notificationControlsCurrent &&
+            (!sharedPlayback() || outputGain == 1f && sharedObservation()) &&
+            (context == null || context?.kind == PlaybackContextKind.Ordinary)
     internal var onPartyExit: () -> Unit = {}
     /** An interruption ended with the same playback prepared again, under a new [nativeGeneration]. Gets the old one. */
     internal var onPreparedAgain: (Long) -> Unit = {}
@@ -987,6 +1002,7 @@ internal class PlaybackSessionHost(
     private fun rotateNativeOwnership() {
         check(nativeGeneration < Long.MAX_VALUE)
         nativeGeneration++
+        storySourcePin = StorySourcePin()
         observation = null
         sessionPlayback = null
         receiverActualPositions.retained(nativeGeneration)

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT NOT EXISTS (\n    SELECT FROM unnest($1::uuid[], $2::timestamptz[]) AS x(source, seen_at)\n    WHERE NOT EXISTS (\n        SELECT FROM transcript_sources t\n        WHERE t.id = x.source AND t.extracted_at = x.seen_at\n          AND t.status = 'active' AND t.purged_at IS NULL\n          AND t.invalidated_at IS NULL\n    )\n) AS \"current!\"\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "current!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8e7965958602c6510bf7a449a2835fb0466a76984afcaf524b6ac0f24c1bea15"
+}

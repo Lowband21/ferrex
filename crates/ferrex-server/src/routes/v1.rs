@@ -142,6 +142,7 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .merge(create_scan_routes(state.clone()))
         .merge(create_image_routes(state.clone()))
         .merge(crate::handlers::catalog::routes(state.clone()))
+        .merge(crate::handlers::story::routes(state.clone()))
         // Merge protected routes
         .merge(
             Router::new()

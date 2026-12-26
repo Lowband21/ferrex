@@ -13,6 +13,8 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.ui.PlayerControlView
+import com.ferrex.android.core.playback.StoryMoment
+import com.ferrex.android.core.playback.StorySceneStart
 import androidx.media3.ui.R as Media3R
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +29,34 @@ import java.time.Duration
 @Config(sdk = [35], application = Application::class, qualifiers = "w240dp-h800dp-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhonePlayerLayoutTest {
+    @Test fun scenePickerLabelsUseEditTimeAndAnOptionalEpisode() {
+        assertEquals("Scene 1 · 0:00", sceneStartLabel(StorySceneStart(1, 0)))
+        assertEquals("Scene 3 · 1:02:03 · S0 E9", sceneStartLabel(StorySceneStart(3, 3_723_888, 0, 9)))
+    }
+
+    @Test fun replayOriginShowsOnlyTheEpisodeAndOriginalStartTime() {
+        assertEquals("S1 E2 · 02:03", storyOrigin(StoryMoment(5_000, 123_000, 1, 2)))
+        assertEquals("Earlier · 02:03", storyOrigin(StoryMoment(5_000, 123_999)))
+        assertEquals("Earlier · 1:02:03", storyOrigin(StoryMoment(5_000, 3_723_000)))
+    }
+
+    @Test fun storyControlOnlyAppearsForAnAvailableSource() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().visible()
+        try {
+            val context = ContextThemeWrapper(activity.get(), com.ferrex.android.R.style.Theme_Ferrex)
+            val player = PhonePlayerView(context)
+            val row = player.findViewById<android.view.ViewGroup>(Media3R.id.exo_basic_controls)
+            var opened = false
+            player.updateActions(null, false, false, {}, "Fit", false, {})
+            val story = (0 until row.childCount).map(row::getChildAt).single { it.contentDescription == "Story replays" }
+            assertEquals(View.GONE, story.visibility)
+            player.updateActions(null, false, false, {}, "Fit", false, {}, onStory = { opened = true })
+            assertEquals(View.VISIBLE, story.visibility)
+            story.performClick()
+            assertTrue(opened)
+        } finally { activity.pause().stop().destroy() }
+    }
+
     @Test fun narrowSafePortraitKeepsTransportLineupAndUnlockReachableAtLargerFontScale() {
         for (fontScale in listOf(1f, 2f)) {
             val activity = Robolectric.buildActivity(Activity::class.java).setup().visible()

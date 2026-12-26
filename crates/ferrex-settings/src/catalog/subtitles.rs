@@ -9,6 +9,13 @@ section! {
         Kind::Switch,
         Fallback::Switch(false),
     }
+    STORY: bool = "subtitles.story.embedded" {
+        "Read dialogue for Story",
+        "When a viewer asks for a replay or a thread, Story can read embedded subtitles from watched intervals without building an index. Temporary replays can include captions.",
+        Kind::Switch,
+        Fallback::Switch(true),
+        applies: Applies::AtOnce,
+    }
     EMBEDDED: bool = "subtitles.search.embedded" {
         "Subtitles inside video files",
         "Text subtitles only. Subtitles that are pictures are skipped.",

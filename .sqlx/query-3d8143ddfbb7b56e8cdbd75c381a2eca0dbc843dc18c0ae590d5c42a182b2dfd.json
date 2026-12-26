@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.id AS \"device_session_id!\", d.metadata AS \"metadata?\",\n       d.device_name AS \"device_name?\",\n       (d.trusted_until IS NULL OR d.trusted_until > NOW()) AS \"unexpired!\"\nFROM auth_sessions s\nJOIN users u ON u.id = s.user_id AND u.is_active\nJOIN auth_device_sessions d\n    ON d.id = s.device_session_id AND d.user_id = s.user_id\nWHERE s.id = $1 AND s.user_id = $2\n  AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at > NOW()\n  AND (s.scope = 'full' OR (s.scope = 'playback'\n       AND s.metadata->>'ferrex_pin_login_v1' = 'true'))\n  AND d.status::text IN ('pending', 'trusted') AND d.revoked_at IS NULL\n  AND (d.locked_until IS NULL OR d.locked_until <= NOW())\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "device_session_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "metadata?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "device_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "unexpired!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3d8143ddfbb7b56e8cdbd75c381a2eca0dbc843dc18c0ae590d5c42a182b2dfd"
+}

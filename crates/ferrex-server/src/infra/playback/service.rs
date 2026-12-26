@@ -73,6 +73,7 @@ const STOPPED_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct Playbacks {
+    pub(crate) stories: super::story::Reels,
     inspector: Arc<Inspector>,
     store: Store,
     viewings: Viewings,
@@ -232,6 +233,7 @@ impl Playbacks {
         pool: PgPool,
     ) -> Self {
         Self {
+            stories: Default::default(),
             inspector,
             store: Store::new(pool.clone()),
             viewings: Viewings::new(pool),
@@ -727,6 +729,7 @@ impl Playbacks {
 
     /// Ends whatever anybody watches, before a server forgets all of them.
     pub async fn stop_all(&self) -> Result<(), MediaError> {
+        self.stories.clear();
         let mut all: Vec<_> = lock(&self.originals).keys().copied().collect();
         all.extend(lock(&self.live).values().map(|one| one.viewer));
         self.end_for(&all).await
@@ -736,6 +739,9 @@ impl Playbacks {
         // First of all: a request in between would bring it back.
         let now = Instant::now();
         lock(&self.stopped).extend(viewers.iter().map(|one| (*one, now)));
+        for viewer in viewers {
+            self.stories.forget(viewer.user_id);
+        }
         let streams: Vec<(Uuid, Uuid)> = lock(&self.live)
             .iter()
             .filter(|(_, one)| viewers.contains(&one.viewer))
@@ -755,7 +761,11 @@ impl Playbacks {
         Ok(())
     }
 
-    fn is_stopped(&self, viewer: &Viewer) -> bool {
+    pub(crate) fn story_routes(&self) -> &Routes {
+        &self.routes
+    }
+
+    pub(crate) fn is_stopped(&self, viewer: &Viewer) -> bool {
         let stopped = lock(&self.stopped);
         let at = stopped.get(viewer);
         at.is_some_and(|at| at.elapsed() < STOPPED_FOR)

@@ -47,6 +47,7 @@ pub enum UiMessage {
     Sharing(super::sharing::Message),
     Remote(crate::remote::Message),
     Catalog(super::catalog::Message),
+    Story(crate::domains::player::story::Message),
     BulkWatch(super::bulk_watch::Message),
     Connections(super::connections::Message),
 
@@ -98,6 +99,7 @@ impl UiMessage {
             Self::Sharing(_) => "UI::Sharing",
             Self::Remote(_) => "UI::Remote",
             Self::Catalog(_) => "UI::Catalog",
+            Self::Story(_) => "UI::Story",
             Self::BulkWatch(_) => "UI::BulkWatch",
             Self::Connections(_) => "UI::Connections",
 
@@ -135,6 +137,7 @@ impl std::fmt::Debug for UiMessage {
             Self::Sharing(_) => write!(f, "UI::Sharing"),
             Self::Remote(message) => write!(f, "UI::Remote({message:?})"),
             Self::Catalog(_) => write!(f, "UI::Catalog"),
+            Self::Story(_) => write!(f, "UI::Story"),
             Self::BulkWatch(_) => write!(f, "UI::BulkWatch"),
             Self::Connections(_) => write!(f, "UI::Connections"),
             Self::Exploration(msg) => write!(f, "UI::{:?}", msg),

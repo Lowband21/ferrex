@@ -185,6 +185,12 @@ final class NativeSessionWireTests: XCTestCase {
     func testViewingPolicyIsMethodSpecificAndDefaultsToDeny() {
         let id = account
         let allowed: [NativeRequest] = [
+            .init(path: "api/v1/story/source/\(id)"),
+            .init(path: "api/v1/story/reels/\(id)"),
+            .init(.post, path: "api/v1/story/coverage"),
+            .init(.post, path: "api/v1/story/preview"),
+            .init(.post, path: "api/v1/story/together"),
+            .init(.post, path: "api/v1/story/threads"),
             .init(path: "api/v1/catalog/libraries"),
             .init(path: "api/v1/catalog/\(id)/\(id)/artwork/cover/1"),
             .init(path: "api/v1/catalog/\(id)/\(id)/\(id)/\(id)/\(id)/7/39"),
@@ -202,6 +208,13 @@ final class NativeSessionWireTests: XCTestCase {
         ]
         for item in allowed { XCTAssertTrue(NativeViewingPolicy.permits(item)) }
         let forbidden: [NativeRequest] = [
+            .init(path: "api/v1/story/source/not-an-id"),
+            .init(.put, path: "api/v1/story/settings"),
+            .init(.get, path: "api/v1/story/edits"),
+            .init(.get, path: "api/v1/story/edits/\(id)/scenes"),
+            .init(.get, path: "api/v1/story/together"),
+            .init(.get, path: "api/v1/story/threads"),
+            .init(.post, path: "api/v1/story/reels/\(id)"),
             .init(.post, path: "api/v1/catalog/libraries"),
             .init(.post, path: "api/v1/discovery/interests"),
             .init(.get, path: "api/v1/discovery/connections"),

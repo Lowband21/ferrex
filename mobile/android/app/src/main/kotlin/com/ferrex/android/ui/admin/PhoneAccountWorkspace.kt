@@ -78,6 +78,7 @@ internal fun PhoneAccountWorkspace(
     val scanStore = remember(scanContext) { AdminScanFileStore(directory = { scanContext.noBackupFilesDir.toPath().resolve("ferrex/admin-scans/v1") }) }
     val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity, scanStore) } })
     val server = rememberServerWatch(state, transport)
+    val story = if (model.route == "settings") rememberStoryPreference(transport, identity, state.online) else null
     val libraryPage = model.route == "libraries" || model.route == "library:new"
     val personal = if (libraryPage && state.online && transport.isCurrent(identity)) {
         rememberPersonalLibraries(libraryBinding, libraryTransport) { created ->
@@ -258,6 +259,7 @@ internal fun PhoneAccountWorkspace(
                             }
                             model.route == "settings" -> {
                                 item { SubtitlePreferenceControls(transport, identity) }
+                                if (story != null) item("account:story") { StoryPreferenceControls(story) }
                                 item { MobileDataControls() }
                                 item { SectionLabel("On this device"); Text("Ferrex ${BuildConfig.VERSION_NAME}"); Text("Text size follows Android display settings.") }
                                 item { AccountLink("Display settings", "Adjust text and display size") { runCatching { context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) } } }

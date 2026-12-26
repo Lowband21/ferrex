@@ -35,6 +35,7 @@ use crate::{
 use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
     film_panel::{film_details, film_note, quality_scale},
+    story::Action as StoryAction,
     theme::container_film_note,
     view::{
         playback_mouse_area, playback_status_overlay, playback_surface_status,
@@ -62,7 +63,9 @@ const FULLSCREEN_ID: &str = "10ft.player.fullscreen";
 const EXIT_ID: &str = "10ft.player.exit";
 const QUEUE_ID: &str = "10ft.player.queue";
 const OUTPUTS_ID: &str = "10ft.player.outputs";
-const COMMAND_IDS: [&str; 8] = [
+const STORY_ID: &str = "10ft.player.story";
+const COMMAND_IDS: [&str; 9] = [
+    STORY_ID,
     SUBTITLE_ID,
     AUDIO_ID,
     QUALITY_ID,
@@ -90,6 +93,7 @@ static OVERLAY_RUNTIME: Mutex<OverlayRuntime> = Mutex::new(OverlayRuntime {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PlayerMenu {
+    Story,
     Subtitles,
     Audio,
     Quality,
@@ -101,6 +105,7 @@ impl PlayerMenu {
     /// The control that opens it.
     fn opener(self) -> SpatialFocusId {
         SpatialFocusId::from(match self {
+            Self::Story => STORY_ID,
             Self::Subtitles => SUBTITLE_ID,
             Self::Audio => AUDIO_ID,
             Self::Quality => QUALITY_ID,
@@ -112,6 +117,7 @@ impl PlayerMenu {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum TrackChoice {
+    Story(StoryAction, &'static str),
     Subtitle(Option<TrackId>),
     Audio(TrackId),
     Quality(FilmQuality),
@@ -126,6 +132,10 @@ enum TrackChoice {
 impl TrackChoice {
     fn message(&self) -> PlayerMessage {
         match self {
+            Self::Story(action, _) => PlayerMessage::Story(action.clone()),
+            Self::Close(PlayerMenu::Story) => {
+                PlayerMessage::Story(StoryAction::Back)
+            }
             Self::Subtitle(id) => {
                 PlayerMessage::SubtitleTrackSelected(id.clone())
             }
@@ -155,7 +165,9 @@ impl TrackChoice {
 }
 
 fn active_menu(player: &PlayerDomainState) -> Option<PlayerMenu> {
-    if player.queue_open {
+    if player.story.open {
+        Some(PlayerMenu::Story)
+    } else if player.queue_open {
         Some(PlayerMenu::Queue)
     } else if player.show_subtitle_menu {
         Some(PlayerMenu::Subtitles)
@@ -241,6 +253,14 @@ fn track_choices(
             return all.map(TrackChoice::Quality).collect();
         }
         PlayerMenu::Details => Vec::new(),
+        PlayerMenu::Story => {
+            return player
+                .story
+                .choices()
+                .into_iter()
+                .map(|(action, title)| TrackChoice::Story(action, title))
+                .collect();
+        }
     };
     choices.push(TrackChoice::Close(menu));
     choices
@@ -255,11 +275,16 @@ fn menu_focus(
     // A mouse click can replace the current remote menu. The first
     // activation in any new question must land on Cancel.
     let same = runtime.menu == Some(menu)
-        && (!matches!(choices.first(), Some(TrackChoice::CancelEnd(_)))
-            || runtime
-                .menu_focus
-                .as_ref()
-                .is_some_and(|focus| choices.contains(focus)));
+        && (!matches!(
+            choices.first(),
+            Some(
+                TrackChoice::CancelEnd(_)
+                    | TrackChoice::Story(StoryAction::Back, _)
+            )
+        ) || runtime
+            .menu_focus
+            .as_ref()
+            .is_some_and(|focus| choices.contains(focus)));
     let index = if same {
         runtime
             .menu_focus
@@ -331,15 +356,16 @@ impl PlayerOverlayLayout {
     const PLAY_W: f32 = 82.0;
     const PLAY_H: f32 = 70.0;
 
-    const COMMAND_GAP: f32 = 8.0;
+    const COMMAND_GAP: f32 = 6.0;
     const COMMAND_H: f32 = 52.0;
     const FOCUS_MARGIN_X: f32 = 8.0;
     const FOCUS_MARGIN_Y: f32 = 6.0;
-    const SUBTITLE_W: f32 = 72.0;
-    const AUDIO_W: f32 = 92.0;
-    const ICON_W: f32 = 56.0;
-    const FULLSCREEN_W: f32 = 96.0;
-    const EXIT_W: f32 = 82.0;
+    const STORY_W: f32 = 62.0;
+    const SUBTITLE_W: f32 = 66.0;
+    const AUDIO_W: f32 = 86.0;
+    const ICON_W: f32 = 50.0;
+    const FULLSCREEN_W: f32 = 92.0;
+    const EXIT_W: f32 = 72.0;
 
     const PANEL_H: f32 = Self::PANEL_PAD_TOP
         + Self::PROGRESS_ROW_H
@@ -491,6 +517,7 @@ impl PlayerOverlayLayout {
 
     fn command_button_width(id: &str) -> f32 {
         match id {
+            STORY_ID => Self::STORY_W,
             SUBTITLE_ID => Self::SUBTITLE_W,
             AUDIO_ID => Self::AUDIO_W,
             QUALITY_ID | DETAILS_ID => Self::ICON_W,
@@ -561,6 +588,7 @@ struct TenFootPlayerInputSnapshot {
     can_next: bool,
     has_qualities: bool,
     has_details: bool,
+    has_story: bool,
 }
 
 impl TenFootPlayerInputSnapshot {
@@ -580,6 +608,7 @@ impl TenFootPlayerInputSnapshot {
             can_next: player.queue.as_ref().is_some_and(|queue| queue.can_next),
             has_qualities: player.quality_scale().is_some(),
             has_details: player.has_film_details(),
+            has_story: player.story.available,
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
             viewport_height_bits: viewport.height.to_bits(),
@@ -600,7 +629,7 @@ impl TenFootPlayerInputSnapshot {
                 PlayerMenu::Quality => player
                     .quality_scale()
                     .map(|scale| TrackChoice::Quality(scale.chosen)),
-                PlayerMenu::Details => None,
+                PlayerMenu::Details | PlayerMenu::Story => None,
                 PlayerMenu::Queue => player
                     .queue
                     .as_ref()
@@ -631,6 +660,9 @@ impl TenFootPlayerInputSnapshot {
             }
             if control.id.as_str() == DETAILS_ID {
                 control.enabled &= self.has_details;
+            }
+            if control.id.as_str() == STORY_ID {
+                control.enabled &= self.has_story;
             }
         }
         controls
@@ -664,12 +696,34 @@ impl TenFootPlayerInputSnapshot {
         if self.has_internal_video
             && let Some(menu) = self.menu
         {
+            // Never activate an invisible target. This includes the
+            // first control in a party, which ends it for everyone.
+            if menu == PlayerMenu::Story
+                && !self.overlay_visible
+                && !matches!(action, SpatialAction::Back | SpatialAction::Menu)
+            {
+                return player_message(PlayerMessage::ShowControls);
+            }
             let index = menu_focus(menu, &self.choices, self.selected.as_ref());
             return match action {
                 SpatialAction::Move(direction) => {
                     // The qualities are side by side.
                     let [back, on] = match menu {
                         PlayerMenu::Quality => {
+                            [SpatialDirection::Left, SpatialDirection::Right]
+                        }
+                        PlayerMenu::Story
+                            if self.choices.iter().any(|choice| {
+                                matches!(
+                                    choice,
+                                    TrackChoice::Story(
+                                        StoryAction::Pause
+                                            | StoryAction::Captions,
+                                        _
+                                    )
+                                )
+                            }) =>
+                        {
                             [SpatialDirection::Left, SpatialDirection::Right]
                         }
                         _ => [SpatialDirection::Up, SpatialDirection::Down],
@@ -692,6 +746,7 @@ impl TenFootPlayerInputSnapshot {
                         if matches!(
                             choice,
                             TrackChoice::Close(_)
+                                | TrackChoice::Story(StoryAction::Back, _)
                                 | TrackChoice::Subtitle(_)
                                 | TrackChoice::Quality(_)
                                 | TrackChoice::SkipTurn(_)
@@ -713,6 +768,9 @@ impl TenFootPlayerInputSnapshot {
                     } else {
                         player_message(TrackChoice::Close(menu).message())
                     }
+                }
+                SpatialAction::Search if menu == PlayerMenu::Story => {
+                    DomainMessage::NoOp
                 }
                 SpatialAction::Search => {
                     DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())
@@ -874,6 +932,22 @@ pub fn view_player(
             Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer>,
         > = vec![video_surface];
 
+        if player.story.open {
+            let menu = PlayerMenu::Story;
+            let visible = overlay_controls_visible(player);
+            if player.story.replay.is_none() {
+                layers.push(track_menu(state, menu));
+            } else if visible {
+                let choices = track_choices(player, menu);
+                let index = menu_focus(menu, &choices, None);
+                let scale = state.domains.ui.state.size_provider.scale;
+                layers.push(player.story_strip(1.4 * scale, Some(index)));
+            }
+            return playback_mouse_area(
+                iced::widget::Stack::with_children(layers),
+                visible,
+            );
+        }
         if let Some(status) = playback_surface_status(player) {
             layers.push(playback_status_overlay(status));
         }
@@ -1064,6 +1138,19 @@ fn overlay(
     };
 
     let command_row = row![
+        if player.story.available {
+            command_button(
+                STORY_ID,
+                "Story",
+                PlayerMessage::Story(StoryAction::Open),
+                &focused_id,
+                scale,
+            )
+        } else {
+            Space::new()
+                .width(PlayerOverlayLayout::STORY_W * scale)
+                .into()
+        },
         command_button(
             SUBTITLE_ID,
             subtitle_label,
@@ -1302,6 +1389,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             PlayerMenu::Audio => "Audio tracks",
             PlayerMenu::Quality => "Quality",
             PlayerMenu::Details => "About this playback",
+            PlayerMenu::Story => "Story",
             PlayerMenu::Queue if finishing => "Skip the last title?",
             PlayerMenu::Queue if channel_lineup(player) => player
                 .queue
@@ -1314,6 +1402,18 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     .spacing(8.0 * scale);
     body = if menu == PlayerMenu::Details {
         body.push(film_details(player.film_details(), 1.6 * scale))
+    } else if menu == PlayerMenu::Story {
+        let edits = &player.story.edits;
+        let description = player
+            .story
+            .status
+            .unwrap_or_else(|| player.story.description());
+        let body = body.push(text(description).size(19.0 * scale));
+        if let Some(pair) = edits.adjustments.get(edits.review_index) {
+            body.push(text(pair.as_str()).size(19.0 * scale))
+        } else {
+            body
+        }
     } else {
         body.push(text(counter).size(18.0 * scale))
     };
@@ -1325,6 +1425,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         snapshot.choices.iter().enumerate().take(end).skip(start)
     {
         let title = match choice {
+            TrackChoice::Story(action, title) => player.story.label(action,title),
             TrackChoice::Subtitle(None) => "Off".to_owned(),
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
@@ -1362,16 +1463,26 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         };
         let focused = position == index;
         let selected = snapshot.selected.as_ref() == Some(choice);
+        let label = match choice {
+            TrackChoice::Story(action, _) => {
+                ferrex_player_playback::controls::story_choice(
+                    action,
+                    title,
+                    24.0 * scale,
+                    true,
+                )
+            }
+            _ => text(title)
+                .size(24.0 * scale)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .into(),
+        };
         body = body.push(
             button(
-                container(
-                    text(title)
-                        .size(24.0 * scale)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
-                .width(Length::Fill)
-                .height(32.0 * scale)
-                .clip(true),
+                container(label)
+                    .width(Length::Fill)
+                    .height(32.0 * scale)
+                    .clip(true),
             )
             .on_press_maybe(actionable.then(|| choice.message()))
             .padding([10.0 * scale, 16.0 * scale])
@@ -1474,6 +1585,7 @@ fn action_label(state: &State, focused_id: &str) -> String {
         AUDIO_ID => "Choose audio track",
         QUALITY_ID => "Choose the quality",
         DETAILS_ID => "About this playback",
+        STORY_ID => "Story replay",
         FULLSCREEN_ID if state.windows.native_display_fit() => "Fit screen",
         FULLSCREEN_ID => "Toggle fullscreen",
         EXIT_ID => "Exit player",
@@ -1668,6 +1780,9 @@ fn overlay_controls_visible(player: &PlayerDomainState) -> bool {
         return false;
     }
 
+    if player.story.replay.is_some() {
+        return player.story.replay_controls_visible();
+    }
     if active_menu(player).is_some() {
         return true;
     }
@@ -1744,6 +1859,18 @@ fn focusables_for_viewport(
                     viewport_width,
                     viewport_height,
                     NEXT_ID,
+                ),
+            ),
+            visible,
+            true,
+        )
+        .push_layout_if(
+            STORY_ID,
+            PlayerOverlayLayout::focus_layout(
+                PlayerOverlayLayout::command_button_rect(
+                    viewport_width,
+                    viewport_height,
+                    STORY_ID,
                 ),
             ),
             visible,
@@ -1952,6 +2079,7 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         AUDIO_ID => PlayerMessage::ToggleSettings,
         QUALITY_ID => PlayerMessage::ToggleQualityScale,
         DETAILS_ID => PlayerMessage::ToggleFilmDetails,
+        STORY_ID => PlayerMessage::Story(StoryAction::Open),
         FULLSCREEN_ID => PlayerMessage::ToggleFullscreen,
         EXIT_ID => PlayerMessage::NavigateBack,
         _ => PlayerMessage::ShowControls,
@@ -2131,6 +2259,7 @@ mod tests {
                 REWIND_ID,
                 FORWARD_ID,
                 NEXT_ID,
+                STORY_ID,
                 SUBTITLE_ID,
                 AUDIO_ID,
                 QUALITY_ID,
@@ -2196,6 +2325,8 @@ mod tests {
             1920.0
                 - PlayerOverlayLayout::PANEL_PAD_RIGHT
                 - PlayerOverlayLayout::command_row_width()
+                + PlayerOverlayLayout::STORY_W
+                + PlayerOverlayLayout::COMMAND_GAP
                 - PlayerOverlayLayout::FOCUS_MARGIN_X
         );
         assert_eq!(
@@ -2268,29 +2399,26 @@ mod tests {
 
     #[test]
     fn overlay_spatial_focus_moves_using_layout_rectangles() {
-        let focusables = focusables_for_viewport(1920.0, 1080.0, true);
-        let mut state = SpatialFocusState::default();
-        state.set_focusables(focusables);
-        assert!(state.focus(PLAY_ID));
+        for has_story in [true, false] {
+            let mut input = completion_snapshot(None, vec![]);
+            input.has_story = has_story;
+            let mut state = SpatialFocusState::default();
+            state.set_focusables(input.focusables());
+            assert!(state.focus(PLAY_ID));
 
-        assert_eq!(
-            state
-                .move_focus(SpatialDirection::Right)
-                .map(SpatialFocusId::as_str),
-            Some(FORWARD_ID)
-        );
-        assert_eq!(
-            state
-                .move_focus(SpatialDirection::Right)
-                .map(SpatialFocusId::as_str),
-            Some(NEXT_ID)
-        );
-        assert_eq!(
-            state
-                .move_focus(SpatialDirection::Right)
-                .map(SpatialFocusId::as_str),
-            Some(SUBTITLE_ID)
-        );
+            let expected = [FORWARD_ID, NEXT_ID]
+                .into_iter()
+                .chain(has_story.then_some(STORY_ID))
+                .chain([SUBTITLE_ID]);
+            for id in expected {
+                assert_eq!(
+                    state
+                        .move_focus(SpatialDirection::Right)
+                        .map(SpatialFocusId::as_str),
+                    Some(id)
+                );
+            }
+        }
     }
 
     #[test]
@@ -2357,6 +2485,10 @@ mod tests {
     #[test]
     fn overlay_focus_ids_map_to_existing_player_messages() {
         assert!(matches!(
+            player_message_for_focus(STORY_ID),
+            PlayerMessage::Story(StoryAction::Open)
+        ));
+        assert!(matches!(
             player_message_for_focus(PLAY_ID),
             PlayerMessage::PlayPause
         ));
@@ -2371,6 +2503,102 @@ mod tests {
         assert!(matches!(
             player_message_for_focus(EXIT_ID),
             PlayerMessage::NavigateBack
+        ));
+    }
+
+    #[test]
+    fn story_remote_defaults_to_keep_and_back_returns_from_the_replay() {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        *overlay_runtime() = OverlayRuntime::default();
+        let mut player = PlayerDomainState::default();
+        player.story.open = true;
+        player.story.enabled = true;
+        player.story.available = true;
+        player.story.can_manage = true;
+        let menu = PlayerMenu::Story;
+        let choices = track_choices(&player, menu);
+        assert!(matches!(
+            choices[0],
+            TrackChoice::Story(StoryAction::Callback, _)
+        ));
+        overlay_runtime().menu_index = choices.len() - 2;
+        player.story.confirm_erase = true;
+        let confirm =
+            completion_snapshot(Some(menu), track_choices(&player, menu));
+        assert!(matches!(
+            confirm.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::Story(StoryAction::Back))
+        ));
+        player.story.confirm_erase = false;
+        player.story.replay = Some(ferrex_player_playback::story::Replay {
+            clips: 1,
+            elapsed_ms: 150,
+            duration_ms: 10_000,
+            paused: false,
+            moments: vec![],
+            captions: Some(true),
+        });
+        let replay =
+            completion_snapshot(Some(menu), track_choices(&player, menu));
+        assert!(matches!(
+            replay.choices.last(),
+            Some(TrackChoice::Story(StoryAction::Captions, _))
+        ));
+        assert!(matches!(
+            replay.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::Story(StoryAction::Pause))
+        ));
+        assert!(matches!(
+            replay.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::Story(StoryAction::Back))
+        ));
+        let active = player.story.replay.as_mut().unwrap();
+        active.clips = 2;
+        active.moments = [4_000, 10_000]
+            .into_iter()
+            .map(|until_ms| ferrex_core::api::types::story::StoryMoment {
+                until_ms,
+                source_ms: 110_000,
+                season: None,
+                episode: None,
+            })
+            .collect();
+        let jumps = track_choices(&player, menu);
+        assert!(jumps.iter().any(|choice| matches!(
+            choice,
+            TrackChoice::Story(StoryAction::PreviousScene, _)
+        )));
+        assert!(matches!(
+            jumps.last(),
+            Some(TrackChoice::Story(StoryAction::NextScene, _))
+        ));
+        player.story.shared = true;
+        let mut group =
+            completion_snapshot(Some(menu), track_choices(&player, menu));
+        assert_eq!(group.choices.len(), 2);
+        assert!(matches!(
+            group.choices.first(),
+            Some(TrackChoice::Story(StoryAction::Back, _))
+        ));
+        group.overlay_visible = false;
+        for action in [
+            SpatialAction::Activate,
+            SpatialAction::Move(SpatialDirection::Right),
+        ] {
+            assert!(matches!(
+                group.handle_action(action),
+                DomainMessage::Player(PlayerMessage::ShowControls)
+            ));
+        }
+        assert!(matches!(
+            group.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::Story(StoryAction::Back))
+        ));
+        group.overlay_visible = true;
+        drop(group.handle_action(SpatialAction::Move(SpatialDirection::Right)));
+        assert!(matches!(
+            group.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::Story(StoryAction::Captions))
         ));
     }
 
@@ -2391,6 +2619,7 @@ mod tests {
             can_next: true,
             has_qualities: true,
             has_details: true,
+            has_story: true,
         }
     }
 

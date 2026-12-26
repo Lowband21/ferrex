@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO story_edits\n    (account_id, generation, name, document, file_ids, revisions, duration_ms, has_links)\nSELECT $1, $2, $3, $4, $5, $6, $7, $8\nWHERE (SELECT count(*) FROM story_edits WHERE account_id = $1) < 32\nRETURNING id\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "UuidArray",
+        "TextArray",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "402f1cc1eb7bb304db6bc32ea52d8ea4f42475b9ffe9e77e00e1e29de59c7264"
+}

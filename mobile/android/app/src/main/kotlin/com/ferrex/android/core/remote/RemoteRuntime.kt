@@ -87,6 +87,9 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     init {
         adapter.party = party
         host.partyControl = party::intercept
+        host.sharedPlayback = { adapter.sharedPlayback }
+        host.sharedObservation = { welcomed && adapter.sharedObservation() }
+        host.storyRoom = { if (welcomed) party.storyRoom() else null }
         host.onPartyExit = party::browse
         host.onPreparedAgain = party::preparedAgain
         host.onOrdinarySourceSelection = { party.browse(); adapter.localSelection() }
@@ -298,6 +301,9 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     override fun close() {
         adapter.detachCatalog(revoked = true)
         host.partyControl = null
+        host.sharedPlayback = { false }
+        host.sharedObservation = { false }
+        host.storyRoom = { null }
         host.onPartyExit = {}
         host.onPreparedAgain = {}
         party.close()

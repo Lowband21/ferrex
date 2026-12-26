@@ -8,9 +8,8 @@ import UniformTypeIdentifiers
 /// scheduled on the main queue. The session performs each bounded read off it.
 @MainActor
 final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoaderDelegate {
-    private let connection: CatalogConnection
-    private let plan: CatalogPlanHandle
-    private let part: String
+    private let requireCurrent: @MainActor () throws -> Void
+    private let read: @MainActor (Int64, Int64) async throws -> CatalogChunk
     private let length: Int64
     private let type: String
     private let identifier: String
@@ -18,15 +17,20 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
     private var loads = [ObjectIdentifier: Task<Void, Never>]()
     let asset: AVURLAsset
 
-    init(connection: CatalogConnection, plan: CatalogPlanHandle, part: String, probe: CatalogChunk) throws {
+    convenience init(connection: CatalogConnection, plan: CatalogPlanHandle, part: String, probe: CatalogChunk) throws {
+        try self.init(probe: probe, requireCurrent: { try connection.data.requireCurrent(connection.session) },
+                      read: { try await connection.chunk(plan, part: part, first: $0, last: $1) })
+    }
+
+    init(probe: CatalogChunk, requireCurrent: @escaping @MainActor () throws -> Void,
+         read: @escaping @MainActor (Int64, Int64) async throws -> CatalogChunk) throws {
         guard probe.length > 0, let type = UTType(mimeType: probe.type),
               type.conforms(to: .movie) || type.conforms(to: .audio),
               let url = URL(string: "ferrex-catalog://current/\(UUID().uuidString)") else {
             throw FeatureRequestError.Unsupported
         }
-        self.connection = connection
-        self.plan = plan
-        self.part = part
+        self.requireCurrent = requireCurrent
+        self.read = read
         self.length = probe.length
         self.type = probe.type
         self.identifier = type.identifier
@@ -74,7 +78,7 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
     }
 
     private func provide(_ request: AVAssetResourceLoadingRequest) async throws {
-        try connection.data.requireCurrent(connection.session)
+        try requireCurrent()
         guard !retired, !request.isCancelled else { throw NativeRequestError.stale }
         if let info = request.contentInformationRequest {
             info.contentLength = length
@@ -91,7 +95,7 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
         var cursor = max(data.currentOffset, data.requestedOffset)
         while cursor < end {
             let last = cursor + min(end - cursor, 512 * 1024) - 1
-            let chunk = try await connection.chunk(plan, part: part, first: cursor, last: last)
+            let chunk = try await read(cursor, last)
             guard !retired, !request.isCancelled, chunk.type == type, chunk.length == length else {
                 throw NativeRequestError.stale
             }
@@ -101,7 +105,7 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
     }
 
     func check() async throws {
-        let probe = try await connection.chunk(plan, part: part, first: 0, last: 0)
+        let probe = try await read(0, 0)
         guard !retired, type == probe.type, length == probe.length else { throw NativeRequestError.stale }
     }
 }

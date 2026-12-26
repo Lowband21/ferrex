@@ -9,8 +9,10 @@
 
 #![allow(missing_docs)]
 
+pub mod alignment;
 pub mod answer;
 pub mod codec_string;
+mod editing;
 pub mod engine;
 pub mod hardware;
 pub mod inspect;
@@ -21,5 +23,6 @@ pub mod mp4;
 pub mod plan;
 mod probe;
 mod read_at;
+pub mod story;
 pub mod subtitles;
 pub mod tools;

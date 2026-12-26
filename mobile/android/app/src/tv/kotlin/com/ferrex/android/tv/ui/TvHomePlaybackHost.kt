@@ -92,7 +92,8 @@ internal fun TvHomePlaybackHost(
                 partyOpen = partyOpen, inParty = inParty,
                 queue = others.queue.takeUnless { inParty }, onPrevious = others.previous, onNext = others.next, onQueue = others.open,
                 bufferedPositionMs = buffered,
-                onQuality = panels.quality, onDetails = panels.details)
+                onQuality = panels.quality, onDetails = panels.details,
+                onStory = panels.story?.let { open -> { guarded(open) } })
 
         },
     )

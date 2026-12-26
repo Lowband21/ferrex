@@ -420,6 +420,14 @@ impl Beside {
 }
 
 impl MpvPlaybackAdapter {
+    pub(crate) fn can_park_film(&self) -> bool {
+        self.playing.as_ref().is_none_or(|playing| {
+            !playing.interrupted
+                && playing.next.is_none()
+                && playing.doubt.is_none()
+        })
+    }
+
     /// What the viewer gets to know of an event.
     pub(super) fn film_event(
         &mut self,

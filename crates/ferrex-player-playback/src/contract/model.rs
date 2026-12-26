@@ -1015,6 +1015,9 @@ pub struct PlaybackSnapshot {
     pub generation: SessionGeneration,
     pub last_sequence: Option<EventSequence>,
     pub last_position_sequence: Option<EventSequence>,
+    /// Last interruption, even if a subsequent playing position was observed
+    /// in the same batch. An interval must never straddle that event.
+    pub last_continuity_break: Option<EventSequence>,
     pub last_seek_completion_sequence: Option<EventSequence>,
     /// First accepted position event while Playing in this session generation.
     /// Read-only evidence: loading cursors and the phase transition itself do
@@ -1058,6 +1061,7 @@ impl PlaybackSnapshot {
             native_sample: None,
             last_sequence: None,
             last_position_sequence: None,
+            last_continuity_break: None,
             last_seek_completion_sequence: None,
             first_playing_position: None,
             target,

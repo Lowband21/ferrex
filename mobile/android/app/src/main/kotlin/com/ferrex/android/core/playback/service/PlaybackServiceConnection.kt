@@ -53,7 +53,10 @@ internal object PlaybackServiceConnection {
                     false
                 }
             },
-        ).also { retained = it }
+        ).also {
+            it.storyConnection = dependencies::story
+            retained = it
+        }
     }
 
     fun current(): PlaybackSessionHost? = retained

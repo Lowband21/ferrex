@@ -212,6 +212,30 @@ impl Matroska {
         part: Range<u64>,
     ) -> Result<Vec<Packet>> {
         let mut packets = Vec::new();
+        self.visit_packets(
+            source,
+            track,
+            part,
+            |_| true,
+            |packet| {
+                packets.push(packet);
+                Ok(())
+            },
+        )?;
+        Ok(packets)
+    }
+
+    /// Visit selected packets in unindexed clusters without retaining the
+    /// whole cluster. Check the track and timestamp in the block header
+    /// before reading or expanding its payload.
+    pub(crate) fn visit_packets<R: ReadAt + ?Sized>(
+        &self,
+        source: &R,
+        track: &Track,
+        part: Range<u64>,
+        wanted: impl Fn(u64) -> bool,
+        mut visit: impl FnMut(Packet) -> Result<()>,
+    ) -> Result<()> {
         let mut position = part.start;
         while position < part.end {
             let Some(one) = element(source, position)? else {
@@ -221,17 +245,23 @@ impl Matroska {
                 position = one.end()?;
                 continue;
             }
-            let mut time = 0;
+            let mut time = None;
             position = one.body;
             while one.end().map_or(true, |end| position < end) {
                 let Some(child) = element(source, position)? else {
-                    return Ok(packets);
+                    return Ok(());
                 };
                 match child.id {
-                    0xE7 => time = number(&child.read(source)?),
+                    0xE7 if matches!(child.size, Some(1..=8)) => {
+                        time = Some(number(&child.read(source)?));
+                    }
                     0xA0 | 0xA3 => {
-                        packets
-                            .extend(self.packet(source, track, child, time)?);
+                        if time.is_some()
+                            && let Some(packet) = self
+                                .packet(source, track, child, time, &wanted)?
+                        {
+                            visit(packet)?;
+                        }
                     }
                     // Only what stands beside clusters has such a number. It
                     // ends one that does not say how long it is.
@@ -241,7 +271,7 @@ impl Matroska {
                 position = child.end()?;
             }
         }
-        Ok(packets)
+        Ok(())
     }
 
     /// The packet an index entry of `track` points to.
@@ -251,7 +281,31 @@ impl Matroska {
         track: &Track,
         entry: &IndexEntry,
     ) -> Result<Option<Packet>> {
+        self.indexed(source, track, entry, false)
+    }
+
+    /// A damaged index can point into an unrelated scene. Check the actual
+    /// block time before accepting an indexed subtitle for a private edit.
+    pub(crate) fn verified_packet<R: ReadAt + ?Sized>(
+        &self,
+        source: &R,
+        track: &Track,
+        entry: &IndexEntry,
+    ) -> Result<Option<Packet>> {
+        self.indexed(source, track, entry, true)
+    }
+
+    fn indexed<R: ReadAt + ?Sized>(
+        &self,
+        source: &R,
+        track: &Track,
+        entry: &IndexEntry,
+        verify: bool,
+    ) -> Result<Option<Packet>> {
         let Some(relative) = entry.relative else {
+            if verify {
+                return Ok(None);
+            }
             let same = |one: &Packet| one.time_ns == entry.time_ns;
             let part = entry.cluster..entry.cluster.saturating_add(1);
             let packets = self.packets(source, track, part)?;
@@ -268,7 +322,37 @@ impl Matroska {
         if !matches!(block.id, 0xA0 | 0xA3) {
             return Ok(None);
         }
-        let packet = self.packet(source, track, block, 0)?;
+        let packet = if verify {
+            if let Ok(end) = cluster.end()
+                && block.end()? > end
+            {
+                return Ok(None);
+            }
+            // Timestamps precede blocks. A cluster without one cannot be
+            // related to the source clock with certainty.
+            let mut position = cluster.body;
+            let mut clock = None;
+            for _ in 0..16 {
+                if position >= block.body {
+                    break;
+                }
+                let Some(field) = element(source, position)? else {
+                    break;
+                };
+                if field.id == 0xE7 && matches!(field.size, Some(1..=8)) {
+                    clock = Some(number(&field.read(source)?));
+                    break;
+                }
+                position = field.end()?;
+            }
+            let Some(clock) = clock else { return Ok(None) };
+            self.packet(source, track, block, Some(clock), |time| {
+                time == entry.time_ns
+            })?
+            .filter(|one| one.time_ns == entry.time_ns)
+        } else {
+            self.packet(source, track, block, None, |_| true)?
+        };
         Ok(packet.map(|packet| Packet {
             time_ns: entry.time_ns,
             duration_ns: packet.duration_ns.or(entry.duration_ns),
@@ -283,7 +367,8 @@ impl Matroska {
         source: &R,
         track: &Track,
         outer: Element,
-        cluster: u64,
+        cluster: Option<u64>,
+        wanted: impl Fn(u64) -> bool,
     ) -> Result<Option<Packet>> {
         let whole = outer.size.filter(|size| *size <= PACKET_LIMIT);
         let start =
@@ -295,8 +380,27 @@ impl Matroska {
                 .and_then(|(_, _, header)| start.get(header..)),
             _ => Some(&start[..]),
         };
-        let owner = block.and_then(variable).map(|(owner, _)| owner);
-        if owner != Some(track.number) {
+        let Some((owner, length)) = block.and_then(variable) else {
+            return Ok(None);
+        };
+        if owner != track.number {
+            return Ok(None);
+        }
+        let Some([a, b]) = block.and_then(|head| head.get(length..length + 2))
+        else {
+            return Ok(None);
+        };
+        let offset = i64::from(i16::from_be_bytes([*a, *b]));
+        let time = match cluster {
+            Some(base) => base.checked_add_signed(offset),
+            None => Some(0), // Ordinary indexed reads use the index time.
+        };
+        let Some(time_ns) =
+            time.and_then(|t| t.checked_mul(self.timestamp_scale))
+        else {
+            return Ok(None);
+        };
+        if !wanted(time_ns) {
             return Ok(None);
         }
         let bytes = outer.read_packet(source)?;
@@ -313,7 +417,7 @@ impl Matroska {
                 }
             }
         }
-        let Some((_, length)) = variable(block) else {
+        let Some((owner, length)) = variable(block) else {
             return Ok(None);
         };
         // A time of two bytes and one of flags follow.
@@ -321,13 +425,14 @@ impl Matroska {
             return Ok(None);
         };
         const SEVERAL_FRAMES: u8 = 0b110;
-        if head[2] & SEVERAL_FRAMES != 0 {
+        if owner != track.number || head[2] & SEVERAL_FRAMES != 0 {
             return Ok(None);
         }
-        let offset = i64::from(i16::from_be_bytes([head[0], head[1]]));
-        let time = cluster.saturating_add_signed(offset);
+        if i64::from(i16::from_be_bytes([head[0], head[1]])) != offset {
+            return Ok(None);
+        }
         Ok(Some(Packet {
-            time_ns: time.saturating_mul(self.timestamp_scale),
+            time_ns,
             duration_ns: duration
                 .map(|time| time.saturating_mul(self.timestamp_scale)),
             data: track.compression.undo(data)?,
@@ -864,6 +969,19 @@ pub(crate) mod tests {
         );
         let first = file.packets(&film[..], words, start..start + 1).unwrap();
         assert_eq!(first, all[..2]);
+        let mut selected = Vec::new();
+        file.visit_packets(
+            &film[..],
+            words,
+            start..u64::MAX,
+            |time| time < 1_000_000_000,
+            |packet| {
+                selected.push(packet);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(selected, [placed.clone()]);
 
         // The same by way of the index, with and without a place in it.
         let group = film
@@ -880,6 +998,20 @@ pub(crate) mod tests {
             };
             let found = file.indexed_packet(&film[..], words, &entry).unwrap();
             assert_eq!(found, Some(placed.clone()), "{relative:?}");
+            if relative.is_some() {
+                let checked =
+                    file.verified_packet(&film[..], words, &entry).unwrap();
+                assert_eq!(checked, Some(placed.clone()));
+                let stale = IndexEntry {
+                    time_ns: 100_000_000,
+                    ..entry
+                };
+                assert!(
+                    file.verified_packet(&film[..], words, &stale)
+                        .unwrap()
+                        .is_none()
+                );
+            }
         }
     }
 

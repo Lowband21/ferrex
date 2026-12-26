@@ -44,6 +44,13 @@ pub struct Stamp {
 impl Stamp {
     pub async fn of(path: &Path) -> Result<Self, InspectError> {
         let metadata = tokio::fs::metadata(path).await?;
+        Self::from_metadata(&metadata)
+    }
+
+    /// Use the same filesystem observation as the caller's revision checks.
+    pub fn from_metadata(
+        metadata: &std::fs::Metadata,
+    ) -> Result<Self, InspectError> {
         if !metadata.is_file() || metadata.len() == 0 {
             return Err(InspectError::NotVideo);
         }
@@ -532,5 +539,21 @@ mod tests {
             modified_ms: -1500,
         };
         assert_eq!(stamp.modified(), UNIX_EPOCH - Duration::from_millis(1500));
+    }
+
+    #[tokio::test]
+    async fn an_existing_file_observation_gives_the_same_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("film");
+        std::fs::write(&path, b"version").unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!(
+            Stamp::from_metadata(&metadata).unwrap(),
+            Stamp::of(&path).await.unwrap()
+        );
+        assert!(matches!(
+            Stamp::from_metadata(&std::fs::metadata(dir.path()).unwrap()),
+            Err(InspectError::NotVideo)
+        ));
     }
 }

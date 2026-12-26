@@ -112,7 +112,7 @@ public final class ClientAppModel {
             }
             let player = owner.map {
                 PlayerController(owner: $0, readiness: readiness, send: send, clock: composition.clock, layers: shell,
-                                 records: records, preferences: composition.preferences)
+                                 records: records, preferences: composition.preferences, storyData: data.features?.data)
             }
             if let player {
                 let clock = composition.clock

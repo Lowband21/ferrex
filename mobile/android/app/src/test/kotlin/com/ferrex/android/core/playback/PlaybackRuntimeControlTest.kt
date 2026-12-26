@@ -97,7 +97,8 @@ class PlaybackRuntimeControlTest {
     }
     @After fun cleanup() { host.close(); Dispatchers.resetMain() }
 
-    private fun launch(startState: PlaybackStartState? = null, replay: ((() -> Boolean, (String?) -> Unit) -> Boolean)? = null) {
+    private fun launch(startState: PlaybackStartState? = null, context: PlaybackContext = this.context,
+        replay: ((() -> Boolean, (String?) -> Unit) -> Boolean)? = null) {
         assertTrue(host.launchExecution(PlaybackExecution(context, route, BoundPlaybackSession(
             null, null, null,
             object : PlaybackProgressReporter {
@@ -112,6 +113,36 @@ class PlaybackRuntimeControlTest {
 
     private fun runtimeTest(block: suspend TestScope.() -> Unit) = runTest(dispatcher) {
         try { block() } finally { host.close() }
+    }
+
+    @Test fun storyRequiresOneAttachedLocalOrdinaryParent() = runtimeTest {
+        launch(); runCurrent()
+        val channel = requireNotNull(host.attach(host.launchId))
+        assertFalse(host.admitsStory(channel, host.screenPlayer!!, host.nativeGeneration))
+        val ordinary = object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }
+        launch(context = ordinary); runCurrent()
+        val attachment = requireNotNull(host.attach(host.launchId))
+        val parent = requireNotNull(host.screenPlayer)
+        val generation = host.nativeGeneration
+        fun eligible() = host.admitsStory(attachment, parent, generation)
+        val sourcePin = host.storySourcePin
+        assertTrue(eligible())
+        host.sharedPlayback = { true }
+        assertFalse(eligible())
+        host.sharedObservation = { true }
+        assertTrue(eligible())
+        host.sharedObservation = { false }
+        host.sharedPlayback = { false }
+        val token = requireNotNull(host.beginNativeObservation(host.launchId, ordinary))
+        assertFalse(eligible())
+        host.endNativeObservation(token)
+        assertTrue(eligible())
+        host.detach(attachment)
+        assertFalse(eligible())
+        assertSame(sourcePin, host.storySourcePin)
+        launch(context = ordinary); runCurrent()
+        assertNotSame(sourcePin, host.storySourcePin)
+        assertFalse(host.admitsStory(requireNotNull(host.attach(host.launchId)), parent, generation))
     }
 
     @Test fun pausedPreparedHandoffRetainsDeviceVolumeAndSemanticPreferencesBeforeFirstPreparation() = runtimeTest {

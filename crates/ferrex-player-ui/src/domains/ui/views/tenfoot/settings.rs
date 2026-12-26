@@ -1,6 +1,6 @@
 //! Remote viewing preferences over the existing settings and playback owners.
 use super::components::measure::{self, LayoutWitness};
-use crate::domains::settings::subtitles;
+use crate::domains::settings::{story, subtitles};
 use crate::{
     common::{
         focus::{
@@ -140,6 +140,11 @@ fn actions(state: &State) -> Vec<Action> {
             subtitles::message(subtitles::Message::Refresh)
         },
     );
+    if let Some(panel) = story::panel(state) {
+        for (key, label, message) in panel.buttons {
+            push(key, label.into(), story::message(message));
+        }
+    }
     push(
         "subtitles-smaller",
         format!(
@@ -478,6 +483,10 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         );
     }
     if matches!(super::route(state), Some(super::Route::Settings)) {
+        if let Some(panel) = story::panel(state) {
+            content =
+                content.push(text(panel.text).size(sizes.scale_font(22.0)));
+        }
         content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
         if let Some(status) = state.domains.settings.subtitles.status() {
             content = content.push(text(status).size(sizes.scale_font(22.0)));

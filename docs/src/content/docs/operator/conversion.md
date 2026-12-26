@@ -17,6 +17,16 @@ Ferrex tries to play the original file. When the player or connection needs help
 
 The server keeps a short buffer in memory. A viewer can inspect the stream or [change quality](/start/playback/#picture-quality) in the player.
 
+## Story replays
+
+[Story](/start/story/) makes a separate video of up to 90 seconds. Even when the original plays directly, the server decodes the picture and sound to cut at the selected times. Copying from the nearest keyframe could show a scene the viewer skipped.
+
+The server converts one replay at a time on the CPU. It counts toward the simultaneous conversion limit. If conversion is off or all slots are busy, the viewer can return to the original video. Replays use H.264 video up to 720p in SDR and stereo AAC sound. Use FFmpeg with `libx264`, `aac`, the `colorspace` filter and `mov_text` for captions.
+
+Allow space in the server’s temporary directory for up to 64 MiB of intermediate clips, a finished video of up to 48 MiB and a small caption file. The server removes these files when the job ends. It keeps up to 128 MiB of private replays in memory for up to ten minutes. Two watch parties can each hold a separate replay. These limits cover the videos themselves. Allow additional memory for decoding and serving them.
+
+Viewers opt in on their accounts. [Read dialogue for Story](/operator/settings/#subtitlesstoryembedded) lets the server read embedded text when a viewer requests a replay or thread. [Subtitle search](/operator/settings/#subtitlessearchenabled) controls the library index separately. See [Story data and deletion](/start/story/#delete-your-story-data) for what stays in the database and in backups.
+
 ## See what your server uses
 
 1. Start a title on the target device. Open **Activity → Now** in the [console](/operator/console/) to see if it is being converted and why.

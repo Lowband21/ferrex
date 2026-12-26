@@ -23,6 +23,7 @@ pub fn subscription_with_controller(
 
     let subscriptions = vec![
         crate::domains::ui::catalog::subscription(state),
+        crate::domains::player::story::subscription(state),
         crate::remote::subscription(state),
         crate::domains::ui::windows::focus_subscription(&state.windows),
         if state.playback_runtime.operations.is_some() {

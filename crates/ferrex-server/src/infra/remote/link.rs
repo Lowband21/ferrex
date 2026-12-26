@@ -18,6 +18,62 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use uuid::Uuid;
 
+fn device_key(
+    account_id: Uuid,
+    metadata: &serde_json::Value,
+) -> Option<DeviceKey> {
+    let client_device_id =
+        Uuid::parse_str(metadata.get("device_id")?.as_str()?).ok()?;
+    (!client_device_id.is_nil()).then_some(DeviceKey {
+        account_id,
+        client_device_id,
+    })
+}
+
+struct LiveLogin {
+    key: DeviceKey,
+    device_session_id: Uuid,
+    unexpired_device: bool,
+    name: Option<Text>,
+}
+
+/// The final eligibility read is shared with websocket admission. Resolve
+/// the natural client ID and the database device session in the same row.
+async fn live_login(
+    state: &AppState,
+    account: Uuid,
+    login: Uuid,
+) -> Result<LiveLogin, StatusCode> {
+    let row = sqlx::query_file!("src/infra/remote/login.sql", login, account)
+        .fetch_optional(state.postgres().pool())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let key = row
+        .metadata
+        .as_ref()
+        .and_then(|m| device_key(account, m))
+        .ok_or(StatusCode::FORBIDDEN)?;
+    Ok(LiveLogin {
+        key,
+        device_session_id: row.device_session_id,
+        unexpired_device: row.unexpired,
+        name: row.device_name.and_then(|name| Text::new(name).ok()),
+    })
+}
+
+/// Derive identity from the current device login. Also require unexpired
+/// trust when the device has a deadline.
+pub async fn story_device(
+    state: &AppState,
+    account: Uuid,
+    login: Uuid,
+) -> Option<(DeviceKey, Uuid)> {
+    let live = live_login(state, account, login).await.ok()?;
+    live.unexpired_device
+        .then_some((live.key, live.device_session_id))
+}
+
 pub async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -34,31 +90,15 @@ pub async fn upgrade(
         auth.session_id, user.id).fetch_optional(state.postgres().pool()).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
     let metadata: serde_json::Value =
         row.metadata.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
-    let client_device_id = metadata
-        .get("device_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .filter(|id| !id.is_nil())
-        .ok_or(StatusCode::FORBIDDEN)?;
-    let key = DeviceKey {
-        account_id: user.id,
-        client_device_id,
-    };
+    let key = device_key(user.id, &metadata).ok_or(StatusCode::FORBIDDEN)?;
     let hub = state.context().remote();
-    let registration = hub.register(key);
-    // Both columns are read as nullable: a NULL stays a best-effort miss.
-    let row = sqlx::query!(r#"SELECT d.metadata AS "metadata?", d.device_name AS "device_name?" FROM auth_sessions s JOIN users u ON u.id=s.user_id AND u.is_active JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())"#,
-        auth.session_id, user.id).fetch_optional(state.postgres().pool()).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
-    if row.metadata.as_ref().and_then(|m| {
-        m.get("device_id")
-            .and_then(|v| v.as_str())
-            .and_then(|s| Uuid::parse_str(s).ok())
-    }) != Some(client_device_id)
-    {
+    let registration = hub.register(key, auth.session_id);
+    let live = live_login(&state, user.id, auth.session_id).await?;
+    if live.key != key {
         return Err(StatusCode::FORBIDDEN);
     }
     // Name decoding is best effort and cannot change link eligibility.
-    if let Some(name) = row.device_name.and_then(|name| Text::new(name).ok()) {
+    if let Some(name) = live.name {
         registration
             .display_name
             .lock()
@@ -166,7 +206,7 @@ async fn finish(socket: &mut WebSocket, code: ErrorCode) {
 }
 #[cfg(test)]
 async fn serve(socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
-    let registration = hub.register(key);
+    let registration = hub.register(key, Uuid::new_v4());
     serve_registered(socket, hub, registration, None).await
 }
 async fn serve_registered(
@@ -269,6 +309,32 @@ async fn serve_registered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn story_device_uses_the_authenticated_account_and_real_client_id() {
+        let account = Uuid::new_v4();
+        let client = Uuid::new_v4();
+        let metadata = serde_json::json!({
+            "device_id": client,
+            "account_id": Uuid::new_v4(),
+            "device_session_id": Uuid::new_v4(),
+        });
+        assert_eq!(
+            device_key(account, &metadata),
+            Some(DeviceKey {
+                account_id: account,
+                client_device_id: client,
+            })
+        );
+        for missing in [
+            serde_json::json!({"client_device_id": client}),
+            serde_json::json!({"device_id": Uuid::nil()}),
+            serde_json::json!({"device_id": "invalid"}),
+            serde_json::json!({"device_id": 10}),
+        ] {
+            assert_eq!(device_key(account, &missing), None);
+        }
+    }
     use axum::{Router, routing::get};
     use tokio_tungstenite::{
         connect_async, tungstenite::Message as WireMessage,

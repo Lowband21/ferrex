@@ -368,6 +368,29 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
     pool: PgPool,
 ) -> Result<()> {
     fill(&pool).await?;
+    // A viewer's exact gaps, portable instructions and edit clock belong
+    // to the snapshot. A temporary replay has no database representation.
+    let affected=sqlx::query(
+        "WITH enrolled AS (
+             INSERT INTO story_viewers(account_id)
+             SELECT id FROM users WHERE username='anna' RETURNING *
+         ), covered AS (
+             INSERT INTO story_coverage(account_id,generation,file_id,revision,played)
+             SELECT e.account_id,e.generation,f.id,repeat('c',64),
+                    '{[500,6000),[6001,17000)}'::int8multirange
+             FROM enrolled e CROSS JOIN media_files f ORDER BY f.id LIMIT 1
+             RETURNING *
+         ) INSERT INTO story_edits(account_id,generation,name,document,file_ids,
+                                   revisions,duration_ms,position_ms,revision,has_links)
+           SELECT account_id,generation,'The crossing',$1,ARRAY[file_id],
+                  ARRAY[revision],5500,2750,2,false FROM covered")
+        .bind(json!({
+            "version":1,
+            "editions":[{"work":{"kind":"unknown"},"duration_ms":19000,"sha256":"a".repeat(64)}],
+            "instructions":{"scenes":[{"source":0,"start_ms":500,"end_ms":6000}],"order":[0]}
+        }))
+        .execute(&pool).await?;
+    assert_eq!(affected.rows_affected(), 1);
     let that_day = everything(&pool).await?;
     let (home, store) = home_with(EVERY_5)?;
     let connections = Connections::open(home.path());
@@ -394,6 +417,9 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
     };
     assert!(!works());
 
+    sqlx::query("DELETE FROM story_viewers")
+        .execute(&pool)
+        .await?;
     sqlx::query("DELETE FROM collection_definitions")
         .execute(&pool)
         .await?;

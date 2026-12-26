@@ -1,12 +1,12 @@
 import AVFoundation
 import SwiftUI
 
-private final class CatalogVideoView: UIView {
+final class CatalogVideoView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var video: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
-private struct CatalogVideoLayer: UIViewRepresentable {
+struct CatalogVideoLayer: UIViewRepresentable {
     let engine: AVPlayer
     func makeUIView(context: Context) -> CatalogVideoView {
         let view = CatalogVideoView()

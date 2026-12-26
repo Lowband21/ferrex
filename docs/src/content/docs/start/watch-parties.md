@@ -16,6 +16,8 @@ A watch party plays a movie, episode or channel together on up to **10 screens**
 
 Everyone can play, pause and seek until the host chooses **Switch to host only**. Volume, audio tracks and subtitles stay personal. Other participants can see your display name, device type and playback status.
 
+If everyone has Story turned on, pause and [replay a scene together](/start/story/#replay-together). Choose the same action on each screen. Only the parts everyone watched can play. Ending the replay returns the group to the paused party.
+
 ## Plan the next few titles
 
 In **Queue**, use **Find a title** or **Channels**. Anyone can add an entry, up to 32 in all. The host can reorder or remove entries, transfer hosting in **People**, or start a title immediately with **Play for everyone**. An empty queue leaves the party open.

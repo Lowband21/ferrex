@@ -1,0 +1,388 @@
+---
+title: Story replay and portable edit protocol
+description: Build player controls for protected replays and exchange versioned scene instructions between libraries.
+sidebar:
+  order: 8.5
+  label: Story and portable edits
+---
+
+[Story](/start/story/) has three independent clocks. The movie or episode
+owns ordinary watch progress. Protected replays run briefly on a private
+clock. A full edit has a durable position on its own timeline. Replay
+frames never establish that a viewer has watched the source.
+
+## Player integration
+
+Use the current device login and content grant. All paths below begin
+with `/api/v1/story`. JSON replies use the usual `ApiResponse.data`
+envelope. The Rust wire types live in `ferrex-api-types/src/api/types/story`.
+
+A full login can read `GET /settings` and turn off Story from account
+settings even after losing library or streaming access. Both `GET` and
+`PUT` return the account's `enabled` flag. Keep the confirmation bound
+to that login and server. A failed write can have an uncertain result.
+Check the status again before offering another change.
+
+1. Call `GET /source/{file_id}` for the exact file playing. Hide Story on
+   older servers that lack this route. The reply includes `enabled`,
+   `can_manage` and an opaque `revision`. Do not reuse a revision across
+   users, servers or enrollments.
+   Compare the opaque `file_revision` across enrollment changes. The
+   account revision may rotate on a confirmed toggle only if both file
+   revisions are present and equal. A changed file revision, even
+   during that toggle, means the video must be reopened.
+   If the server rejects a previously valid revision, stop collecting
+   until playback reopens. The old decoder might still hold a different
+   version of the file.
+2. With a full login, send `PUT /settings` with `{"enabled":true}` after
+   consent. Reload the source. Disabling Story deletes the viewer's
+   coverage and saved edits, including checkpoints. Ask before erasing.
+3. Observe successive, confirmed positions while the original is
+   playing. Split the evidence on any discontinuity, seek, buffering,
+   backgrounding or change of rate. Send `POST /coverage` with
+   `file_id`, `revision` and an array of `spans`. Each span contains
+   `start_ms` and `end_ms`, including its start and excluding its end.
+   Send at most 32 spans of 100 to 120,000 ms per request. A missing
+   observation leaves a gap. The server trusts the viewer's own client
+   to report playback accurately. History is never a permission grant.
+4. Pause the original, keep its exact file, position, track preferences,
+   rate and prior pause state, and finish the last report. Send
+   `POST /preview` with the file, revision, `position_ms` and a mode
+   of `callback`, `recap` or `thread`. A thread can take an optional
+   `query` and the previous page's `next_offset`. Keep the playhead and
+   query fixed across pages. `language` prefers a dialogue track and
+   `audio_language` prefers a soundtrack. An empty result is normal.
+   With a null `reel`, the server may supply a `reason`. For
+   `no_coverage`, suggest watching with Story on. For `no_dialogue`,
+   offer a recap. For `no_recent_line`, suggest playing through a line
+   and retrying within 15 seconds. A personal `callback` with `no_match`
+   may include `suggestions` as described below. Otherwise keep the
+   player in place. None of these distinguishes skipped material from
+   a scene that does not exist.
+5. When `reel` is present, load a separate decoder. Request bytes from
+   `GET /reels/{id}` with one inclusive HTTP range, for example
+   `Range: bytes=0-32767`, capped at 512 KiB and the reel's final byte.
+   Require a matching `206`, range, length and MP4 content type. Never
+   pass the user's bearer token to an untrusted renderer or follow a
+   redirect to another origin. The initial reel is valid for up to ten
+   minutes. Recheck access periodically even if all bytes are buffered.
+6. Discard all late work after Back, a changed load, sign-out or a
+   replacement grant. At the end of the replay, restore only the same
+   ordinary selection. Keep temporary decoder events out of the ordinary
+   EOF handler, history writer, queue and transfer machinery.
+
+The desktop player keeps the original native worker paused throughout
+the detour. Its generation, event sequence and viewing binding remain
+intact. A temporary worker borrows the presentation surface for one
+window. Vulkan releases the paused renderer’s images before lending the
+surface and checks the device and color profile again on return.
+
+A playback PIN can use an enrolled account's protected replays. Managing
+Story and opening or modifying saved edits require full sign-in.
+An unavailable or changed source, a revoked grant, an administrative
+stop or expired media should end the replay. After a server restart,
+resolve a new source and request a new reel. Never retry a failed reel
+read against the full source URL.
+
+## How scene selection works
+
+The story repository resolves the authorized library and file, current
+episode identity, enrollment and local filesystem stamp. It intersects
+the current file with the playhead. Only earlier episodes from the same
+series and library can contribute additional evidence. Each file keeps
+its own multirange. A scene or caption that crosses a hole is ineligible.
+
+To browse, send a preview request to `POST /threads` with mode `thread`,
+no query and offset zero. Display the returned `phrases` only while
+the account and source stay current. Send the chosen phrase as the
+query in `POST /preview`.
+
+A missed callback can offer literal searches from the last three
+lines of dialogue within 15 seconds. Each term also occurs in
+an earlier eligible scene. For scripts that can omit spaces, a
+suggestion can contain two or three consecutive characters. A
+suggestion makes no claim about why the term appeared there.
+
+```json
+{
+  "reel": null,
+  "reason": "no_match",
+  "suggestions": { "phrases": ["envelope", "station"] }
+}
+```
+
+Show these choices only for that combination of mode, reason and
+absent reel. Accept one to three distinct nonblank labels of up to
+96 UTF-8 bytes with no control characters. Never log the words.
+If the viewer chooses one, start a `thread` at offset zero using
+the word as its query. Back clears the choices. Shared replays
+never return suggestions.
+
+A personal replay may include `moments`, one per clip. A moment covers
+the time from the previous `until_ms` (initially zero) to its own
+exclusive `until_ms`, on the replay clock. Show the clip's `source_ms`
+as a fixed timestamp on the original clock, with `season` and `episode`
+if both are present. Never look up a title or fetch the source to build
+this label. An absent list is valid. A nonempty list must strictly
+advance and end at `duration_ms`. Intermediate boundaries use the first
+whole millisecond of the next rendered scene. For example, a 750 ms
+cut puts the next picture at frame 23 of a 30 fps replay. Seek to
+767 ms. Copying the replay into an edit preserves the original 750 ms.
+
+For a personal replay, locate the first moment whose `until_ms` is
+greater than the current replay time. To advance, seek the temporary
+player to that boundary if another scene follows. To go back, seek to
+the start of the preceding scene, or zero from the first scene. Keep
+the pause state. Never seek to `source_ms`. With no moments, a shared
+replay or a full edit, leave these controls out.
+
+When subtitle search is enabled, the server reads whole lines from
+active, current tracks inside played intervals. For files with no
+transcript record, `subtitles.story.embedded` and
+`subtitles.search.embedded` allow an on-demand read of embedded text.
+This covers up to eight recent files within six seconds. The language
+allow-list, line limits and redaction rules apply. It writes no index
+and skips files with invalidated or purged tracks. A settings change
+expires replays using this temporary text. Full edits only use indexed
+captions.
+
+The selector considers up to 64 files, 256 spans, 16,000 cues
+and 4 MiB of dialogue. It looks for repeated names, phrases and pairs
+of nearby words, even in a different order. A few English inflections
+can match in pairs. Explicit searches still match the words you enter.
+For a direct English identity question, prefer an unambiguous introduction
+in previously played dialogue. Match a whole first name or both names.
+The player shows the actual exchange. It has no cast list or face index.
+Otherwise, a callback uses the first and latest earlier setup. A
+name alone must point to a single scene. If one matching scene
+contains a complete declaration of a name change or
+code name, a callback can also include one earlier scene using the other
+name. Both names must be capitalized and the declaration must fit one
+played line. The selector recognizes a few English forms. It skips
+questions, competing names and ambiguous earlier occurrences. It never
+recursively follows a chain or stores an alias in the catalogue.
+A thread follows occurrences in order. When there is room in a recap,
+look back from the selected setup for a different phrase in a single
+earlier scene. Trace up to three additional steps in a film, then play
+the scenes in order. A recap can fall back to the last played seconds
+of recent files. The server calls no external model. This matching can
+miss paraphrases and visual references.
+
+The clip compiler rechecks the sources and exact intervals. Each section
+contains at most 12 clips, 90 seconds and 48 MiB of media. A busy server
+can decline compilation. Repeating a request can reuse encoded bytes
+from an unexpired private replay for that login. The server first
+selects scenes and checks access again. The file revisions, evidence,
+cut points, audio language and captions must all agree. Each response
+has a new lease. Shared replays use a separate buffer.
+
+Backup and restore preserve enrollment, intervals, edit
+instructions and checkpoints. They do not transfer open reels. After a
+restore, a changed file stamp still makes previous evidence ineligible.
+
+## Portable instructions
+
+A `.ferrex.json` document contains a version, editions and instructions.
+Indices start at zero. The example uses illustrative digests. Use an
+export or `POST /edits/draft` to get real digests for your own media.
+
+```json
+{
+  "version": 1,
+  "editions": [
+    {
+      "work": { "kind": "episode", "series_tmdb_id": 3917, "season": 1, "episode": 1 },
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "duration_ms": 45000
+    },
+    {
+      "work": { "kind": "episode", "series_tmdb_id": 3917, "season": 1, "episode": 2 },
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "duration_ms": 60000
+    }
+  ],
+  "instructions": {
+    "scenes": [
+      { "source": 0, "start_ms": 5000, "end_ms": 10500 },
+      { "source": 0, "start_ms": 18000, "end_ms": 20000 },
+      { "source": 1, "start_ms": 9000, "end_ms": 14000 }
+    ],
+    "order": [0, 2],
+    "links": [
+      { "trigger": 2, "requires": [1], "replay": [0] }
+    ]
+  }
+}
+```
+
+The cut plays scenes 0 and 2 for 10.5 seconds. The separate link offers
+scene 0 for up to 15 seconds after scene 2 finishes. The viewer also
+has to have seen scene 1. A protected replay requires complete coverage
+of all three. An empty `order` makes a callback-only collection.
+
+- Write UTF-8 JSON with unique field names and whole numbers. Use
+  milliseconds for times. Omit optional lists or send an empty list.
+  A trigger cannot appear in its own `requires` or `replay` list.
+  A file without a catalogue number can use `{"kind":"unknown"}` for
+  the work and an explicit local binding for an exact copy.
+- A manifest can reference up to 64 editions, 512 scenes, 512 entries
+  in the order, 128 links and 12 hours of ordered playback. Each scene
+  lasts at least 500 ms. A link can replay up to 12 scenes totaling
+  90 seconds. Keep the document under 256 KiB.
+- Supply local `sources` as an ordered array of `{file_id, revision}`
+  bindings alongside `instructions` for a draft. Export only the
+  manifest returned by the server. Treat identifiers and fingerprints
+  as private information about the title.
+- Send the manifest to `POST /edits/inspect`. An optional array of
+  local file IDs in `files` resolves ambiguous copies. A catalogue match
+  suggests a file. The server requires an exact SHA-256 and duration
+  match for that edition. If two candidates exist, one must match
+  exactly and the other must be a different cut. Two identical copies
+  are ambiguous because they have separate playback histories. With
+  three or more copies, specify the file explicitly.
+- For a different cut, `POST /edits/align` compares local copies of the
+  same work. Send `manifest`, the edition index in `source` and the
+  target binding in `target`. An optional `original` file ID identifies
+  the matching original. Show each proposed change for review. A gap,
+  ambiguous match or visual match without audio leaves `revised` empty.
+  Each comparison accepts up to 256 intervals totaling at most eight
+  hours. Each local copy must fit within four hours and 900,000 frames.
+  Matching never copies playback evidence between editions.
+- Save with `POST /edits` using a private `name`, the `manifest` and
+  verified `sources`. A viewer can keep 32 edits. Use
+  `GET /edits?file_id=…` to list for one video, `GET /edits/{id}` to
+  export and `DELETE /edits/{id}` to remove one.
+- To combine cuts on the same server, list accessible edits with
+  `GET /edits`. Call `GET /edits/{id}/scenes` for a local draft.
+  Map bindings to your new source indices and append the referenced
+  scenes in `order`. This route omits links. It contains local bindings,
+  so keep its response out of export files.
+- To reuse the most recent personal replay, request
+  `GET /edits/from-replay/{id}` with the reel ID during its lease. This
+  returns a local draft from the exact intervals that played. It uses
+  the same login and permission checks as the replay, plus a full login.
+  No new planning or hashing is needed to copy the scenes. A shared
+  replay, an edit window or a clip beneath the edit minimum cannot be
+  copied. Leave the current draft unchanged if the request fails.
+
+## Continuing a full edit
+
+Opening the full cut can reveal unseen material. Require a separate
+explicit choice. Call `POST /edits/{id}/window` with `include_unseen`
+set to true, the edit's `expected_revision` and an absolute `start_ms`
+on its own timeline. The reply may include less than 500 ms of preroll
+when resuming near a cut. The same language options apply as for previews.
+
+Persist `position_ms`, `reel_id` and `expected_revision` to
+`PUT /edits/{id}/checkpoint`. The server checks the leased time window
+and returns the new revision. Serialize writes and prefetches. A stale
+writer gets a conflict and must reread the saved edit. Fetch the next
+section at `next_ms`. Only confirmed playback updates the checkpoint.
+The player can read both the current and the following section under
+separate leases. A retry at the same boundary preserves the preceding
+section, so a lost prefetch reply cannot prevent a final checkpoint
+there. Fetch at most one section ahead.
+
+To offer scene starts, walk the manifest's `instructions.order` in
+order, including repeats. The first occurrence starts at zero. Add each
+scene's length to find the next start. Compare the sum with the saved
+duration before displaying the choices.
+
+## A shared replay
+
+While a party is paused, each screen sends `POST /together` with
+`action` set to `join`, its `room` and room `revision`, `file_id`,
+`source_revision`, `position_ms` and the same `selection` of
+`callback` or `recap`. The server snapshots the exact active screens,
+logins, socket admissions and paused occurrence. Reconnecting a screen
+requires a fresh vote. It needs every vote within 45 seconds.
+It intersects each viewer's watched times before choosing dialogue or
+clips. Private callbacks and names never enter group selection.
+
+Subsequent requests carry `id` and one of `poll`, `ready` or `leave`
+as the action. Poll while waiting or preparing. During `loading`, open
+the reel paused. Send `ready` on each pulse while the decoder is parked
+and ready. During loading a `poll` withdraws readiness and a readiness
+signal expires after three seconds. Refresh about every 400 ms. The
+server checks each login and its host or guest permission again before
+publishing a start time. In `playing`, follow `start_us` on the server clock.
+Continue polling throughout playback. Stop on `no_match`, `ended`, a
+different clock, a failed request or any change of room, login or grant.
+Ten seconds without a heartbeat, leaving the replay, seeking or changing
+the group can end it for everyone. The original party stays paused.
+
+## Verification
+
+The `story_navigation` server integration tests create their own short
+videos and subtitle cues. Use a [disposable database](/developer/sqlx-postgres-workflow/)
+and an FFmpeg build with libx264 and AAC. The tests create and drop test
+databases through the disposable administrator connection.
+
+```bash
+./scripts/dev/sqlx-db.sh migrate
+source .env.sqlx
+DATABASE_URL="$DATABASE_URL_ADMIN" SQLX_OFFLINE=true cargo test --locked -p ferrex-server --test story_navigation
+DATABASE_URL="$DATABASE_URL_ADMIN" SQLX_OFFLINE=true cargo test --locked -p ferrex-server --test story_navigation -- --ignored --exact hd_replay_preparation --nocapture
+cargo test --locked -p ferrex-core --lib application::story:: -- --nocapture --include-ignored
+cargo test --locked -p ferrex-transcode --lib story::
+cargo test --locked -p ferrex-player-ui --features mpv --lib ::story::
+./scripts/dev/story-playback.sh
+./scripts/dev/sqlx-db.sh stop
+```
+
+The optional HD measurement generates a 1080p test pattern. It reports
+preparation time for a 12-second replay, the time to request the same
+scenes again and the time to read every byte through the test server.
+It also requests all pieces out of order while preparing another cut
+and checks that the earlier lease still works.
+It excludes generating the film and opening the original.
+
+The playback script requires libmpv. It builds the desktop test binary
+separately and connects it to a short-lived HTTP server. The trial uses
+an original two-episode exchange, a ticketed HTTP stream for the current
+episode, a native decoder with null outputs and temporary client storage.
+It seeks, sends an ordinary progress update, chooses a literal search
+after an ambiguous line, plays a more specific callback, changes
+captions and moves between scenes in a paused thread, returns early and
+plays a saved edit across two windows.
+It compares ordinary database records across the detours, then sends
+another progress update and Stop on the same delivery. It does not test
+physical displays, speakers or remote hardware.
+
+A second trial launches two desktop processes with different users.
+The test server holds their admitted WebSockets and supplies each
+player with its own room snapshot and an initial clock sample. Both
+decoders request a recap over HTTP, park until the common start and
+play the five seconds both viewers have seen. The guest returns early.
+The trial compares the first moving positions, checks that both original
+decoders return paused and verifies that neither screen can read the
+shared replay afterwards.
+
+The core tests measure retrieval on synthetic dialogue. Half the questions
+have no answer. A correct replay must include the entire labelled setup
+and no other scene. Precision counts correct answers among all offers.
+Recall counts them among all labelled setups. Across the five controlled
+sets, the regression test requires at least 90% precision and 45% recall.
+It also checks each set separately so that strong results on simpler
+questions cannot hide a regression on conversations.
+
+| Fixture | What it measures |
+| --- | --- |
+| `callbacks.tsv` and `holdout.tsv` | 104 initial cases and 100 independently written cases with two possible earlier scenes. The answer must be the same with the earlier scenes swapped. |
+| `exchanges.tsv` | 100 conversations with two or three lines per scene, including cases where several speakers supply the clues. |
+| `chapters.tsv` and `listener.tsv` | Two sets of 100 questions in ten fictional series each. Each question has ten earlier scenes with recurring characters and places. The answer must survive reversing their order. |
+
+For the two-candidate suites, the tests also replace skipped lines
+and future dialogue while keeping the played material fixed. The
+replay, the reason for an empty result and the thread suggestions
+must stay the same. The optional search measurement counts additional
+setups reachable by choosing one of the offered words. It requires the
+whole earlier exchange and no distractor. This is an upper bound on
+what someone could find manually. It does not count as an automatic hit.
+
+One further measurement puts all 200 earlier conversations from
+`exchanges.tsv` into a single twenty-episode history before asking the
+same questions. The labels do not cover every new pairing, so interpret
+that measurement separately. Another times selection with 16,000 cues.
+These tests cannot establish whether a real audience will find the
+edit useful.

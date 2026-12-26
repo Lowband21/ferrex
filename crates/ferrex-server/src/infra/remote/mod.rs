@@ -4,4 +4,5 @@ mod link;
 mod party;
 mod party_progress;
 pub use actor::RemoteHub;
-pub use link::upgrade;
+pub use ferrex_remote_core::hub::StoryParty;
+pub use link::{story_device, upgrade};

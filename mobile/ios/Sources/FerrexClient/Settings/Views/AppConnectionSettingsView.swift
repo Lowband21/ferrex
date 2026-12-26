@@ -8,12 +8,14 @@ import FerrexPresentationCore
 /// downloaded library data and Diagnostics.
 struct AppConnectionSettingsView: View {
     let model: AccountSettingsModel
+    @State private var story: StoryPreference?
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         List {
             if model.isSignedIn { subtitlesSection }
+            if let story { StorySettingsSection(preference: story) }
             if model.playerOrientationEnabled {
                 playbackSection
                 mobileDataSection
@@ -33,7 +35,15 @@ struct AppConnectionSettingsView: View {
         .settingsList()
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.subtitles)
         .task(id: model.accountScope) { await model.loadSubtitleMode() }
-        .refreshable { await model.loadSubtitleMode() }
+        .task(id: model.storyLogin) {
+            let next = StoryPreference(model: model)
+            story = next
+            await next?.load()
+        }
+        .refreshable {
+            await model.loadSubtitleMode()
+            await story?.load()
+        }
         .settingsPage(SettingsRoute.appAndConnection.settingsTitle)
     }
 

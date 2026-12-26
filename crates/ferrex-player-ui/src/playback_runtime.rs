@@ -418,6 +418,20 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
     use crate::domains::ui::{
         messages::UiMessage, playback_ui::PlaybackMessage,
     };
+    if state.domains.player.state.story.open
+        && state.playback_runtime.dispatching.is_none()
+        && matches!(
+            input,
+            DomainMessage::Player(
+                PlayerMessage::NavigateBack
+                    | PlayerMessage::Stop
+                    | PlayerMessage::PlayPause
+                    | PlayerMessage::VideoClicked
+            )
+        )
+    {
+        return false;
+    }
     if matches!(
         input,
         DomainMessage::Player(
@@ -546,6 +560,7 @@ pub fn dispatch_live_control(state: &mut State, input: &PlayerMessage) -> bool {
     if !state.live_target.reliable_protocol() {
         return false;
     }
+    crate::domains::player::story::release_for_control(state);
     let action = match input {
         PlayerMessage::Play => NativeAction::Paused(false),
         PlayerMessage::Pause => NativeAction::Paused(true),

@@ -334,7 +334,7 @@ class FilmQueueActions(
     val queue: com.ferrex.presentation.core.Queue?, val previous: () -> Unit, val next: () -> Unit, val open: () -> Unit)
 
 /** Opens what there is to choose or to know about the film. Null where there is nothing. */
-class FilmPanelActions(val quality: (() -> Unit)?, val details: (() -> Unit)?)
+class FilmPanelActions(val quality: (() -> Unit)?, val details: (() -> Unit)?, val story: (() -> Unit)? = null)
 
 @Composable
 fun PlayerScreen(
@@ -1000,6 +1000,10 @@ private fun PlayerContent(
     val feedback by session.feedback.collectAsState()
     val nativeUpdate by session.updates.collectAsState()
     val attached = remember(session, attachment, nativeUpdate) { attachment?.let(session::attached) == true }
+    val story = rememberStory(session, attachment, exoPlayer, videoOnly)
+    val onStory: (() -> Unit)? = if (story?.available == true && !tvDialogVisible) {
+        { filmPanel = null; story.show() }
+    } else null
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     DisposableEffect(activity, exoPlayer, session, attachment, videoOnly) {
@@ -1080,6 +1084,7 @@ private fun PlayerContent(
                     onQuality = film?.scale?.let { { filmPanel = FilmPanel.Quality.takeIf { filmPanel != it } } },
                     onDetails = film?.details?.ifEmpty { null }?.let { { filmPanel = FilmPanel.Details.takeIf { filmPanel != it } } },
                     open = filmPanel,
+                    onStory = onStory,
                 )
             },
             onRelease = { view ->
@@ -1098,7 +1103,8 @@ private fun PlayerContent(
                 player = exoPlayer,
                 onBack = onBack,
                 tvControlsContent = tvControlsContent,
-                tvDialogVisible = tvDialogVisible,
+                tvDialogVisible = tvDialogVisible || story?.open == true,
+                onOpenStory = onStory,
                 onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                 note = note,
                 modifier = Modifier.fillMaxSize(),
@@ -1122,6 +1128,8 @@ private fun PlayerContent(
                 null -> Unit
             }
         }
+
+        if (story?.open == true) StoryPanel(story, chrome == PlayerChrome.Tv, exoPlayer)
 
         if (!videoOnly && localNowPlayingOpen && hasNowPlaying) {
             LocalNowPlayingSheet(
@@ -1206,6 +1214,7 @@ internal fun TvPlayerOverlay(
     tvDialogVisible: Boolean = false,
     note: String? = null,
     modifier: Modifier = Modifier,
+    onOpenStory: (() -> Unit)? = null,
     onOpenQueue: () -> Unit = {},
 ) {
     var overlayState by remember(player) {
@@ -1451,7 +1460,8 @@ internal fun TvPlayerOverlay(
                     FilmQueueActions(queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue),
                     FilmPanelActions(
                         film?.scale?.let { { dispatch(TvPlaybackOverlayEvent.OpenQuality) } },
-                        film?.details?.ifEmpty { null }?.let { { dispatch(TvPlaybackOverlayEvent.OpenDetails) } }))
+                        film?.details?.ifEmpty { null }?.let { { dispatch(TvPlaybackOverlayEvent.OpenDetails) } },
+                        onOpenStory))
             } else {
             Column(
                 modifier = Modifier.padding(
@@ -1509,6 +1519,7 @@ internal fun TvPlayerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Lg),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onOpenStory != null) TvControlButton(onClick = onOpenStory) { Text("Story") }
                     TvControlButton(
                         onClick = { dispatch(TvPlaybackOverlayEvent.OpenAudioPicker) },
                         role = FerrexActionRole.Cache,

@@ -58,13 +58,17 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     let owner: any PlaybackOwnerPort
+    let story: StoryController
+    @ObservationIgnored private weak var storyData: LiveClientData?
     let preferences: (any FerrexPreferenceStore)?
     private let records: (any DetailRecordSource)?
     private(set) var episodes: PlayerEpisodeQueue?
     var party: WatchParty?
     private(set) var channel: ChannelPlayerSession?
     var playbackGeneration: Int { generation }
-    var partySource: NativePlaybackRequest? { channel == nil ? launched : nil }
+    var partySource: NativePlaybackRequest? {
+        channel == nil && (!story.showing || story.room != nil) ? launched : nil
+    }
     @ObservationIgnored private var startPaused = false
     /// Bumped whenever a playback closes.
     let changes = PlaybackChanges()
@@ -95,14 +99,26 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     init(owner: any PlaybackOwnerPort, readiness: any DetailReadinessProviding, send: @escaping ClientRequestSend,
          clock: any PresentationClock, layers: (any PlaybackLayerHost)?,
-         records: (any DetailRecordSource)? = nil, preferences: (any FerrexPreferenceStore)? = nil) {
+         records: (any DetailRecordSource)? = nil, preferences: (any FerrexPreferenceStore)? = nil,
+         storyData: LiveClientData? = nil) {
         self.owner = owner
+        let native = (owner as? LivePlaybackOwner)?.owner
+        let story = StoryController(owner: native)
+        self.story = story
+        self.storyData = storyData
         self.records = records
         self.preferences = preferences
         self.readiness = readiness
         self.send = send
         self.clock = clock
         self.layers = layers
+        story.permitted = { [weak self] in
+            guard let self else { return false }
+            return self.canObserveStory && self.story.room == self.party?.storyRoom
+        }
+        story.partyTime = { [weak self] in self?.party?.storyTime($0) }
+        native?.onStoryObservation = { [weak story] file, value in story?.observe(file: file, value: value) }
+        native?.onStoryInvalidated = { [weak story] in story?.leave(resume: false) }
         changes.session = (owner as? LivePlaybackOwner)?.owner.session
         (owner as? LivePlaybackOwner)?.owner.onChannelTransport = { [weak self] launch, playing in
             guard let self, let channel = self.channel, channel.launch == launch else { return }
@@ -253,10 +269,18 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     // MARK: Controls
 
+    private var canObserveStory: Bool {
+        presented && launched != nil && launched?.channelLaunchID == nil && channel == nil
+            && (party?.room == nil || party?.storyRoom != nil) && party?.checking != true && owner.engine != nil
+            && (status == .playing || status == .paused || status == .buffering)
+    }
+
+    var canUseStory: Bool { canObserveStory && story.available }
+
     /// Never launch an item from a dismissed sheet into a later installation,
     /// or apply a local speed or episode change to a shared timeline.
     var canChangePlayback: Bool {
-        guard party?.room == nil, party?.checking != true, owner.engine != nil else { return false }
+        guard !story.showing, party?.room == nil, party?.checking != true, owner.engine != nil else { return false }
         return status == .playing || status == .paused || status == .buffering
     }
 
@@ -272,7 +296,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// How much of the film to get from here on. Everyone in a party chooses for themselves.
     func chooseQuality(_ quality: FilmQuality, generation: Int) async throws {
-        guard generation == self.generation, owner.engine != nil else { return }
+        guard !story.showing, generation == self.generation, owner.engine != nil else { return }
         try await owner.chooseQuality(quality)
     }
 
@@ -282,6 +306,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     func togglePlay() {
+        guard !story.showing else { return }
         if let party, party.controlling { party.toggle(); return }
         if let channel {
             guard !channel.changing else { return }
@@ -303,13 +328,14 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// Same increments as the phone player on Android and iOS Now Playing.
     func skip(by seconds: Double) {
+        guard !story.showing else { return }
         if let party, party.controlling { party.skip(by: seconds); return }
         guard let position else { return }
         seek(to: position.seconds + seconds)
     }
 
     func seek(to seconds: Double) {
-        guard seconds.isFinite, channel?.changing != true else { return }
+        guard !story.showing, seconds.isFinite, channel?.changing != true else { return }
         var target = max(0, seconds)
         if let duration = position?.duration, duration > 0 { target = min(target, duration) }
         if let party, party.controlling { party.seek(to: target); return }
@@ -476,6 +502,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             _ = owner.phase
             _ = owner.position
             _ = owner.channelPosition
+            _ = party?.room
+            _ = party?.checking
+            _ = party?.storyRoom
+            _ = storyData?.features.session
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.ownerChanged()
@@ -511,6 +541,15 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             } else {
                 status = .paused // parked: Play loads it again at its position
             }
+        }
+        if canObserveStory, let launched, let storyData, let session = storyData.featureSession,
+           Self.sameSession(launched.authority, session.scope.authority) {
+            story.follow(file: launched.file, connection: StoryConnection(data: storyData, session: session),
+                         room: party?.storyRoom)
+        } else {
+            // A room check or buffering transition can temporarily hide
+            // Story without replacing the movie in the decoder.
+            story.suspend()
         }
     }
 
@@ -587,6 +626,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func stopFollowing() {
+        story.retire()
         tap?.finish(.cancelled)
         tap = nil
         for read in reads.values { read.cancel() }

@@ -31,6 +31,29 @@ pub fn reduce_event(
 
     snapshot.last_sequence = Some(envelope.sequence);
 
+    // The shell sees coalesced snapshots. Preserve the interruption even
+    // when a seek, pause, or buffer stall begins and ends in a single poll.
+    if match &envelope.event {
+        PlaybackEvent::StateChanged(state) => snapshot.state != *state,
+        PlaybackEvent::BufferChanged(buffer) => {
+            snapshot.buffer.buffering != buffer.buffering
+        }
+        PlaybackEvent::SpeedChanged(speed) => snapshot.speed != *speed,
+        PlaybackEvent::PositionChanged(position) => {
+            *position < snapshot.position
+        }
+        PlaybackEvent::SeekCompleted { .. }
+        | PlaybackEvent::Ended(_)
+        | PlaybackEvent::Error(_)
+        | PlaybackEvent::Presenter(PresenterEvent::Failure(_)) => true,
+        PlaybackEvent::Presenter(PresenterEvent::StateChanged(state)) => {
+            *state != snapshot.presenter
+        }
+        _ => false,
+    } {
+        snapshot.last_continuity_break = Some(envelope.sequence);
+    }
+
     if snapshot.state == PlaybackState::Playing
         && snapshot.first_playing_position.is_none()
         && let PlaybackEvent::PositionChanged(position)

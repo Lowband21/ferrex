@@ -1,0 +1,242 @@
+import AVFoundation
+import Foundation
+import XCTest
+import FerrexFoundation
+@testable import FerrexClient
+
+/// Exercise the actual AVFoundation resource loader, including MP4 probing,
+/// byte delivery, play/pause and the automatic return from a finished reel.
+@MainActor
+final class StoryDecoderTests: XCTestCase {
+    func testReplayOverlayNeedsThreeSecondsOfPlaybackAfterBufferingOrInteraction() {
+        let overlay = StoryReplayOverlay()
+        let start = ContinuousClock.now
+        func shown() -> Bool { overlay.shown(paused: false, assisted: false) }
+        XCTAssertTrue(shown())
+        overlay.update(playing: true, at: start)
+        overlay.update(playing: false, at: start + .seconds(2))
+        overlay.update(playing: true, at: start + .seconds(10))
+        XCTAssertTrue(shown())
+        overlay.update(playing: true, at: start + .seconds(12))
+        overlay.show()
+        overlay.update(playing: true, at: start + .seconds(13))
+        overlay.update(playing: true, at: start + .seconds(15))
+        XCTAssertTrue(shown())
+        overlay.update(playing: true, at: start + .seconds(16))
+        XCTAssertFalse(shown())
+        XCTAssertTrue(overlay.shown(paused: true, assisted: false))
+        XCTAssertTrue(overlay.shown(paused: false, assisted: true))
+
+        // Replacing the decoder for the next window isn't a tap.
+        overlay.update(playing: false, at: start + .seconds(17))
+        XCTAssertFalse(shown())
+        overlay.update(playing: true, at: start + .seconds(18))
+        XCTAssertFalse(shown())
+        overlay.show()
+        XCTAssertTrue(shown())
+    }
+
+    func testReelPlaysThroughThePrivateLoaderAndReturnsOnceAtTheBound() async throws {
+        let movie = try await makeMovie()
+        let owner = StoryTestOwner()
+        owner.allowAudio = true
+        owner.captions = "fra"
+        owner.audio = "pt_BR"
+        let reel = UUID()
+        let earlier = StoryBinding(file_id: UUID(), revision: "earlier")
+        var copies = 0
+        var delivered = 0
+        var offsets = [Int]()
+        let connection = StoryConnection(canManage: true, requireCurrent: {}, send: { request in
+            switch request.path {
+            case "api/v1/story/source/\(owner.file.uuidString.lowercased())":
+                let body = #"{"status":"success","data":{"file_id":"\#(owner.file)","revision":"r","enabled":true,"can_manage":true}}"#
+                return NativeResponse(status: 200, body: Data(body.utf8))
+            case "api/v1/story/edits":
+                return NativeResponse(status: 200, body: Data(#"{"status":"success","data":{"edits":[]}}"#.utf8))
+            case "api/v1/story/edits/from-replay/\(reel.uuidString.lowercased())":
+                XCTAssertEqual(request.method, .get)
+                XCTAssertNil(request.body)
+                copies += 1
+                if copies > 1 { return NativeResponse(status: 410) }
+                let draft = StoryLocalCut(sources: [earlier], instructions: .init(
+                    scenes: [.init(source: 0, start_ms: 123_000, end_ms: 126_000)], order: [0], links: []))
+                let json = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
+                return NativeResponse(status: 200, body: Data(#"{"status":"success","data":\#(json)}"#.utf8))
+            case "api/v1/story/preview":
+                guard case .json(let payload) = request.body else { throw NativeRequestError.invalidPath }
+                let fields = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
+                XCTAssertEqual(fields?["position_ms"] as? Int, 54_321)
+                XCTAssertEqual(fields?["query"] as? String, "the lighthouse")
+                XCTAssertEqual(fields?["language"] as? String, "fra")
+                XCTAssertEqual(fields?["audio_language"] as? String, "pt-BR")
+                let offset = try XCTUnwrap(fields?["offset"] as? Int)
+                offsets.append(offset)
+                let body = """
+                {"status":"success","data":{"reel":{"id":"\(reel)","bytes":\(movie.count),"duration_ms":3000,"clips":1,"next_offset":\(offset + 3),
+                 "moments":[{"until_ms":3000,"source_ms":123000,"season":1,"episode":2}]}}}
+                """
+                return NativeResponse(status: 200, body: Data(body.utf8))
+            case "api/v1/story/reels/\(reel.uuidString.lowercased())":
+                let range = try XCTUnwrap(request.headers["Range"])
+                let bounds = range.dropFirst("bytes=".count).split(separator: "-")
+                guard range.hasPrefix("bytes="), bounds.count == 2,
+                      let first = Int(bounds[0]), let last = Int(bounds[1]),
+                      first >= 0, last < movie.count, first <= last, last - first < 512 * 1024 else {
+                    throw NativeRequestError.invalidPath
+                }
+                let bytes = movie.subdata(in: first..<(last + 1))
+                if bytes.count > 1 { delivered += bytes.count }
+                return NativeResponse(status: 206, headers: [
+                    "Content-Type": "video/mp4", "Content-Length": "\(bytes.count)",
+                    "Content-Range": "bytes \(first)-\(last)/\(movie.count)",
+                ], body: bytes)
+            default:
+                XCTFail("Private replay must not call ordinary playback or history")
+                throw NativeRequestError.invalidPath
+            }
+        })
+        let story = StoryController(owner: owner)
+        defer { story.retire() }
+        story.follow(file: owner.file, connection: connection)
+        try await playerEventually { story.source != nil }
+        story.present()
+        try await playerEventually { story.showing && !story.busy }
+        XCTAssertFalse(story.canAddLastReplay)
+        story.query = "the lighthouse"
+        story.preview(.thread)
+        try await playerEventually("The reel never started", seconds: 12) {
+            (story.engine?.currentTime().seconds ?? 0) > 0.1
+        }
+        XCTAssertGreaterThan(delivered, 1)
+        XCTAssertEqual(story.origin?.label, "S1 E2 · 02:03")
+        let engine = try XCTUnwrap(story.engine)
+        XCTAssertNil(story.captionsEnabled)
+        story.toggleCaptions()
+        XCTAssertNil(story.captionsEnabled, "A text-free MP4 cannot change the ordinary selection")
+        let overlay = try XCTUnwrap(story.replayOverlay)
+        let now = ContinuousClock.now
+        overlay.update(playing: true, at: now)
+        overlay.update(playing: true, at: now + .seconds(3))
+        XCTAssertFalse(overlay.shown(paused: story.paused, assisted: false))
+        story.toggle()
+        XCTAssertTrue(story.paused)
+        XCTAssertEqual(engine.rate, 0)
+        story.toggle()
+        XCTAssertFalse(story.paused)
+        XCTAssertTrue(overlay.shown(paused: story.paused, assisted: false))
+        try await playerEventually("The reel did not return", seconds: 10) { !story.showing }
+        XCTAssertNil(engine.currentItem)
+        XCTAssertNil(story.engine)
+        XCTAssertNil(story.replayOverlay)
+        XCTAssertNil(story.origin)
+        XCTAssertEqual(owner.returned, [true])
+        owner.positionMS = 76_000
+        owner.captions = "en"
+        owner.audio = nil
+        story.present()
+        try await playerEventually { story.showing && !story.busy }
+        XCTAssertTrue(story.canAddLastReplay)
+        story.listEdits()
+        try await playerEventually { story.edits != nil }
+        story.compose()
+        story.addLastReplay()
+        try await playerEventually { !story.busy }
+        XCTAssertEqual(story.draft.additional, [earlier])
+        let copied = story.draft.scenes
+        XCTAssertEqual(copied, [.init(source: 1, start_ms: 123_000, end_ms: 126_000)])
+        story.addLastReplay()
+        try await playerEventually { !story.busy }
+        XCTAssertEqual(copies, 2)
+        XCTAssertEqual(story.draft.scenes, copied)
+        XCTAssertEqual(story.draft.additional, [earlier])
+        XCTAssertFalse(story.canAddLastReplay)
+        story.closeEditor()
+        story.hideEdits()
+        let offset = try XCTUnwrap(story.more)
+        story.preview(.thread, offset: offset)
+        try await playerEventually { offsets.count == 2 && !story.busy }
+        XCTAssertEqual(offsets, [0, 3])
+        let stale = try XCTUnwrap(story.more)
+        story.leave()
+        owner.positionMS = 12_000
+        story.present()
+        try await playerEventually { story.showing && !story.busy }
+        XCTAssertNil(story.more)
+        story.preview(.thread, offset: stale)
+        XCTAssertFalse(story.busy)
+        XCTAssertEqual(offsets, [0, 3])
+    }
+
+    func testPartyDecoderParksUntilReadyAndCannotRunPastTheServerClock() async throws {
+        let server = StoryPartyServer()
+        server.owner.allowAudio = true
+        server.movie = try await makeMovie()
+        server.phase = .loading
+        server.autoStart = false
+        let story = try await server.present()
+        defer { story.retire() }
+        story.join(.callback)
+        try await playerEventually("The parked decoder never became ready", seconds: 12) {
+            server.actions.filter { $0 == "ready" }.count >= 2
+        }
+        let engine = try XCTUnwrap(story.engine)
+        XCTAssertEqual(engine.status, .readyToPlay)
+        XCTAssertEqual(engine.rate, 0)
+        let overlay = try XCTUnwrap(story.replayOverlay)
+        XCTAssertTrue(overlay.shown(paused: story.paused, assisted: false))
+        story.toggle()
+        XCTAssertEqual(engine.rate, 0)
+        server.autoStart = true
+        try await playerEventually { server.phase == .playing }
+        let votesAtStart = server.actions.filter { $0 == "ready" }.count
+        XCTAssertGreaterThanOrEqual(votesAtStart, 3)
+        server.now = server.start
+        try await playerEventually { engine.currentTime().seconds > 0.05 }
+        XCTAssertFalse(story.paused)
+        server.now = server.start + 3_000_000
+        try await playerEventually { !story.showing && server.actions.last == "leave" }
+        XCTAssertNil(engine.currentItem)
+        XCTAssertFalse(story.canAddLastReplay)
+        XCTAssertEqual(server.owner.returned, [false])
+        XCTAssertEqual(server.actions.filter { $0 == "ready" }.count, votesAtStart)
+    }
+
+    private func makeMovie() async throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180,
+        ])
+        let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 180,
+        ])
+        guard writer.canAdd(input) else { throw NativeRequestError.undecodable }
+        writer.add(input)
+        guard writer.startWriting() else { throw NativeRequestError.undecodable }
+        writer.startSession(atSourceTime: .zero)
+        let pool = try XCTUnwrap(frames.pixelBufferPool)
+        for frame in 0..<30 {
+            try await playerEventually { input.isReadyForMoreMediaData }
+            var image: CVPixelBuffer?
+            let result = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &image)
+            guard result == kCVReturnSuccess, let image else { throw NativeRequestError.undecodable }
+            CVPixelBufferLockBaseAddress(image, [])
+            let bytes = try XCTUnwrap(CVPixelBufferGetBaseAddress(image))
+            memset(bytes, Int32(frame * 7), CVPixelBufferGetBytesPerRow(image) * 180)
+            CVPixelBufferUnlockBaseAddress(image, [])
+            guard frames.append(image, withPresentationTime: CMTime(value: Int64(frame), timescale: 10)) else {
+                throw NativeRequestError.undecodable
+            }
+        }
+        input.markAsFinished()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            writer.finishWriting { done.resume() }
+        }
+        guard writer.status == .completed else { throw NativeRequestError.undecodable }
+        return try Data(contentsOf: url)
+    }
+}

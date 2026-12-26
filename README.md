@@ -7,6 +7,7 @@ Ferrex is a self-hosted media server with native players for desktop, Android, A
 ## Watch your library
 
 - [Search for titles and people](https://docs.ferrexmedia.org/start/playback/), pick audio and subtitles, and [move playback between screens](https://docs.ferrexmedia.org/start/devices/).
+- [Revisit a scene with Story](https://docs.ferrexmedia.org/start/story/), follow a phrase across episodes or make a cut without losing your place.
 - [Explore shared credits](https://docs.ferrexmedia.org/start/connections/) or find a film that fits two people’s picks.
 - [Build collections](https://docs.ferrexmedia.org/start/collections/) from individual picks, filters or a description when the server has discovery enabled.
 - [Make a channel](https://docs.ferrexmedia.org/start/channels/) that alternates between series, or plan a fixed movie night.

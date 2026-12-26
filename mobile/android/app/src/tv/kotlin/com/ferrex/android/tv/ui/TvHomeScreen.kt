@@ -1511,7 +1511,8 @@ internal fun TvHomeScreen(
             onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{ handleBack(BackSource.EXPLICIT) }, requiresPinSetup = state.requiresPinSetup,
             selectedLibraryName = accountLibrary?.name, cacheStatus = accountCacheFeedback.visibleStatus(currentAccountCacheContext()),
             adminTransport = adminTransport, preferenceIdentity = com.ferrex.android.core.admin.AdminIdentity(state.serverUrl, state.user.id, state.sessionKey),
-            homeRows = homeRows, onAdjustHomeRows = openPreview, focusActions = focusActions) }
+            homeRows = homeRows, onAdjustHomeRows = openPreview, focusActions = focusActions,
+            storyOnline = state.online) }
         TvHomeChild.Collections -> if (builderShown) {
             TvCollectionBuilder(builder, builderFocus, rootPadding) { handleBack(BackSource.EXPLICIT) }
         } else collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,

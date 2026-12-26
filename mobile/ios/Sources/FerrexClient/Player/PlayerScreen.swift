@@ -17,6 +17,7 @@ struct PlayerScreen: View {
     @State private var interaction = 0
     @State private var endingLineup: Int?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -25,9 +26,13 @@ struct PlayerScreen: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            content
-            about
-            if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
+            if controller.story.showing {
+                StoryPanel(story: controller.story)
+            } else {
+                content
+                about
+                if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
+            }
         }
         .tint(.ferrex(.accent))
         .statusBarHidden(!visible)
@@ -55,6 +60,14 @@ struct PlayerScreen: View {
             if controller.engine == nil || status == .loading { panel = nil }
         }
         .onChange(of: voiceOver) { _, enabled in if enabled { show() } }
+        .onChange(of: scenePhase) { _, phase in
+            let story = controller.story
+            let protected = story.engine != nil || story.participating || !story.threads.isEmpty
+            if phase == .background || (phase == .inactive && protected) {
+                controller.story.leave(resume: false)
+            }
+        }
+        .onDisappear { controller.story.leave(resume: false) }
         .task(id: hideAfter) {
             guard let ticket = hideAfter else { return }
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
@@ -72,7 +85,7 @@ struct PlayerScreen: View {
     /// Only user activity or playback state affects this task. Position
     /// updates are isolated to PlayerTimeline.
     private var hideAfter: Int? {
-        guard visible, controller.status == .playing, !scrubbing, !voiceOver,
+        guard visible, !controller.story.showing, controller.status == .playing, !scrubbing, !voiceOver,
               sheet == nil, panel == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true,
               display.message == nil else { return nil }
         return interaction
@@ -210,6 +223,15 @@ struct PlayerScreen: View {
             if controller.status == .buffering {
                 ProgressView().tint(.white).accessibilityLabel("Buffering").padding(.horizontal, 6)
                     .allowsHitTesting(false)
+            }
+            if controller.canUseStory, controller.story.source != nil {
+                button("clock.arrow.circlepath", "Story") {
+                    panel = nil
+                    show()
+                    controller.story.present()
+                }
+                .disabled(scrubbing || choosingRoute || controller.status == .buffering)
+                .accessibilityIdentifier("player-story")
             }
             if let store = controller.preferences {
                 let locked = store.value(SettingsPreferenceKeys.playerOrientation).locked

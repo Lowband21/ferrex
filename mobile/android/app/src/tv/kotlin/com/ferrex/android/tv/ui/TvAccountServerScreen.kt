@@ -240,6 +240,7 @@ internal fun TvAccountServerScreen(
     onAdjustHomeRows: (() -> Unit)? = null,
     /** False while the rows preview covers this screen; turning true again restores the focused action. */
     focusActions: Boolean = true,
+    storyOnline: Boolean = false,
 ) {
     var toolsVisible by rememberSaveable { mutableStateOf(false) }
     val focusRestorer = rememberSaveable(saver = TvAccountFocusSaver) { TvFocusRestorer(AccountFocusScreen) }
@@ -278,6 +279,14 @@ internal fun TvAccountServerScreen(
                     presentation = TvControlPresentation.Compact,
                 )
             } else {
+                if (adminTransport != null && preferenceIdentity != null) {
+                    val story = com.ferrex.android.ui.admin.rememberStoryPreference(
+                        adminTransport, preferenceIdentity, storyOnline && focusActions)
+                    if (story != null) com.ferrex.android.ui.admin.StoryPreferenceControls(story) { label, first, select ->
+                        TvFocusableButton(label = label, onClick = select, focusRequester = first,
+                            modifier = Modifier.fillMaxWidth(), presentation = TvControlPresentation.Compact)
+                    }
+                }
                 if (adminTransport != null && preferenceIdentity != null)
                     com.ferrex.android.ui.admin.SubtitlePreferenceControls(adminTransport, preferenceIdentity) { label, enabled, selected, onSelect ->
                         TvFocusableButton(label = if (selected) "$label · Selected" else label, onClick = onSelect,

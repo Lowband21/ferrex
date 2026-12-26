@@ -42,6 +42,7 @@ For external programs and webhooks, see [administrative connections](/reference/
 
 - `POST /stream/{id}/playback` requests a playback plan for a file and device. Use the returned plan and the [client contract](https://github.com/Lowband21/ferrex/blob/main/docs/client-contracts.md) for stream credentials, renewal and access checks.
 - `POST /watch/viewings` starts a viewing. See [watch routes](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-api-types/src/api/routes.rs) for observations and progress.
+- `POST /story/preview` requests a replay from the parts a viewer has played since opting in. See the [Story protocol](/developer/story/) for interval reporting, authenticated range reads and portable edits.
 - `DELETE /stream/{id}/playback/{playback}` releases the playback session.
 - Upgrade `GET /remote` to a WebSocket for [screen control](/start/devices/) and [watch parties](/start/watch-parties/). This requires a device session. See [remote protocol types](https://github.com/Lowband21/ferrex/tree/main/crates/ferrex-remote-core/src).
 

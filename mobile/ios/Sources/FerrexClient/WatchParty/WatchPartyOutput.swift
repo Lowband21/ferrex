@@ -33,6 +33,8 @@ final class WatchPartyOutput {
         return player.playbackGeneration == generation && player.partySource == request
     }
 
+    var settled: Bool { attenuation == nil && observed && engine == player?.owner.engine }
+
     func failed(_ time: UInt64) -> Bool {
         !current || (!observed && time >= started + 45_000_000)
     }
@@ -151,7 +153,10 @@ final class WatchPartyOutput {
             // releasing this follower before the next operation.
             guard self.follower === follower, current, owner.engine == actual else { return nil }
             switch action {
-            case .pause: owner.pause()
+            case .pause:
+                // Reporting an already paused occurrence should not revoke
+                // its hold. A seek, new target or real command still does.
+                if player?.story.showing != true || owner.phase != .paused { owner.pause() }
             case .play: owner.resume()
             case .seek(let us): owner.seekForSynchronization(seconds: Double(us) / 1_000_000)
             case .rate(let ppm): owner.setRate(Float(ppm) / 1_000_000)
@@ -175,4 +180,20 @@ extension NativePlaybackRequest {
 
 extension PartyMedia {
     var partyTarget: PartyTarget { PartyTarget(item: item, file: file, episode: episode) }
+}
+
+extension StoryRoom {
+    static func snapshot(_ room: PartySnapshot, paused: Bool) -> StoryRoom? {
+        guard let programme = room.programme, !programme.blocked, programme.channel == nil,
+              let occurrence = programme.occurrence.flatMap({ UUID(uuidString: $0) }),
+              let media = room.media, let file = UUID(uuidString: media.file),
+              let id = UUID(uuidString: room.room), let clock = UUID(uuidString: room.timeline.clockId),
+              room.members.filter(\.yours).count == 1 else { return nil }
+        let members = Set(room.members.compactMap { UUID(uuidString: $0.id) })
+        guard members.count == room.members.count else { return nil }
+        let ready = paused && !room.waiting && room.timeline.ratePpm == 0 && members.count >= 2
+            && room.members.allSatisfy { $0.health == .ready || $0.health == .bestEffort }
+        return StoryRoom(id: id, revision: room.revision, clock: clock, occurrence: occurrence,
+                         file: file, positionMS: room.timeline.positionUs / 1_000, members: members, ready: ready)
+    }
 }

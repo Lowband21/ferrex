@@ -160,6 +160,7 @@ pub enum SettingsUiMessage {
     RefreshDevices,
 
     // User preferences
+    Story(crate::domains::settings::story::Message),
     SubtitlePreference(crate::domains::settings::subtitles::Message),
     ToggleAutoLogin(bool),
     AutoLoginToggled(Result<bool, String>), // Proxy for Auth::Logout
@@ -317,6 +318,7 @@ impl SettingsUiMessage {
             Self::RefreshDevices => "UI::RefreshDevices",
 
             // User preferences
+            Self::Story(_) => "UI::StorySettings",
             Self::SubtitlePreference(_) => "UI::SubtitlePreference",
             Self::ToggleAutoLogin(_) => "UI::ToggleAutoLogin",
             Self::AutoLoginToggled(_) => "UI::AutoLoginToggled",
@@ -530,6 +532,7 @@ impl std::fmt::Debug for SettingsUiMessage {
                 write!(f, "UI::RefreshDevices")
             }
 
+            SettingsUiMessage::Story(_) => f.write_str("UI::StorySettings"),
             SettingsUiMessage::SubtitlePreference(_) => {
                 write!(f, "UI::SubtitlePreference")
             }

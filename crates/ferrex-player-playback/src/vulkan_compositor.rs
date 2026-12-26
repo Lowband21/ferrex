@@ -747,6 +747,7 @@ impl MpvVulkanCompositorBroker {
             generation: start.generation,
             device_id: start.device_id,
             device: Arc::clone(&start.device),
+            parked: None,
             attached: true,
         })
     }
@@ -983,6 +984,9 @@ pub struct MpvVulkanSessionLease {
     // Retain every raw-pointer backing allocation and public wgpu handle until
     // the adapter drops this lease after its render owner has stopped.
     device: Arc<dyn MpvVulkanCompositorDevice>,
+    // A paused renderer can temporarily relinquish all presentation
+    // targets. Its counted native owner and device lease remain live.
+    parked: Option<Box<ActiveSession>>,
     attached: bool,
 }
 
@@ -999,6 +1003,71 @@ impl fmt::Debug for MpvVulkanSessionLease {
 }
 
 impl MpvVulkanSessionLease {
+    /// Yield exclusive presentation while retaining the paused decoder.
+    /// Drain targets under the same GPU barrier and lock as a final detach.
+    pub(crate) fn park(&mut self) -> Result<(), MpvVulkanCompositorError> {
+        let mut state = self.broker.lock();
+        if !self.attached || self.parked.is_some() || state.app_shutdown {
+            return Err(MpvVulkanCompositorError::StaleReservation);
+        }
+        let active = state
+            .active
+            .as_mut()
+            .filter(|session| {
+                session.generation == self.generation
+                    && session.device_id == self.device_id
+                    && session.failure.is_none()
+            })
+            .ok_or(MpvVulkanCompositorError::StaleReservation)?;
+        let images = std::mem::take(&mut active.images)
+            .into_values()
+            .flat_map(BTreeMap::into_values);
+        active.pending_swaps.clear();
+        if let Err(error) = unregister_images(active, images) {
+            record_failure(active, error.to_string());
+            return Err(error);
+        }
+        self.parked = state.active.take().map(Box::new);
+        self.attached = false;
+        Ok(())
+    }
+
+    /// Resume only on the original device after the temporary owner has
+    /// relinquished it. A color profile may have changed in the meantime.
+    pub(crate) fn unpark(&mut self) -> Result<(), MpvVulkanCompositorError> {
+        let mut state = self.broker.lock();
+        if self.attached
+            || state.app_shutdown
+            || state.active.is_some()
+            || state.reservation.is_some()
+            || state.device.as_ref().map(|device| device.id)
+                != Some(self.device_id)
+        {
+            return Err(MpvVulkanCompositorError::StaleReservation);
+        }
+        let mut session = self
+            .parked
+            .take()
+            .ok_or(MpvVulkanCompositorError::StaleReservation)?;
+        if let Some(profile) = state.output_profile
+            && session.output_profile != profile
+        {
+            session.client.apply_output_profile(profile)?;
+            session.output_profile = profile;
+        }
+        // A delayed swap for the same surface on this same decoder must
+        // not acknowledge its first picture after the detour.
+        state.color_generation = state
+            .color_generation
+            .checked_add(1)
+            .ok_or(MpvVulkanCompositorError::StaleReservation)?;
+        session.color_generation = state.color_generation;
+        let _ = session.notifier.try_send(());
+        state.active = Some(*session);
+        self.attached = true;
+        Ok(())
+    }
+
     /// Use the input transfer function. Wide primaries and peak metadata
     /// alone also occur on SDR sources. Never feed the VO's output back into
     /// selection, since it changes when the swapchain changes.
@@ -1050,6 +1119,7 @@ impl MpvVulkanSessionLease {
 
     /// Idle and unregister every target before the libmpv owner is shut down.
     pub fn detach(&mut self) -> Result<(), MpvVulkanCompositorError> {
+        self.parked = None;
         if !self.attached {
             return Ok(());
         }
@@ -1276,6 +1346,83 @@ mod tests {
         });
         let session_lease = broker.commit_session(&mut start, client).unwrap();
         (broker, device_lease, session_lease, dropped, events)
+    }
+
+    #[test]
+    fn story_parking_releases_targets_and_rejects_pre_detour_swaps() {
+        let (broker, _device, mut session, _, events) =
+            committed_fake_session(false, false, false);
+        let old = {
+            let mut state = broker.lock();
+            let active = state.active.as_mut().unwrap();
+            active
+                .images
+                .entry(3)
+                .or_default()
+                .insert(7, vk::Image::from_raw(7));
+            active.pending_swaps.insert(3);
+            MpvVulkanFrameTicket {
+                generation: active.generation,
+                device_id: active.device_id,
+                surface_id: 3,
+                color_generation: active.color_generation,
+            }
+        };
+        session.park().unwrap();
+        assert!(broker.is_ready());
+        assert!(!broker.shutdown_native_owners_released());
+        assert!(events.lock().unwrap().contains(&"release-targets"));
+        assert_eq!(session.output_profile(), None);
+        // Another renderer may be opening. It owns the next presentation.
+        broker.lock().reservation =
+            Some((SessionGeneration::new(8), old.device_id));
+        assert!(session.unpark().is_err());
+        broker.lock().reservation = None;
+        let changed =
+            MpvVulkanOutputProfile::for_mode(MpvVulkanOutputMode::SdrSrgb);
+        broker.ensure_output_profile(changed).unwrap();
+        session.unpark().unwrap();
+        assert!(!broker.is_ready());
+        let (profile, color_generation) = session.output_profile().unwrap();
+        assert_eq!(profile, changed);
+        assert_ne!(color_generation, old.color_generation);
+        assert!(events.lock().unwrap().contains(&"apply-output-profile"));
+        broker
+            .lock()
+            .active
+            .as_mut()
+            .unwrap()
+            .pending_swaps
+            .insert(3);
+        assert_eq!(
+            broker.report_swap(old),
+            Err(MpvVulkanCompositorError::StaleFrame)
+        );
+        broker
+            .report_swap(MpvVulkanFrameTicket {
+                color_generation,
+                ..old
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn story_cannot_revive_a_parked_session_after_shutdown_or_device_replacement()
+     {
+        for shutdown in [true, false] {
+            let (broker, device, mut session, _, _) =
+                committed_fake_session(false, false, false);
+            session.park().unwrap();
+            if shutdown {
+                broker.begin_app_shutdown();
+            } else {
+                drop(device);
+            }
+            assert!(session.unpark().is_err());
+            assert!(!broker.shutdown_native_owners_released());
+            drop(session);
+            assert!(broker.shutdown_native_owners_released());
+        }
     }
 
     #[test]

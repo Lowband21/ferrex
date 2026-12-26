@@ -32,6 +32,7 @@ pub fn update_settings_ui(
     message: SettingsUiMessage,
 ) -> DomainUpdateResult {
     match message {
+        SettingsUiMessage::Story(message) => crate::domains::settings::story::update(state,message),
         SettingsUiMessage::SubtitlePreference(message) => crate::domains::settings::subtitles::update(state, message),
         SettingsUiMessage::Escape(window) => super::keyboard::update(state, window),
         SettingsUiMessage::PerformanceScrolled(y) => {
@@ -47,6 +48,9 @@ pub fn update_settings_ui(
             let account_route = match section { SettingsSection::Profile=>Some(Route::Profile), SettingsSection::Users=>Some(Route::Users),SettingsSection::Server=>Some(Route::Playback),SettingsSection::Devices=>Some(Route::Devices),_=>None };
             if let Some(route)=account_route { return workspace::enter(state,route); }
             let scroll = workspace::begin_root_section(state);
+            let scroll = if section==SettingsSection::Playback {
+                Task::batch([scroll,crate::domains::settings::story::refresh(state)])
+            } else {scroll};
             if section==SettingsSection::Libraries { return DomainUpdateResult::task(Task::batch([Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll])); }
 
             // Check if any in-use setting was modified and show toast

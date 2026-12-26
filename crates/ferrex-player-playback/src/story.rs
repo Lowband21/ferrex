@@ -1,0 +1,889 @@
+//! Story controls and evidence from the original, ordinary playback clock.
+//! Shell code owns the login, consent, file revision and network requests.
+use crate::{
+    contract::{
+        EventSequence, PlaybackCommand, PlaybackSnapshot, PlaybackSource,
+        SessionGeneration,
+    },
+    session::PlaybackSession,
+    state::PlayerDomainState,
+    video::{open_playback_session_impl, playback_content_fit},
+};
+use ferrex_core::api::types::story::{
+    MAX_REPORT_MS, MAX_SPANS_PER_REPORT, MIN_REPORT_MS, StoryMoment, StoryRange,
+};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub mod edits;
+pub use edits::{EditAction, Edits};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Action {
+    Open,
+    Back,
+    Enable,
+    Disable,
+    CheckSettings,
+    ConfirmErase,
+    Query(String),
+    Callback,
+    Recap,
+    Thread,
+    BrowseThreads,
+    Follow(usize),
+    More,
+    Pause,
+    Captions,
+    PreviousScene,
+    NextScene,
+    Edit(EditAction),
+}
+
+impl fmt::Debug for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StoryAction")
+    }
+}
+
+#[derive(Default)]
+pub struct Controls {
+    pub available: bool,
+    pub shared: bool,
+    pub can_manage: bool,
+    pub enabled: bool,
+    pub open: bool,
+    pub confirm_erase: bool,
+    pub query: String,
+    pub threads: Vec<String>,
+    pub busy: bool,
+    pub unverified: bool,
+    pub status: Option<&'static str>,
+    pub more: bool,
+    pub replay: Option<Replay>,
+    // This clock belongs to the whole detour. A multi-window edit can
+    // replace its decoder many times without bringing back the controls.
+    last_interaction: Option<Instant>,
+    pub edits: Edits,
+}
+
+impl fmt::Debug for Controls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoryControls")
+            .field("open", &self.open)
+            .field("busy", &self.busy)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub struct Replay {
+    pub clips: u16,
+    pub moments: Vec<StoryMoment>,
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub paused: bool,
+    /// Only present once this decoder has a selectable text track.
+    pub captions: Option<bool>,
+}
+
+impl Replay {
+    /// Seek only on this reel's clock. Source positions are labels, and
+    /// may be hours away in an entirely different episode.
+    pub fn scene_start(&self, forward: bool) -> Option<u64> {
+        let index = self
+            .moments
+            .iter()
+            .position(|moment| self.elapsed_ms < moment.until_ms)?;
+        let target = if forward {
+            self.moments.get(index + 1)?;
+            self.moments[index].until_ms
+        } else if index > 1 {
+            self.moments[index - 2].until_ms
+        } else {
+            0
+        };
+        (target < self.duration_ms).then_some(target)
+    }
+
+    pub(crate) fn origin(&self) -> Option<String> {
+        let moment = self
+            .moments
+            .iter()
+            .find(|moment| self.elapsed_ms < moment.until_ms)?;
+        let episode = match (moment.season, moment.episode) {
+            (Some(s), Some(e)) => format!("S{s} E{e}"),
+            _ => "Earlier".to_owned(),
+        };
+        let seconds = moment.source_ms / 1000;
+        Some(format!(
+            "{episode}  ·  {:02}:{:02}",
+            seconds / 60,
+            seconds % 60
+        ))
+    }
+}
+
+/// Replays own separate workers and event streams. Reserve the upper half
+/// of the u64 namespace for these strictly private generations. An ordinary
+/// viewing uses a signed database field and can never occupy this half.
+fn child_generation() -> Option<SessionGeneration> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
+        previous.checked_add(1)
+    })
+    .ok()
+    .map(SessionGeneration::new)
+}
+
+/// The exact original decoder stays paused, preserving its generation,
+/// event ordering, authenticated transport, audio, subtitles and speed.
+/// Only the child may own the presentation surface during the replay.
+#[derive(Clone)]
+pub struct ReturnPoint {
+    file: Uuid,
+    attempt: u64,
+    generation: SessionGeneration,
+    child: SessionGeneration,
+    position: Duration,
+    paused: bool,
+    languages: (Option<String>, Option<String>),
+}
+
+impl fmt::Debug for ReturnPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoryReturnPoint").finish_non_exhaustive()
+    }
+}
+
+impl ReturnPoint {
+    pub fn capture(state: &PlayerDomainState, paused: bool) -> Option<Self> {
+        let snapshot = state.playback_snapshot()?;
+        if snapshot.generation != state.playback_generation
+            || snapshot.generation.get() > i64::MAX as u64
+            || !snapshot.is_paused()
+            || snapshot.last_position_sequence.is_none()
+            || !state.ordinary_seek_confirmed(snapshot)
+            || snapshot.buffer.buffering
+            || state.seeking
+            || state.dragging
+            || state.story.replay.is_some()
+            || state.current_source.is_none()
+            || state.catalog_playback
+            || !matches!(
+                state.playback_context,
+                crate::channel_mode::PlaybackContext::Ordinary
+            )
+        {
+            return None;
+        }
+        let code = |s: &String| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        };
+        let languages = state
+            .playback_track_intent()
+            .map(|t| {
+                let sound = t.audio_language.filter(code);
+                let text =
+                    t.subtitle_language.filter(code).or_else(|| sound.clone());
+                (sound, text)
+            })
+            .unwrap_or_default();
+        Some(Self {
+            file: state.current_media.as_ref()?.id,
+            attempt: state.playback_attempt,
+            generation: snapshot.generation,
+            child: child_generation()?,
+            position: snapshot.position,
+            paused,
+            languages,
+        })
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.position.as_millis().min(u64::MAX as u128) as u64
+    }
+
+    /// Resolve languages against each episode's own set of streams.
+    pub fn languages(&self) -> (Option<String>, Option<String>) {
+        self.languages.clone()
+    }
+
+    pub fn child(&self) -> SessionGeneration {
+        self.child
+    }
+
+    fn same_selection(&self, state: &PlayerDomainState) -> bool {
+        self.attempt == state.playback_attempt
+            && state.playback_generation == self.generation
+            && state
+                .current_media
+                .as_ref()
+                .is_some_and(|m| m.id == self.file)
+            && state.current_source.is_some()
+    }
+
+    pub fn still_paused(&self, state: &PlayerDomainState) -> bool {
+        self.same_selection(state)
+            && !state.seeking
+            && !state.dragging
+            && state.playback_snapshot().is_some_and(|s| {
+                s.is_paused()
+                    && state.ordinary_seek_confirmed(s)
+                    && s.generation == self.generation
+                    && s.position == self.position
+            })
+    }
+
+    pub fn start(
+        &self,
+        state: &mut PlayerDomainState,
+        source: &PlaybackSource,
+    ) -> bool {
+        if !source.is_direct_bridge() || !self.still_paused(state) {
+            return false;
+        }
+        let Some(mut parent) = state.video_opt.take() else {
+            return false;
+        };
+        if !parent.park_for_story() {
+            state.video_opt = Some(parent);
+            return false;
+        }
+        let Some(mut decoder) = open_child(state, source, self.child) else {
+            // The menu is still open. Keep the parent paused until Back.
+            if parent.resume_from_story() {
+                state.video_opt = Some(parent);
+            }
+            return false;
+        };
+        decoder.isolate_story(parent);
+        state.video_opt = Some(decoder);
+        true
+    }
+
+    fn owns(&self, state: &PlayerDomainState) -> bool {
+        self.same_selection(state)
+            && state
+                .video_opt
+                .as_ref()
+                .and_then(PlaybackSession::story_snapshot)
+                .is_some_and(|s| s.generation == self.child)
+    }
+
+    /// Replace just the child. On failure the closed child still holds the
+    /// original worker, so the caller can return through the usual path.
+    pub fn next_window(
+        &mut self,
+        state: &mut PlayerDomainState,
+        source: &PlaybackSource,
+    ) -> bool {
+        if !source.is_direct_bridge() || !self.owns(state) {
+            return false;
+        }
+        let Some(generation) = child_generation() else {
+            return false;
+        };
+        if state
+            .video_opt
+            .as_mut()
+            .is_none_or(|v| v.apply_command(PlaybackCommand::Shutdown).is_err())
+        {
+            return false;
+        }
+        let Some(mut decoder) = open_child(state, source, generation) else {
+            return false;
+        };
+        let Some(parent) = state
+            .video_opt
+            .as_mut()
+            .and_then(PlaybackSession::take_story_parent)
+        else {
+            return false;
+        };
+        decoder.isolate_story(parent);
+        state.video_opt = Some(decoder);
+        self.child = generation;
+        true
+    }
+
+    /// A late completion cannot unpark a newer replay or a superseded file.
+    pub fn restore(&self, state: &mut PlayerDomainState) -> bool {
+        if !self.owns(state) {
+            return false;
+        }
+        let Some(mut parent) = state
+            .video_opt
+            .as_mut()
+            .and_then(PlaybackSession::take_story_parent)
+        else {
+            return false;
+        };
+        // Release the child's targets and audio output before reattachment.
+        drop(state.video_opt.take());
+        if !parent.resume_from_story()
+            || parent.snapshot().generation != self.generation
+            || parent.snapshot().position != self.position
+        {
+            return false;
+        }
+        // Respect the level and mute the viewer chose during the replay
+        // before letting the original play its first sample.
+        parent.set_muted(state.is_muted);
+        parent.set_volume(state.volume);
+        if !self.paused && !parent.play_after_story() {
+            return false;
+        }
+        state.video_opt = Some(parent);
+        state.last_click_time = None;
+        state.update_controls(true);
+        true
+    }
+}
+
+fn open_child(
+    state: &PlayerDomainState,
+    source: &PlaybackSource,
+    generation: SessionGeneration,
+) -> Option<PlaybackSession> {
+    let mut decoder = open_playback_session_impl(
+        source,
+        Duration::ZERO,
+        generation,
+        state.backend_request,
+        #[cfg(feature = "mpv-vulkan-composited")]
+        state.mpv_vulkan_compositor.as_ref(),
+    )
+    .ok()?;
+    decoder.set_volume(state.volume);
+    decoder.set_muted(state.is_muted);
+    let _ = decoder.apply_command(PlaybackCommand::SetContentFit(
+        playback_content_fit(state.content_fit),
+    ));
+    if state.is_fullscreen {
+        let _ = decoder.apply_command(PlaybackCommand::SetFullscreen(true));
+    }
+    decoder.synchronize_snapshot();
+    if decoder.snapshot().target.uses_native_presenter() {
+        decoder.set_native_presenter_host_visible(true);
+    }
+    Some(decoder)
+}
+
+impl Controls {
+    pub fn show_replay_controls(&mut self, at: Instant) {
+        self.last_interaction = Some(at);
+    }
+
+    pub fn replay_controls_visible(&self) -> bool {
+        self.replay.as_ref().is_some_and(|replay| {
+            replay.paused
+                || self
+                    .last_interaction
+                    .is_none_or(|at| at.elapsed() < Duration::from_secs(3))
+        })
+    }
+
+    pub fn label(&self, action: &Action, fallback: &str) -> String {
+        if let Action::Follow(index) = action
+            && let Some(label) = self.threads.get(*index)
+        {
+            return label.clone();
+        }
+        if let Action::Edit(action) = action {
+            self.edits.label(action, fallback)
+        } else {
+            fallback.to_owned()
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        if self.shared {
+            "Choose the same replay on every screen within 45 seconds. Only parts everyone has watched can appear. The party stays paused."
+        } else if self.unverified {
+            "Could not verify your Story setting. Recording is paused on this player."
+        } else if self.confirm_erase && self.can_manage {
+            "Turn off Story and delete played ranges, saved Story edits and edit progress for this account on all devices? Ordinary watch history stays intact."
+        } else if !self.threads.is_empty() {
+            "These names and phrases came up in different scenes you’ve watched. Choose one to follow it in order."
+        } else if self.enabled && self.can_manage && self.edits.open {
+            self.edits.description()
+        } else if self.enabled {
+            "Replay scenes you’ve watched, then return here."
+        } else if !self.can_manage {
+            "Sign in with full access to turn on Story."
+        } else {
+            "Let this server remember which parts you watch. On request it can read embedded subtitles for those parts and include captions in temporary replays. Turn off Story to delete your intervals and edits."
+        }
+    }
+
+    /// Desktop and 10-foot controls share the exact same available actions.
+    pub fn choices(&self) -> Vec<(Action, &'static str)> {
+        let mut actions = Vec::new();
+        if let Some(replay) = &self.replay {
+            if self.shared {
+                actions.push((Action::Back, "End replay for everyone"));
+            } else {
+                actions.push((
+                    Action::Pause,
+                    if replay.paused { "Play" } else { "Pause" },
+                ));
+                actions.push((Action::Back, "Return to video"));
+            }
+            if let Some(enabled) = replay.captions {
+                actions.push((
+                    Action::Captions,
+                    if enabled {
+                        "Captions on"
+                    } else {
+                        "Captions off"
+                    },
+                ));
+            }
+            if !self.shared
+                && self.edits.clock.is_none()
+                && let Some(first) = replay.moments.first()
+            {
+                actions.push((
+                    Action::PreviousScene,
+                    if replay.elapsed_ms < first.until_ms {
+                        "Replay scene"
+                    } else {
+                        "Previous scene"
+                    },
+                ));
+                if replay.scene_start(true).is_some() {
+                    actions.push((Action::NextScene, "Next scene"));
+                }
+            }
+            return actions;
+        }
+        if self.shared {
+            if self.enabled && !self.busy {
+                actions.push((Action::Callback, "Show us why"));
+                actions.push((Action::Recap, "Catch us up"));
+            }
+            actions.push((
+                Action::Back,
+                if self.busy { "Cancel replay" } else { "Back" },
+            ));
+            return actions;
+        }
+        if !self.busy {
+            if self.unverified {
+                return vec![
+                    (Action::CheckSettings, "Check Story status"),
+                    (Action::Back, "Back"),
+                ];
+            }
+            if self.confirm_erase && self.can_manage {
+                // The first press of OK in the confirmation never erases data.
+                return vec![
+                    (Action::Back, "Keep Story on"),
+                    (Action::ConfirmErase, "Turn off and delete"),
+                ];
+            }
+            if self.enabled {
+                if self.can_manage && self.edits.open {
+                    return self.edits.choices();
+                }
+                if !self.threads.is_empty() {
+                    actions.extend(
+                        (0..self.threads.len())
+                            .map(|i| (Action::Follow(i), "Follow phrase")),
+                    );
+                    actions.push((Action::Back, "Back"));
+                    return actions;
+                }
+                actions.push((Action::Callback, "Show me why"));
+                actions.push((Action::Recap, "Catch me up"));
+                actions.push((Action::Thread, "Follow this thread"));
+                actions.push((Action::BrowseThreads, "Browse story threads"));
+                if self.more {
+                    actions.push((Action::More, "More from this thread"));
+                }
+                if self.can_manage {
+                    actions.push((
+                        Action::Edit(EditAction::Open),
+                        "My story edits",
+                    ));
+                    actions.push((Action::Disable, "Turn off Story…"));
+                }
+            } else if self.can_manage {
+                actions.push((Action::Enable, "Turn on Story"));
+            }
+        }
+        actions.push((Action::Back, "Back"));
+        actions
+    }
+}
+
+struct Point {
+    generation: SessionGeneration,
+    sequence: EventSequence,
+    boundary: Option<EventSequence>,
+    at: Instant,
+    first_ms: u64,
+    ms: u64,
+    speed: f64,
+}
+
+impl Point {
+    fn read(s: &PlaybackSnapshot, now: Instant) -> Option<Self> {
+        let sequence = s.last_position_sequence?;
+        let ms = u64::try_from(s.position.as_millis()).ok()?;
+        let first_ms =
+            u64::try_from(s.position.as_nanos().div_ceil(1_000_000)).ok()?;
+        if !s.is_playing()
+            || s.buffer.buffering
+            || s.first_playing_position.is_none()
+            || s.last_continuity_break.is_some_and(|v| v >= sequence)
+            || s.duration.is_some_and(|duration| s.position > duration)
+            || !s.speed.is_finite()
+            || !(0.1..=4.).contains(&s.speed)
+        {
+            return None;
+        }
+        Some(Self {
+            generation: s.generation,
+            sequence,
+            boundary: s.last_continuity_break,
+            at: now,
+            first_ms,
+            ms,
+            speed: s.speed,
+        })
+    }
+
+    fn follows(&self, earlier: &Self) -> bool {
+        let wall = self.at.saturating_duration_since(earlier.at).as_secs_f64();
+        let advance = self.ms.saturating_sub(earlier.ms);
+        self.generation == earlier.generation
+            && self.boundary == earlier.boundary
+            && self.sequence > earlier.sequence
+            && self.speed == earlier.speed
+            && wall <= 2.0
+            && advance > 0
+            && advance as f64 <= wall * self.speed * 1_000. + 125.
+    }
+}
+
+/// No inferred prefix, time extrapolation, padding, or EOF completion.
+/// At most one batch stays in memory while the network owner is busy.
+#[derive(Default)]
+pub struct Evidence {
+    point: Option<Point>,
+    span: Option<StoryRange>,
+    pending: Vec<StoryRange>,
+}
+
+impl fmt::Debug for Evidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoryEvidence").finish_non_exhaustive()
+    }
+}
+
+impl Evidence {
+    fn finish(&mut self) {
+        if let Some(span) = self.span.take()
+            && span.end_ms - span.start_ms >= MIN_REPORT_MS
+        {
+            if self.pending.len() == MAX_SPANS_PER_REPORT {
+                self.pending.remove(0);
+            }
+            self.pending.push(span);
+        }
+    }
+
+    pub fn interrupt(&mut self) {
+        self.point = None;
+        self.finish();
+    }
+
+    pub fn observe(&mut self, snapshot: &PlaybackSnapshot, now: Instant) {
+        let Some(mut point) = Point::read(snapshot, now) else {
+            self.interrupt();
+            return;
+        };
+        if let Some(previous) = &self.point {
+            if point.generation == previous.generation
+                && point.sequence == previous.sequence
+            {
+                return;
+            }
+            if point.follows(previous) {
+                // Round the beginning inward after every discontinuity.
+                // While the run is continuous, a periodic flush splits it
+                // at a shared millisecond without leaving an artificial gap.
+                let start_ms = previous.first_ms;
+                point.first_ms = point.ms;
+                if self
+                    .span
+                    .is_some_and(|s| point.ms - s.start_ms > MAX_REPORT_MS)
+                {
+                    self.finish();
+                }
+                self.span
+                    .get_or_insert(StoryRange {
+                        start_ms,
+                        end_ms: start_ms,
+                    })
+                    .end_ms = point.ms;
+            } else {
+                self.finish();
+            }
+        }
+        self.point = Some(point);
+    }
+
+    pub fn interrupted(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn take(&mut self) -> Vec<StoryRange> {
+        self.finish();
+        std::mem::take(&mut self.pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{
+        PlaybackCapabilities, PlaybackEvent, PlaybackEventEnvelope,
+        PlaybackState, PlaybackTarget, reduce_event,
+    };
+    use std::time::Duration;
+
+    fn snapshot() -> PlaybackSnapshot {
+        PlaybackSnapshot::new(
+            SessionGeneration::INITIAL,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            PlaybackCapabilities::default(),
+        )
+    }
+
+    fn emit(s: &mut PlaybackSnapshot, event: PlaybackEvent) {
+        let generation = s.generation;
+        let sequence = s
+            .last_sequence
+            .map_or(EventSequence::FIRST, |n| n.next().unwrap());
+        reduce_event(
+            s,
+            PlaybackEventEnvelope {
+                generation,
+                sequence,
+                event,
+            },
+        );
+    }
+
+    fn position(s: &mut PlaybackSnapshot, ms: u64) {
+        emit(s, PlaybackEvent::PositionChanged(Duration::from_millis(ms)));
+    }
+
+    #[test]
+    fn the_first_fractional_millisecond_is_excluded_only_after_a_break() {
+        let mut s = snapshot();
+        let mut proof = Evidence::default();
+        let now = Instant::now();
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Playing));
+        for i in 0..=4 {
+            let elapsed = Duration::from_millis(i * 500);
+            emit(
+                &mut s,
+                PlaybackEvent::PositionChanged(
+                    Duration::from_micros(10_000_001) + elapsed,
+                ),
+            );
+            proof.observe(&s, now + elapsed);
+            if i == 1 {
+                assert_eq!(
+                    proof.take(),
+                    [StoryRange {
+                        start_ms: 10_001,
+                        end_ms: 10_500
+                    }]
+                );
+            }
+            if i == 2 {
+                proof.interrupt();
+            }
+        }
+        assert_eq!(
+            proof.take(),
+            [
+                StoryRange {
+                    start_ms: 10_500,
+                    end_ms: 11_000
+                },
+                StoryRange {
+                    start_ms: 11_501,
+                    end_ms: 12_000
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn coalesced_seek_and_pause_do_not_authorize_the_gap() {
+        let mut s = snapshot();
+        let mut proof = Evidence::default();
+        let now = Instant::now();
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Playing));
+        for (time, ms) in [
+            (0, 50_000),
+            (500, 50_500),
+            (1000, 51_000),
+            (1500, 51_500),
+            (2000, 52_000),
+        ] {
+            if time == 1000 {
+                emit(
+                    &mut s,
+                    PlaybackEvent::SeekCompleted {
+                        position: Duration::from_millis(50_900),
+                    },
+                );
+            }
+            if time == 2000 {
+                emit(
+                    &mut s,
+                    PlaybackEvent::StateChanged(PlaybackState::Paused),
+                );
+                emit(
+                    &mut s,
+                    PlaybackEvent::StateChanged(PlaybackState::Playing),
+                );
+            }
+            position(&mut s, ms);
+            proof.observe(&s, now + Duration::from_millis(time));
+        }
+        assert_eq!(
+            proof.take(),
+            [
+                StoryRange {
+                    start_ms: 50_000,
+                    end_ms: 50_500
+                },
+                StoryRange {
+                    start_ms: 51_000,
+                    end_ms: 51_500
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn jumps_stalls_reloads_and_terminal_samples_never_add_unseen_time() {
+        let mut proof = Evidence::default();
+        let mut s = snapshot();
+        let now = Instant::now();
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Playing));
+        for (time, ms) in [
+            (0, 1_000),
+            (500, 25_000),
+            (6000, 25_400),
+            (6500, 25_900),
+            (7000, 26_400),
+        ] {
+            if time == 6500 {
+                s.generation = s.generation.next().unwrap();
+            }
+            if time == 7000 {
+                emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Ended));
+            }
+            position(&mut s, ms);
+            proof.observe(&s, now + Duration::from_millis(time));
+        }
+        assert!(proof.take().is_empty());
+    }
+
+    #[test]
+    fn reports_are_bounded_and_preserve_continuous_edges_between_flushes() {
+        let mut proof = Evidence::default();
+        let mut s = snapshot();
+        let now = Instant::now();
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Playing));
+        for ms in (0..=121_000).step_by(500) {
+            position(&mut s, ms);
+            proof.observe(&s, now + Duration::from_millis(ms));
+        }
+        assert_eq!(
+            proof.take(),
+            [
+                StoryRange {
+                    start_ms: 0,
+                    end_ms: MAX_REPORT_MS
+                },
+                StoryRange {
+                    start_ms: MAX_REPORT_MS,
+                    end_ms: 121_000
+                },
+            ]
+        );
+        position(&mut s, 121_500);
+        proof.observe(&s, now + Duration::from_millis(121_500));
+        assert_eq!(
+            proof.take(),
+            [StoryRange {
+                start_ms: 121_000,
+                end_ms: 121_500
+            },]
+        );
+    }
+}
+
+#[test]
+fn story_origins_move_on_the_replay_clock() {
+    let mut replay = Replay {
+        clips: 2,
+        duration_ms: 7_000,
+        elapsed_ms: 2_999,
+        paused: false,
+        captions: None,
+        moments: vec![
+            StoryMoment {
+                until_ms: 3_000,
+                source_ms: 123_500,
+                season: Some(1),
+                episode: Some(2),
+            },
+            StoryMoment {
+                until_ms: 7_000,
+                source_ms: 590_000,
+                season: None,
+                episode: None,
+            },
+        ],
+    };
+    assert_eq!(replay.origin().unwrap(), "S1 E2  ·  02:03");
+    assert_eq!(replay.scene_start(false), Some(0));
+    assert_eq!(replay.scene_start(true), Some(3_000));
+    replay.elapsed_ms = 3_000;
+    assert_eq!(replay.origin().unwrap(), "Earlier  ·  09:50");
+    assert_eq!(replay.scene_start(false), Some(0));
+    assert_eq!(replay.scene_start(true), None);
+    replay.elapsed_ms = 7_000;
+    assert!(replay.origin().is_none());
+    assert_eq!(replay.scene_start(false), None);
+    replay.moments.push(StoryMoment {
+        until_ms: 9_000,
+        source_ms: 1_234,
+        season: None,
+        episode: None,
+    });
+    replay.clips = 3;
+    replay.duration_ms = 9_000;
+    assert_eq!(replay.scene_start(false), Some(3_000));
+    assert_eq!(replay.scene_start(true), None);
+    replay.moments.clear();
+    assert_eq!(replay.scene_start(false), None);
+    assert_eq!(replay.scene_start(true), None);
+}

@@ -72,6 +72,34 @@ pub fn view_playback_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
             })),
     );
 
+    if let Some(panel) = crate::domains::settings::story::panel(state) {
+        content = content
+            .push(setting_section(
+                "Story",
+                Some("For your account on this server"),
+                fonts,
+            ))
+            .push(
+                text(panel.text)
+                    .size(fonts.caption)
+                    .color(MediaServerTheme::TEXT_SECONDARY),
+            );
+        if !panel.buttons.is_empty() {
+            let mut actions = row![].spacing(8);
+            for (_, label, message) in panel.buttons {
+                actions = actions.push(
+                    button(text(label).size(fonts.body))
+                        .padding([10, 16])
+                        .style(theme::Button::Secondary.style())
+                        .on_press(UiMessage::from(SettingsUiMessage::Story(
+                            message,
+                        ))),
+                );
+            }
+            content = content.push(actions);
+        }
+    }
+
     // ========== SEEKING ==========
     content = content.push(setting_section(
         "Seeking",

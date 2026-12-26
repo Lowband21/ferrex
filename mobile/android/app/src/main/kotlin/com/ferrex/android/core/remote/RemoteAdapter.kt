@@ -47,6 +47,20 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     /** A finished acquisition stays with its follower so a re-sent Follow does not re-acquire. */
     private var aligned: Follower?=null
     val following get() = pending?.command?.body is CommandBody.Follow
+    internal val sharedPlayback get() = shared || following || template?.role == Role.FOLLOWER ||
+        party?.retained == true || pending != null || load?.isActive == true ||
+        sourceExit != null || catalog != null || queue.isNotEmpty()
+    /** Only an installed local decoder can report its own observations.
+     * A roster position, control surface or muted acquisition cannot. */
+    internal fun sharedObservation(): Boolean {
+        val session = template ?: return false
+        if (pending != null || load?.isActive == true || sourceExit != null || catalog != null ||
+            queue.isNotEmpty() || fadeStart != null || launched != host.launchId || session.channel != null ||
+            session.item.id != host.activeRoute?.logicalMediaId || connection() == null
+        ) return false
+        return if (party?.retained == true) party?.observesStory() == true
+            else shared || session.role == Role.FOLLOWER
+    }
     var state=initial
         private set
     private var template: Session?=null

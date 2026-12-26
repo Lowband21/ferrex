@@ -12,6 +12,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -127,6 +128,16 @@ class FerrexPlaybackService : MediaLibraryService() {
         info.packageName == packageName || systemBrowser(info) || session.isMediaNotificationController(info)
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
+        @Suppress("DEPRECATION")
+        override fun onMediaButtonEvent(
+            session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent,
+        ): Boolean {
+            val story = host?.activeStory ?: return false
+            if (intent.action != Intent.ACTION_MEDIA_BUTTON) return false
+            val key = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+            return story.mediaKey(key)
+        }
+
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             if (controller.packageName != packageName && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
             val commands = session.player.availableCommands
@@ -270,6 +281,7 @@ class FerrexPlaybackService : MediaLibraryService() {
         fun current() = (if (control is PlaybackControl.SetPlaying) owner.notificationPauseCurrent else owner.notificationControlsCurrent) &&
             owner.notificationPlayer === expected && owner.controlGeneration == generation && owner.launchId == launch
         if (!current()) return false
+        owner.activeStory?.let { return it.mediaControl(control) }
         if (owner.remoteControlSelected) {
             if (control == PlaybackControl.Next) {
                 if (displayedNext == null || owner.captureRemoteNext(generation) != displayedNext) return false

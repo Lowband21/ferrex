@@ -85,39 +85,56 @@ internal class PlaybackSessionDependencies(
         return PlaybackAdmission.Ready(BoundPlaybackTarget(route, bindSession(route, binding, ::sessionCurrent) { installed = true }))
     }
 
+    /** Both ordinary player variants have already resolved the exact file.
+     * Pin this additional connection to the same login and content grant. */
+    fun story(route: PlaybackRouteContract): StoryConnection? {
+        val session = sessions.value?.takeIf { it.online } ?: return null
+        val authority = authorities.value
+        val binding = RouteRestoreBinding.current(session, authority) ?: return null
+        val library = ordinaryPlaybackTarget(route)?.libraryId ?: return null
+        if (closed || library !in binding.permittedLibraries || !validStoryId(route.targetMediaId)) return null
+        val url = runCatching { ServerConfig.transportUrl(binding.identity.serverUrl) }.getOrNull() ?: return null
+        // Media3 checks every buffer copy. Avoid rebuilding a grant and
+        // parsing the URL again while both immutable snapshots are unchanged.
+        fun current(): Boolean {
+            val login = sessions.value?.takeIf { it.online } ?: return false
+            val grant = authorities.value
+            return !closed && (login === session && grant === authority ||
+                RouteRestoreBinding.current(login, grant) == binding)
+        }
+        return StoryConnection(url.trimEnd('/'), route.targetMediaId, ::current) { pinnedClient(url, ::current) }
+    }
+
+    private fun pinnedClient(server: String, current: () -> Boolean, dispatched: AtomicBoolean? = null): OkHttpClient? {
+        // Capture credentials before any dispatcher hop, then check again at actual network dispatch.
+        val credential = synchronized(auth) {
+            if (!current()) null
+            else runCatching { auth.bindAuthRequest(sessions.value!!.serverUrl) }.getOrNull()
+        } ?: return null
+        val bearer = credential.bearer ?: return null
+        val origin = server.toHttpUrl()
+        return client.newBuilder()
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url
+                if (!current() || !auth.isCurrent(credential) || url.scheme != origin.scheme ||
+                    url.host != origin.host || url.port != origin.port ||
+                    !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) {
+                    throw IOException("Playback dispatch authority expired")
+                }
+                dispatched?.set(true)
+                chain.proceed(request.newBuilder().header("Authorization", "Bearer $bearer").build())
+                    .also { answered(credential, it.code) }
+            }.build()
+    }
+
     private fun bindSession(route: PlaybackRouteContract, binding: RouteRestoreBinding, current: () -> Boolean, onInstalled: () -> Unit): BoundPlaybackSession {
         val captureEof = captureQueueEof
 
         val config = ServerConfig().apply { setUrl(ServerConfig.transportUrl(binding.identity.serverUrl)) }
         // This config never changes, including after a ticket completes.
         val urlFactory = PlaybackStreamUrlFactory(config)
-        fun dispatchClient(dispatched: AtomicBoolean? = null): OkHttpClient? {
-            // Capture credentials before any dispatcher hop, then check again at actual network dispatch.
-            val credential = synchronized(auth) {
-                if (!current()) {
-                    null
-                } else {
-                    runCatching {
-                        auth.bindAuthRequest(sessions.value!!.serverUrl)
-                    }.getOrNull()
-                }
-            } ?: return null
-            val bearer = credential.bearer ?: return null
-            val origin = config.requireUrl().toHttpUrl()
-            return client.newBuilder()
-                .addNetworkInterceptor { chain ->
-                    val request = chain.request()
-                    val url = request.url
-                    if (!current() || !auth.isCurrent(credential) || url.scheme != origin.scheme ||
-                        url.host != origin.host || url.port != origin.port ||
-                        !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) {
-                        throw IOException("Playback dispatch authority expired")
-                    }
-                    dispatched?.set(true)
-                    chain.proceed(request.newBuilder().header("Authorization", "Bearer $bearer").build())
-                        .also { answered(credential, it.code) }
-                }.build()
-        }
+        fun dispatchClient(dispatched: AtomicBoolean? = null) = pinnedClient(config.requireUrl(), current, dispatched)
         /** For what can be asked twice. A connection kept from the last film may have died since. */
         fun askingClient() = dispatchClient()?.newBuilder()?.retryOnConnectionFailure(true)
         val rejected = ApiResult.HttpError(403, "Playback session is no longer authorized")

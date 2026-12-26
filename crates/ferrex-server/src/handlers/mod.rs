@@ -23,6 +23,8 @@ pub mod intelligence;
 pub mod media;
 /// Scan-control and scan-status handlers.
 pub mod scan;
+/// Scoped, temporary replays from previously played film intervals.
+pub mod story;
 /// Streaming and synchronized playback handlers.
 pub mod stream;
 /// User, role, setup, and authentication handlers.

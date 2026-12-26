@@ -38,6 +38,8 @@ pub mod presenter;
 pub mod session;
 /// Playback state container and notification DTOs.
 pub mod state;
+/// Local playback and controls for viewer-requested story replays.
+pub mod story;
 /// Playback UI theme helpers.
 #[cfg(feature = "ui")]
 pub mod theme;

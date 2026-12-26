@@ -472,7 +472,7 @@ fn finish_follow(state: &mut State, mut p: Pending) {
     }
     state.remote.finish(p.command, CommandResult::Ok);
 }
-fn server_now(state: &State) -> Option<u64> {
+pub(crate) fn server_now(state: &State) -> Option<u64> {
     state
         .remote
         .clock
@@ -658,6 +658,39 @@ pub fn series_queue_follower(state: &State) -> bool {
         .template
         .as_ref()
         .is_some_and(|s| s.role == Role::Follower && s.channel.is_none())
+}
+
+fn shared_output(state: &State) -> bool {
+    state.remote.template.as_ref().is_some_and(|s| {
+        s.role == Role::Follower
+            || state.remote.roster.as_ref().is_some_and(|r| {
+                r.devices
+                    .iter()
+                    .filter(|d| {
+                        d.state
+                            .session
+                            .as_ref()
+                            .is_some_and(|peer| peer.id == s.id)
+                    })
+                    .count()
+                    > 1
+            })
+    })
+}
+
+/// Replays are local. A command still establishing ownership, an active
+/// party or another renderer sharing this session precludes a detour.
+pub(crate) fn standalone_output(state: &State) -> bool {
+    let remote = &state.remote;
+    !party::active(state)
+        && !party::admitting(state)
+        && !controller::is_open(state)
+        && remote.pending.is_none()
+        && remote.source_exit.is_none()
+        && remote.continuation.is_none()
+        && remote.fade.is_none()
+        && !remote.muted_output
+        && !shared_output(state)
 }
 /// C calls this only for its accepted series continuation with the existing attempt.
 /// No local Play inherits this state: local_start clears it before admission.
@@ -1189,6 +1222,7 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
     Task::batch([result.task])
 }
 fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
+    crate::domains::player::story::release_for_control(state);
     if state.domains.player.state.catalog_playback
         && !matches!(
             &command.body,
@@ -2035,21 +2069,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             state.remote.fade = None;
         }
     }
-    let shared = state.remote.template.as_ref().is_some_and(|s| {
-        s.role == Role::Follower
-            || state.remote.roster.as_ref().is_some_and(|r| {
-                r.devices
-                    .iter()
-                    .filter(|d| {
-                        d.state
-                            .session
-                            .as_ref()
-                            .is_some_and(|peer| peer.id == s.id)
-                    })
-                    .count()
-                    > 1
-            })
-    });
+    let shared = shared_output(state);
     let snapshot = state.domains.player.state.playback_snapshot().cloned();
     let loading =
         state.domains.player.state.is_loading_video

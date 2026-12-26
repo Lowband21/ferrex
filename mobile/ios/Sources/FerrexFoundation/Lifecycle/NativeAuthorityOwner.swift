@@ -162,6 +162,7 @@ public final class NativeAuthorityOwner {
     private var lastSoundSample: ContinuousClock.Instant?
     private var mediaAttempt = UUID() {
         didSet {
+            interruptStory()
             if let primaryVolume { player.volume = primaryVolume; self.primaryVolume = nil }
             player.defaultRate = 1
             if playback.rate != 1 { playback.rate = 1 }
@@ -594,6 +595,7 @@ public final class NativeAuthorityOwner {
     }
     /// Ends what belongs to the playback of a session that is ending.
     private func endPlaybackSession() {
+        interruptStory()
         reportProgress(.stop)
         progress.reset()
         writes.pump.bind(nil)
@@ -632,6 +634,7 @@ public final class NativeAuthorityOwner {
                 reloadAndRecover()
             }
         case .backgrounded:
+            interruptStory()
             reportProgress()
             foreground = false
             startHeartbeat()
@@ -2748,7 +2751,7 @@ public final class NativeAuthorityOwner {
     }
 
     public func startLocalPictureInPicture() {
-        guard activeEngine == .local, currentMedia != nil, lifetime?.isCurrent == true,
+        guard storyHold == nil, activeEngine == .local, currentMedia != nil, lifetime?.isCurrent == true,
               media.routeUserCommand == nil else { return }
         local.engine.startPictureInPicture()
     }
@@ -2761,6 +2764,71 @@ public final class NativeAuthorityOwner {
     /// System playback requests share channel pause/resume sequencing with
     /// the on-screen transport. Safety pauses still stop audio immediately.
     public var onChannelTransport: (@MainActor (UUID, Bool) -> Void)?
+
+    /// Only the foreground film clock can contribute played intervals. A
+    /// discontinuity closes the current interval, even if the next position
+    /// would be indistinguishable from ordinary playback.
+    public var onStoryObservation: (@MainActor (UUID, NativeMediaSession.Observation?) -> Void)?
+    public var onStoryInvalidated: (@MainActor () -> Void)?
+    private var storyHold: (token: UUID, attempt: UUID, file: UUID, resume: Bool)?
+
+    private func interruptStory() {
+        if let file = currentRequest?.file { onStoryObservation?(file, nil) }
+        if storyHold != nil {
+            storyHold = nil
+            onStoryInvalidated?()
+        }
+    }
+
+    /// Keep the original item, play intent, tracks and position in place.
+    /// Opening the panel is not a watch-progress command.
+    public func holdForStory(file: UUID) -> (token: UUID, positionMS: UInt64)? {
+        guard storyHold == nil, foreground, lifetime?.isCurrent == true,
+              currentRequest?.file == file, currentRequest?.channelLaunchID == nil,
+              currentMedia != nil, activeEngine != nil, loading == nil, issuedPlay,
+              jump == nil, pendingStartUS == nil, !transport.replacingItem, let observation else { return nil }
+        let token = UUID()
+        onStoryObservation?(file, nil)
+        storyHold = (token, mediaAttempt, file, playIntent)
+        playIntent = false
+        media.cancelAutomaticResume()
+        if activeEngine == .local { local.engine.pause() } else { transport.pause() }
+        publishPlayback()
+        return (token, observation.positionUS / 1000)
+    }
+
+    public func ownsStoryHold(_ token: UUID) -> Bool {
+        guard let hold = storyHold else { return false }
+        return token == hold.token && hold.attempt == mediaAttempt && hold.file == currentRequest?.file
+            && foreground && lifetime?.isCurrent == true && currentMedia != nil && activeEngine != nil
+            && loading == nil && !playIntent && !transport.replacingItem && currentRequest?.channelLaunchID == nil
+    }
+
+    /// Only the tracks selected on this installation count. A remembered
+    /// language from another film need not be available on the current one.
+    public func storyLanguages(_ token: UUID) -> (captions: String?, audio: String?) {
+        guard ownsStoryHold(token) else { return (nil, nil) }
+        let sound = activeEngine == .local ? local.engine.audioTracks : audioTracks.audioTracks
+        let own = activeEngine == .local ? local.engine.subtitleTracks : audioTracks.subtitleTracks
+        let shown = (film?.menu(own) ?? own).first(where: \.selected)
+        let captions = shown.flatMap { film?.known($0.id, among: own)?.language ?? $0.language }
+        return (captions, sound.first(where: \.selected)?.language)
+    }
+
+    public func activateStoryAudio(_ token: UUID) -> Bool {
+        guard ownsStoryHold(token), media.activateForPlayback() else { return false }
+        // The shared audio session is live, but lock-screen/interruption
+        // policy must still see the installed film as explicitly paused.
+        media.cancelAutomaticResume()
+        return true
+    }
+
+    public func endStoryHold(_ token: UUID, resume: Bool) {
+        guard let hold = storyHold, token == hold.token else { return }
+        let play = resume && hold.resume && ownsStoryHold(token)
+        storyHold = nil
+        if play { self.resume() } else { media.cancelAutomaticResume() }
+    }
 
     private func mediaCommand(_ value: NativeMediaSession.Command) {
         guard let launch = currentRequest?.channelLaunchID ?? parked?.request.channelLaunchID else {
@@ -2796,6 +2864,7 @@ public final class NativeAuthorityOwner {
     public func setPlaybackRate(_ rate: Float) {
         guard (0.5...2).contains(rate), currentMedia != nil, lifetime?.isCurrent == true,
               let activeEngine else { return }
+        if playback.rate != rate { interruptStory() }
         switch activeEngine {
         case .primary:
             player.defaultRate = rate
@@ -2820,6 +2889,7 @@ public final class NativeAuthorityOwner {
     }
 
     private func command(_ command: NativeMediaSession.Command, precise: Bool = false) {
+        interruptStory()
         wake() // a remote command can be the first thing a suspended process does
         redialIfPending()
         if currentMedia == nil, parked != nil {
@@ -2881,6 +2951,11 @@ public final class NativeAuthorityOwner {
     }
     private func observed(_ value: NativeMediaSession.Observation) {
         guard lifetime?.isCurrent == true, currentMedia != nil else { return }
+        if let request = currentRequest, request.channelLaunchID == nil {
+            let eligible = issuedPlay && playIntent && value.playing && foreground && loading == nil
+                && !transport.replacingItem && jump == nil && pendingStartUS == nil && storyHold == nil
+            onStoryObservation?(request.file, eligible ? value : nil)
+        }
         // The zero clock of an item that replaces another is no place in the film.
         if !transport.replacingItem {
             observation = value
@@ -2903,6 +2978,7 @@ public final class NativeAuthorityOwner {
         // Position belongs to the observable playback state. Routing it
         // through onChange also reevaluated the entire signed-in session.
         publishPlayback()
+        guard storyHold == nil else { return }
         if value.observedAtContinuousUS >= lastCheckpointUS + 5_000_000 { checkpoint() }
         if value.playing, value.observedAtContinuousUS >= lastProgressUS + progressCadenceUS { reportProgress() }
     }

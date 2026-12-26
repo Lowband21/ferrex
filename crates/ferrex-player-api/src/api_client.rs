@@ -806,16 +806,52 @@ impl ApiClient {
         reqwest::RequestBuilder,
         crate::history::HistoryError,
     > {
+        self.catalog_request(lineage, reqwest::Method::GET, path)
+            .await
+    }
+
+    pub(crate) async fn catalog_request(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+    ) -> std::result::Result<
+        reqwest::RequestBuilder,
+        crate::history::HistoryError,
+    > {
         use crate::history::{Delivery, HistoryError, HistoryFailure};
         let store = self.token_store.read().await;
         self.check_native_lineage(lineage, Delivery::NotDispatched)?;
         let token = store.as_ref().ok_or_else(|| {
             HistoryError::local(HistoryFailure::Reauthentication)
         })?;
+        // A PIN session may view previously played scenes. Consent and
+        // complete edits (which can include unseen material) require a full
+        // login. Recheck under the same lock that supplies the bearer.
+        use ferrex_core::{
+            api::routes::v1::story,
+            domain::users::auth::domain::value_objects::SessionScope,
+        };
+        if token.scope != SessionScope::Full
+            && (path == story::SETTINGS || path.starts_with(story::EDITS))
+        {
+            return Err(HistoryError::local(HistoryFailure::AccessDenied));
+        }
         Ok(lineage
             .client
-            .get(self.build_url(path))
+            .request(method, self.build_url(path))
             .bearer_auth(&token.access_token))
+    }
+
+    /// UI hint only. The send path checks scope again at dispatch.
+    pub fn story_management_allowed(&self) -> bool {
+        use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
+        !self.is_retired()
+            && self.token_store.try_read().is_ok_and(|store| {
+                store
+                    .as_ref()
+                    .is_some_and(|token| token.scope == SessionScope::Full)
+            })
     }
 
     /// A protocol may prohibit automatic replay even on token rotation.
@@ -2568,6 +2604,29 @@ impl ApiClient {
         self.verified.read().receipt(generation).cloned()
     }
 
+    /// Used on the native playback event path. Avoid reparsing UUIDs and
+    /// allocating an entire library list at the video frame rate.
+    pub(crate) fn same_native_grant(
+        &self,
+        lineage: &NativeLineage,
+        bound: &ContentAccessReceipt,
+    ) -> bool {
+        self.check_native_lineage(lineage, crate::history::Delivery::ReadOnly)
+            .is_ok()
+            && self
+                .verified
+                .read()
+                .receipt(lineage.generation())
+                .is_some_and(|now| {
+                    now.account_id == bound.account_id
+                        && now.server_id == bound.server_id
+                        && now.policy_revision == bound.policy_revision
+                        && now.corpus_revision == bound.corpus_revision
+                        && now.permitted_library_ids
+                            == bound.permitted_library_ids
+                })
+    }
+
     /// The current token's publication: every token set or refreshed counts
     /// one.
     pub fn token_revision(&self) -> u64 {
@@ -3137,6 +3196,156 @@ mod tests {
         assert!(client.catalog_connection(account).is_ok());
         assert_eq!(
             transport.exchange(&page).await.unwrap_err().failure,
+            HistoryFailure::IdentityChanged
+        );
+    }
+
+    #[tokio::test]
+    async fn story_transport_binds_the_login_and_validates_partial_content() {
+        use crate::history::HistoryFailure;
+        use ferrex_core::api::types::{
+            ApiResponse,
+            catalog::{CatalogReply, Directory},
+            story::*,
+        };
+        use ferrex_presentation::access_lease::{AccessGrant, AccessReceipt};
+        let snapshot = serde_json::from_str::<
+            ApiResponse<CatalogReply<Directory>>,
+        >(include_str!(
+            "../../ferrex-client-core/fixtures/catalog_directory/permitted.json"
+        ))
+        .unwrap()
+        .data
+        .unwrap()
+        .value
+        .access;
+        let account = snapshot.account_id;
+        let now = crate::content_access::now().mono_us;
+        let receipt = AccessReceipt::new(
+            snapshot,
+            AccessGrant::Lease {
+                received_mono_us: now,
+                deadline_mono_us: now + 30_000_000,
+            },
+        );
+        let file = Uuid::from_u128(1);
+        let reel = Uuid::from_u128(2);
+        let old_server = Uuid::from_u128(3);
+        let (origin, worker) = fake_server_with_headers(
+            6,
+            "Content-Range: bytes 3-6/10\r\n",
+            move |request| {
+                let lower = request.to_ascii_lowercase();
+                assert!(lower.contains("authorization: bearer story-user\r\n"));
+                let body = request.split_once("\r\n\r\n").unwrap().1;
+                let source = r#"{"status":"success","data":{"file_id":"00000000-0000-0000-0000-000000000001","revision":"A","enabled":true,"can_manage":true}}"#;
+                if request.starts_with(&format!(
+                    "GET /api/v1/story/source/{old_server} "
+                )) {
+                    return ("404 Not Found", "text/plain", "old");
+                }
+                let reply = if request
+                    .starts_with(&format!("GET /api/v1/story/source/{file} "))
+                {
+                    source
+                } else if request.starts_with("PUT /api/v1/story/settings ") {
+                    assert!(
+                        serde_json::from_str::<StorySettings>(body)
+                            .unwrap()
+                            .enabled
+                    );
+                    r#"{"status":"success","data":{"enabled":true}}"#
+                } else if request.starts_with("POST /api/v1/story/coverage ") {
+                    let saved: StoryCoverage =
+                        serde_json::from_str(body).unwrap();
+                    assert_eq!(saved.file_id, file);
+                    assert_eq!(saved.spans[0].start_ms, 22_000);
+                    source
+                } else if request.starts_with("POST /api/v1/story/preview ") {
+                    let preview: StoryPreview =
+                        serde_json::from_str(body).unwrap();
+                    assert_eq!(preview.mode, StoryMode::Thread);
+                    assert_eq!(preview.audio_language.as_deref(), Some("ita"));
+                    assert_eq!(preview.language.as_deref(), Some("fr"));
+                    assert_eq!(preview.revision, "A");
+                    assert_eq!(preview.query.as_deref(), Some("the map"));
+                    r#"{"status":"success","data":{"reel":{"id":"00000000-0000-0000-0000-000000000002","bytes":10,"clips":1,"duration_ms":7200,"next_offset":8}}}"#
+                } else {
+                    assert!(request.starts_with(&format!(
+                        "GET /api/v1/story/reels/{reel} "
+                    )));
+                    assert!(lower.contains("range: bytes=3-6\r\n"));
+                    assert!(lower.contains("accept-encoding: identity\r\n"));
+                    return ("206 Partial Content", "video/mp4", "clip");
+                };
+                ("200 OK", "application/json", reply)
+            },
+        );
+        let client = ApiClient::new(origin);
+        assert!(!client.story_management_allowed());
+        client.set_token(Some(fake_token("story-user"))).await;
+        assert!(client.story_management_allowed());
+        assert!(client.story_connection(account).is_err());
+        client.publish_content_access(Some(receipt.clone()));
+        let story = client.story_connection(account).unwrap();
+        assert_eq!(
+            story.source(old_server).await.unwrap_err().status,
+            Some(404)
+        );
+        story.set_enabled(true).await.unwrap();
+        let source = story.source(file).await.unwrap();
+        assert!(source.can_manage);
+        story
+            .coverage(&StoryCoverage {
+                file_id: file,
+                revision: source.revision.clone(),
+                spans: vec![StoryRange {
+                    start_ms: 22_000,
+                    end_ms: 29_200,
+                }],
+            })
+            .await
+            .unwrap();
+        let replay = story
+            .preview(&StoryPreview {
+                file_id: file,
+                revision: source.revision,
+                position_ms: 40_000,
+                mode: StoryMode::Thread,
+                query: Some("the map".to_owned()),
+                offset: 0,
+                language: Some("fr".into()),
+                audio_language: Some("ita".into()),
+            })
+            .await
+            .unwrap()
+            .reel
+            .unwrap();
+        assert_eq!(story.range(&replay, 3, 6).await.unwrap(), b"clip");
+        assert!(story.range(&replay, 3, 10).await.is_err());
+        assert!(story.range(&replay, 5, 3).await.is_err());
+        worker.join().unwrap();
+        let mut limited = fake_token("pin-viewing");
+        limited.scope = ferrex_core::domain::users::auth::domain::value_objects::SessionScope::Playback;
+        client.set_refreshed_token(limited).await;
+        assert!(!client.story_management_allowed());
+        for denied in [
+            story.set_enabled(false).await.unwrap_err(),
+            story.saved(file).await.unwrap_err(),
+            story.delete_edit(file).await.unwrap_err(),
+        ] {
+            assert_eq!(denied.failure, HistoryFailure::AccessDenied);
+            assert_eq!(
+                denied.delivery,
+                crate::history::Delivery::NotDispatched
+            );
+        }
+        client.set_token(None).await;
+        client.set_token(Some(fake_token("second-login"))).await;
+        client.publish_content_access(Some(receipt));
+        assert!(!story.current());
+        assert_eq!(
+            story.range(&replay, 0, 0).await.unwrap_err().failure,
             HistoryFailure::IdentityChanged
         );
     }

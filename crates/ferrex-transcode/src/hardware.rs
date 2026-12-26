@@ -33,7 +33,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 /// One way of converting a picture, on one device.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,7 +59,7 @@ pub(crate) struct Recipe {
 }
 
 impl Route {
-    fn makes(
+    pub(crate) fn makes(
         &self,
         features: &Features,
         source: &VideoTrack,
@@ -275,6 +275,8 @@ pub struct Routes(Arc<Inner>);
 struct Inner {
     tools: Tools,
     features: OnceCell<Arc<Features>>,
+    /// Background media comparisons have no playback stream or encoder.
+    alignment: Arc<Semaphore>,
     /// Processor threads.
     threads: usize,
     state: Mutex<State>,
@@ -302,6 +304,7 @@ struct Running {
     /// The stream it is for. A player that changes to another quality has two
     /// of them running for a moment.
     stream: u64,
+    story: bool,
     route: Route,
     /// The share of the device that it keeps busy.
     share: f64,
@@ -313,6 +316,22 @@ fn streams<'a>(running: impl Iterator<Item = &'a Running>) -> usize {
 }
 
 impl State {
+    fn share(
+        &self,
+        threads: usize,
+        features: &Features,
+        route: &Route,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> f64 {
+        let mut units = self.units.iter();
+        let processor = Processor::of(units.clone(), features, threads);
+        let unit = units.find(|unit| unit.route == *route);
+        let cost = unit
+            .and_then(|unit| unit.cost(features, processor, source, target));
+        cost.unwrap_or(1.0) * self.strain(route)
+    }
+
     /// Whether a route failed with several films lately.
     fn rests(&self, route: &Route) -> bool {
         let recent = self.failures.iter().filter(|one| {
@@ -371,6 +390,7 @@ impl Routes {
         Self(Arc::new(Inner {
             tools,
             features: OnceCell::new(),
+            alignment: Arc::new(Semaphore::new(1)),
             threads: std::thread::available_parallelism()
                 .map_or(1, usize::from),
             state: Mutex::new(State {
@@ -382,6 +402,10 @@ impl Routes {
 
     pub fn tools(&self) -> &Tools {
         &self.0.tools
+    }
+
+    pub(crate) fn begin_alignment(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.0.alignment).try_acquire_owned().ok()
     }
 
     /// What the installed FFmpeg can do.
@@ -502,17 +526,14 @@ impl Routes {
         target: &VideoTarget,
     ) -> Busy {
         let mut state = self.state();
-        let mut units = state.units.iter();
-        let processor = Processor::of(units.clone(), features, self.0.threads);
-        let unit = units.find(|unit| unit.route == *route);
-        let cost = unit
-            .and_then(|unit| unit.cost(features, processor, source, target));
-        let share = cost.unwrap_or(1.0) * state.strain(route);
+        let share =
+            state.share(self.0.threads, features, route, source, target);
         let number = state.next;
         state.next += 1;
         let route = route.clone();
         let running = Running {
             stream,
+            story: false,
             route,
             share,
         };
@@ -521,6 +542,43 @@ impl Routes {
             routes: self.clone(),
             number,
         }
+    }
+
+    /// A short edit occupies one software encoder, even when many files
+    /// contribute to it. Take the slot before probing any of them. Publishing
+    /// it under the same lock as admission keeps two edits from racing for
+    /// the last place, and lets the ordinary planner see the work.
+    pub(crate) fn begin_story(&self) -> Option<Busy> {
+        let mut state = self.state();
+        if !state.limits.convert
+            || state.busy.values().any(|one| one.story)
+            || state
+                .limits
+                .at_once
+                .is_some_and(|n| streams(state.busy.values()) >= n as usize)
+        {
+            return None;
+        }
+        let number = state.next;
+        state.next += 1;
+        // Like stream(), use the incremented value. The previous number
+        // may already identify a player still preparing its first frame.
+        let stream = state.next;
+        state.busy.insert(
+            number,
+            Running {
+                stream,
+                story: true,
+                route: Route::Software,
+                // The admission still counts toward the owner's limit.
+                // No decoder has started while we resolve the inputs.
+                share: 0.0,
+            },
+        );
+        Some(Busy {
+            routes: self.clone(),
+            number,
+        })
     }
 }
 
@@ -532,6 +590,30 @@ pub(crate) struct Busy {
 }
 
 impl Busy {
+    /// Each part can be a different quality and codec. Charge the measured
+    /// load for that part instead of excluding *every* software transcode,
+    /// even on a machine with plenty of spare capacity.
+    pub(crate) fn story_part(
+        &self,
+        features: &Features,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) {
+        let mut state = self.routes.state();
+        let share = state.share(
+            self.routes.0.threads,
+            features,
+            &Route::Software,
+            source,
+            target,
+        );
+        if let Some(own) =
+            state.busy.get_mut(&self.number).filter(|one| one.story)
+        {
+            own.share = share;
+        }
+    }
+
     /// Learns that a conversion runs at only `speed` times the film's own.
     /// Whether the machine could do this film in time in some other way.
     pub(crate) fn fell_behind(
@@ -806,6 +888,7 @@ mod tests {
         Routes(Arc::new(Inner {
             tools: Tools::new("ffmpeg", "ffprobe"),
             features: OnceCell::from(Arc::new(Features::of(features))),
+            alignment: Arc::new(Semaphore::new(1)),
             threads,
             state: Mutex::new(State {
                 units,
@@ -1094,6 +1177,54 @@ mod tests {
             assert!(!decodes("av1", colours, false));
             assert!(decodes("av1", colours, true));
         }
+    }
+
+    #[tokio::test]
+    async fn a_small_story_does_not_exclude_other_software_playback() {
+        let routes = routes(8, vec![processor()]);
+        let features = routes.features().await.unwrap();
+        let small = film("h264", 640, "sdr");
+        let wanted = target(VideoCodec::H264, 640, Transfer::Sdr);
+        let edit = routes.begin_story().unwrap();
+        edit.story_part(&features, &small, &wanted);
+        let now = routes.now(Path::new("film")).await;
+        assert_eq!(now.others, 1);
+        assert!(now.units[0].busy > 0.0);
+        assert!(now.convert(&small, &wanted).is_some());
+        assert!(routes.begin_story().is_none());
+        // A heavier next part uses the same slot and updates its load.
+        edit.story_part(&features, &film("hevc", 3840, "pq"), &wanted);
+        let next = routes.now(Path::new("film")).await;
+        assert_eq!(next.others, 1);
+        assert!(next.units[0].busy > now.units[0].busy);
+        drop(edit);
+        assert_eq!(routes.conversions(), 0);
+    }
+
+    #[tokio::test]
+    async fn story_and_playback_share_the_owner_limit() {
+        let film = film("hevc", 1920, "sdr");
+        let wanted = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let routes = routes(8, vec![processor()]);
+        let features = routes.features().await.unwrap();
+        routes.limit(ConversionLimits {
+            at_once: Some(1),
+            ..ConversionLimits::default()
+        });
+        let player = routes.stream();
+        let start = || {
+            routes.begin(player, &features, &Route::Software, &film, &wanted)
+        };
+        // The player may already have its ID when an edit starts.
+        let edit = routes.begin_story().unwrap();
+        let now = routes.now_without(Some(player), Path::new("film")).await;
+        assert_eq!(now.others, 1);
+        assert!(now.convert(&film, &wanted).is_none());
+        drop(edit);
+        let playing = start();
+        assert!(routes.begin_story().is_none());
+        drop(playing);
+        assert!(routes.begin_story().is_some());
     }
 
     #[tokio::test]

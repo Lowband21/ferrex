@@ -36,14 +36,14 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     modifier: Modifier = Modifier, queue: com.ferrex.presentation.core.Queue? = null,
     onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs,
     onDevices: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false,
-    onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null) {
+    onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null, onStory: (() -> Unit)? = null) {
 
     ModernBrowseTypography {
         // Allow room for Devices alongside quality, diagnostics and the
         // queue even at the largest TV scale. Each button keeps a full cell.
         val enlarged = LocalTvUiScale.current > 1.2f
         val gap = if (enlarged) 4 else 8
-        val extras = listOfNotNull(onDevices, onQuality, onDetails).size
+        val extras = listOfNotNull(onDevices, onQuality, onDetails, onStory).size
         val navigation = if (queue != null) 2 else if (channelNext != null) 1 else 0
         val dividers = if (navigation > 0) 2 else 1
         val count = 7 + extras + navigation
@@ -73,6 +73,7 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
                 if (onQuality != null) PlayerIconControl("quality", "Quality", onQuality)
                 if (onDetails != null) PlayerIconControl("status", "About this playback", onDetails)
+                if (onStory != null) PlayerIconControl("story", "Story replays", onStory)
                 if (onDevices != null) {
                     val requester = remember { FocusRequester() }
                     var restore by remember { mutableStateOf(false) }
@@ -182,7 +183,7 @@ private fun PlayerSeekGlyph(seconds: Int, forward: Boolean, enabled: Boolean) {
 
 @Composable
 private fun PlayerGlyph(kind: String, enabled: Boolean) {
-    if (kind in listOf("devices", "quality", "status")) {
+    if (kind in listOf("devices", "quality", "status", "story")) {
         com.ferrex.android.ui.components.BrowseIcon(kind, size = 24.dp)
         return
     }

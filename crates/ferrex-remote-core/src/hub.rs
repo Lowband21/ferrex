@@ -2,7 +2,7 @@ mod parties;
 use crate::wire::*;
 pub use parties::{
     ChannelItem, ChannelRef, PartyChannel, PartyCheck, PartyGrant, PartyLookup,
-    PartySource, PartyViewer,
+    PartySource, PartyViewer, StoryAdmissions, StoryParty,
 };
 use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;

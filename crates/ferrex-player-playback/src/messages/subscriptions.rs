@@ -222,6 +222,14 @@ fn handle_player_key_press(
             Some(PlayerMessage::AdjustVolume(-0.05))
         }
         Key::Named(Named::Escape) => Some(PlayerMessage::NavigateBack),
+        Key::Character(c)
+            if c.as_str().eq_ignore_ascii_case("r")
+                && !modifiers.control()
+                && !modifiers.alt()
+                && !modifiers.logo() =>
+        {
+            Some(PlayerMessage::Story(crate::story::Action::Open))
+        }
         Key::Character(c) if c.as_str() == "f" || c.as_str() == "F" => {
             Some(PlayerMessage::ToggleFullscreen)
         }
@@ -316,6 +324,24 @@ mod tests {
         match handle_player_key_press(Key::Named(key), modifiers, amounts) {
             Some(PlayerMessage::SeekRelative(seconds)) => Some(seconds),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn story_shortcut_leaves_modified_keys_to_the_host() {
+        let press = |modifiers| {
+            handle_player_key_press(
+                Key::Character("r".into()),
+                modifiers,
+                SeekAmounts::default(),
+            )
+        };
+        assert!(matches!(
+            press(Modifiers::default()),
+            Some(PlayerMessage::Story(crate::story::Action::Open))
+        ));
+        for modifiers in [Modifiers::CTRL, Modifiers::ALT, Modifiers::LOGO] {
+            assert!(press(modifiers).is_none());
         }
     }
 

@@ -8,12 +8,12 @@ use super::{
 };
 use ferrex_model::playback::{
     defaults::SubtitleMode,
-    facts::{Label, SubtitleForm},
+    facts::{AudioTrack, Label, MediaFacts, SubtitleForm},
 };
 use ferrex_presentation::track_selection::{
-    AudioOutputFit, AudioTrackRole, SelectionAudioTrack,
+    AudioOutputFit, AudioTrackRole, MAX_SELECTION_TRACKS, SelectionAudioTrack,
     SelectionSubtitleTrack, SubtitleMode as Mode, TrackSelectionInput,
-    resolve_audio_track_role, select_tracks,
+    TrackSelectionReason, resolve_audio_track_role, select_tracks,
 };
 
 pub(super) fn select<'a>(
@@ -96,24 +96,59 @@ fn soundtracks(
     let tracks = situation.facts.audio.iter().enumerate().map(|(n, track)| {
         let mut players = device.players.iter();
         let plays = players.any(|player| fit::sound(player, track).is_ok());
-        SelectionAudioTrack {
-            id: id(n),
-            language: track.label.language.clone(),
-            channels: Some(track.channels.into()),
-            is_default: track.label.default,
-            playable: plays || converts,
-            role: role(&track.label),
-            // Among tracks that are equal otherwise, one that plays as it is.
-            output_fit: match plays {
-                true if track.channels <= device.audio_channels => {
-                    AudioOutputFit::Native
-                }
-                true => AudioOutputFit::Downmix,
-                false => AudioOutputFit::Unknown,
-            },
-        }
+        // Among tracks that are equal otherwise, one that plays as it is.
+        let fit = match plays {
+            true if track.channels <= device.audio_channels => {
+                AudioOutputFit::Native
+            }
+            true => AudioOutputFit::Downmix,
+            false => AudioOutputFit::Unknown,
+        };
+        soundtrack(n, track, plays || converts, fit)
     });
     tracks.collect()
+}
+
+fn soundtrack(
+    n: usize,
+    track: &AudioTrack,
+    playable: bool,
+    output_fit: AudioOutputFit,
+) -> SelectionAudioTrack {
+    SelectionAudioTrack {
+        id: id(n),
+        language: track.label.language.clone(),
+        channels: Some(track.channels.into()),
+        is_default: track.label.default,
+        playable,
+        role: role(&track.label),
+        output_fit,
+    }
+}
+
+/// Match a portable language on a file whose audio will be re-encoded.
+/// Reuse the player's language aliases, script, region and commentary rules.
+/// Leave an unavailable choice to the caller's normal fallback.
+pub(crate) fn preferred_audio<'a>(
+    facts: &'a MediaFacts,
+    language: &str,
+) -> Option<&'a AudioTrack> {
+    let audio = facts
+        .audio
+        .iter()
+        .take(MAX_SELECTION_TRACKS)
+        .enumerate()
+        .map(|(n, track)| soundtrack(n, track, true, AudioOutputFit::Unknown))
+        .collect();
+    let chosen = select_tracks(TrackSelectionInput {
+        audio,
+        manual_audio_language: Some(language.to_owned()),
+        ..TrackSelectionInput::default()
+    });
+    if chosen.audio_reason != TrackSelectionReason::Manual {
+        return None;
+    }
+    facts.audio.get(chosen.audio_id?.parse::<usize>().ok()?)
 }
 
 fn role(label: &Label) -> AudioTrackRole {

@@ -10,6 +10,66 @@ import XCTest
 /// authenticated media origin. No alternate legacy progress path exists.
 @MainActor
 final class NativePlaybackProgressTests: XCTestCase {
+    func testStoryKeepsTheExactFilmWithoutAnExtraViewingAndRestoresOnlyItsOwnPause() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        owner.progressCadenceUS = 60_000_000
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let request = productRequest(file: origin.mediaID, kind: .movie, authority: identity.authority,
+                                     startMS: 40_000, extension: "mp4")
+        var intervals = [UInt64]()
+        var invalidated = 0
+        owner.onStoryObservation = { file, observation in
+            XCTAssertEqual(file, request.file)
+            if let observation { intervals.append(observation.positionUS) }
+        }
+        owner.onStoryInvalidated = { invalidated += 1 }
+        try await owner.play(request)
+        try await eventually(seconds: 12) { intervals.count >= 2 }
+        await owner.progressWritten()
+        let writes = fixture.progressWrites.count
+        let begins = fixture.begins.count
+        let item = try XCTUnwrap(owner.player.currentItem)
+        XCTAssertNil(owner.holdForStory(file: UUID()))
+        let hold = try XCTUnwrap(owner.holdForStory(file: request.file))
+        XCTAssertGreaterThanOrEqual(hold.positionMS, 39_500)
+        let position = owner.player.currentTime().seconds
+        let samples = intervals.count
+        XCTAssertEqual(owner.playback.phase, .paused)
+        XCTAssertNil(owner.holdForStory(file: request.file))
+        try await Task.sleep(for: .milliseconds(400))
+        await owner.progressWritten()
+        XCTAssertTrue(owner.ownsStoryHold(hold.token))
+        XCTAssertTrue(item === owner.player.currentItem)
+        XCTAssertEqual(owner.player.currentTime().seconds, position, accuracy: 0.05)
+        XCTAssertEqual(intervals.count, samples)
+        XCTAssertEqual(fixture.progressWrites.count, writes)
+        XCTAssertEqual(fixture.begins.count, begins)
+        owner.endStoryHold(hold.token, resume: true)
+        try await eventually { intervals.count > samples }
+        XCTAssertTrue(item === owner.player.currentItem)
+        owner.pause()
+        let paused = try XCTUnwrap(owner.holdForStory(file: request.file))
+        owner.endStoryHold(paused.token, resume: true)
+        XCTAssertEqual(owner.playback.phase, .paused)
+        let superseded = try XCTUnwrap(owner.holdForStory(file: request.file))
+        owner.pause()
+        XCTAssertFalse(owner.ownsStoryHold(superseded.token))
+        XCTAssertNil(owner.storyLanguages(superseded.token).audio)
+        XCTAssertNil(owner.storyLanguages(superseded.token).captions)
+        owner.endStoryHold(superseded.token, resume: true)
+        XCTAssertEqual(owner.playback.phase, .paused)
+        XCTAssertEqual(invalidated, 1)
+        let original = try XCTUnwrap(owner.holdForStory(file: request.file))
+        try await signIn(owner, as: "bob")
+        XCTAssertFalse(owner.ownsStoryHold(original.token))
+        owner.endStoryHold(original.token, resume: true)
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertEqual(owner.playback.phase, .idle)
+    }
+
     func testThePlayerWritesWhilePlayingOnPauseAndOnCloseWithTheRequestsIdentity() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
         defer { origin.stop() }

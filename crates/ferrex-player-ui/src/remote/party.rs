@@ -383,6 +383,55 @@ fn same_output(state: &State, binding: &Binding) -> bool {
             .is_some_and(|s| s.generation == binding.generation)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoryRoom {
+    pub room: Uuid,
+    pub revision: u64,
+    pub clock_id: Uuid,
+    pub ready: bool,
+    occurrence: Uuid,
+}
+
+/// Record the ordinary player's actual observations even while following.
+/// The clock and other screens' positions are never evidence of viewing.
+pub(crate) fn story_room(state: &State) -> Option<StoryRoom> {
+    let room = current(state)?;
+    let remote = &state.remote;
+    let programme = room.programme.as_ref()?;
+    if !remote.linked
+        || view(state).reconnecting
+        || view(state).browsing
+        || programme.channel.is_some()
+        || programme.blocked
+        || remote.party.loading.is_some()
+        || remote.pending.is_some()
+        || remote.source_exit.is_some()
+        || remote.continuation.is_some()
+        || room.media.is_none()
+        || room.target() != source(state)
+        || !same_output(state, remote.party.bound.as_ref()?)
+    {
+        return None;
+    }
+    let ready = room.timeline.rate_ppm == 0
+        && room.members.len() >= 2
+        && room.members.iter().all(|m| {
+            matches!(m.health, PartyHealth::Ready | PartyHealth::BestEffort)
+        })
+        && remote.fade.is_none()
+        && !remote.muted_output
+        && remote.party.clicked.is_none()
+        && !controller::is_open(state)
+        && server_now(state).is_some();
+    Some(StoryRoom {
+        room: room.room,
+        revision: room.revision,
+        clock_id: room.timeline.clock_id,
+        ready,
+        occurrence: room.occurrence()?,
+    })
+}
+
 fn release(
     state: &mut State,
     pause: bool,
@@ -547,6 +596,14 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     let before = current(state).map(|s| (s.room, s.revision));
     let now = state.remote.us(Instant::now());
     let update = state.remote.party.client.step(input, now);
+    if state.domains.player.state.story.shared
+        && (local_exit
+            || update.view.reconnecting
+            || before
+                != update.view.current.as_ref().map(|s| (s.room, s.revision)))
+    {
+        crate::domains::player::story::release_for_control(state);
+    }
     if let Some(device) = update.selected_device {
         controller::routed(state, device);
     }
@@ -712,6 +769,24 @@ fn bind(state: &mut State) {
     state.remote.party.loading = None;
     state.remote.party.follower = current(state)
         .map(|s| PartyFollower::new(s.timeline, state.remote.lead, true));
+}
+
+/// Reset follower drift measurements without replacing the party's
+/// original engine binding or its speed.
+pub(crate) fn restored_story(state: &mut State) {
+    let Some(binding) = state.remote.party.bound.as_ref() else {
+        return;
+    };
+    let p = &state.domains.player.state;
+    if binding.attempt == p.playback_attempt
+        && binding.generation == p.playback_generation
+        && p.video_opt
+            .as_ref()
+            .is_some_and(|video| video.story_snapshot().is_none())
+    {
+        state.remote.party.follower = current(state)
+            .map(|s| PartyFollower::new(s.timeline, state.remote.lead, true));
+    }
 }
 
 fn media_id(media: &PartyMedia) -> MediaID {
@@ -941,6 +1016,12 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
         return;
     }
     let (room, revision) = (room.room, room.revision);
+    let story = &state.domains.player.state.story;
+    if story.shared && story.open {
+        // The frozen parent produces no fresh clock samples during a replay.
+        // Never issue a correction intended for it to the temporary decoder.
+        return;
+    }
     // Wait out the double-click interval. Sending an immediate toggle and
     // undoing it locally would still pause every other viewer.
     if let Some((at, rev)) = state.remote.party.clicked
@@ -1288,7 +1369,8 @@ pub fn intercept(
     input: &PlayerMessage,
 ) -> Option<Task<DomainMessage>> {
     let room = current(state)?;
-    if view(state).browsing {
+    let story = &state.domains.player.state.story;
+    if view(state).browsing || (story.shared && story.open) {
         return None;
     }
     let item = room.media.as_ref()?.item;
@@ -1441,6 +1523,43 @@ pub(super) fn close_controller(state: &mut State) -> bool {
 #[cfg(test)]
 pub(crate) fn test_client(state: &mut State) -> &mut PartyClient {
     &mut state.remote.party.client
+}
+
+/// The disposable server holds this player's real WebSocket. Deliver its
+/// admitted snapshot to a decoder already paused at the party position.
+#[cfg(all(test, feature = "mpv"))]
+pub(crate) fn test_story_admission(
+    state: &mut State,
+    request: PartyRequest,
+    snapshot: PartySnapshot,
+    server_us: u64,
+) {
+    let remote = &mut state.remote;
+    let boot = snapshot.timeline.clock_id;
+    remote.boot = boot;
+    remote.linked = true;
+    let now = remote.us(Instant::now());
+    assert!(remote.clock.observe(boot, now, server_us, server_us, now));
+    let client = &mut remote.party.client;
+    client.step(
+        PartyInput::Welcome {
+            boot,
+            version: Some(PARTY_VERSION),
+        },
+        now,
+    );
+    let handshake = client.step(PartyInput::Request { request }, now);
+    let ClientFrame::Intent { id: request, .. } = handshake.outgoing[0] else {
+        panic!("admission");
+    };
+    client.step(
+        PartyInput::Received {
+            event: PartyEvent::Joined { request, snapshot },
+        },
+        now,
+    );
+    bind(state);
+    assert!(story_room(state).is_some_and(|room| room.ready));
 }
 
 #[tokio::test]

@@ -39,6 +39,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     // Media3 moves earlier actions into overflow first. Keep the output switcher within reach.
     private val nowPlaying = action(PhonePlayerGlyph.NowPlaying)
     // With the subtitles, before the gear.
+    private val story = action(PhonePlayerGlyph.Story, findViewById(Media3R.id.exo_settings)).apply { visibility = View.GONE }
     private val quality = action(PhonePlayerGlyph.Quality, findViewById(Media3R.id.exo_settings)).apply { visibility = View.GONE }
     private val details = action(PhonePlayerGlyph.Details, findViewById(Media3R.id.exo_settings)).apply { visibility = View.GONE }
     private val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
@@ -180,7 +181,11 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         onQuality: (() -> Unit)? = null,
         onDetails: (() -> Unit)? = null,
         open: FilmPanel? = null,
+        onStory: (() -> Unit)? = null,
     ) {
+        story.visibility = if (onStory != null) View.VISIBLE else View.GONE
+        story.describe("Story replays")
+        story.onAction { onStory?.invoke() }
         quality.visibility = if (onQuality != null) View.VISIBLE else View.GONE
         quality.describe("Quality")
         quality.onAction { onQuality?.invoke() }
@@ -239,7 +244,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     }
 }
 
-private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture, Quality, Details }
+private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture, Quality, Details, Story }
 
 /** Small monochrome glyphs match the existing Media3 action row without new resources/theme. */
 private class PhonePlayerIcon(
@@ -249,6 +254,7 @@ private class PhonePlayerIcon(
     private val shared = when (glyph) {
         PhonePlayerGlyph.Quality -> browseIconPath("quality")
         PhonePlayerGlyph.Details -> browseIconPath("status")
+        PhonePlayerGlyph.Story -> browseIconPath("story")
         else -> null
     }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -303,7 +309,7 @@ private class PhonePlayerIcon(
                 canvas.drawRoundRect(2f, 5f, 22f, 19f, 2f, 2f, paint)
                 canvas.drawRect(12f, 11f, 19f, 16f, paint)
             }
-            PhonePlayerGlyph.Quality, PhonePlayerGlyph.Details -> canvas.drawPath(shared!!, paint)
+            PhonePlayerGlyph.Quality, PhonePlayerGlyph.Details, PhonePlayerGlyph.Story -> canvas.drawPath(shared!!, paint)
             PhonePlayerGlyph.Display -> {
                 canvas.drawRoundRect(2f, 4f, 22f, 20f, 1f, 1f, paint)
                 canvas.drawRect(6f, 8f, 18f, 16f, paint)

@@ -48,6 +48,9 @@ final class WatchParty {
     @ObservationIgnored private let link: WatchPartyLink
     @ObservationIgnored private var client: PartyClientHandle
     @ObservationIgnored private var output: WatchPartyOutput?
+    // Decoder settlement and clock acquisition can happen after the last
+    // paused position notification. Publish only changes in readiness.
+    private var storyReady = false
     @ObservationIgnored private var origin: Origin?
     @ObservationIgnored private var load: Task<Void, Never>?
     @ObservationIgnored private var pending: DetailPlaybackSubject?
@@ -73,8 +76,24 @@ final class WatchParty {
     var room: PartySnapshot? { state.current }
     var playingHere: Bool { player?.presented == true }
     var controlling: Bool { room != nil && output?.current == true }
+    /// All observations still come from this device's ordinary decoder.
+    /// The server clock is used only to schedule a separately approved reel.
+    var storyRoom: StoryRoom? {
+        guard let room, state.available, !state.browsing, !state.reconnecting, !checking,
+              let output, output.current, let player, let source = player.partySource,
+              source.partyTarget == room.media?.partyTarget, link.connected,
+              pending == nil, origin == nil, !replacing, moveDestination == nil else { return nil }
+        return StoryRoom.snapshot(room, paused: player.owner.phase == .paused && !showing && storyReady)
+    }
+
+    func storyTime(_ expected: StoryRoom) -> UInt64? {
+        guard expected.ready, expected == storyRoom else { return nil }
+        // The Rust party client accepts only timelines on this link's boot.
+        return link.estimate(now())?.serverUs
+    }
+
     var canHost: Bool {
-        guard let player, player.partySource != nil, player.engine != nil else { return false }
+        guard let player, !player.story.showing, player.partySource != nil, player.engine != nil else { return false }
         return player.status == .playing || player.status == .paused
     }
     var canControl: Bool {
@@ -320,6 +339,7 @@ final class WatchParty {
         resolving = false
         output?.release(pause: false)
         output = nil
+        storyReady = false
         code = ""
         if let live = player?.owner as? LivePlaybackOwner {
             live.owner.routePlaybackCommand = nil
@@ -492,6 +512,7 @@ final class WatchParty {
             return
         }
         output = current
+        storyReady = false
         code = ""
         current.retarget(room.timeline)
         guard let live = player.owner as? LivePlaybackOwner else { return }
@@ -534,11 +555,16 @@ final class WatchParty {
             step(.tick)
         }
         if let origin, time >= origin.started + 45_000_000 { failed() }
-        guard let room, let output, !state.reconnecting else { return .milliseconds(200) }
+        guard let room, let output, !state.reconnecting else {
+            if storyReady { storyReady = false }
+            return .milliseconds(200)
+        }
         if output.failed(time) { failed(); return .milliseconds(200) }
         if let health = output.advance(time, room: room, link: link) {
             request(.report(room: room.room, revision: room.revision, health: health))
         }
+        let ready = room.timeline.ratePpm == 0 && output.settled && link.estimate(time) != nil
+        if ready != storyReady { storyReady = ready }
         return .milliseconds(25)
     }
 }

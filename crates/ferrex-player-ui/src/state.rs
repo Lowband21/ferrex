@@ -97,6 +97,7 @@ pub struct State {
     pub(crate) live_target: crate::live_target::Dormant,
     pub playback_runtime: crate::playback_runtime::Runtime,
     pub(crate) catalog: crate::domains::ui::catalog::Controller,
+    pub(crate) story: crate::domains::player::story::Controller,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
     pub background:
         crate::domains::settings::sections::theme::background::Background,
@@ -522,6 +523,7 @@ impl State {
             interface_mode,
             design_preview: None,
             catalog: Default::default(),
+            story: Default::default(),
             ordinary_playback: Default::default(),
         };
         crate::domains::settings::persistence::restore(&mut state);

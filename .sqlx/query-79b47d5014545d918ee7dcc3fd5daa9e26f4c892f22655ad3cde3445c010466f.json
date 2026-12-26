@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO story_viewers (account_id)\nSELECT id FROM users WHERE id = $1 AND is_active\nON CONFLICT (account_id) DO NOTHING\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "79b47d5014545d918ee7dcc3fd5daa9e26f4c892f22655ad3cde3445c010466f"
+}

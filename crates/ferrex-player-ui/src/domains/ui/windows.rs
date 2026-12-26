@@ -224,6 +224,7 @@ pub fn observe_window_focus(
     focused: bool,
 ) -> iced::Task<crate::common::messages::DomainMessage> {
     if state.windows.observe_focus(window, focused) {
+        state.story.focus_changed(&state.domains.player.state);
         crate::domains::ui::shell_ui::tenfoot::synchronize_controller(state);
     }
     iced::Task::none()

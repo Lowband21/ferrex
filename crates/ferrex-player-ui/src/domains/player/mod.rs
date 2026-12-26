@@ -4,6 +4,7 @@ pub(crate) mod followed_queue;
 pub mod messages;
 pub(crate) mod queue;
 pub mod state;
+pub(crate) mod story;
 pub mod update;
 pub mod view;
 

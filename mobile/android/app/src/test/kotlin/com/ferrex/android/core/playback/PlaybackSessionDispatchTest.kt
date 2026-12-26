@@ -79,6 +79,27 @@ class PlaybackSessionDispatchTest {
     }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
 
+    @Test fun storyPinsThePlayingFileLoginAndContentGrant() = kotlinx.coroutines.runBlocking {
+        val owner = dependencies(this, Dispatchers.IO)
+        val story = requireNotNull(owner.story(route))
+        server.enqueue(MockResponse().setBody(
+            """{"status":"success","data":{"file_id":"$fileId","revision":"cut","enabled":false,"can_manage":true}}"""))
+        assertFalse(story.source().enabled)
+        val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("/api/v1/story/source/$fileId", request.path)
+        assertEquals("Bearer old", request.getHeader("Authorization"))
+        authorities.value = authorities.value.copy(epoch = authorities.value.epoch + 1)
+        assertFalse(story.current())
+        assertTrue(runCatching { story.setEnabled(true) }.isFailure)
+        val fresh = requireNotNull(owner.story(route))
+        login(other.url("/").toString(), "new", "next")
+        assertFalse(fresh.current())
+        assertTrue(runCatching { fresh.source() }.isFailure)
+        assertEquals(0, other.requestCount)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, committed)
+    }
+
     @Test fun aFilmIsAskedForWithTheLoginThatPlaybackWasAdmittedWith() = runTest {
         val bound = dependencies(this, StandardTestDispatcher(testScheduler)).bind(route)!!
         val request = FilmPlaybackHandle(fileId).request(FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u), FilmLanguages(null, null, null), 0u)

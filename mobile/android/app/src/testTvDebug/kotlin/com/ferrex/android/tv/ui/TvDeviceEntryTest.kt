@@ -42,6 +42,7 @@ class TvDeviceEntryTest {
         val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
         val playback = FocusRequester()
         var opened by mutableStateOf(false)
+        var storyOpened = false
         var timestamp = 0L
         fun frame() {
             repeat(10) {
@@ -76,7 +77,8 @@ class TvDeviceEntryTest {
                     TvUiScaled(rows = 2) {
                         TvCompactPlayerControls(20_000, 60_000, true, "English", "Off", playback,
                             {}, {}, {}, {}, {}, {}, channelNext = TvChannelPlayerPresentation("Next", true, {}),
-                            onQuality = {}, onDetails = {}, onDevices = { opened = true }, partyOpen = opened)
+                            onQuality = {}, onDetails = {}, onDevices = { opened = true }, partyOpen = opened,
+                            onStory = { storyOpened = true })
                     }
                 }
             }
@@ -85,9 +87,13 @@ class TvDeviceEntryTest {
             frame()
             playback.requestFocus()
             frame()
-            for (tag in listOf("forward", "audio", "subtitle", "quality", "status", "devices")) {
+            for (tag in listOf("forward", "audio", "subtitle", "quality", "status", "story", "devices")) {
                 press(KeyEvent.KEYCODE_DPAD_RIGHT)
                 assertTrue("Focus on $tag", control(tag).config[SemanticsProperties.Focused])
+                if (tag == "story") {
+                    press(KeyEvent.KEYCODE_DPAD_CENTER)
+                    assertTrue(storyOpened)
+                }
             }
             val device = control("devices").boundsInRoot
             val next = control("next").boundsInRoot

@@ -6,6 +6,25 @@ macro_rules! v1_path {
 
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
+    pub mod story {
+        pub const SOURCE: &str = v1_path!("/story/source/{file_id}");
+        pub const SETTINGS: &str = v1_path!("/story/settings");
+        pub const COVERAGE: &str = v1_path!("/story/coverage");
+        pub const PREVIEW: &str = v1_path!("/story/preview");
+        pub const THREADS: &str = v1_path!("/story/threads");
+        pub const REEL: &str = v1_path!("/story/reels/{id}");
+        pub const TOGETHER: &str = v1_path!("/story/together");
+        pub const DRAFT: &str = v1_path!("/story/edits/draft");
+        pub const INSPECT: &str = v1_path!("/story/edits/inspect");
+        pub const ALIGN: &str = v1_path!("/story/edits/align");
+        pub const EDITS: &str = v1_path!("/story/edits");
+        pub const EDIT: &str = v1_path!("/story/edits/{id}");
+        pub const SCENES: &str = v1_path!("/story/edits/{id}/scenes");
+        pub const FROM_REPLAY: &str = v1_path!("/story/edits/from-replay/{id}");
+        pub const WINDOW: &str = v1_path!("/story/edits/{id}/window");
+        pub const CHECKPOINT: &str = v1_path!("/story/edits/{id}/checkpoint");
+    }
+
     /// One coordinated catalog schema shared by every host.
     pub mod catalog {
         pub const LIBRARIES: &str = v1_path!("/catalog/libraries");

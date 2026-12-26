@@ -1,5 +1,7 @@
 //! Login-scoped catalog transport. Dispatch and completion use the current
 //! access lease. Hosts preserve uncertain commands for reconciliation.
+pub mod story;
+
 use crate::{
     ApiClient,
     api_client::NativeLineage,

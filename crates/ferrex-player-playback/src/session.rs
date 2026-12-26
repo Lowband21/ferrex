@@ -26,6 +26,9 @@ use crate::{
 ///
 /// Presentation capabilities come from the current playback snapshot.
 pub struct PlaybackSession {
+    /// The private replay decoder must never publish its clock, tracks, or
+    /// terminal events to ordinary viewing, remote output or queue observers.
+    story_parent: Option<Box<PlaybackSession>>,
     native_owner_id: uuid::Uuid,
     companion_retirement: Option<u64>,
     companion_retirement_counter: u64,
@@ -99,6 +102,13 @@ impl MpvBackendSession {
     ) -> Result<(), PlaybackError> {
         #[cfg(all(feature = "ui", target_os = "windows"))]
         {
+            if matches!(
+                &command,
+                PlaybackCommand::SetPaused(_) | PlaybackCommand::Stop
+            ) && let Some(presentation) = self.presentation.as_ref()
+            {
+                presentation.cancel_story_resume();
+            }
             if let PlaybackCommand::SetFullscreen(fullscreen) = &command
                 && self.presentation.is_some()
                 && self.adapter.snapshot().target
@@ -181,6 +191,18 @@ impl MpvBackendSession {
                 self.presentation = None;
                 break;
             }
+        }
+        if self
+            .presentation
+            .as_ref()
+            .is_some_and(NativePresentation::take_story_resume)
+            && self.adapter.snapshot().is_paused()
+            && let Err(error) = self
+                .adapter
+                .apply_command(PlaybackCommand::SetPaused(false))
+        {
+            self.adapter
+                .record_event(crate::contract::PlaybackEvent::Error(error));
         }
         Ok(())
     }
@@ -268,6 +290,7 @@ impl PlaybackSession {
     ) -> Self {
         debug_assert_eq!(adapter.snapshot().target, plan.target);
         Self {
+            story_parent: None,
             requested_backend,
             backend: MpvBackendSession::new(adapter, plan),
             companion_revision: Some(1),
@@ -278,7 +301,87 @@ impl PlaybackSession {
     }
 
     pub fn snapshot(&self) -> &PlaybackSnapshot {
-        self.backend.snapshot()
+        self.story_parent.as_ref().map_or_else(
+            || self.backend.snapshot(),
+            |parent| parent.backend.snapshot(),
+        )
+    }
+
+    pub(crate) fn park_for_story(&mut self) -> bool {
+        if self.story_parent.is_some()
+            || !self.backend.snapshot().is_paused()
+            || !self.backend.can_park_film()
+        {
+            return false;
+        }
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if self.backend.presentation.is_some()
+            && self.backend.snapshot().presenter
+                != crate::contract::PresenterState::Attached
+        {
+            return false;
+        }
+        #[cfg(feature = "mpv-vulkan-composited")]
+        if !self.backend.park_renderer() {
+            return false;
+        }
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if self.backend.presentation.is_some()
+            && !self.set_native_presenter_host_visible(false)
+        {
+            self.resume_from_story();
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn resume_from_story(&mut self) -> bool {
+        #[cfg(feature = "mpv-vulkan-composited")]
+        if !self.backend.resume_renderer() {
+            return false;
+        }
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if let Some(presentation) = self.backend.presentation.as_ref() {
+            presentation.restore_story_host();
+        }
+        self.synchronize_snapshot();
+        self.backend.snapshot().is_paused()
+    }
+
+    /// Called only after the restored parent passed its generation and
+    /// position checks. Keep it paused until the native overlay reattaches.
+    pub(crate) fn play_after_story(&mut self) -> bool {
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if self
+            .backend
+            .presentation
+            .as_ref()
+            .is_some_and(NativePresentation::defer_story_resume)
+        {
+            self.invalidate_companion_execution();
+            return true;
+        }
+        self.apply_command(PlaybackCommand::SetPaused(false))
+            .is_ok()
+    }
+
+    pub(crate) fn isolate_story(&mut self, parent: PlaybackSession) {
+        self.story_parent = Some(Box::new(parent));
+        self.companion_revision = None;
+    }
+
+    pub(crate) fn take_story_parent(&mut self) -> Option<PlaybackSession> {
+        self.story_parent.take().map(|parent| *parent)
+    }
+
+    pub fn story_snapshot(&self) -> Option<&PlaybackSnapshot> {
+        self.story_parent.as_ref().map(|_| self.backend.snapshot())
+    }
+
+    pub(crate) fn parked_parent(&self, snapshot: &PlaybackSnapshot) -> bool {
+        self.story_parent
+            .as_ref()
+            .is_some_and(|parent| parent.backend.snapshot() == snapshot)
     }
 
     /// Redacted backend, lifecycle, version, and native-output observations.
@@ -390,6 +493,10 @@ impl PlaybackSession {
             .ok_or(ReceiverRejection::Unavailable)?;
         self.backend
             .submit_companion_pause(correlation, paused, deadline)?;
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if let Some(presentation) = self.backend.presentation.as_ref() {
+            presentation.cancel_story_resume();
+        }
         self.companion_revision = Some(next);
         Ok(())
     }
@@ -534,7 +641,10 @@ impl PlaybackSession {
     pub fn track_intent(
         &self,
     ) -> Option<crate::contract::TrackPreferenceIntent> {
-        self.backend.track_intent()
+        self.story_parent.as_ref().map_or_else(
+            || self.backend.track_intent(),
+            |parent| parent.backend.track_intent(),
+        )
     }
 
     pub fn refresh_tracks(&mut self) -> TrackCatalog {
@@ -608,7 +718,7 @@ impl PlaybackSession {
     }
 
     pub fn paused(&self) -> bool {
-        self.backend.paused()
+        self.story_parent.is_some() || self.backend.paused()
     }
 
     pub fn position(&mut self) -> Duration {
@@ -799,12 +909,20 @@ impl PlaybackSession {
             // ordinary Shutdown command before starting owner teardown.
             presentation.detach();
         }
-        self.backend.begin_app_shutdown()
+        let child = self.backend.begin_app_shutdown();
+        if let Some(parent) = self.story_parent.as_mut() {
+            parent.begin_app_shutdown()?;
+        }
+        child
     }
 
     /// True only after the native owner and its render context have stopped.
     pub fn poll_app_shutdown(&mut self) -> Result<bool, PlaybackError> {
-        self.backend.poll_app_shutdown()
+        let child = self.backend.poll_app_shutdown()?;
+        if let Some(parent) = self.story_parent.as_mut() {
+            return Ok(parent.poll_app_shutdown()? && child);
+        }
+        Ok(child)
     }
 }
 

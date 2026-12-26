@@ -21,6 +21,8 @@ use uuid::Uuid;
 mod common;
 #[path = "device_auth_contract/removal.rs"]
 mod removal;
+#[path = "device_auth_contract/story.rs"]
+mod story;
 use common::build_test_app_with_hooks;
 
 const USER_AGENT: &str = "FerrexAndroid/1.0 (Android TV)";

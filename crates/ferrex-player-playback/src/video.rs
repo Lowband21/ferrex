@@ -252,7 +252,7 @@ pub fn open_playback_session(
     )
 }
 
-fn open_playback_session_impl(
+pub(crate) fn open_playback_session_impl(
     source: &PlaybackSource,
     start: Duration,
     generation: SessionGeneration,

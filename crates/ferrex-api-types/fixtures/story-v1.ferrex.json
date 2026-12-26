@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "editions": [
+    {
+      "work": { "kind": "episode", "series_tmdb_id": 3917, "season": 1, "episode": 1 },
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "duration_ms": 45000
+    },
+    {
+      "work": { "kind": "episode", "series_tmdb_id": 3917, "season": 1, "episode": 2 },
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "duration_ms": 60000
+    }
+  ],
+  "instructions": {
+    "scenes": [
+      { "source": 0, "start_ms": 5000, "end_ms": 10500 },
+      { "source": 0, "start_ms": 18000, "end_ms": 20000 },
+      { "source": 1, "start_ms": 9000, "end_ms": 14000 }
+    ],
+    "order": [0, 2],
+    "links": [
+      { "trigger": 2, "requires": [1], "replay": [0] }
+    ]
+  }
+}

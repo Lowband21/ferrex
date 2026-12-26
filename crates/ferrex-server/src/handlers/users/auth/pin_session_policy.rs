@@ -15,6 +15,8 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::catalog::LIBRARIES
                 | v1::catalog::RESOURCE
                 | v1::catalog::ARTWORK
+                | v1::story::SOURCE
+                | v1::story::REEL
                 | v1::native::CAPABILITIES
                 | v1::home::ROOT
                 | v1::libraries::COLLECTION
@@ -56,6 +58,10 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::catalog::DETAIL
                 | v1::catalog::OPEN
                 | v1::catalog::POSITION
+                | v1::story::COVERAGE
+                | v1::story::PREVIEW
+                | v1::story::THREADS
+                | v1::story::TOGETHER
                 | v1::home::READ_ROWS
                 | v1::libraries::ALL_INDICES
                 | v1::libraries::FILTERED_INDICES

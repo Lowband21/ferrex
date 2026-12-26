@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, document, file_ids, revisions, duration_ms, position_ms, revision\nFROM story_edits\nWHERE account_id = $1\n  AND ($2::uuid IS NULL OR id = $2)\n  AND ($3::uuid IS NULL OR $3 = ANY(file_ids))\n  AND (NOT $4::boolean OR has_links)\n  -- Internal callback selection checks each contributing file separately.\n  -- An unrelated, later source in a link pack must not affect today's link.\n  AND ($4 OR NOT EXISTS (\n      SELECT FROM unnest(file_ids) AS x(file_id)\n      WHERE NOT EXISTS (\n          SELECT FROM media_files f WHERE f.id = x.file_id\n            AND f.is_available AND f.tombstoned_at IS NULL\n            AND f.library_id = ANY($5::uuid[])\n            AND ferrex.content_account_can_read_library($1, f.library_id)\n      )\n  ))\nORDER BY id DESC\nLIMIT 32\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "document",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "file_ids",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 4,
+        "name": "revisions",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 5,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "position_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "40bae9ad10157edd1b71cfcbeb4b14c1763af72e6dcff3bf100026fab2348215"
+}

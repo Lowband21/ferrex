@@ -335,6 +335,7 @@ pub(crate) struct NativePresentation {
     vo_configured: Cell<bool>,
     native_output_id: Cell<Option<i64>>,
     host_visible: Cell<bool>,
+    story_resume_pending: Cell<bool>,
     confirmed_fullscreen: Cell<Option<bool>>,
     fullscreen_request: Rc<Cell<Option<bool>>>,
     #[cfg(target_os = "windows")]
@@ -388,6 +389,7 @@ impl NativePresentation {
             vo_configured: Cell::new(false),
             native_output_id: Cell::new(None),
             host_visible: Cell::new(false),
+            story_resume_pending: Cell::new(false),
             confirmed_fullscreen: Cell::new(None),
             fullscreen_request: Rc::new(Cell::new(None)),
             #[cfg(target_os = "windows")]
@@ -643,6 +645,32 @@ impl NativePresentation {
         self.dispatch(PresenterInput::HostVisibilityChanged(visible));
     }
 
+    /// The shell already handed this overlay to playback. Replacing the
+    /// original widget with a Story can detach its slot while the original
+    /// video output stays live. The next redraw supplies the new HostReady.
+    pub(crate) fn restore_story_host(&self) {
+        self.cancel_story_resume();
+        self.recover_detached_slot();
+        self.set_host_visible(true);
+    }
+
+    pub(crate) fn defer_story_resume(&self) -> bool {
+        let wait =
+            self.inner.borrow().lifecycle.state() != PresenterState::Attached;
+        self.story_resume_pending.set(wait);
+        wait
+    }
+
+    pub(crate) fn take_story_resume(&self) -> bool {
+        self.story_resume_pending.get()
+            && self.inner.borrow().lifecycle.state() == PresenterState::Attached
+            && self.story_resume_pending.take()
+    }
+
+    pub(crate) fn cancel_story_resume(&self) {
+        self.story_resume_pending.set(false);
+    }
+
     pub(crate) fn refresh_platform_window(&self) {
         self.inner.borrow_mut().refresh_platform_window(None);
     }
@@ -669,6 +697,7 @@ impl NativePresentation {
     }
 
     pub(crate) fn begin_media_load(&self) {
+        self.cancel_story_resume();
         if let Some(handle) = self.slot.borrow_mut().take() {
             let _ = handle.detach();
         }
@@ -683,6 +712,7 @@ impl NativePresentation {
     }
 
     pub(crate) fn detach(&self) {
+        self.cancel_story_resume();
         if let Some(handle) = self.slot.borrow_mut().take() {
             let _ = handle.detach();
         } else {
@@ -923,7 +953,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
     fn presentation() -> NativePresentation {
         NativePresentation::from_capabilities(
             SessionGeneration::new(17),
@@ -932,6 +961,8 @@ mod tests {
                 fullscreen_owner: Some(FullscreenOwner::VideoOutput),
                 ..PresenterCapabilities::default()
             },
+            #[cfg(target_os = "windows")]
+            crate::windows_presenter::WindowsPresenterBuildMode::Spike,
         )
     }
 
@@ -1166,6 +1197,103 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, PresenterEvent::Failure(_)))
         );
+    }
+
+    fn restored_story_parent() -> (NativePresentation, NativeVideoSlotHandle) {
+        let parent = presentation();
+        let id = window::Id::unique();
+        let old = parent.slot_handle(id);
+        parent.inner.borrow_mut().driver =
+            Some(Box::new(FakeDriver::default()));
+        parent.video_output_ready.set(true);
+        parent.dispatch(PresenterInput::VideoOutputReady);
+        parent.set_host_visible(true);
+        old.notify(PresenterInput::HostReady {
+            geometry: geometry(),
+        });
+        assert_eq!(
+            parent.inner.borrow().lifecycle.state(),
+            PresenterState::Attached
+        );
+
+        parent.set_host_visible(false);
+        old.detach(); // Iced diffs the parent slot against the Story slot.
+        parent.restore_story_host();
+        old.notify(PresenterInput::HostReady {
+            geometry: geometry(),
+        });
+        assert_eq!(
+            parent.inner.borrow().lifecycle.state(),
+            PresenterState::AwaitingHost
+        );
+        let replacement = parent.slot_handle(id);
+        assert_ne!(old.identity(), replacement.identity());
+        (parent, replacement)
+    }
+
+    #[test]
+    fn story_resume_waits_for_a_visible_replacement_and_fires_once() {
+        let (parent, slot) = restored_story_parent();
+        assert!(parent.defer_story_resume());
+        assert!(!parent.take_story_resume());
+        slot.notify(PresenterInput::SuspensionChanged(true));
+        slot.notify(PresenterInput::HostReady {
+            geometry: geometry(),
+        });
+        assert!(!parent.take_story_resume());
+        parent.set_host_visible(false);
+        slot.notify(PresenterInput::SuspensionChanged(false));
+        assert!(!parent.take_story_resume());
+        parent.set_host_visible(true);
+        assert!(parent.take_story_resume());
+        assert!(!parent.take_story_resume());
+        assert!(!parent.defer_story_resume());
+    }
+
+    #[test]
+    fn story_host_ready_cannot_override_a_pause_or_restart_new_media() {
+        for cancel in [false, true] {
+            let (parent, slot) = restored_story_parent();
+            if cancel {
+                assert!(parent.defer_story_resume());
+                parent.cancel_story_resume();
+            }
+            slot.notify(PresenterInput::HostReady {
+                geometry: geometry(),
+            });
+            assert_eq!(
+                parent.inner.borrow().lifecycle.state(),
+                PresenterState::Attached
+            );
+            assert!(!parent.take_story_resume());
+        }
+        let (parent, old) = restored_story_parent();
+        assert!(parent.defer_story_resume());
+        parent.begin_media_load();
+        assert!(!parent.story_resume_pending.get());
+        assert!(old.is_detached());
+    }
+
+    #[test]
+    fn failed_story_reattachment_never_releases_audio() {
+        let (parent, slot) = restored_story_parent();
+        assert!(parent.defer_story_resume());
+        parent.inner.borrow_mut().driver = Some(Box::new(FakeDriver {
+            fail_attach: true,
+            ..Default::default()
+        }));
+        slot.notify(PresenterInput::HostReady {
+            geometry: geometry(),
+        });
+        assert!(!parent.take_story_resume());
+        assert!(
+            parent
+                .drain_events()
+                .iter()
+                .any(|event| matches!(event, PresenterEvent::Failure(_)))
+        );
+        parent.detach();
+        assert!(!parent.story_resume_pending.get());
     }
 
     #[cfg(not(target_os = "windows"))]

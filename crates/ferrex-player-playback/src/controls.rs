@@ -16,6 +16,7 @@ use crate::{
     contract::{ChapterId, EditionId, TrackId},
     messages::PlayerMessage,
     state::PlayerDomainState,
+    story::Action as StoryAction,
     ui_support::{icon_text, lucide_font},
 };
 use ferrex_presentation::queue::{QueueEntry, QueueEntryStatus, QueueSource};
@@ -29,6 +30,66 @@ use iced::{
     },
 };
 use lucide_icons::Icon;
+
+/// Keep the player menu recognizable when switching from mouse to remote.
+pub fn story_choice<'a>(
+    action: &StoryAction,
+    title: String,
+    size: f32,
+    single_line: bool,
+) -> Element<'a, PlayerMessage> {
+    let label = text(title).size(size);
+    let label = if single_line {
+        label.wrapping(iced::widget::text::Wrapping::None)
+    } else {
+        label
+    };
+    let icon = match action {
+        StoryAction::Callback => Icon::Rewind,
+        StoryAction::Recap => Icon::History,
+        StoryAction::Thread => Icon::Waypoints,
+        StoryAction::BrowseThreads => Icon::ListVideo,
+        StoryAction::Edit(crate::story::EditAction::Open) => Icon::Clapperboard,
+        StoryAction::Back => Icon::ArrowLeft,
+        StoryAction::Disable => Icon::Settings,
+        StoryAction::Enable => Icon::Play,
+        _ => return label.into(),
+    };
+    row![icon_text(icon).size(size), label]
+        .align_y(Alignment::Center)
+        .spacing(size * 0.75)
+        .into()
+}
+
+fn story_button(
+    emphasis: bool,
+    quiet: bool,
+    status: button::Status,
+) -> button::Style {
+    use iced::Color;
+    let ink = Color::from_rgb8(11, 21, 26);
+    let background = match (emphasis, status) {
+        (true, button::Status::Hovered) => theme::accent_hover(),
+        (true, button::Status::Pressed) => Color::from_rgb8(104, 172, 175),
+        (true, _) => theme::accent(),
+        (_, button::Status::Hovered) => Color::from_rgb8(42, 65, 77),
+        (_, button::Status::Pressed) => Color::from_rgb8(50, 79, 92),
+        _ if quiet => Color::TRANSPARENT,
+        _ => Color::from_rgb8(24, 40, 50),
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color: if emphasis {
+            ink
+        } else if quiet {
+            Color::from_rgb8(191, 210, 218)
+        } else {
+            Color::WHITE
+        },
+        border: iced::Border::default().rounded(5),
+        ..Default::default()
+    }
+}
 
 /// A skipped title can precede the cursor without being watched. A
 /// forecast may change again before its turn is actually committed.
@@ -893,6 +954,16 @@ impl PlayerDomainState {
         ]
         .push(quality)
         .push(about)
+        .push(self.story.available.then(|| {
+            tooltip(
+                button(text("Story").size(15.0 * scale))
+                    .style(theme::button_player)
+                    .on_press(PlayerMessage::Story(StoryAction::Open))
+                    .padding(8.0 * scale),
+                text("Story replay (R)").size(16.0 * scale),
+                tooltip::Position::Top,
+            )
+        }))
         .push(icon_button(
             Icon::Settings,
             Some(PlayerMessage::ToggleSettings),
@@ -908,6 +979,7 @@ impl PlayerDomainState {
         .align_y(Alignment::Center);
         // Give timing and options equal space either side of Play.
         let single_row = 2. * more
+            + if self.story.available { 140. } else { 0. }
             + if neighbors {
                 1020.
             } else if self.queue.is_some() {
@@ -1462,6 +1534,168 @@ impl PlayerDomainState {
         }
 
         controls.into()
+    }
+
+    pub(crate) fn story_panel(&self, scale: f32) -> Element<'_, PlayerMessage> {
+        let story = &self.story;
+        let title = story.edits.selection().map_or_else(
+            || {
+                if story.edits.open {
+                    "My story edits"
+                } else {
+                    "Story"
+                }
+            },
+            |saved| saved.name.as_str(),
+        );
+        let mut body =
+            column![text(title).size(24.0 * scale)].spacing(10.0 * scale);
+        if story.threads.is_empty() || story.status.is_none() {
+            body = body.push(text(story.description()).size(15.0 * scale));
+        }
+        if let Some(status) = story.status {
+            body = body.push(text(status).size(15.0 * scale));
+        }
+        if !story.busy
+            && story.edits.open
+            && story.edits.cuts.is_none()
+            && (story.edits.composing || story.edits.review.is_some())
+        {
+            body = body.push(
+                iced::widget::text_input("Edit name", &story.edits.name)
+                    .on_input(|name| {
+                        PlayerMessage::Story(StoryAction::Edit(
+                            crate::story::EditAction::Name(name),
+                        ))
+                    })
+                    .size(16.0 * scale)
+                    .padding(10.0 * scale),
+            );
+        }
+        if let Some(pair) =
+            story.edits.adjustments.get(story.edits.review_index)
+        {
+            body = body.push(text(pair.as_str()).size(14.0 * scale));
+        }
+        for (action, label) in story.choices() {
+            if action == StoryAction::Thread {
+                body = body.push(
+                    iced::widget::text_input(
+                        "Name or phrase (optional)",
+                        &story.query,
+                    )
+                    .on_input(|query| {
+                        PlayerMessage::Story(StoryAction::Query(query))
+                    })
+                    .on_submit(PlayerMessage::Story(StoryAction::Thread))
+                    .size(16.0 * scale)
+                    .padding(10.0 * scale),
+                );
+            }
+            let primary =
+                matches!(action, StoryAction::Callback | StoryAction::Enable);
+            let quiet =
+                matches!(action, StoryAction::Back | StoryAction::Disable)
+                    && !story.confirm_erase;
+            body = body.push(
+                button(story_choice(
+                    &action,
+                    story.label(&action, label),
+                    16.0 * scale,
+                    false,
+                ))
+                .style(move |_, status| story_button(primary, quiet, status))
+                .padding(10.0 * scale)
+                .width(Length::Fill)
+                .on_press(PlayerMessage::Story(action)),
+            );
+        }
+        container(iced::widget::scrollable(body))
+            .width(Length::Fixed(380.0 * scale))
+            .max_height(620.0 * scale)
+            .padding(18.0 * scale)
+            .into()
+    }
+
+    /// Both layouts replace the ordinary controls and timeline during a
+    /// replay. This strip leaves the picture visible even on short windows.
+    pub fn story_strip(
+        &self,
+        scale: f32,
+        focus: Option<usize>,
+    ) -> Element<'_, PlayerMessage> {
+        let Some(replay) = &self.story.replay else {
+            return Space::new().into();
+        };
+        let remaining = replay.duration_ms.saturating_sub(replay.elapsed_ms);
+        let seconds = remaining.div_ceil(1_000);
+        let label = if self.story.shared {
+            if replay.paused {
+                "Waiting for all screens…".to_owned()
+            } else {
+                format!("Together  ·  {}:{:02}", seconds / 60, seconds % 60)
+            }
+        } else if let Some((base, total)) = self.story.edits.clock {
+            let position = (base + replay.elapsed_ms) / 1000;
+            let total = total.div_ceil(1000);
+            format!(
+                "Edit  ·  {}:{:02} / {}:{:02}",
+                position / 60,
+                position % 60,
+                total / 60,
+                total % 60
+            )
+        } else if let Some(origin) = replay.origin() {
+            format!("{origin}  ·  {}:{:02} left", seconds / 60, seconds % 60)
+        } else {
+            format!(
+                "Story  ·  {} {}  ·  {}:{:02}",
+                replay.clips,
+                if replay.clips == 1 { "scene" } else { "scenes" },
+                seconds / 60,
+                seconds % 60,
+            )
+        };
+        let couch = focus.is_some();
+        let font_size = (if couch { 17.0 } else { 14.0 }) * scale;
+        let pad = (if couch { 9.0 } else { 6.0 }) * scale;
+        let mut strip =
+            row![text(label).size(font_size).color(theme::accent())]
+                .spacing(pad)
+                .align_y(Alignment::Center);
+        if focus.is_none() {
+            strip = strip.push(
+                button(
+                    text(if self.is_muted { "Unmute" } else { "Mute" })
+                        .size(font_size),
+                )
+                .padding(pad)
+                .style(|_, status| story_button(false, false, status))
+                .on_press(PlayerMessage::ToggleMute),
+            );
+        }
+        for (i, (action, label)) in self.story.choices().into_iter().enumerate()
+        {
+            strip = strip.push(
+                button(text(label).size(font_size))
+                    .padding(pad)
+                    .style(move |_, status| {
+                        story_button(focus == Some(i), false, status)
+                    })
+                    .on_press(PlayerMessage::Story(action)),
+            );
+        }
+        container(
+            container(strip.wrap())
+                .padding(pad + scale)
+                .style(theme::container_settings_panel),
+        )
+        .center_x(Length::Fill)
+        .height(Length::Fill)
+        // The decoder draws its subtitle track at the foot of the picture.
+        .align_y(Alignment::Start)
+        .padding(pad + 2.0 * scale)
+        .into()
     }
 
     /// What the server makes of the film that plays, and why.

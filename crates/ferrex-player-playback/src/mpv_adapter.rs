@@ -2148,6 +2148,22 @@ impl MpvPlaybackAdapter {
         }
     }
 
+    /// Retain the real, paused worker and its event stream while a replay
+    /// borrows the single presentation surface.
+    #[cfg(feature = "mpv-vulkan-composited")]
+    pub(crate) fn park_renderer(&mut self) -> bool {
+        self.compositor_lease
+            .as_mut()
+            .is_none_or(|lease| lease.park().is_ok())
+    }
+
+    #[cfg(feature = "mpv-vulkan-composited")]
+    pub(crate) fn resume_renderer(&mut self) -> bool {
+        self.compositor_lease
+            .as_mut()
+            .is_none_or(|lease| lease.unpark().is_ok())
+    }
+
     /// Begin process shutdown without joining the native owners on Iced's
     /// event loop. Retain the Vulkan lease until actual context destruction.
     pub fn begin_app_shutdown(&mut self) -> Result<(), PlaybackError> {

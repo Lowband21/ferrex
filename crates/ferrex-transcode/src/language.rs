@@ -94,7 +94,7 @@ fn main_part(tag: &str) -> (&str, &str) {
 }
 
 /// The code most films have for a language: `eng` for `en` and `English`.
-pub(crate) fn code(name: &str) -> Option<&'static str> {
+pub fn code(name: &str) -> Option<&'static str> {
     find(name).map(|(_, long, _)| long[0])
 }
 

@@ -1,0 +1,280 @@
+//! Account access without an open title, including after the last accessible
+//! film is removed. No consent or local mirror is persisted in preferences.
+use crate::{
+    common::messages::{
+        ContentTaskAuthority, DomainMessage, DomainUpdateResult,
+    },
+    domains::ui::settings_ui::SettingsUiMessage,
+    state::State,
+};
+use ferrex_player_api::{
+    catalog::story::StoryConnection, history::HistoryFailure,
+};
+use iced::Task;
+use uuid::Uuid;
+
+#[derive(Default)]
+pub struct StateData(Option<Session>);
+
+impl std::fmt::Debug for StateData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorySettings").finish_non_exhaustive()
+    }
+}
+
+struct Session {
+    id: Uuid,
+    login: ContentTaskAuthority,
+    connection: StoryConnection,
+    phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Loading,
+    Saving,
+    Off,
+    On,
+    Confirm,
+    Unsupported,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message {
+    Check,
+    TurnOn(Uuid),
+    Review(Uuid),
+    Keep(Uuid),
+    Erase(Uuid),
+    Finished(Uuid, Result<bool, HistoryFailure>),
+}
+
+pub(crate) struct Panel {
+    pub text: &'static str,
+    pub buttons: Vec<(&'static str, &'static str, Message)>,
+}
+
+fn available(state: &State) -> bool {
+    state.is_authenticated
+        && state.connection.network_actions()
+        && state.content_access.is_some()
+        && state.connection.authority().is_some()
+        && state.companion_api.story_management_allowed()
+}
+
+fn current(state: &State) -> Option<&Session> {
+    state.domains.settings.story.0.as_ref().filter(|p| {
+        p.login.server_url == state.server_url
+            && p.login.is_current(state)
+            && p.connection.current()
+    })
+}
+
+pub(crate) fn panel(state: &State) -> Option<Panel> {
+    use Message::*;
+    if !available(state) {
+        return None;
+    }
+    let check = ("story-check", "Check Story status", Check);
+    let Some(session) = current(state) else {
+        return Some(Panel {
+            text: "Revisit earlier scenes and catch up across devices. Check this account’s Story setting.",
+            buttons: vec![check],
+        });
+    };
+    let id = session.id;
+    let (text, buttons) = match session.phase {
+        Phase::Unsupported => return None,
+        Phase::Loading => ("Checking Story on this server…", vec![]),
+        Phase::Saving => ("Saving your Story setting…", vec![]),
+        Phase::Off => (
+            "Story is off. Turn it on to let the server remember the parts you watch. On request it can read embedded subtitles for those parts and include captions in temporary replays.",
+            vec![("story-enable", "Turn on Story", TurnOn(id)), check],
+        ),
+        Phase::On => (
+            "Story is on for this account. Choose Story in the player to revisit a scene or get a recap.",
+            vec![("story-review", "Turn off Story…", Review(id)), check],
+        ),
+        Phase::Confirm => (
+            "Turn off Story and delete your played ranges, saved edits and edit progress on this server for all devices? Export any edits you want to keep first. Ordinary watch history stays intact.",
+            vec![
+                ("story-cancel", "Keep Story on", Keep(id)),
+                ("story-erase", "Turn off Story and delete", Erase(id)),
+            ],
+        ),
+        Phase::Failed => (
+            "Could not verify your Story setting. Check again before making changes.",
+            vec![check],
+        ),
+    };
+    Some(Panel { text, buttons })
+}
+
+pub(crate) fn message(m: Message) -> DomainMessage {
+    DomainMessage::Ui(SettingsUiMessage::Story(m).into())
+}
+
+pub(crate) fn update(state: &mut State, m: Message) -> DomainUpdateResult {
+    DomainUpdateResult::task(handle(state, m))
+}
+
+pub(crate) fn refresh(state: &mut State) -> Task<DomainMessage> {
+    handle(state, Message::Check)
+}
+
+fn handle(state: &mut State, m: Message) -> Task<DomainMessage> {
+    use Message::*;
+    if !available(state) {
+        state.domains.settings.story = StateData::default();
+        return Task::none();
+    }
+    if current(state).is_none() {
+        state.domains.settings.story = StateData::default();
+    }
+    let request = Uuid::new_v4();
+    if matches!(m, Check) {
+        if current(state)
+            .is_some_and(|p| matches!(p.phase, Phase::Loading | Phase::Saving))
+        {
+            return Task::none();
+        }
+        let Some(login) = ContentTaskAuthority::capture(state) else {
+            return Task::none();
+        };
+        let Ok(connection) =
+            state.companion_api.story_connection(login.account_id)
+        else {
+            return Task::none();
+        };
+        state.domains.settings.story.0 = Some(Session {
+            id: request,
+            login,
+            connection: connection.clone(),
+            phase: Phase::Loading,
+        });
+        return Task::perform(
+            async move { connection.enabled().await.map_err(|e| e.failure) },
+            move |result| message(Finished(request, result)),
+        );
+    }
+    let Some(session) = state.domains.settings.story.0.as_mut() else {
+        return Task::none();
+    };
+    let id = session.id;
+    // Every transition changes the action token. A second click, a queued
+    // confirmation or a reply to an older request cannot alter another view.
+    let next =
+        match (session.phase, m) {
+            (Phase::Loading | Phase::Saving, Finished(key, result))
+                if key == id =>
+            {
+                match result {
+                    Ok(true) => Phase::On,
+                    Ok(false) => Phase::Off,
+                    Err(
+                        HistoryFailure::Missing | HistoryFailure::Unsupported,
+                    ) if session.phase == Phase::Loading => Phase::Unsupported,
+                    Err(_) => Phase::Failed,
+                }
+            }
+            (Phase::On, Review(key)) if key == id => Phase::Confirm,
+            (Phase::Confirm, Keep(key)) if key == id => Phase::On,
+            (Phase::Off, TurnOn(key)) | (Phase::Confirm, Erase(key))
+                if key == id =>
+            {
+                Phase::Saving
+            }
+            _ => return Task::none(),
+        };
+    session.id = request;
+    session.phase = next;
+    if next != Phase::Saving {
+        return Task::none();
+    }
+    let connection = session.connection.clone();
+    let enabled = matches!(m, TurnOn(_));
+    Task::perform(
+        async move {
+            connection
+                .set_enabled(enabled)
+                .await
+                .map(|()| enabled)
+                .map_err(|e| e.failure)
+        },
+        move |result| message(Finished(request, result)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn story_settings_cannot_repeat_an_uncertain_write_or_expose_an_unsupported_control()
+     {
+        use Message::*;
+        let (mut state, _, _) =
+            crate::domains::player::story::tests::fixture().await;
+        let id = |s: &State| current(s).unwrap().id;
+        drop(refresh(&mut state));
+        let read = id(&state);
+        drop(handle(
+            &mut state,
+            Finished(read, Err(HistoryFailure::Missing)),
+        ));
+        assert!(panel(&state).is_none());
+        drop(refresh(&mut state));
+        let read = id(&state);
+        drop(handle(&mut state, Finished(read, Ok(false))));
+        let off = id(&state);
+        drop(handle(&mut state, TurnOn(off)));
+        let put = id(&state);
+        drop(handle(
+            &mut state,
+            Finished(put, Err(HistoryFailure::Unavailable)),
+        ));
+        assert_eq!(panel(&state).unwrap().buttons.len(), 1);
+        assert_eq!(panel(&state).unwrap().buttons[0].2, Check);
+        drop(handle(&mut state, TurnOn(off)));
+        assert_eq!(current(&state).unwrap().phase, Phase::Failed);
+        state.server_url = "http://127.0.0.1:8".to_owned();
+        assert!(current(&state).is_none());
+        assert_eq!(panel(&state).unwrap().buttons[0].2, Check);
+    }
+
+    #[tokio::test]
+    async fn story_settings_require_a_current_full_login_and_a_fresh_confirmation()
+     {
+        use Message::*;
+        let (mut state, _, _) =
+            crate::domains::player::story::tests::fixture().await;
+        state.domains.player.state.current_media = None;
+        let id = |s: &State| current(s).unwrap().id;
+        drop(refresh(&mut state));
+        let read = id(&state);
+        drop(handle(&mut state, Finished(read, Ok(true))));
+        let loaded = id(&state);
+        drop(handle(&mut state, Erase(loaded)));
+        assert_eq!(current(&state).unwrap().phase, Phase::On);
+        drop(handle(&mut state, Review(loaded)));
+        let modal = id(&state);
+        let panel = panel(&state).unwrap();
+        assert_eq!(panel.buttons[0].2, Keep(modal));
+        assert!(panel.text.contains("saved edits"));
+        drop(handle(&mut state, Keep(modal)));
+        let again = id(&state);
+        drop(handle(&mut state, Review(again)));
+        drop(handle(&mut state, Erase(modal)));
+        assert_eq!(current(&state).unwrap().phase, Phase::Confirm);
+        let ready = id(&state);
+        drop(handle(&mut state, Erase(ready)));
+        let put = id(&state);
+        assert_eq!(current(&state).unwrap().phase, Phase::Saving);
+        drop(handle(&mut state, Finished(read, Ok(false))));
+        assert_eq!(current(&state).unwrap().phase, Phase::Saving);
+        state.is_authenticated = false;
+        drop(handle(&mut state, Finished(put, Ok(false))));
+        assert!(state.domains.settings.story.0.is_none());
+    }
+}

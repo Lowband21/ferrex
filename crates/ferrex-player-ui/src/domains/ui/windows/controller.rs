@@ -251,6 +251,7 @@ fn close_player_overlay_with_policy(
 
     let mut tasks = vec![close];
     if stop_playback && handoff_started {
+        crate::domains::player::story::dismiss_for_overlay_stop(state);
         tasks.push(Task::done(DomainMessage::Player(PlayerMessage::Stop)));
     }
     DomainUpdateResult::task(Task::batch(tasks))
@@ -393,6 +394,7 @@ pub fn on_raw_window_closed(
                     | PlayerOverlayWindowState::Active
             ) {
                 // Defensive path for a platform that bypassed CloseRequested.
+                crate::domains::player::story::dismiss_for_overlay_stop(state);
                 tasks.push(Task::done(DomainMessage::Player(
                     PlayerMessage::Stop,
                 )));

@@ -16,7 +16,7 @@ use ferrex_model::playback::{
     facts::{MediaFacts, SubtitleForm},
     plan::SubtitleChoice,
 };
-use inside::Inside;
+pub(crate) use inside::Inside;
 use markup::{Line, Script, subrip, to_subrip, to_webvtt, webvtt};
 use std::{io, ops::Range, path::Path};
 

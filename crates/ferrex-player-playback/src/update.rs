@@ -870,6 +870,8 @@ where
     }
 
     match message {
+        // Story actions require the shell's captured login and file revision.
+        PlayerMessage::Story(_) => DomainUpdateResult::task(Task::none()),
         PlayerMessage::ToggleQueue
         | PlayerMessage::OpenOutputPicker
         | PlayerMessage::QueueJump(_, _)
@@ -2481,25 +2483,21 @@ fn ordinary_snapshot_task<P: PlaybackUpdatePort + 'static>(
     else {
         return Task::none();
     };
+    // An explicit replacement can retire a parent while its replay is
+    // on screen. Only Stop may reuse the exact parked observation.
     if snapshot.generation != state.playback_generation
+        || state.video_opt.as_ref().is_some_and(|v| {
+            v.story_snapshot().is_some()
+                && (terminal != OrdinaryViewingTerminal::Stop
+                    || !v.parked_parent(snapshot))
+        })
         || state.current_media_id != Some(binding.media_id)
     {
         return Task::none();
     }
     let position_sequence = snapshot.last_position_sequence;
-    let seek_confirmed = state.channel_seek_after.is_none_or(|after| {
-        position_sequence.is_some_and(|position| position > after)
-            && (!snapshot.capabilities.correlated_seek
-                || snapshot.last_seek_completion_sequence.is_some_and(
-                    |completed| {
-                        completed > after
-                            && position_sequence
-                                .is_some_and(|position| position >= completed)
-                    },
-                ))
-    });
     let position_confirmed = position_sequence.is_some()
-        && seek_confirmed
+        && state.ordinary_seek_confirmed(snapshot)
         && !matches!(
             snapshot.state,
             PlaybackState::Idle
@@ -2658,7 +2656,11 @@ fn observed_ordinary_exit_progress(
         video.synchronize_snapshot();
     }
     let snapshot = state.playback_snapshot()?;
-    if snapshot.generation != state.playback_generation
+    if (snapshot.generation != state.playback_generation
+        && !state
+            .video_opt
+            .as_ref()
+            .is_some_and(|v| v.parked_parent(snapshot)))
         || snapshot.last_position_sequence.is_none()
     {
         return None;

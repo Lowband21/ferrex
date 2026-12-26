@@ -37,6 +37,7 @@ pub mod semantic_discovery;
 pub mod server_changes;
 pub mod setup_claims;
 pub mod sharing;
+pub mod story;
 pub mod sync_sessions;
 pub mod transaction_retry;
 pub mod transcripts;

@@ -89,6 +89,7 @@ const NOTE_TIME: Duration = Duration::from_secs(6);
 
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
+    pub story: crate::story::Controls,
     pub(crate) companion_worker_joins:
         crate::companion_receiver::worker_join::WorkerJoins,
     pub(crate) companion_epoch: u64,
@@ -363,6 +364,7 @@ impl Default for PlayerDomainState {
             companion_start_unconfirmed: false,
             companion_eof_broker: false,
             companion_eof_frame: None,
+            story: Default::default(),
             playback_attempt: 0,
             last_finished_attempt: None,
             pending_source_attempt: None,
@@ -513,6 +515,12 @@ impl PlayerDomainState {
             .then_some(ticket.directive_id)
     }
 
+    /// A transferred player cannot be parked for a Story replay before
+    /// the receiving installation has acknowledged its start.
+    pub fn companion_start_pending(&self) -> bool {
+        self.companion_start_unconfirmed
+    }
+
     /// The native EOF still belongs to this admitted installation. The
     /// ordinary progress writer and party queue use the same boundary.
     pub fn admits_playback_end(
@@ -534,8 +542,27 @@ impl PlayerDomainState {
             })
     }
 
+    /// A paused transport can still have an outstanding seek. Both
+    /// progress and Story wait for the same correlated position.
+    pub fn ordinary_seek_confirmed(&self, snapshot: &PlaybackSnapshot) -> bool {
+        let position_sequence = snapshot.last_position_sequence;
+        self.channel_seek_after.is_none_or(|after| {
+            position_sequence.is_some_and(|position| position > after)
+                && (!snapshot.capabilities.correlated_seek
+                    || snapshot.last_seek_completion_sequence.is_some_and(
+                        |completed| {
+                            completed > after
+                                && position_sequence.is_some_and(|position| {
+                                    position >= completed
+                                })
+                        },
+                    ))
+        })
+    }
+
     /// Invalidate older network/terminal deliveries before a replacement starts.
     pub fn begin_playback_attempt(&mut self) -> Option<u64> {
+        self.story = Default::default();
         self.companion_start_unconfirmed = false;
         self.companion_eof_frame = None;
         self.invalidate_companion_execution();
@@ -751,7 +778,8 @@ impl PlayerDomainState {
     }
 
     pub fn menu_is_open(&self) -> bool {
-        self.queue_open
+        self.story.open
+            || self.queue_open
             || self.show_settings
             || self.show_subtitle_menu
             || self.show_quality_scale
@@ -892,6 +920,17 @@ impl PlayerDomainState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn story_waits_for_the_receiving_installation() {
+        let mut state = PlayerDomainState {
+            companion_start_unconfirmed: true,
+            ..Default::default()
+        };
+        assert!(state.companion_start_pending());
+        let _ = state.begin_playback_attempt();
+        assert!(!state.companion_start_pending());
+    }
+
     #[test]
     fn only_a_real_pointer_move_counts_as_activity() {
         use iced_core::Point;

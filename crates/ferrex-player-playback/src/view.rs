@@ -257,7 +257,12 @@ impl PlayerDomainState {
             let menu_open = self.menu_is_open() && !self.show_quality_scale;
             let mut children: Vec<Element<PlayerMessage>> =
                 vec![clickable_video];
-            if let Some(status) = playback_surface_status(self) {
+            let replay_visible = self.story.replay_controls_visible();
+            if replay_visible {
+                children.push(self.story_strip(scale, None));
+            } else if self.story.replay.is_none()
+                && let Some(status) = playback_surface_status(self)
+            {
                 children.push(playback_status_overlay_at_scale(status, scale));
             }
             if self.controls && !menu_open {
@@ -270,7 +275,13 @@ impl PlayerDomainState {
             }
             let background = iced::widget::Stack::with_children(children);
 
-            let active_menu = if self.queue_open {
+            let active_menu = if self.story.open && self.story.replay.is_none()
+            {
+                Some((
+                    self.story_panel(scale),
+                    PlayerMessage::Story(crate::story::Action::Back),
+                ))
+            } else if self.queue_open {
                 let back = self.reviewing_lineup_end().map_or(
                     PlayerMessage::ToggleQueue,
                     PlayerMessage::CancelLineupEnd,
@@ -305,10 +316,13 @@ impl PlayerDomainState {
             let player_with_notification =
                 iced::widget::Stack::with_children([background.into(), menu]);
 
-            let interactive = playback_mouse_area(
-                player_with_notification,
-                self.controls || menu_open,
-            );
+            let pointer = if self.story.replay.is_some() {
+                replay_visible
+            } else {
+                self.controls || menu_open
+            };
+            let interactive =
+                playback_mouse_area(player_with_notification, pointer);
 
             container(interactive)
                 .width(Length::Fill)

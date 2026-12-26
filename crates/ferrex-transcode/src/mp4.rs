@@ -52,6 +52,50 @@ pub(crate) fn tracks<R: ReadAt + ?Sized>(source: &R) -> Result<Vec<Mp4Track>> {
     })
 }
 
+/// For a generated edit with exactly the requested pictures and sound,
+/// return the AVC configuration record. Every part of a joined track must
+/// decode with the first record. A successful exit alone does not guarantee
+/// this, nor that the encoder did not run out of input early.
+pub(crate) fn edit_config<R: ReadAt + ?Sized>(
+    source: &R,
+    frames: u64,
+    fps: u64,
+) -> Result<Option<Vec<u8>>> {
+    let mut config = None;
+    let tracks = each_track(&moov(source)?, |tables, movie_scale| {
+        let scale = i128::from(tables.scale);
+        let Some(shift) = shift(tables.edits, tables.scale, movie_scale) else {
+            return Ok(None);
+        };
+        let mut ticks = i128::from(shift);
+        for row in rows(tables.times, 8).chunks_exact(8) {
+            let step = i128::from(u32_at(row, 4).unwrap_or(0));
+            if &tables.handler == b"vide"
+                && (shift != 0 || step * i128::from(fps) != scale)
+            {
+                return Ok(None);
+            }
+            ticks += step * i128::from(u32_at(row, 0).unwrap_or(0));
+        }
+        // Audio includes the AAC encoder delay. The edit list removes it.
+        if scale == 0 || ticks * i128::from(fps) != scale * i128::from(frames) {
+            return Ok(None);
+        }
+        if &tables.handler == b"vide" {
+            let (entry, record) = describe(tables.description)?;
+            if &entry != b"avc1" || record.is_empty() {
+                return Ok(None);
+            }
+            config = Some(record);
+        }
+        Ok(Some(tables.handler))
+    })?;
+    if !tracks.starts_with(&[Some(*b"vide"), Some(*b"soun")]) {
+        return Ok(None);
+    }
+    Ok(config)
+}
+
 /// One packet of a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sample {
@@ -64,13 +108,17 @@ pub(crate) struct Sample {
 /// What every track with text holds, by its place in the file.
 pub(crate) fn text_samples<R: ReadAt + ?Sized>(
     source: &R,
+    selected: Option<u32>,
 ) -> Result<Vec<(u32, Vec<Sample>)>> {
     let mut found = Vec::new();
     let mut index = 0;
     each_track(&moov(source)?, |tables, movie_scale| {
         let (kind, _) = describe(tables.description)?;
-        if TEXT_ENTRIES.contains(&&kind) {
-            let samples = samples(tables, movie_scale).unwrap_or_default();
+        if selected.is_none_or(|track| track == index)
+            && TEXT_ENTRIES.contains(&&kind)
+        {
+            let samples = samples(tables, movie_scale, selected.is_some())
+                .unwrap_or_default();
             found.push((index, samples));
         }
         index += 1;
@@ -300,10 +348,36 @@ impl<'a> Runs<'a> {
 /// How far composition times are moved to become presentation times. `None`
 /// for files edited out of several pieces.
 fn shift(edits: Option<&[u8]>, scale: u32, movie_scale: u32) -> Option<i64> {
-    let Some(edits) = edits else { return Some(0) };
+    timing(edits, scale, movie_scale, false).map(|one| one.shift)
+}
+
+/// Restrict extracted words to a single continuously presented portion of
+/// an MP4 track. In particular, media trimmed off by an edit list is not
+/// dialogue that a viewer could have seen.
+struct Timing {
+    shift: i64,
+    shown: std::ops::Range<i128>,
+}
+
+fn timing(
+    edits: Option<&[u8]>,
+    scale: u32,
+    movie_scale: u32,
+    complete: bool,
+) -> Option<Timing> {
+    let Some(edits) = edits else {
+        return Some(Timing {
+            shift: 0,
+            shown: 0..i128::MAX,
+        });
+    };
     let wide = edits.first() == Some(&1);
     let count = u32_at(edits, 4)?;
+    if complete && (count > 2 || edits[0] > 1 || movie_scale == 0) {
+        return None;
+    }
     let (mut delay, mut start) = (0, None);
+    let mut shown = 0..0;
     for n in 0..count.min(64) as usize {
         let (length, time) = if wide {
             let at = 8 + n * 20;
@@ -315,19 +389,34 @@ fn shift(edits: Option<&[u8]>, scale: u32, movie_scale: u32) -> Option<i64> {
                 i64::from(u32_at(edits, at + 4)? as i32),
             )
         };
+        if complete {
+            let width = if wide { 20 } else { 12 };
+            let speed = u32_at(edits, 8 + (n + 1) * width - 4)?;
+            if speed != 1 << 16 {
+                return None;
+            }
+        }
+        let ticks = u128::from(length) * u128::from(scale);
+        let divisor = u128::from(movie_scale.max(1));
         match (time, start) {
             (-1, None) => {
-                delay = i64::try_from(
-                    u128::from(length) * u128::from(scale)
-                        / u128::from(movie_scale.max(1)),
-                )
-                .ok()?;
+                if complete && (n != 0 || !ticks.is_multiple_of(divisor)) {
+                    return None;
+                }
+                delay = i64::try_from(ticks / divisor).ok()?;
             }
-            (0.., None) => start = Some(time),
+            (0.., None) => {
+                start = Some(time);
+                let first = i128::from(delay);
+                shown = first..first + i128::try_from(ticks / divisor).ok()?;
+            }
             _ => return None,
         }
     }
-    Some(delay - start.unwrap_or(0))
+    Some(Timing {
+        shift: delay - start.unwrap_or(0),
+        shown,
+    })
 }
 
 fn keyframes(tables: &Tables<'_>, movie_scale: u32) -> Option<KeyframeIndex> {
@@ -374,10 +463,21 @@ fn keyframes(tables: &Tables<'_>, movie_scale: u32) -> Option<KeyframeIndex> {
     KeyframeIndex::new(points)
 }
 
-fn samples(tables: &Tables<'_>, movie_scale: u32) -> Option<Vec<Sample>> {
+fn samples(
+    tables: &Tables<'_>,
+    movie_scale: u32,
+    complete: bool,
+) -> Option<Vec<Sample>> {
+    if complete && tables.offsets.is_some() {
+        return None;
+    }
     let scale = i128::from(tables.scale);
-    let shift = shift(tables.edits, tables.scale, movie_scale)?;
+    let Timing { shift, shown } =
+        timing(tables.edits, tables.scale, movie_scale, complete)?;
     let ms = |time: i128| u64::try_from(time * 1000 / scale).unwrap_or(0);
+    // Selected dialogue needs an upper bound on the end, including the
+    // fractional last millisecond. A clipped negative start is unusable.
+    let limit = if complete { 128_000 } else { MAX_SAMPLES };
     // Either one size for all of them, or a list that follows their number.
     let size = |n: usize| match u32_at(tables.sizes, 4)? {
         0 => u32_at(tables.sizes, 12 + n * 4),
@@ -398,13 +498,19 @@ fn samples(tables: &Tables<'_>, movie_scale: u32) -> Option<Vec<Sample>> {
         let size = size(samples.len())?;
         samples.push(Sample {
             start_ms: ms(time),
-            end_ms: ms(end),
+            end_ms: if !complete {
+                ms(end)
+            } else if duration == 0 || time < shown.start || end > shown.end {
+                0
+            } else {
+                ((end * 1000 + scale - 1) / scale).try_into().ok()?
+            },
             offset: place.checked_add(passed)?,
             size,
         });
         passed += u64::from(size);
         time = end;
-        if samples.len() as u64 > MAX_SAMPLES {
+        if samples.len() as u64 > limit {
             return None;
         }
     }
@@ -531,6 +637,36 @@ pub(crate) mod tests {
                 .map(|point| (point.time_ms, point.offset_kib))
                 .collect()
         })
+    }
+
+    #[test]
+    fn dialogue_drops_trimmed_media_and_rounds_timing_outward() {
+        let edit =
+            table(b"elst", &[1000, u32::MAX, 1 << 16, 300, 2002, 1 << 16], 3);
+        let positions = table(b"stco", &[1024], 1);
+        let chunks = table(b"stsc", &[1, 6, 1], 3);
+        let times = table(b"stts", &[6, 1001], 2);
+        let mut tables = Tables {
+            scale: 10_000,
+            sizes: &[0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 6],
+            times: &times[8..],
+            chunks: &positions[8..],
+            chunk_runs: &chunks[8..],
+            edits: Some(&edit[8..]),
+            ..Tables::default()
+        };
+        let words = samples(&tables, 1000, true).unwrap();
+        assert_eq!(words.len(), 6);
+        assert_eq!(
+            words.iter().map(|s| s.end_ms).collect::<Vec<_>>(),
+            [0, 0, 1101, 1201, 0, 0]
+        );
+        assert_eq!(words[2].start_ms, 1000);
+        assert_eq!(words[2].offset, 1044);
+        // No inexact guesses when the text track itself changes speed.
+        let fast = table(b"elst", &[300, 0, 2 << 16], 3);
+        tables.edits = Some(&fast[8..]);
+        assert!(samples(&tables, 1000, true).is_none());
     }
 
     #[test]

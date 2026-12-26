@@ -3,12 +3,14 @@
 //! An index tells where each line is. Where a film has none for its
 //! subtitles, the parts of it around the time that is asked for are searched.
 
+mod complete;
+
 use super::markup::{Event, Line, Script, script_line, subrip_line, tidy};
 use super::markup::{timed_text, webvtt_line};
 use crate::{
     matroska::{IndexEntry, Matroska, MatroskaError, Packet, Track},
     mp4::{self, Mp4Error, Sample},
-    read_at::exact,
+    read_at::{ReadAt, exact},
 };
 use std::{collections::HashMap, fs::File, io, ops::Range, path::Path};
 
@@ -64,17 +66,37 @@ const READERS: usize = 4;
 
 impl Inside {
     pub fn open(path: &Path, container: &str, start: f64) -> io::Result<Self> {
-        let file = File::open(path)?;
+        Self::from_file(File::open(path)?, container, start, None)
+    }
+
+    fn from_file(
+        file: File,
+        container: &str,
+        start: f64,
+        selected: Option<u32>,
+    ) -> io::Result<Self> {
+        let limited = complete::Limited::new(&file, 64 << 20);
+        let reader: &dyn ReadAt =
+            if selected.is_some() { &limited } else { &file };
         let form = match container {
             "matroska" | "webm" => {
-                let film = Matroska::open(&file).map_err(matroska)?;
-                let index = film.index(&file).map_err(matroska)?;
+                let film = Matroska::open(reader).map_err(matroska)?;
+                let index = film.index(reader).map_err(matroska)?;
+                if selected.is_some() && index.len() > 256_000 {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
                 let places = index.iter().map(|one| (one.time_ns, one.cluster));
                 let mut places = places.collect::<Vec<_>>();
                 places.sort_unstable();
                 places.dedup_by_key(|(_, cluster)| *cluster);
                 let mut entries = HashMap::<u64, Vec<IndexEntry>>::new();
+                let number = selected
+                    .and_then(|id| film.stream(id))
+                    .map(|one| one.number);
                 for one in index {
+                    if selected.is_some() && number != Some(one.track) {
+                        continue;
+                    }
                     entries.entry(one.track).or_default().push(one);
                 }
                 for own in entries.values_mut() {
@@ -86,7 +108,9 @@ impl Inside {
                     places,
                 }
             }
-            "mp4" => Form::Mp4(mp4::text_samples(&file).map_err(mp4)?),
+            "mp4" => {
+                Form::Mp4(mp4::text_samples(reader, selected).map_err(mp4)?)
+            }
             _ => Form::Mp4(Vec::new()),
         };
         Ok(Self {
@@ -98,9 +122,16 @@ impl Inside {
 
     /// The lines of a track that are shown at some time in `span`.
     pub fn lines(&self, track: u32, span: Range<u64>) -> io::Result<Vec<Line>> {
-        let (kind, script) = self.kind(track)?;
+        let kind = self.kind(track)?;
+        Ok(Self::decode(kind, &self.packets(track, span)?, true))
+    }
+
+    fn decode(
+        (kind, script): (Kind, String),
+        packets: &[Timed],
+        join_styles: bool,
+    ) -> Vec<Line> {
         let script = Script::new(&script);
-        let packets = self.packets(track, span)?;
         let lines = packets.iter().filter_map(|one| {
             let (start, end) = (one.start_ms, one.end_ms);
             let text = String::from_utf8_lossy(&one.data);
@@ -126,10 +157,10 @@ impl Inside {
             }
         });
         let lines = lines.collect();
-        Ok(match kind {
-            Kind::Script => tidy(lines),
+        match kind {
+            Kind::Script if join_styles => tidy(lines),
             _ => lines,
-        })
+        }
     }
 
     /// A whole track as the script it was made from, if it was one.
@@ -443,6 +474,17 @@ mod tests {
                 // What is still on the screen belongs to a part as well.
                 assert_eq!(told(&film, 11_000..15_000), all[1..2]);
                 assert_eq!(told(&film, 12_000..20_000), []);
+                // A common MKV indexes the picture but not the words. The
+                // private reader must qualify each block on its own clock.
+                let spans = [1_000..8_000, 9_000..21_000];
+                let complete = film.contained(1, 0.0, &spans).unwrap();
+                let times =
+                    complete.iter().map(|one| (one.start_ms, one.end_ms));
+                assert_eq!(
+                    times.collect::<Vec<_>>(),
+                    [(1_000, 3_000), (20_000, 21_000)],
+                    "{codec}"
+                );
                 if let Form::Matroska { entries, .. } = &mut film.form {
                     entries.clear();
                 }

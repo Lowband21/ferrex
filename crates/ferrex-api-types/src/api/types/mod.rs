@@ -27,6 +27,7 @@ pub mod search;
 pub mod server_changes;
 pub mod setup;
 pub mod sharing;
+pub mod story;
 pub mod system_collections;
 pub mod users_admin;
 
