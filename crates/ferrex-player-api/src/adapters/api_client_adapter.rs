@@ -17,6 +17,9 @@ use ferrex_core::api::types::admin::{
 };
 use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
+use ferrex_core::api::types::connections::{
+    ConnectionRequest, ConnectionResponse, InterestUpdate,
+};
 use ferrex_core::player_prelude::{
     ActiveScansResponse, AuthToken, AuthenticatedDevice, CreateLibraryRequest,
     FilterIndicesRequest, ImageManifestRequest, ImageManifestResponse,
@@ -676,6 +679,59 @@ impl ApiService for ApiClientAdapter {
         tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>,
     > {
         Some(self.client.connection_signals())
+    }
+
+    fn media_connections(
+        &self,
+        request: ConnectionRequest,
+        change: Option<InterestUpdate>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<ConnectionResponse>,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let client = self.client.clone();
+        let lineage = client.capture_native_lineage();
+        Box::pin(async move {
+            let unavailable = || {
+                RepositoryError::QueryFailed("Connections unavailable".into())
+            };
+            let lineage = lineage.map_err(|_| unavailable())?;
+            if let Some(change) = change {
+                let body =
+                    serde_json::to_vec(&change).map_err(|_| unavailable())?;
+                let receipt: InterestUpdate = client
+                    .native_request(
+                        &lineage,
+                        reqwest::Method::POST,
+                        v1::discovery::INTERESTS,
+                        &[],
+                        Some(&body),
+                        true,
+                    )
+                    .await
+                    .map_err(|_| unavailable())?;
+                if receipt != change {
+                    return Err(unavailable());
+                }
+            }
+            let body =
+                serde_json::to_vec(&request).map_err(|_| unavailable())?;
+            client
+                .native_request(
+                    &lineage,
+                    reqwest::Method::POST,
+                    v1::discovery::CONNECTIONS,
+                    &[],
+                    Some(&body),
+                    false,
+                )
+                .await
+                .map_err(|_| unavailable())
+        })
     }
 
     fn hydrate_media_references(

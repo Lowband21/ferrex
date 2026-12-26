@@ -54,6 +54,7 @@ pub enum EditorTarget {
 pub enum HeaderTarget {
     /// The page this one was opened from.
     Back,
+    Connections,
     Home,
     Browse,
     Collections,
@@ -68,6 +69,7 @@ impl HeaderTarget {
     pub fn label(self) -> &'static str {
         match self {
             Self::Back => "Back",
+            Self::Connections => "Connections",
             Self::Home => "Home",
             Self::Browse => "Browse",
             Self::Collections => "Collections",
@@ -81,6 +83,9 @@ impl HeaderTarget {
     pub fn message(self) -> UiShellMessage {
         match self {
             Self::Back => UiShellMessage::NavigateBack,
+            Self::Connections => {
+                UiShellMessage::TenFoot(Message::OpenConnections)
+            }
             Self::Home => UiShellMessage::SelectDestination(Destination::Home),
             Self::Browse => {
                 UiShellMessage::SelectDestination(Destination::BrowseAll)
@@ -123,13 +128,16 @@ pub(crate) fn page_back(state: &State) -> Option<String> {
     .then(|| super::navigation::back_label(state))
 }
 
-/// The sidebar from its top: Back where the page has one, then the
-/// destinations.
-fn header_targets(state: &State) -> Vec<HeaderTarget> {
+/// Back (when available), destinations and the current page's shortcut.
+pub(crate) fn header_targets(state: &State) -> Vec<HeaderTarget> {
     page_back(state)
         .map(|_| HeaderTarget::Back)
         .into_iter()
         .chain(HEADER_TARGETS)
+        .chain(
+            super::super::connections::source(state)
+                .map(|_| HeaderTarget::Connections),
+        )
         .collect()
 }
 
@@ -138,6 +146,7 @@ pub enum Message {
     OpenRemoteController,
     Input(SpatialAction),
     RetryBulkWatch,
+    OpenConnections,
     WidgetInput {
         action: SpatialAction,
         repeat: bool,
@@ -334,7 +343,8 @@ pub fn synchronize_controller(state: &mut State) {
         tenfoot::route(state),
         super::remote_scope::current_scene(state),
         authority,
-        state.domains.ui.state.collection_save.visible,
+        state.domains.ui.state.collection_save.visible
+            || state.domains.ui.state.connections.active(),
         state.domains.ui.state.tenfoot_shell.confirm_sign_out,
         state.domains.ui.state.poster_menu_open,
         crate::remote::controller::scene(state),
@@ -1314,6 +1324,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     .unwrap_or(HeaderTarget::Home),
             );
         }
+        Message::OpenConnections => {
+            return super::super::connections::update(
+                state,
+                super::super::connections::Message::Start,
+            );
+        }
         Message::RetryBulkWatch => {
             if super::super::bulk_watch::recovery_footer_visible(state) {
                 return super::super::bulk_watch::update(
@@ -1333,7 +1349,8 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::ActivateHeader(target) => {
             state.domains.ui.state.tenfoot_shell.browse_library_picker = false;
-            if target != HeaderTarget::Back {
+            if !matches!(target, HeaderTarget::Back | HeaderTarget::Connections)
+            {
                 state.domains.ui.state.tenfoot_shell.remembered_header =
                     Some(target);
             }
@@ -1343,6 +1360,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Input(action) => {
             if crate::remote::controller::is_open(state) {
                 return super::remote_scope::controller_input(state, action);
+            }
+            if let Some(result) =
+                super::super::connections::spatial_input(state, action)
+            {
+                return result;
             }
             if let Some(result) =
                 super::super::bulk_watch::spatial_input(state, action)
@@ -1818,6 +1840,7 @@ pub(crate) fn current_detail_context(state: &State) -> Option<MediaID> {
         || state.windows.player_overlay_state()
             != PlayerOverlayWindowState::Closed
         || state.domains.search.state.presentation.is_open()
+        || state.domains.ui.state.connections.active()
         || state.domains.ui.state.collection_save.visible
         || collections::authoring::browse_save_visible(state)
         || state.domains.ui.state.tenfoot_shell.confirm_sign_out

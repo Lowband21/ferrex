@@ -114,7 +114,7 @@ fn failure(state: &mut State) -> DomainUpdateResult {
         Some("Could not load this title.".into());
     DomainUpdateResult::task(Task::none())
 }
-fn validate_bundle_owner(
+pub(crate) fn validate_bundle_owner(
     library: ferrex_core::player_prelude::LibraryId,
     series: ferrex_core::player_prelude::SeriesID,
     bytes: &rkyv::util::AlignedVec,

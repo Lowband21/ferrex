@@ -62,6 +62,7 @@ pub fn subscription_with_keyboard(
 ) -> Subscription<DomainMessage> {
     // The modal widget owns input while preserving window/animation events.
     let keyboard_enabled = keyboard_enabled
+        && !state.domains.ui.state.connections.active()
         && !(state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(
                 state,

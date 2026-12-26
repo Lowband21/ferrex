@@ -436,7 +436,7 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
     );
 }
 
-fn reference_route(
+pub(crate) fn reference_route(
     expected: MediaID,
     media: ferrex_core::player_prelude::Media,
 ) -> ResponseRoute {
@@ -471,7 +471,7 @@ fn reference_route(
         .unwrap()
     })
 }
-fn movie_reference() -> ferrex_core::player_prelude::Media {
+pub(crate) fn movie_reference() -> ferrex_core::player_prelude::Media {
     let mut movie = ferrex_player_api::testing::media_fixtures::movie_reference(
         LibraryId(Uuid::from_u128(5)),
         ferrex_core::player_prelude::MovieBatchId(30),
@@ -801,7 +801,9 @@ async fn completion_home_nonwide_prefetch_admits_only_current_supplied_iids_and_
     );
 }
 
-fn episode_reference(parent: u128) -> ferrex_core::player_prelude::Media {
+pub(crate) fn episode_reference(
+    parent: u128,
+) -> ferrex_core::player_prelude::Media {
     use ferrex_core::player_prelude::{EpisodeID, SeasonID, SeriesID};
     let ferrex_core::player_prelude::Media::Movie(movie) = movie_reference()
     else {

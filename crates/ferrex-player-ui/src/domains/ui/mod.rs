@@ -10,6 +10,7 @@ pub mod channels;
 pub mod collection_save;
 pub mod collections;
 pub mod components;
+pub mod connections;
 pub mod exploration;
 pub mod feedback_ui;
 pub mod header_ui;
@@ -95,6 +96,7 @@ pub struct UIDomainState {
     pub library_surfaces: views::library_surface::LibrarySurfaces,
     pub channels: channels::ChannelsState,
     pub bulk_watch: bulk_watch::BulkWatchState,
+    pub connections: connections::Connections,
     pub artwork: artwork::ArtworkState,
     pub sharing: Option<sharing::Editor>,
     pub collection_save: collection_save::CollectionSaveState,

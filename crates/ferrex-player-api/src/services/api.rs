@@ -8,6 +8,9 @@ use crate::api_types::{DemoResetRequest, DemoStatus};
 use async_trait::async_trait;
 use ferrex_client_core::feature::FeatureRequest;
 use ferrex_core::api::types::channels::*;
+use ferrex_core::api::types::connections::{
+    ConnectionRequest, ConnectionResponse, InterestUpdate,
+};
 use ferrex_core::{
     api::types::{
         admin::{ResetDatabaseRequest, ResetDatabaseResult},
@@ -295,6 +298,27 @@ pub trait ApiService: Send + Sync + Debug {
                 "Content access verification is unavailable".into(),
             ),
         )
+    }
+
+    /// Capture the requesting session now. Only a separate, explicit
+    /// change may alter a followed interest. Refreshing is read-only.
+    fn media_connections(
+        &self,
+        _request: ConnectionRequest,
+        _change: Option<InterestUpdate>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<ConnectionResponse>,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(async {
+            Err(ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Connections unavailable".into(),
+            ))
+        })
     }
 
     /// Capture login synchronously, before a metadata read is queued.

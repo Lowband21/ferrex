@@ -182,7 +182,11 @@ fn context_header(
         ));
     }
 
-    let cells = (tools.len() + 2 + usize::from(play_on.is_some())) as f32;
+    let connections = crate::domains::ui::connections::source(state).is_some();
+    let cells = (tools.len()
+        + 2
+        + usize::from(play_on.is_some())
+        + usize::from(connections)) as f32;
     let scale = sizes
         .scale
         .min(height / ROW_HEIGHT)
@@ -264,6 +268,14 @@ fn context_header(
     } else {
         content = content.push(Space::new().width(Length::Fill));
     }
+    if connections {
+        content = content.push(connection_button(
+            scale,
+            cell,
+            height,
+            remaining > 110. * scale,
+        ));
+    }
     if let Some(item) = play_on {
         let message: UiMessage = UiShellMessage::PlayOn(item).into();
         let label: Element<'_, UiMessage> = if play_label {
@@ -310,9 +322,46 @@ fn context_header(
     content.width(Length::Fill).height(height).into()
 }
 
+fn connection_button<'a>(
+    scale: f32,
+    cell: f32,
+    height: f32,
+    label: bool,
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+    let press: UiMessage =
+        crate::domains::ui::connections::Message::Start.into();
+    if !label {
+        return header_icon(
+            Icon::Waypoints,
+            "Connections",
+            Some(press),
+            false,
+            scale,
+            cell,
+        );
+    }
+    let button = button(
+        container(
+            row![
+                icon_text_with_size(Icon::Waypoints, 18. * scale),
+                text("Connections").size(14. * scale)
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(7. * scale),
+        )
+        .center_y(Length::Fill),
+    )
+    .height(height)
+    .padding([0., 10. * scale])
+    .style(cell_style(false, false))
+    .on_press(press.clone());
+    keyboard_action_with_id(button, press, scale, "global-Connections")
+}
+
 pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
-        HEADER_TARGETS, HeaderTarget, Message, page_back,
+        HeaderTarget, Message, header_targets, page_back,
     };
     let width = super::tenfoot::sidebar_width(state);
     let height = super::tenfoot::sidebar_item_height(state);
@@ -324,13 +373,13 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         // Back's place; the destinations keep theirs on every page.
         controls = controls.push(Space::new().height(height));
     }
-    let shown = back.is_some().then_some(HeaderTarget::Back);
-    for target in shown.into_iter().chain(HEADER_TARGETS) {
+    for target in header_targets(state) {
         if target == HeaderTarget::Search {
             controls = controls.push(Space::new().height(height * 0.23));
         }
         let icon = match target {
             HeaderTarget::Back => Icon::ArrowLeft,
+            HeaderTarget::Connections => Icon::Waypoints,
             HeaderTarget::Home => Icon::House,
             HeaderTarget::Browse => Icon::LibraryBig,
             HeaderTarget::Collections => Icon::Layers,
@@ -631,9 +680,21 @@ fn desktop_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             state,
             bounds.width < 820.0 * state.domains.ui.state.size_provider.scale,
         );
-        row![navigation, Space::new().width(Length::Fill), tools]
-            .width(Length::Fill)
-            .into()
+        let mut header = row![navigation, Space::new().width(Length::Fill)];
+        if matches!(
+            state.domains.ui.state.view,
+            ViewState::CollectionDetail { .. }
+        ) && !state.domains.search.state.presentation.is_overlay()
+        {
+            let scale = state.domains.ui.state.size_provider.scale;
+            header = header.push(connection_button(
+                scale,
+                40. * scale,
+                actual_height(state),
+                bounds.width > 950. * scale,
+            ));
+        }
+        header.push(tools).width(Length::Fill).into()
     })
     .height(actual_height(state));
     row_baseline(content)

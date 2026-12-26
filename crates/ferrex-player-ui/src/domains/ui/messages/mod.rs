@@ -48,6 +48,7 @@ pub enum UiMessage {
     Remote(crate::remote::Message),
     Catalog(super::catalog::Message),
     BulkWatch(super::bulk_watch::Message),
+    Connections(super::connections::Message),
 
     // Virtual carousel events (new module)
     VirtualCarousel(VirtualCarouselMessage),
@@ -98,6 +99,7 @@ impl UiMessage {
             Self::Remote(_) => "UI::Remote",
             Self::Catalog(_) => "UI::Catalog",
             Self::BulkWatch(_) => "UI::BulkWatch",
+            Self::Connections(_) => "UI::Connections",
 
             Self::VirtualCarousel(_) => "UI::VirtualCarousel",
             Self::TenFootHome(_) => "UI::TenFootHome",
@@ -134,6 +136,7 @@ impl std::fmt::Debug for UiMessage {
             Self::Remote(message) => write!(f, "UI::Remote({message:?})"),
             Self::Catalog(_) => write!(f, "UI::Catalog"),
             Self::BulkWatch(_) => write!(f, "UI::BulkWatch"),
+            Self::Connections(_) => write!(f, "UI::Connections"),
             Self::Exploration(msg) => write!(f, "UI::{:?}", msg),
             Self::SearchSession(msg) => write!(f, "UI::{:?}", msg),
             Self::CollectionSave(msg) => {
