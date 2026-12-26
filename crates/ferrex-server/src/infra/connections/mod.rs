@@ -29,6 +29,7 @@ use ferrex_console::{
 };
 use ferrex_core::domain::server_changes::Author;
 use ferrex_settings::Problem;
+use ferrexctl::util::is_mapped_itself;
 use file::Contents;
 use keys::{LETTERS, Use};
 use notify::{
@@ -73,8 +74,6 @@ struct Inner {
     writing: Mutex<()>,
     /// Held by whoever changes something, however long the disk takes.
     changing: Mutex<InUse>,
-    /// What was in use when the server stopped last, as far as it knows.
-    before: Arc<Contents>,
     /// Held only for a moment, so that nobody who needs a connection waits
     /// for a disk.
     state: Mutex<State>,
@@ -89,7 +88,7 @@ struct Inner {
 #[derive(Debug)]
 struct InUse {
     /// Nothing, if nobody knows.
-    written: Option<Arc<Contents>>,
+    written: Option<Contents>,
     /// Whether the log says already that it cannot be written.
     told: bool,
 }
@@ -191,9 +190,9 @@ impl Connections {
             seen: seen.unwrap_or_default(),
             new: false,
         };
-        let written = last_in_use(home).map(Arc::new);
+        let written = last_in_use(home);
         let mut state = State {
-            now: written.clone().unwrap_or_default(),
+            now: Arc::new(written.clone().unwrap_or_default()),
             ..State::default()
         };
         let all = Self(Arc::new(Inner {
@@ -203,12 +202,13 @@ impl Connections {
                 written,
                 told: false,
             }),
-            before: Arc::clone(&state.now),
             state: Mutex::default(),
             edits: Mutex::default(),
             seen: Mutex::new(seen),
             programs: Live::default(),
         }));
+        // First as it was, so that it shows what has gone from the file since.
+        all.keep(state.clone(), false);
         all.read(&mut state);
         all.keep(state, false);
         all
@@ -275,15 +275,28 @@ impl Connections {
     /// Finds out whether anything can be changed, before somebody touches
     /// another program for it.
     fn can_change(&self) -> Result<(), ChangeError> {
+        let mounts = fs::read_to_string("/proc/self/mountinfo");
+        self.can_change_with(&mounts.unwrap_or_default())
+    }
+
+    /// The same, going by what is mapped into this container.
+    fn can_change_with(&self, mounts: &str) -> Result<(), ChangeError> {
         let _changing = lock(&self.0.changing);
-        if !self.path().exists() {
+        let path = self.path();
+        if !path.exists() {
             return Ok(());
         }
         let now = self.now();
         self.rewritten(&now, &now, false)?;
+        let home = self.0.home.canonicalize();
+        if home.is_ok_and(|home| is_mapped_itself(mounts, &home.join(FILE))) {
+            let why = "only this file is mapped. Map its whole folder instead";
+            return Err(failed(&path, io::Error::other(why)));
+        }
         // Whoever has the file open must not hear that it is another one now.
         let path = self.0.home.join(IN_USE);
-        replace(&path, &file::in_use(&now)).map_err(|why| failed(&path, why))
+        let kept = file::in_use(&self.kept());
+        replace(&path, &kept).map_err(|why| failed(&path, why))
     }
 
     fn save<T>(
@@ -352,17 +365,25 @@ impl Connections {
         edited
     }
 
-    /// Writes down what is in use, if something else is written there.
+    /// What is in use, and the programs that the server still has to part
+    /// from. If it stops before that, it does so after the next start.
+    fn kept(&self) -> Contents {
+        let mut all = Contents::clone(&self.now());
+        all.programs.extend(lock(&self.0.programs.leaving).clone());
+        all
+    }
+
+    /// Writes that down, if something else is written there.
     fn write_in_use(&self, in_use: &mut InUse) {
-        let now = self.now();
-        if in_use.written.as_ref() == Some(&now) {
+        let kept = self.kept();
+        if in_use.written.as_ref() == Some(&kept) {
             return;
         }
         let path = self.0.home.join(IN_USE);
-        match replace(&path, &file::in_use(&now)) {
+        match replace(&path, &file::in_use(&kept)) {
             Ok(()) => {
                 *in_use = InUse {
-                    written: Some(now),
+                    written: Some(kept),
                     told: false,
                 };
             }
@@ -390,6 +411,9 @@ impl Connections {
             let secrets = new.now.targets.values();
             let secrets = secrets.flat_map(Target::secrets).chain(keys);
             log::remember("connections", secrets.map(str::to_owned));
+            let mut leaving = lock(&self.0.programs.leaving);
+            leaving.extend(state.now.programs.clone());
+            leaving.retain(|id, _| !new.now.programs.contains_key(id));
         }
         if edited {
             let edit = [Arc::clone(&state.now), Arc::clone(&new.now)];
@@ -545,7 +569,7 @@ async fn take_in_edits(state: &AppState) {
         return;
     }
     info!("{FILE} was edited");
-    all.0.programs.changed.notify_one();
+    all.look_soon();
     let changes = edits
         .iter()
         .flat_map(|[before, after]| described::by_hand(before, after));
@@ -920,6 +944,23 @@ mod tests {
         fs::remove_dir(&way).unwrap();
         all.refresh();
         assert!(in_use.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_mapped_by_itself_cannot_be_changed() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        all.make_key(&wanted("Homepage"), anna()).unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let mapped = |place: &Path| {
+            let place = place.display();
+            all.can_change_with(&format!(
+                "1207 1201 259:2 /srv/x {place} rw - ext4 /dev/sda2 rw\n"
+            ))
+        };
+        mapped(&folder).unwrap();
+        let why = mapped(&folder.join(FILE)).unwrap_err().to_string();
+        assert!(why.ends_with("Map its whole folder instead"), "{why}");
     }
 
     #[test]

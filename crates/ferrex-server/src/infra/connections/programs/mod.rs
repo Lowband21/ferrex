@@ -210,7 +210,9 @@ pub(super) struct Live {
     /// Two at once could make two webhooks for the same connection.
     turn: tokio::sync::Mutex<()>,
     /// Something changed, so that it is worth a look.
-    pub changed: Notify,
+    changed: Notify,
+    /// Programs that were removed, until the server has parted from them.
+    pub leaving: Mutex<Entries<Program>>,
 }
 
 /// How it goes with one of them. What needs somebody outlives a restart, so
@@ -430,8 +432,8 @@ impl Connections {
         is_right
     }
 
-    /// Looks at all of them soon, because the libraries are different. One can
-    /// be for a folder that nobody has found here.
+    /// Looks at all of them at once, and not only in some minutes. A library
+    /// that somebody adds can be for a folder that nobody has found here.
     pub fn look_soon(&self) {
         self.0.programs.changed.notify_one();
     }
@@ -981,9 +983,12 @@ pub async fn connect(
                 places(state, Some(&look.api), [before, found_at]).await
             }
         };
-        let (reach, expected) = register(all, &look.api, &id, &places)
-            .await
-            .map_err(|no| ChangeError::Refused(no.told()))?;
+        let registered = register(all, &look.api, &id, &places).await;
+        let (reach, expected) = registered.map_err(|no| {
+            // The webhook that worked so far may be gone.
+            all.look_soon();
+            ChangeError::Refused(no.told())
+        })?;
         program.reach = reach;
         program.hash.clone_from(&expected.hash);
         Some(expected)
@@ -1000,6 +1005,7 @@ pub async fn connect(
         if has_new_key {
             // Nobody would let it in with that key.
             let _ = look.api.stop_telling(&id).await;
+            all.look_soon();
         }
         return Err(why);
     }
@@ -1020,7 +1026,7 @@ pub async fn connect(
         standing.can_list(look.lists);
     });
     // It reads which title lies in which folder. Nobody has to wait for it.
-    all.0.programs.changed.notify_one();
+    all.look_soon();
     let name = &program.name;
     let change = match &before {
         Some(before) => described::changed(&id, before, &program, |what| {
@@ -1381,8 +1387,7 @@ pub async fn disconnect(
     let _turn = all.0.programs.turn.lock().await;
     let program = known(all, Some(id))?.ok_or(ChangeError::Gone)?;
     all.change(|all| all.programs.remove(id).ok_or(ChangeError::Gone))?;
-    let left = part(id, &program).await.err();
-    forget(state, id).await;
+    let left = leave(state, id, &program).await.err();
     let name = &program.name;
     let left = match left {
         Some(why) => Some(format!(
@@ -1400,15 +1405,23 @@ pub async fn disconnect(
     Ok((program, left))
 }
 
-/// Forgets what a program said. Tells whether the database has done so.
-async fn forget(state: &AppState, id: &str) -> bool {
-    state.connections().forget_program(id);
+/// Parts from a program that was removed, and forgets what it said. If the
+/// database cannot do that now, the next look tries it again.
+async fn leave(
+    state: &AppState,
+    id: &str,
+    program: &Program,
+) -> Result<(), Failure> {
+    let parted = part(id, program).await;
+    let all = state.connections();
+    all.forget_program(id);
     let hints = MatchHints::new(state.postgres().pool().clone(), id);
-    let forgotten = hints.forget().await;
-    if let Err(error) = &forgotten {
+    if let Err(error) = hints.forget().await {
         warn!(%error, "cannot forget what a program said about its titles");
+    } else {
+        lock(&all.0.programs.leaving).remove(id);
     }
-    forgotten.is_ok()
+    parted
 }
 
 /// Takes in what a program tells, in the address and in the body of its

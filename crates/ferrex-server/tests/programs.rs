@@ -768,8 +768,21 @@ async fn what_cannot_be_saved_changes_nothing_in_the_program(
     let answer = console.remove(&id).await;
     answer.assert_status(StatusCode::CONFLICT);
     assert_eq!(finder.hooks(), hooks);
-
     fs::write(&path, text)?;
+
+    // A webhook with a key that nobody knows here would be of no use.
+    let in_the_way = path.with_extension("new");
+    fs::create_dir(&in_the_way)?;
+    finder.lose_hooks();
+    look_after(&console.state, &id, true).await;
+    let problem = console.programs().await.remove(0).problem.unwrap();
+    assert!(problem.starts_with("It cannot be saved"), "{problem}");
+    assert!(finder.hooks().is_empty());
+    fs::remove_dir(&in_the_way)?;
+    look_after(&console.state, &id, true).await;
+    assert_eq!(console.programs().await[0].problem, None);
+    assert_eq!(finder.hooks().len(), 1);
+
     assert_eq!(console.disconnect(&id).await.left, None);
     assert!(finder.hooks().is_empty());
     Ok(())
@@ -918,6 +931,33 @@ async fn a_problem_lasts_until_a_message_comes_here(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_refused_change_leaves_the_program_connected(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let finder = Finder::films(&[], json!([])).await;
+    let id = console.connect(&finder).await;
+    // The next look comes much later, unless something wakes it. The first
+    // one ends with the webhook.
+    finder.lose_hooks();
+    tokio::spawn(watch(console.state.clone(), CancellationToken::new()));
+    soon(async || !finder.hooks().is_empty()).await;
+
+    // Something else takes every message there.
+    let other = Finder::start("Subtitles", "", "", &[], json!([])).await;
+    let wanted = json!({
+        "address": finder.address, "key": KEY, "reach": other.address,
+    });
+    let answer = console.save(&id, &wanted).await;
+    answer.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    soon(async || !finder.hooks().is_empty()).await;
+    finder
+        .tell(&told("Download", "Ronin (1998)", "Ronin.mkv"))
+        .await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn an_old_webhook_is_replaced_and_a_good_one_stays(
     pool: PgPool,
 ) -> Result<()> {
@@ -982,10 +1022,13 @@ async fn somebody_can_remove_a_program_while_the_server_is_off(
     fs::write(console.state.connections().path(), "")?;
     let console = console.restart(&pool).await?;
     assert_eq!(console.programs().await, []);
-    tokio::spawn(watch(console.state.clone(), CancellationToken::new()));
-    // It looks as soon as somebody connects another one.
+    // It stops again before its first look, whatever is written until then.
+    console.state.connections().refresh();
     let another = Finder::series(&[], json!([])).await;
     console.connect(&another).await;
+    let console = console.restart(&pool).await?;
+    console.state.connections().look_soon();
+    tokio::spawn(watch(console.state.clone(), CancellationToken::new()));
     soon(async || !is_known().await && finder.hooks().is_empty()).await;
     Ok(())
 }

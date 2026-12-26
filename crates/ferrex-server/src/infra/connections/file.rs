@@ -100,25 +100,35 @@ pub(super) fn read(
         }
     })?;
     let root = document.as_table();
-    // What stands below a group with a typo in its name was not removed.
-    let mut stray = BTreeSet::new();
     for (group, item) in root.iter() {
         if !GROUPS.contains(&group) {
-            let entries = item.as_table_like().into_iter();
-            let entries = entries.flat_map(|table| table.iter());
-            stray.extend(entries.map(|(id, _)| id));
             let span = item.span().or_else(|| root.key(group)?.span());
             let known = GROUPS.join("`, `");
             let why = format!("`{group}` is not known here, only `{known}`");
             reader.tell(span, why);
         }
     }
+    let stray = strays(root);
     let contents = Contents {
         keys: reader.group(root, &before.keys, &stray),
         targets: reader.group(root, &before.targets, &stray),
         programs: reader.group(root, &before.programs, &stray),
     };
     Ok((contents, reader.problems))
+}
+
+/// The ids of entries that may have lost their group, because its name has a
+/// typo or is missing. Nobody removed those.
+fn strays(root: &Table) -> BTreeSet<&str> {
+    let mut all = BTreeSet::new();
+    let unknown = root.iter().filter(|(name, _)| !GROUPS.contains(name));
+    for (name, item) in unknown {
+        let below = item.as_table_like().into_iter();
+        let below = below.flat_map(|table| table.iter());
+        all.insert(name);
+        all.extend(below.map(|(id, _)| id));
+    }
+    all
 }
 
 struct Reader<'a> {
@@ -283,10 +293,19 @@ fn write<T: Entry>(
     if !from.keys().chain(to.keys()).any(|id| changed(id)) {
         return;
     }
-    // With a mistake in the group itself, the text has none of its entries.
+    // With a mistake in the group itself, the text has none of its entries,
+    // except for those that stand somewhere else because of a typo.
     let none = !root.get(T::GROUP).is_some_and(Item::is_table_like);
     if none && by_itself {
         return;
+    }
+    let stray = strays(root);
+    let missing = |id: &str| none && !stray.contains(id);
+    let new = to.iter().filter(|(id, _)| missing(id) || changed(id));
+    let new: Vec<_> = new.collect();
+    if !by_itself {
+        // They would come back as soon as somebody corrects the typo.
+        remove_strays(root, changed);
     }
     if none {
         let mut group = Table::new();
@@ -300,7 +319,7 @@ fn write<T: Entry>(
         group.remove(id);
     }
     let mistaken = |item: &Item| entry::<T>(item).is_err();
-    for (id, one) in to.iter().filter(|(id, _)| none || changed(id)) {
+    for (id, one) in new {
         let (was, new) = (from.get(id).map(table), table(one));
         let spare = by_itself && group.get(id).is_some_and(mistaken);
         match group.get_mut(id).and_then(Item::as_table_like_mut) {
@@ -314,6 +333,27 @@ fn write<T: Entry>(
     if group.is_empty() {
         root.remove(T::GROUP);
     }
+}
+
+/// Removes entries that have lost their group, if they are among the `old`.
+fn remove_strays(root: &mut Table, old: impl Fn(&str) -> bool) {
+    root.retain(|name, item| {
+        if GROUPS.contains(&name) {
+            return true;
+        }
+        if old(name) {
+            return false;
+        }
+        let Some(table) = item.as_table_like_mut() else {
+            return true;
+        };
+        let ids = table.iter().map(|(id, _)| id.to_owned());
+        let ids: Vec<_> = ids.filter(|id| old(id)).collect();
+        for id in &ids {
+            table.remove(id);
+        }
+        ids.is_empty() || !table.is_empty()
+    });
 }
 
 fn table<T: Entry>(entry: &T) -> Table {
@@ -366,6 +406,12 @@ mod tests {
     use ferrex_console::connections::May;
 
     const NAME: &str = "connections.toml";
+    /// What is right, a mistake in it, and the name that nobody knows then.
+    const TYPOS: [(&str, &str, &str); 3] = [
+        ("[keys.a]", "[key.a]", "key"),
+        ("[keys.", "[key.", "key"),
+        ("[keys.a]", "[a]", "a"),
+    ];
 
     fn key(name: &str, may: May) -> Key {
         Key {
@@ -439,20 +485,42 @@ mod tests {
             contents(&[("a", key("A", May::Look)), ("b", key("B", May::Look))]);
         let nothing = Contents::default();
         let text = rewrite("", NAME, &nothing, &before, false).unwrap();
-        for typos in [1, 2] {
-            let text = text.replacen("[keys.", "[key.", typos);
+        for (right, wrong, name) in TYPOS {
+            let text = text.replace(right, wrong);
             let (after, problems) = read(&text, NAME, &before).unwrap();
             assert_eq!(after, before, "{text}");
             let [problem] = &problems[..] else {
                 panic!("{problems:?}")
             };
-            let why = "`key` is not known here";
-            assert!(problem.message.starts_with(why), "{problem:?}");
+            let why = format!("`{name}` is not known here");
+            assert!(problem.message.starts_with(&why), "{problem:?}");
         }
         let (_, b) = text.split_once("[keys.b]").unwrap();
         let without = format!("[keys.b]{b}\n[radar.c]\n");
         let (after, _) = read(&without, NAME, &before).unwrap();
         assert!(!after.keys.contains_key("a"), "somebody removed it");
+    }
+
+    #[test]
+    fn a_corrected_typo_brings_back_nothing_that_is_gone() {
+        let before =
+            contents(&[("a", key("A", May::Look)), ("b", key("B", May::Look))]);
+        let nothing = Contents::default();
+        let text = rewrite("", NAME, &nothing, &before, false).unwrap();
+        let (mut changed, mut removed) = (before.clone(), before.clone());
+        changed.keys.get_mut("a").unwrap().may = May::Scan;
+        removed.keys.remove("a");
+        for (right, wrong, _) in TYPOS {
+            let text = text.replace(right, wrong);
+            for after in [&changed, &removed] {
+                let write = |by_itself: bool| {
+                    rewrite(&text, NAME, &before, after, by_itself).unwrap()
+                };
+                assert_eq!(write(true), text);
+                let corrected = write(false).replace("[key.", "[keys.");
+                assert_eq!(&read_fine(&corrected), after, "{corrected}");
+            }
+        }
     }
 
     #[test]

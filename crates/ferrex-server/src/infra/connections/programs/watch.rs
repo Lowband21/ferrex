@@ -8,11 +8,11 @@
 use super::{
     Checked, DAY, Has, Program, Trouble, Webhook,
     api::{Api, goes_by},
-    find_folders, forget, libraries, part, places, register, remember_titles,
+    find_folders, leave, libraries, lock, places, register, remember_titles,
 };
 use crate::infra::{
     app_state::AppState,
-    connections::{ChangeError, Connections, file::Entries, reach::Failure},
+    connections::{ChangeError, Connections, reach::Failure},
 };
 use chrono::Utc;
 use serde_json::Value;
@@ -29,8 +29,6 @@ const START: Duration = Duration::from_secs(20);
 /// Looks after them until the server stops.
 pub async fn watch(state: AppState, stop: CancellationToken) {
     let all = state.connections().clone();
-    // Somebody can have edited the file while the server was off.
-    let mut known: Entries<Program> = all.0.before.programs.clone();
     let mut pause = START;
     loop {
         tokio::select! {
@@ -39,25 +37,15 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             () = all.0.programs.changed.notified() => {}
         }
         pause = LOOK;
-        let now = all.now();
         // Whoever takes one out of the file is rid of its webhook as well.
-        let gone = known
-            .iter()
-            .filter(|(id, _)| !now.programs.contains_key(*id));
-        let mut left = Entries::new();
-        for (id, program) in gone {
-            if !forget(&state, id).await {
-                // The next look does it.
-                left.insert(id.clone(), program.clone());
-            }
-            if let Err(why) = part(id, program).await {
+        let leaving = lock(&all.0.programs.leaving).clone();
+        for (id, program) in &leaving {
+            if let Err(why) = leave(&state, id, program).await {
                 let (name, why) = (&program.name, why.why);
                 info!(name, "it may still have a webhook to here: {why}");
             }
         }
-        known.clone_from(&now.programs);
-        known.extend(left);
-        for id in now.programs.keys() {
+        for id in all.now().programs.keys() {
             look_after(&state, id, true).await;
         }
     }
@@ -272,7 +260,11 @@ async fn enter(
         Ok(())
     });
     drop(expected);
-    saved.map_err(passing)?;
+    if let Err(error) = saved {
+        // Nobody would let it in with that key.
+        let _ = api.stop_telling(id).await;
+        return Err(passing(error));
+    }
     info!(name = program.name, "it tells this server what it does");
     Ok(webhook)
 }
