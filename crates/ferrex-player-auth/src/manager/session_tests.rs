@@ -80,6 +80,7 @@ struct Server {
     user: User,
     requests: Arc<Mutex<Vec<Request>>>,
     expired: Arc<AtomicBool>,
+    fails: Arc<AtomicBool>,
     refresh_status: Arc<AtomicUsize>,
     logout_status: Arc<AtomicUsize>,
     pause_logout: Arc<AtomicBool>,
@@ -185,6 +186,7 @@ impl Server {
         };
         let requests = Arc::new(Mutex::new(Vec::new()));
         let expired = Arc::new(AtomicBool::new(false));
+        let fails = Arc::new(AtomicBool::new(false));
         let refresh_status = Arc::new(AtomicUsize::new(200));
         let logout_status = Arc::new(AtomicUsize::new(204));
         let pause_logout = Arc::new(AtomicBool::new(false));
@@ -196,6 +198,7 @@ impl Server {
         let login_release = Arc::new(Notify::new());
         let generation = Arc::new(AtomicUsize::new(0));
         let task = {
+            let fails = fails.clone();
             let logout_status = logout_status.clone();
             let pause_logout = pause_logout.clone();
             let logout_release = logout_release.clone();
@@ -241,6 +244,7 @@ impl Server {
                         user.clone(),
                         generation.clone(),
                     );
+                    let fails = fails.clone();
                     let login_started = login_started.clone();
                     let login_release = login_release.clone();
                     let logout_status = logout_status.clone();
@@ -250,6 +254,9 @@ impl Server {
                         let request = read_request(&mut socket).await;
                         let path = request.path.clone();
                         let pause_login = request.body["username"] == "paused";
+                        // A renewal ends the one that was saved before.
+                        let used_up = generation.load(Ordering::SeqCst) > 0
+                            && request.authorization == ["Bearer access-0"];
                         requests.lock().await.push(request);
                         let (status, data) = match path.as_str() {
                             v1::auth::REFRESH => {
@@ -278,7 +285,8 @@ impl Server {
                                 }
                                 (logout_status.load(Ordering::SeqCst), serde_json::Value::Null)
                             },
-                            v1::users::CURRENT if expired.load(Ordering::SeqCst) => (401, serde_json::Value::Null),
+                            v1::users::CURRENT if used_up || expired.load(Ordering::SeqCst) => (401, serde_json::Value::Null),
+                            v1::users::CURRENT if fails.load(Ordering::SeqCst) => (500, serde_json::Value::Null),
                             v1::users::CURRENT => (200, serde_json::to_value(&user).unwrap()),
                             v1::roles::MY_PERMISSIONS => (200, serde_json::to_value(permissions(user.id)).unwrap()),
                             _ => (404, serde_json::Value::Null),
@@ -295,6 +303,7 @@ impl Server {
             user,
             requests,
             expired,
+            fails,
             refresh_status,
             logout_status,
             pause_logout,
@@ -1175,4 +1184,25 @@ async fn login_of_an_older_version_never_comes_back() {
         let next = start().load_stored_auth().await.unwrap();
         assert!(next.is_none(), "it came back: {end}");
     }
+}
+
+/// A renewal works only once. The second attempt has the sign-in that was read
+/// at the start, too, although the first one renewed it before it failed.
+#[tokio::test]
+async fn second_attempt_goes_on_from_the_renewal_of_the_first() {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let stored = seed(&fresh, &server).await;
+    server.expired.store(true, Ordering::SeqCst);
+    server.fails.store(true, Ordering::SeqCst);
+    assert!(fresh.apply_stored_auth(stored.clone()).await.is_err());
+    assert!(!fresh.auth_state.is_authenticated());
+    server.fails.store(false, Ordering::SeqCst);
+    fresh.apply_stored_auth(stored).await.unwrap();
+    assert!(fresh.auth_state.is_authenticated());
+    assert_eq!(reload(&fresh).await.token.refresh_token, "refresh-1");
+    let requests = server.requests.lock().await;
+    let renewals = requests.iter().filter(|r| r.path == v1::auth::REFRESH);
+    assert_eq!(renewals.count(), 1);
 }

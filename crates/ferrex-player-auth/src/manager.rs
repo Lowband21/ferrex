@@ -996,6 +996,14 @@ impl AuthManager {
         let epoch = self.begin_session().await;
         let _refresh = self.refresh_lock.lock().await;
         self.check_epoch(epoch)?;
+        // An attempt before this one may have renewed it and failed later. A
+        // renewal works only once, so go on with what that attempt saved.
+        if let Some(saved) = self.saved_auth().await
+            && saved.user.id == stored.user.id
+            && saved.server_url == stored.server_url
+        {
+            stored = saved;
+        }
         let mut fetched = self.fetch_user_with_token(&stored.token).await;
         if matches!(
             fetched,
@@ -1041,6 +1049,12 @@ impl AuthManager {
             // reports the login expired and clears it (D6).
             Err(err) => Err(err),
         }
+    }
+
+    /// The sign-in that is saved on this device by now, if it can be read.
+    async fn saved_auth(&self) -> Option<StoredAuth> {
+        let fingerprint = self.device_auth_cache_fingerprint().await.ok()?;
+        self.auth_storage.load_auth(&fingerprint).await.ok()?
     }
 
     /// Validate current identity with the current token; a rejected token is
