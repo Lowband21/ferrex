@@ -27,6 +27,9 @@ pub mod player_controls {
     /// Seek bar hit zone height (clickable area).
     pub const SEEK_BAR_HIT_ZONE_HEIGHT: f32 = 30.0;
 
+    /// Volume bar hit zone height.
+    pub const VOLUME_BAR_HIT_ZONE_HEIGHT: f32 = 22.0;
+
     /// Space between the timeline hit zone and the transport buttons.
     pub const SEEK_BAR_SPACING: f32 = 8.0;
 

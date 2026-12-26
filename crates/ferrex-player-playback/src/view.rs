@@ -389,7 +389,10 @@ impl PlayerDomainState {
             min_height += SCALE_HEIGHT + player_controls::SEEK_BAR_SPACING;
         }
         if size.height < min_height * scale {
-            scrollable(controls).height(Length::Fill).into()
+            scrollable(controls)
+                .height(Length::Fill)
+                .style(theme::scrollable_dark)
+                .into()
         } else {
             controls
         }
@@ -435,7 +438,7 @@ impl PlayerDomainState {
     ) -> Element<'a, PlayerMessage> {
         let inset = (16.0 * scale).min(size.width / 4.0).min(size.height / 4.0);
         container(
-            container(scrollable(menu))
+            container(scrollable(menu).style(theme::scrollable_dark))
                 .max_width((size.width - 2.0 * inset).max(1.0))
                 .max_height((size.height - 2.0 * inset).max(1.0))
                 // Style the bounded viewport, not the translated long content.

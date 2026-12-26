@@ -135,7 +135,8 @@ impl PlayerDomainState {
                         ))
                     })
                     .size(16.0 * scale)
-                    .padding(10.0 * scale),
+                    .padding(10.0 * scale)
+                    .style(theme::text_input_dark),
             );
         }
         if let Some(pair) =
@@ -175,8 +176,7 @@ impl PlayerDomainState {
                 .padding(10.0 * scale);
                 let disabled = why.is_some();
                 query = query.style(move |theme, status| {
-                    let mut input =
-                        iced::widget::text_input::default(theme, status);
+                    let mut input = theme::text_input_dark(theme, status);
                     input.placeholder = Color::from_rgb8(146, 159, 164);
                     if disabled {
                         input.value = input.placeholder;
@@ -223,7 +223,13 @@ impl PlayerDomainState {
                 16.0 * scale,
                 false,
             ))
-            .style(move |_, status| story_button(primary, quiet, status))
+            .style(move |theme, status| {
+                if primary && status != button::Status::Disabled {
+                    theme::button_play(theme, status)
+                } else {
+                    story_button(false, quiet, status)
+                }
+            })
             .padding([10.0 * scale, 12.0 * scale])
             .width(Length::Fill)
             .on_press_maybe(
@@ -243,7 +249,8 @@ impl PlayerDomainState {
         let height =
             (size.height - 32.0 * scale).clamp(1.0, max_height * scale);
         let rows =
-            scrollable(body.padding(iced::Padding::ZERO.right(6.0 * scale)));
+            scrollable(body.padding(iced::Padding::ZERO.right(6.0 * scale)))
+                .style(theme::scrollable_dark);
         let contents: Element<'_, PlayerMessage> = if pinned {
             column![
                 header(story, title, scale, true),

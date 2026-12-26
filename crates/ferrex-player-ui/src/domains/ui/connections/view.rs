@@ -5,16 +5,23 @@ use super::{
 use crate::{
     common::ui_utils::lucide_font,
     domains::ui::{
-        theme::{self, MediaServerTheme},
+        theme::Scrollable,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
         widgets::optional_modal_scope,
     },
 };
+use ferrex_player_kit::{
+    Ink, Kit, attention, field, height, loading,
+    paint::{Mark, Paint, Side},
+    space, surface, tone, word,
+};
 use iced::{
     Alignment, Border, Color, Element, Length,
+    font::Weight,
     keyboard::{self, key::Named},
-    widget::{
-        Space, button, column, container, row, scrollable, text, text_input,
-    },
+    widget::{Row, Space, button, column, container, row, scrollable, text},
 };
 use lucide_icons::Icon;
 
@@ -22,25 +29,25 @@ mod cards;
 mod controls;
 use controls::{buttons, control};
 
-const ACCENT: Color = MediaServerTheme::ACCENT;
-const INK: Color = MediaServerTheme::TEXT_PRIMARY;
-const MUTED: Color = MediaServerTheme::TEXT_SECONDARY;
-const LINE: Color = Color::from_rgba8(147, 185, 193, 0.21);
+const INK: Color = word::TEXT;
+const MUTED: Color = word::SOFT;
+
+/// What shows a connection takes the accent that somebody chose.
+fn live() -> Color {
+    Kit::new(1.).ink(Ink::Live)
+}
 
 fn icon_text_with_size<'a>(icon: Icon, size: f32) -> iced::widget::Text<'a> {
     text(icon.unicode()).font(lucide_font()).size(size)
 }
 
 fn bold() -> iced::Font {
-    iced::Font {
-        weight: iced::font::Weight::Semibold,
-        ..iced::Font::with_name("Inter")
-    }
+    Kit::font(Weight::Semibold)
 }
 
 fn body(label: &str, size: f32) -> iced::widget::Text<'_> {
     text(label)
-        .font(iced::Font::with_name("Inter"))
+        .font(Kit::font(Weight::Normal))
         .size(size)
         .shaping(text::Shaping::Advanced)
 }
@@ -49,34 +56,26 @@ fn label_text(label: &str, size: f32) -> iced::widget::Text<'_> {
     body(label, size).font(bold())
 }
 
+/// A line or a block in one color.
 fn rule<'a>(
     width: impl Into<Length>,
-    height: f32,
+    height: impl Into<Length>,
     color: Color,
 ) -> Element<'a, UiMessage> {
-    container(Space::new())
+    surface(Paint::fill(color), Space::new())
         .width(width)
         .height(height)
-        .style(move |_| container::Style {
-            background: Some(color.into()),
-            border: iced::border::rounded(height / 2.),
-            ..Default::default()
-        })
         .into()
 }
 
-fn plate(radius: f32, selected: bool) -> container::Style {
+/// The ground of initials, of the number of a step and of the back of a poster.
+fn plate(selected: bool) -> container::Style {
     container::Style {
-        background: Some(
-            iced::gradient::Linear::new(iced::Radians(2.5))
-                .add_stop(0., Color::from_rgb8(30, 57, 68))
-                .add_stop(1., ferrex_player_kit::tone::PANEL)
-                .into(),
-        ),
+        background: Some(tone::RAISED.into()),
         border: Border {
-            radius: radius.into(),
-            color: if selected { ACCENT } else { LINE },
+            color: if selected { live() } else { tone::SEAM_STRONG },
             width: 1.,
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -118,21 +117,28 @@ fn kind(k: ConnectionKind) -> &'static str {
     }
 }
 
-fn keyboard(p: &Panel, current: usize, s: f32) -> Element<'_, UiMessage> {
-    let mut grid = column![
-        text("Find a title or person").size(22. * s).color(INK),
-        text(format!("{}▏", p.query))
-            .color(ACCENT)
-            .size(20. * s)
-            .shaping(text::Shaping::Advanced)
-    ]
-    .spacing(8. * s);
+fn keyboard<'a>(
+    state: &State,
+    p: &Panel,
+    current: usize,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let typed = text(format!("{}▏", p.query))
+        .color(INK)
+        .size(20. * s)
+        .shaping(text::Shaping::Advanced);
+    let typed = surface(Paint::well(), typed)
+        .padding([8. * s, 12. * s])
+        .width(Length::Fill)
+        .outline(tone::SEAM_STRONG);
+    let mut grid = column![typed].spacing(8. * s);
     for r in 0..4 {
         let mut keys = row![].spacing(5. * s);
         for col in 0..10 {
             let i = r * 10 + col;
             keys = keys.push(
                 controls::key(
+                    state,
                     KEYS[i],
                     current == i,
                     Message::Key(p.nonce, i),
@@ -146,9 +152,10 @@ fn keyboard(p: &Panel, current: usize, s: f32) -> Element<'_, UiMessage> {
     }
     grid.push(
         text("Press Back to keep typing in the search field.")
-            .color(MUTED)
+            .color(word::DIM)
             .size(14. * s),
     )
+    .padding([20. * s, 0.])
     .into()
 }
 
@@ -159,11 +166,12 @@ fn origin<'a>(
     wide: bool,
 ) -> Element<'a, UiMessage> {
     let page = &p.page;
+    let kit = Kit::new(s);
     let related = page.related();
     let mut title = column![].width(Length::Fill).spacing(7. * s);
     if related {
-        title = title
-            .push(label_text("What to watch after", 16. * s).color(ACCENT));
+        title =
+            title.push(label_text("What to watch after", 16. * s).color(MUTED));
     }
     title = title.push(
         label_text(&page.title, if wide { 35. } else { 28. } * s).color(INK),
@@ -179,61 +187,68 @@ fn origin<'a>(
         .width(Length::Fill)
         .spacing(9. * s);
     if let Some(notice) = &page.notice {
-        body = body.push(self::body(notice, 15. * s).color(ACCENT));
+        body = body.push(attention(&kit, notice, ""));
     }
     if let Some(hint) = &page.hint {
         let nonce = p.nonce;
         body = body.push(
-            text_input(hint, &p.query)
+            field::text(&kit, &p.query)
+                .icon(Icon::Search)
+                .placeholder(hint)
                 .id(Id::new(FIELD))
+                .width(Length::Fill)
                 .on_input(move |value| Message::Type(nonce, value).into())
-                .on_submit(Message::Submit(nonce).into())
-                .size(17. * s)
-                .padding(10. * s),
+                .on_submit(Message::Submit(nonce).into()),
         );
     }
-    if wide {
-        let mut index = column![].width(Length::Fill).spacing(3. * s);
-        for i in page.actions.clone() {
-            index = index.push(control(p, i, s, true));
-        }
-        if page.sections.iter().any(|g| g.selector.is_some()) {
-            index = index
-                .push(Space::new().height(12. * s))
-                .push(rule(Length::Fill, 1., LINE))
-                .push(
-                    container(
-                        text(format!(
-                            "CONNECTIONS   /   {:02}",
-                            page.sections.len()
-                        ))
-                        .font(bold())
-                        .size(13. * s)
-                        .color(ACCENT),
-                    )
-                    .padding([9. * s, 0.]),
-                );
-            for section in &page.sections {
-                if let Some(i) = section.selector {
-                    index = index.push(control(p, i, s, true));
-                }
+    if !wide && !page.actions.is_empty() {
+        body = body.push(buttons(state, p, page.actions.clone(), s));
+    }
+    let edge = space::EDGE * s;
+    let body = container(body).width(Length::Fill).padding(iced::Padding {
+        top: 20. * s,
+        right: edge,
+        bottom: 10. * s,
+        left: edge,
+    });
+    if !wide {
+        return body.into();
+    }
+    // The rows below reach both edges of their pane, and so do the lines
+    // between their groups.
+    let mut index = column![body].width(Length::Fill);
+    for i in page.actions.clone() {
+        index = index.push(control(state, p, i, s, true));
+    }
+    let group = |words: iced::widget::Text<'a>| {
+        column![
+            Space::new().height(12. * s),
+            rule(Length::Fill, 1., tone::SEAM),
+            container(words).padding([12. * s, edge])
+        ]
+    };
+    if page.sections.iter().any(|g| g.selector.is_some()) {
+        index = index.push(group(
+            text(format!("CONNECTIONS   /   {:02}", page.sections.len()))
+                .font(bold())
+                .size(13. * s)
+                .color(word::DIM),
+        ));
+        for section in &page.sections {
+            if let Some(i) = section.selector {
+                index = index.push(control(state, p, i, s, true));
             }
         }
-        body = body.push(index);
-        if let [section] = page.sections.as_slice()
-            && section.kind == ConnectionKind::Path
-            && !section.detail.is_empty()
-        {
-            body = body
-                .push(rule(Length::Fill, 1., LINE))
-                .push(self::body(&section.detail, 15. * s).color(MUTED));
-        }
-    } else if !page.actions.is_empty() {
-        body = body.push(buttons(p, page.actions.clone(), s));
     }
-    container(body)
-        .width(Length::Fill)
-        .padding([10. * s, 12. * s])
+    if let [section] = page.sections.as_slice()
+        && section.kind == ConnectionKind::Path
+        && !section.detail.is_empty()
+    {
+        let detail = self::body(&section.detail, 15. * s).color(MUTED);
+        index = index.push(group(detail));
+    }
+    index
+        .padding(iced::Padding::default().bottom(24. * s))
         .into()
 }
 
@@ -249,8 +264,8 @@ fn results<'a>(state: &State, p: &'a Panel, s: f32) -> Element<'a, UiMessage> {
     if !p.page.coverage.is_empty() {
         body = body.push(
             column![
-                rule(Length::Fill, 1., LINE),
-                self::body(&p.page.coverage, 14. * s).color(MUTED)
+                rule(Length::Fill, 1., tone::SEAM),
+                self::body(&p.page.coverage, 14. * s).color(word::DIM)
             ]
             .spacing(9. * s),
         );
@@ -262,31 +277,32 @@ fn results<'a>(state: &State, p: &'a Panel, s: f32) -> Element<'a, UiMessage> {
         0.
     };
     let body = body.padding(iced::Padding {
-        left: (12. + shift) * s,
-        right: (14. - shift) * s,
-        top: 8. * s,
+        left: (space::EDGE + shift) * s,
+        right: (space::EDGE - shift) * s,
+        top: if wide { 20. } else { 8. } * s,
         bottom: 24. * s,
     });
     if wide {
         row![
-            scrollable(
-                container(origin(state, p, s, true)).padding([0., 6. * s])
-            )
-            .id(Id::from(INDEX_SCROLL))
-            .height(Length::Fill)
-            .width(Length::FillPortion(34)),
+            scrollable(origin(state, p, s, true))
+                .id(Id::from(INDEX_SCROLL))
+                .height(Length::Fill)
+                .width(Length::FillPortion(34))
+                .style(Scrollable::style()),
+            rule(1., Length::Fill, tone::SEAM),
             scrollable(body)
                 .id(Id::from(SCROLL))
                 .height(Length::Fill)
-                .width(Length::FillPortion(66)),
+                .width(Length::FillPortion(66))
+                .style(Scrollable::style()),
         ]
-        .spacing(5. * s)
         .into()
     } else {
         scrollable(column![origin(state, p, s, false), body].spacing(8. * s))
             .id(Id::from(SCROLL))
             .height(Length::Fill)
             .width(Length::Fill)
+            .style(Scrollable::style())
             .into()
     }
 }
@@ -336,8 +352,8 @@ fn stage<'a>(
             .style(|_| container::Style {
                 background: Some(
                     iced::gradient::Linear::new(iced::Radians(2.42))
-                        .add_stop(0., Color::from_rgb8(22, 45, 54))
-                        .add_stop(0.75, MediaServerTheme::BACKGROUND)
+                        .add_stop(0., tone::HOVER)
+                        .add_stop(0.75, tone::CANVAS)
                         .into()
                 ),
                 ..Default::default()
@@ -352,23 +368,16 @@ fn stage<'a>(
                 .opacity(if landscape { 0.32 } else { 0.07 }),
         );
     }
+    let veil = if landscape { 0.8 } else { 0.72 };
     scene
         .push(container(content).center(Length::Fill).style(move |_| {
             container::Style {
                 background: Some(
                     iced::gradient::Linear::new(iced::Radians::PI)
-                        .add_stop(0., Color::from_rgba8(4, 10, 15, 0.84))
-                        .add_stop(
-                            0.23,
-                            Color::from_rgba8(
-                                5,
-                                12,
-                                18,
-                                if landscape { 0.8 } else { 0.72 },
-                            ),
-                        )
-                        .add_stop(0.66, Color::from_rgba8(5, 12, 18, 0.94))
-                        .add_stop(1., MediaServerTheme::BACKGROUND)
+                        .add_stop(0., tone::CANVAS.scale_alpha(0.84))
+                        .add_stop(0.23, tone::CANVAS.scale_alpha(veil))
+                        .add_stop(0.66, tone::CANVAS.scale_alpha(0.94))
+                        .add_stop(1., tone::CANVAS)
                         .into(),
                 ),
                 ..Default::default()
@@ -377,58 +386,55 @@ fn stage<'a>(
         .into()
 }
 
+/// The bar on top of the page goes over the whole window.
+fn bar<'a>(content: Row<'a, UiMessage>, s: f32) -> Element<'a, UiMessage> {
+    surface(Paint::fill(tone::TRACK), content.align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Kit::new(s).px(height::HEADER))
+        .align_y(Alignment::Center)
+        .padding(iced::Padding::default().bottom(1.))
+        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .into()
+}
+
 fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
     let s = scale(state);
     let compact = state.window_size.width < 600. * s;
-    let content: Element<'_, UiMessage> = if let Some(key) = p.key {
-        keyboard(p, key, s)
-    } else {
-        let mut mark = row![].spacing(9. * s).align_y(Alignment::Center);
+    let name = |words| {
+        let mut name = row![].spacing(9. * s).align_y(Alignment::Center);
         if !compact {
-            mark = mark.push(
-                icon_text_with_size(Icon::Waypoints, 22. * s).color(ACCENT),
-            );
+            let sign = icon_text_with_size(Icon::Waypoints, 20. * s);
+            name = name.push(sign.color(live()));
         }
-        let header = row![
-            control(p, 0, s, false),
-            container(
-                mark.push(
-                    label_text(
-                        "Connections",
-                        if compact { 16. } else { 19. } * s
-                    )
-                    .color(INK)
-                )
-            )
-            .center_x(Length::Fill),
-            control(p, 1, s, false)
-        ]
-        .align_y(Alignment::Center);
-        let body: Element<'_, UiMessage> = if p.loading {
-            container(
-                column![
-                    icon_text_with_size(Icon::Waypoints, 36. * s).color(ACCENT),
-                    self::body("Checking your library…", 18. * s).color(MUTED),
-                ]
-                .spacing(16. * s)
-                .align_x(Alignment::Center),
-            )
-            .center(Length::Fill)
-            .into()
+        container(name.push(label_text(words, 17. * s).color(INK)))
+            .width(Length::Fill)
+            .padding([0., 14. * s])
+    };
+    let (bar, content) = if let Some(key) = p.key {
+        let title = row![name("Find a title or person")];
+        (bar(title, s), keyboard(state, p, key, s))
+    } else {
+        let seam = || rule(1., Length::Fill, tone::SEAM);
+        let title = row![
+            controls::cell(state, p, 0, s),
+            seam(),
+            name("Connections"),
+            seam(),
+            controls::cell(state, p, 1, s)
+        ];
+        let content: Element<'a, UiMessage> = if p.loading {
+            loading(&Kit::new(s), "Checking your library…", "").into()
         } else {
             results(state, p, s)
         };
-        column![header, body].spacing(10. * s).into()
+        (bar(title, s), content)
     };
     let page = container(content)
         .width(Length::Fill)
         .height(Length::Fill)
         .max_width(1320. * s)
-        .padding(if compact {
-            [6. * s, 9. * s]
-        } else {
-            [20. * s, 36. * s]
-        });
+        .padding([0., if compact { 0. } else { 36. * s }]);
+    let page = column![bar, container(page).center_x(Length::Fill)];
     stage(state, p, page.into())
 }
 
@@ -441,7 +447,7 @@ pub(crate) fn detail_art(
     s: f32,
 ) -> Element<'static, UiMessage> {
     let mut mark =
-        row![icon_text_with_size(Icon::Waypoints, 18. * s).color(ACCENT)]
+        row![icon_text_with_size(Icon::Waypoints, 18. * s).color(live())]
             .spacing(7. * s)
             .align_y(Alignment::Center);
     if width >= 145. * s {
@@ -449,8 +455,12 @@ pub(crate) fn detail_art(
     }
     let badge = container(mark).padding([7. * s, 10. * s]).style(move |_| {
         container::Style {
-            background: Some(Color::from_rgba8(6, 15, 23, 0.9).into()),
-            border: iced::border::rounded(18. * s),
+            background: Some(tone::CANVAS.scale_alpha(0.9).into()),
+            border: Border {
+                color: tone::SEAM_STRONG,
+                width: 1.,
+                ..Default::default()
+            },
             ..Default::default()
         }
     });

@@ -60,7 +60,6 @@ pub(super) fn origin_cover(
             .reduce_motion(state.domains.settings.display.reduce_poster_motion)
             .rotation_y(angle)
             .item_identity(format!("connections-source-{}", p.nonce))
-            .radius(5. * s)
             .priority(Priority::Visible)
             .context_menu(false)
             .hover_scale_enabled(false)
@@ -79,22 +78,17 @@ fn initials(title: &str) -> String {
 }
 
 fn monogram<'a>(item: &Card, s: f32) -> Element<'a, UiMessage> {
-    let content: Element<'_, UiMessage> = if item.work {
+    let content = if item.work {
         icon_text_with_size(Icon::Film, 23. * s)
-            .color(ACCENT)
-            .into()
     } else {
         text(initials(&item.title))
             .shaping(text::Shaping::Advanced)
             .font(bold())
             .size(16. * s)
-            .color(ACCENT)
-            .into()
     };
-    let radius = if item.work { 9. } else { 25. };
-    container(content)
+    container(content.color(MUTED))
         .center(48. * s)
-        .style(move |_| plate(radius * s, false))
+        .style(|_| plate(false))
         .into()
 }
 
@@ -179,7 +173,6 @@ fn poster<'a>(
             .with_animation_config(&state.runtime_config.animation_config())
             .reduce_motion(state.domains.settings.display.reduce_poster_motion)
             .rotation_y(t * std::f32::consts::PI)
-            .radius(6. * s)
             .priority(Priority::Visible)
             .item_identity(format!(
                 "connections-{}-{}",
@@ -192,7 +185,7 @@ fn poster<'a>(
     } else {
         let mark: Element<'_, UiMessage> = if t >= 0.5 {
             icon_text_with_size(Icon::Waypoints, 32. * s)
-                .color(ACCENT)
+                .color(live())
                 .into()
         } else {
             text(initials(&item.title))
@@ -206,7 +199,7 @@ fn poster<'a>(
             .center_x(panel_width)
             .center_y(height)
             .clip(true)
-            .style(move |_| plate(7. * s, t >= 0.5))
+            .style(move |_| plate(t >= 0.5))
             .into()
     };
     let centered = container(face).center_x(width).center_y(height);
@@ -227,7 +220,7 @@ fn poster<'a>(
 
 fn evidence(value: &str, ink: Color, s: f32) -> Element<'_, UiMessage> {
     row![
-        rule(6. * s, 6. * s, ACCENT),
+        rule(6. * s, 6. * s, live()),
         body(value, 15. * s).color(ink).width(Length::Fill),
     ]
     .spacing(9. * s)
@@ -256,12 +249,12 @@ fn film<'a>(
     for reason in &item.reasons {
         if let Some(source) = p.page.evidence_source(item, reason) {
             let parts: Vec<text::Span<'_, ()>> = vec![
-                iced::widget::span(source).color(ACCENT).font(bold()),
+                iced::widget::span(source).color(live()).font(bold()),
                 iced::widget::span(&reason[source.len()..]).color(INK),
             ];
             caption = caption.push(
                 iced::widget::rich_text(parts)
-                    .font(iced::Font::with_name("Inter"))
+                    .font(Kit::font(Weight::Normal))
                     .size(15. * s),
             );
         } else {
@@ -274,6 +267,7 @@ fn film<'a>(
     };
     if layout == Layout::Feature {
         caption = caption.push(Space::new().height(5. * s)).push(buttons(
+            state,
             p,
             item.front.clone(),
             s,
@@ -296,7 +290,7 @@ fn film<'a>(
     let mut tile = column![copy].width(Length::Fill);
     if !item.front.is_empty() {
         tile = tile.push(
-            container(buttons(p, item.front.clone(), s))
+            container(buttons(state, p, item.front.clone(), s))
                 .padding([6. * s, 9. * s]),
         );
     }
@@ -319,7 +313,7 @@ fn credit_step<'a>(
         .width(Length::Fill)
         .spacing(3. * s);
     if !item.subtitle.is_empty() {
-        let ink = if item.art.is_none() { ACCENT } else { MUTED };
+        let ink = if item.art.is_none() { live() } else { MUTED };
         words = words.push(body(&item.subtitle, 15. * s).color(ink));
     }
     for reason in &item.reasons {
@@ -336,14 +330,14 @@ fn credit_step<'a>(
         .spacing(12. * s)
         .align_y(Alignment::Center);
     if inline {
-        heading = heading.push(control(p, item.front.start, s, false));
+        heading = heading.push(control(state, p, item.front.start, s, false));
     }
     let mut tile = column![heading]
         .width(Length::Fill)
         .spacing(4. * s)
         .padding(7. * s);
     if !inline && !item.front.is_empty() {
-        tile = tile.push(buttons(p, item.front.clone(), s));
+        tile = tile.push(buttons(state, p, item.front.clone(), s));
     }
     let size = if wide { 34. } else { 28. } * s;
     let content = row![Space::new().width(size), tile]
@@ -354,22 +348,14 @@ fn credit_step<'a>(
             text(format!("{:02}", index + 1))
                 .font(bold())
                 .size(14. * s)
-                .color(ACCENT)
+                .color(MUTED)
         )
         .center(size)
-        .style(move |_| plate(size / 2., false))
+        .style(|_| plate(false))
     ]
     .align_x(Alignment::Center);
     if !ends {
-        track = track.push(
-            container(Space::new())
-                .height(Length::Fill)
-                .width(1.7 * s)
-                .style(|_| container::Style {
-                    background: Some(ACCENT.into()),
-                    ..Default::default()
-                }),
-        );
+        track = track.push(rule(Kit::new(s).px(2.), Length::Fill, live()));
     }
     stack![content, track].into()
 }
@@ -389,7 +375,7 @@ fn connector<'a>(
     };
     row![
         Space::new().width(left),
-        column![rule(7. * s, 7. * s, ACCENT), rule(2. * s, 11. * s, ACCENT)]
+        column![rule(7. * s, 7. * s, live()), rule(2. * s, 11. * s, live())]
             .align_x(Alignment::Center),
         Space::new().width(right)
     ]
@@ -397,6 +383,7 @@ fn connector<'a>(
 }
 
 fn reverse<'a>(
+    state: &State,
     p: &'a Panel,
     section: &'a Section,
     item: &'a Card,
@@ -411,16 +398,17 @@ fn reverse<'a>(
     if p.page.title != section.title {
         panel = panel.push(body(&p.page.title, 15. * s).color(MUTED));
     }
-    panel = panel.push(evidence(&section.title, ACCENT, s));
+    panel = panel.push(evidence(&section.title, live(), s));
     if !item.names_destination {
         panel = panel.push(label_text(&item.title, 21. * s).color(INK));
     }
-    panel =
-        panel.push(controls::action_row(p, item.reverse.clone(), s, 16. * s));
+    let actions = item.reverse.clone();
+    panel = panel.push(controls::action_row(state, p, actions, s, 16. * s));
+    let line = Mark::new(Side::Top, Kit::new(s).px(2.), live());
+    let paint = Paint::fill(tone::PANEL).mark(Some(line));
     column![
         connector(column, width, s),
-        rule(Length::Fill, 1.5 * s, ACCENT),
-        panel
+        surface(paint, panel).width(Length::Fill)
     ]
     .into()
 }
@@ -452,12 +440,12 @@ pub(super) fn chapter<'a>(
             text(format!("{:02}", index + 1))
                 .font(bold())
                 .size(14. * s)
-                .color(ACCENT),
+                .color(word::DIM),
         );
     }
     heading = heading
-        .push(rule(26. * s, 2. * s, ACCENT))
-        .push(label_text(lead, 13. * s).color(ACCENT));
+        .push(rule(26. * s, 2. * s, live()))
+        .push(label_text(lead, 13. * s).color(word::DIM));
     let path = section.kind == ConnectionKind::Path;
     let single_path = path && wide && p.page.sections.len() == 1;
     let mut group = column![].width(Length::Fill).spacing(8. * s);
@@ -502,15 +490,16 @@ pub(super) fn chapter<'a>(
                 .as_ref()
                 .filter(|_| !pair)
                 .map(|art| layout.width(state, art, s));
-            line = line.push(reverse(p, section, item, column, width, s));
+            line =
+                line.push(reverse(state, p, section, item, column, width, s));
         }
         group = group.push(line);
     }
     if !section.controls.is_empty() {
         if !section.cards.is_empty() {
-            group = group.push(rule(Length::Fill, 1., LINE));
+            group = group.push(rule(Length::Fill, 1., tone::SEAM));
         }
-        group = group.push(buttons(p, section.controls.clone(), s));
+        group = group.push(buttons(state, p, section.controls.clone(), s));
     }
     group.into()
 }

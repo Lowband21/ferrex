@@ -22,89 +22,95 @@ fn action_icon(command: &Command) -> Option<Icon> {
     })
 }
 
-fn style(
-    focused: bool,
-    selected: bool,
-    primary: bool,
-    scale: f32,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let hover =
-            matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let accent = theme.palette().primary;
-        button::Style {
-            background: Some(
-                if focused {
-                    accent
-                } else if hover {
-                    Color::from_rgb8(42, 69, 78)
-                } else if primary {
-                    MediaServerTheme::CARD_HOVER
-                } else {
-                    Color::TRANSPARENT
-                }
-                .into(),
-            ),
-            text_color: if focused {
-                theme::accent_foreground(accent)
-            } else if selected {
-                ACCENT
-            } else {
-                INK
-            },
-            border: Border {
-                radius: (8. * scale).into(),
-                width: if focused {
-                    1.8 * scale
-                } else if hover {
-                    1. * scale
-                } else {
-                    0.
-                },
-                color: if focused { INK } else { accent },
-            },
-            ..Default::default()
-        }
+/// Television has controls of its own, made to be read from the couch.
+fn look(state: &State) -> ControlStyle {
+    let sizes = &state.domains.ui.state.size_provider;
+    if state.interface_mode.is_tenfoot() {
+        ControlStyle::couch(sizes)
+    } else {
+        ControlStyle::desktop(sizes)
     }
 }
 
-pub(super) fn key(
-    label: &str,
+/// The page itself knows where the keyboard or the remote is.
+fn focus(focused: bool) -> ControlState {
+    ControlState {
+        focused,
+        ..Default::default()
+    }
+}
+
+pub(super) fn key<'a>(
+    state: &State,
+    label: &'a str,
     focused: bool,
     press: Message,
     scale: f32,
-) -> iced::widget::Button<'_, UiMessage> {
+) -> iced::widget::Button<'a, UiMessage> {
     button(container(label_text(label, 15. * scale)).center_x(Length::Fill))
         .on_press(press.into())
-        .style(style(focused, false, true, scale))
+        .style(look(state).button(ControlRole::Secondary, focus(focused)))
 }
 
-pub(super) fn control(
-    p: &Panel,
+/// An end of the bar, as tall as the bar.
+pub(super) fn cell<'a>(
+    state: &State,
+    p: &'a Panel,
+    i: usize,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let (label, command) = &p.page.choices[i];
+    let role = ControlRole::Quiet;
+    let sign = action_icon(command);
+    let contents = row![]
+        .push(sign.map(|icon| icon_text_with_size(icon, 16. * s)))
+        .push(body(label, 15. * s).font(role.font()))
+        .spacing(8. * s)
+        .align_y(Alignment::Center);
+    container(
+        button(container(contents).center_y(Length::Fill))
+            .height(Length::Fill)
+            .padding([0., 14. * s])
+            .on_press(Message::Press(p.nonce, i).into())
+            .style(look(state).button(role, focus(p.trail.focus == i))),
+    )
+    .id(control_id(i))
+    .into()
+}
+
+pub(super) fn control<'a>(
+    state: &State,
+    p: &'a Panel,
     i: usize,
     s: f32,
     fill: bool,
-) -> Element<'_, UiMessage> {
-    action(p, i, s, fill, 0.)
+) -> Element<'a, UiMessage> {
+    action(state, p, i, s, fill, 0.)
 }
 
-fn action(
-    p: &Panel,
+fn action<'a>(
+    state: &State,
+    p: &'a Panel,
     i: usize,
     s: f32,
     fill: bool,
     bottom: f32,
-) -> Element<'_, UiMessage> {
+) -> Element<'a, UiMessage> {
     let (label, command) = &p.page.choices[i];
-    let focused = p.trail.focus == i;
+    let role = match command {
+        Command::Search => ControlRole::Primary,
+        Command::Open(_) | Command::Refresh => ControlRole::Secondary,
+        _ => ControlRole::Quiet,
+    };
     let mut contents = row![].spacing(8. * s).align_y(Alignment::Center);
     let mut selected = false;
     if let Command::Section(section) = command {
         selected = p.trail.section == *section;
         contents = contents.push(
             text(format!("{:02}", section + 1))
-                .font(bold())
-                .size(13. * s),
+                .font(role.font())
+                .size(13. * s)
+                .color(if selected { live() } else { word::DIM }),
         );
     } else if let Some(icon) = action_icon(command) {
         contents = contents.push(icon_text_with_size(icon, 16. * s));
@@ -115,47 +121,64 @@ fn action(
         label.as_str()
     };
     let width = if fill { Length::Fill } else { Length::Shrink };
-    contents = contents.push(label_text(title, 15. * s).width(width));
+    contents =
+        contents.push(body(title, 15. * s).font(role.font()).width(width));
     if selected {
-        contents =
-            contents.push(icon_text_with_size(Icon::ChevronRight, 16. * s));
+        let sign = icon_text_with_size(Icon::ChevronRight, 16. * s);
+        contents = contents.push(sign.color(live()));
     }
-    let primary = matches!(
-        command,
-        Command::Open(_) | Command::Search | Command::Refresh
-    );
-    container(
-        button(contents)
-            .width(width)
-            .padding([if fill { 8. } else { 10. } * s, 11. * s])
-            .on_press(Message::Press(p.nonce, i).into())
-            .style(style(focused, selected, primary, s)),
-    )
-    .width(width)
-    .padding(iced::Padding::default().bottom(bottom))
-    .id(control_id(i))
-    .into()
+    let style = look(state).button(role, focus(p.trail.focus == i));
+    // A row of the index goes from edge to edge. Its words begin where those
+    // above it do.
+    let padding = if fill { [8., space::EDGE] } else { [10., 11.] };
+    let control = button(contents)
+        .width(width)
+        .padding(padding.map(|room| room * s))
+        .on_press(Message::Press(p.nonce, i).into())
+        .style(move |theme, status| {
+            let style = style(theme, status);
+            // What is chosen shows on the surface below it.
+            let background = style.background.filter(|_| !selected);
+            button::Style {
+                background,
+                ..style
+            }
+        });
+    let kit = Kit::new(s);
+    let paint = if selected {
+        let mark = Mark::new(Side::Left, kit.px(3.), kit.mark());
+        Paint::fill(tone::SELECTED).mark(Some(mark))
+    } else {
+        Paint::none()
+    };
+    container(surface(paint, control).width(width))
+        .width(width)
+        .padding(iced::Padding::default().bottom(bottom))
+        .id(control_id(i))
+        .into()
 }
 
-pub(super) fn buttons(
-    p: &Panel,
+pub(super) fn buttons<'a>(
+    state: &State,
+    p: &'a Panel,
     range: std::ops::Range<usize>,
     s: f32,
-) -> Element<'_, UiMessage> {
-    action_row(p, range, s, 0.)
+) -> Element<'a, UiMessage> {
+    action_row(state, p, range, s, 0.)
 }
 
 // Include the panel inset in the measured focus rectangle to leave space
 // below the selected control when it scrolls into view.
-pub(super) fn action_row(
-    p: &Panel,
+pub(super) fn action_row<'a>(
+    state: &State,
+    p: &'a Panel,
     range: std::ops::Range<usize>,
     s: f32,
     bottom: f32,
-) -> Element<'_, UiMessage> {
+) -> Element<'a, UiMessage> {
     let mut actions = row![].spacing(5. * s);
     for i in range {
-        actions = actions.push(action(p, i, s, false, bottom));
+        actions = actions.push(action(state, p, i, s, false, bottom));
     }
     actions.wrap().into()
 }

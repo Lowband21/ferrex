@@ -30,6 +30,7 @@ use iced::{
     },
 };
 use lucide_icons::Icon;
+use std::borrow::Cow;
 
 mod story;
 
@@ -59,6 +60,10 @@ pub fn story_choice<'a>(
         StoryAction::Back => Icon::ArrowLeft,
         StoryAction::Disable => Icon::Settings,
         StoryAction::Enable => Icon::Play,
+        StoryAction::ConfirmErase
+        | StoryAction::Edit(crate::story::EditAction::Confirm) => {
+            return label.color(theme::DELETES).into();
+        }
         _ => return label.into(),
     };
     row![icon_text(icon).size(size), label]
@@ -77,7 +82,6 @@ fn story_button(
         return button::Style {
             background: Some(Color::from_rgb8(22, 31, 38).into()),
             text_color: Color::from_rgb8(146, 159, 164),
-            border: iced::Border::default().rounded(5),
             ..Default::default()
         };
     }
@@ -100,7 +104,6 @@ fn story_button(
         } else {
             Color::WHITE
         },
-        border: iced::Border::default().rounded(5),
         ..Default::default()
     }
 }
@@ -145,6 +148,9 @@ pub fn lineup_entry<'a, Message: 'a>(
     let muted = Color::from_rgb8(184, 201, 206);
     let current = entry.is_current;
     let accent = theme::accent();
+    let ordinal = format!("{ordinal:02}");
+    // No digit is wider than this, so the titles begin below each other.
+    let digits = 10. * ordinal.len() as f32 * scale;
     let mut details = column![
         text(entry.item.title.clone())
             .size(18. * scale)
@@ -157,13 +163,16 @@ pub fn lineup_entry<'a, Message: 'a>(
     .width(Length::Fill);
     if current && let Some(progress) = entry.progress_bp {
         details = details.push(
-            progress_bar(0.0..=10_000.0, progress as f32).girth(3. * scale),
+            progress_bar(0.0..=10_000.0, progress as f32)
+                .girth(3. * scale)
+                .style(theme::progress),
         );
     }
     container(
         row![
-            text(format!("{ordinal:02}"))
+            text(ordinal)
                 .size(15. * scale)
+                .width(Length::Fixed(digits))
                 .color(if current { accent } else { muted }),
             details
         ]
@@ -189,6 +198,31 @@ pub fn lineup_entry<'a, Message: 'a>(
         ..Default::default()
     })
     .into()
+}
+
+/// Explains a control while the pointer is over it.
+fn hinted<'a>(
+    control: impl Into<Element<'a, PlayerMessage>>,
+    words: impl Into<Cow<'static, str>>,
+    side: tooltip::Position,
+    scale: f32,
+) -> Element<'a, PlayerMessage> {
+    let words: Cow<'static, str> = words.into();
+    tooltip(control, text(words).size(16.0 * scale), side)
+        .gap(4.0 * scale)
+        .padding(6.0 * scale)
+        .style(theme::container_tip)
+        .into()
+}
+
+/// A command in the bar of a panel.
+fn panel_button(
+    label: &'static str,
+    scale: f32,
+) -> iced::widget::Button<'static, PlayerMessage> {
+    button(text(label).size(16.0 * scale))
+        .padding([8.0 * scale, 12.0 * scale])
+        .style(theme::button_player)
 }
 
 /// Helper function to create a control button with icon
@@ -220,39 +254,29 @@ fn labelled_icon_button(
     icon: Icon,
     message: Option<PlayerMessage>,
     scale: f32,
-    label: impl Into<std::borrow::Cow<'static, str>>,
+    label: impl Into<Cow<'static, str>>,
 ) -> Element<'static, PlayerMessage, Theme, iced::Renderer> {
-    let label: std::borrow::Cow<'static, str> = label.into();
-    let btn: iced::widget::Button<
-        'static,
-        PlayerMessage,
-        Theme,
-        iced::Renderer,
-    > = button(
-        container(icon_text(icon).size(20.0 * scale)).center(40. * scale),
-    )
-    .style(
-        theme::button_transparent
-            as fn(&iced::Theme, button::Status) -> button::Style,
-    );
-
-    tooltip(
-        btn.on_press_maybe(message).padding(0),
-        text(label).size(16.0 * scale),
-        tooltip::Position::Top,
-    )
-    .into()
+    // There is no room above the header, where the words would cover the sign.
+    let side = match icon {
+        Icon::ArrowLeft | Icon::House | Icon::Maximize2 | Icon::Minimize2 => {
+            tooltip::Position::Bottom
+        }
+        _ => tooltip::Position::Top,
+    };
+    let sign = container(icon_text(icon).size(20.0 * scale));
+    let control = button(sign.center(40. * scale))
+        .style(theme::button_transparent)
+        .on_press_maybe(message)
+        .padding(0);
+    hinted(control, label, side, scale)
 }
 
 fn scale_slider(mut style: slider::Style, scale: f32) -> slider::Style {
     style.rail.width *= scale;
-    style.handle.border_width *= scale;
-    style.rail.border.radius.top_left *= scale;
-    style.rail.border.radius.top_right *= scale;
-    style.rail.border.radius.bottom_left *= scale;
-    style.rail.border.radius.bottom_right *= scale;
-    if let slider::HandleShape::Circle { radius } = &mut style.handle.shape {
-        *radius *= scale;
+    if let slider::HandleShape::Rectangle { width, .. } =
+        &mut style.handle.shape
+    {
+        *width = (f32::from(*width) * scale).round() as u16;
     }
     style
 }
@@ -355,16 +379,6 @@ impl PlayerDomainState {
             )
         })
         .into()
-    }
-    pub fn build_settings_panel(&self) -> Element<'_, PlayerMessage> {
-        container(self.build_settings_panel_at_scale(1.0))
-            .style(theme::container_settings_panel)
-            .into()
-    }
-    pub fn build_subtitle_menu(&self) -> Element<'_, PlayerMessage> {
-        container(self.build_subtitle_menu_at_scale(1.0))
-            .style(theme::container_subtitle_menu)
-            .into()
     }
 
     /// Build the full controls overlay
@@ -569,16 +583,16 @@ impl PlayerDomainState {
         {
             let fraction =
                 (self.last_valid_position / duration).clamp(0., 1.) as f32;
-            return progress_bar(0.0..=1.0, fraction).girth(4. * scale).into();
+            return progress_bar(0.0..=1.0, fraction)
+                .girth(4. * scale)
+                .style(theme::progress)
+                .into();
         }
         if !duration.is_finite() || duration <= 0.0 {
-            return container(Space::new().height(4.0 * scale))
-                .width(Length::Fill)
-                .style(|theme| {
-                    theme::container_seek_bar_background(theme, false)
-                })
-                .padding([13.0 * scale, 0.0])
-                .into();
+            let rail = progress_bar(0.0..=1.0, 0.0)
+                .girth(4.0 * scale)
+                .style(theme::progress);
+            return container(rail).padding([13.0 * scale, 0.0]).into();
         }
         slider(
             0.0..=duration,
@@ -598,11 +612,11 @@ impl PlayerDomainState {
     pub fn queue_panel(&self, scale: f32) -> Element<'_, PlayerMessage, Theme> {
         if let Some(token) = self.reviewing_lineup_end() {
             let actions = row![
-                button(text("Cancel").size(16. * scale))
+                panel_button("Cancel", scale)
                     .padding([10. * scale, 18. * scale])
                     .on_press(PlayerMessage::CancelLineupEnd(token)),
-                button(text("Skip last title").size(16. * scale))
-                    .style(theme::button_player)
+                panel_button("Skip last title", scale)
+                    .style(theme::button_play)
                     .padding([10. * scale, 18. * scale])
                     .on_press(PlayerMessage::FinishLineup(token)),
             ]
@@ -613,13 +627,25 @@ impl PlayerDomainState {
                 text("Skipping ends this lineup without marking the title as watched.").size(17. * scale).style(theme::text_muted),
                 actions
             ].spacing(16. * scale);
-            return container(scrollable(question))
-                .padding(20. * scale)
-                .width(Length::Fixed(520. * scale))
-                .height(Length::Fill)
-                .style(theme::container_settings_panel)
-                .into();
+            return container(
+                scrollable(question).style(theme::scrollable_dark),
+            )
+            .padding(20. * scale)
+            .width(Length::Fixed(520. * scale))
+            .height(Length::Fill)
+            .style(theme::container_settings_panel)
+            .into();
         }
+        let next_turn = self.skip_turn_id().map(|id| {
+            panel_button("Next turn", scale)
+                .on_press(PlayerMessage::SkipChannelTurn(id))
+        });
+        let skip_last = self.last_title_id().map(|id| {
+            panel_button("Skip last title", scale)
+                .on_press(PlayerMessage::ReviewLineupEnd(id))
+        });
+        let close =
+            panel_button("Close", scale).on_press(PlayerMessage::ToggleQueue);
         let mut content = column![
             row![
                 text(
@@ -630,15 +656,9 @@ impl PlayerDomainState {
                 )
                 .size(24.0 * scale)
                 .width(Length::Fill),
-                self.skip_turn_id().map(|id| button(text("Next turn"))
-                    .on_press(PlayerMessage::SkipChannelTurn(id))),
-                self.last_title_id().map(|id| button(
-                    text("Skip last title").size(16. * scale)
-                )
-                .padding([8. * scale, 12. * scale])
-                .style(theme::button_player)
-                .on_press(PlayerMessage::ReviewLineupEnd(id))),
-                button(text("Close")).on_press(PlayerMessage::ToggleQueue)
+                next_turn,
+                skip_last,
+                close
             ]
             .spacing(8.0 * scale)
             .align_y(Alignment::Center)
@@ -691,7 +711,8 @@ impl PlayerDomainState {
                 {
                     details = details.push(
                         progress_bar(0.0..=10_000.0, progress as f32)
-                            .girth(3.0 * scale),
+                            .girth(3.0 * scale)
+                            .style(theme::progress),
                     );
                 }
                 entries = entries.push(
@@ -711,19 +732,23 @@ impl PlayerDomainState {
                         .width(Length::Fill),
                 );
             }
-            content = content.push(scrollable(entries).height(Length::Fill));
+            content = content.push(
+                scrollable(entries)
+                    .height(Length::Fill)
+                    .style(theme::scrollable_dark),
+            );
             if queue.offset > 0
                 || queue.offset + (queue.entries.len() as u32)
                     < queue.facts.total_entries
             {
                 content = content.push(row![
-                    button(text("Earlier")).on_press_maybe(
+                    panel_button("Earlier", scale).on_press_maybe(
                         (queue.offset > 0).then(|| PlayerMessage::QueuePage(
                             queue.offset.saturating_sub(256)
                         ))
                     ),
                     Space::new().width(Length::Fill),
-                    button(text("Later")).on_press_maybe(
+                    panel_button("Later", scale).on_press_maybe(
                         (queue.offset + (queue.entries.len() as u32)
                             < queue.facts.total_entries)
                             .then(|| PlayerMessage::QueuePage(
@@ -806,7 +831,7 @@ impl PlayerDomainState {
                 ),
                 scale
             ),
-            tooltip(
+            hinted(
                 button(
                     container(
                         text(if self.is_playing() {
@@ -820,19 +845,15 @@ impl PlayerDomainState {
                     .center(play_size)
                 )
                 .on_press(PlayerMessage::PlayPause)
-                .style(move |theme, status| {
-                    let mut style = theme::button_play(theme, status);
-                    style.border.radius = (play_size / 2.).into();
-                    style
-                })
+                .style(theme::button_play)
                 .padding(0),
-                text(if self.is_playing() {
+                if self.is_playing() {
                     "Pause (Space)"
                 } else {
                     "Play (Space)"
-                })
-                .size(16.0 * scale),
+                },
                 tooltip::Position::Top,
+                scale,
             ),
             icon_button(
                 Icon::FastForward,
@@ -874,13 +895,13 @@ impl PlayerDomainState {
             } else {
                 80.0 * scale
             }))
-            .height(22.0 * scale)
+            .height(player_controls::VOLUME_BAR_HIT_ZONE_HEIGHT * scale)
             .style(move |theme, status| {
                 scale_slider(theme::slider_volume(theme, status), scale)
             });
         let shown = self.show_quality_scale;
         let quality = self.quality_scale().map(|_| {
-            tooltip(
+            hinted(
                 button(
                     container(icon_text(Icon::Gauge).size(20. * scale))
                         .center(40. * scale),
@@ -894,8 +915,9 @@ impl PlayerDomainState {
                     style
                 })
                 .padding(0),
-                text("Quality").size(16.0 * scale),
+                "Quality",
                 tooltip::Position::Top,
+                scale,
             )
         });
         let about = self.has_film_details().then(|| {
@@ -943,7 +965,7 @@ impl PlayerDomainState {
             ),
             volume,
             Space::new().width(6. * scale),
-            tooltip(
+            hinted(
                 button(
                     container(icon_text(Icon::MessageSquare).size(20. * scale))
                         .center(40. * scale)
@@ -962,25 +984,26 @@ impl PlayerDomainState {
                     }
                 )
                 .padding(0),
-                text(if self.available_subtitle_tracks.is_empty() {
+                if self.available_subtitle_tracks.is_empty() {
                     "No subtitles"
                 } else {
                     "Subtitles (Shift+S)"
-                })
-                .size(16.0 * scale),
+                },
                 tooltip::Position::Top,
+                scale,
             ),
         ]
         .push(quality)
         .push(about)
         .push(self.story.available.then(|| {
-            tooltip(
+            hinted(
                 button(text("Story").size(15.0 * scale))
                     .style(theme::button_player)
                     .on_press(PlayerMessage::Story(StoryAction::Open))
                     .padding(8.0 * scale),
-                text("Story replay (R)").size(16.0 * scale),
+                "Story replay (R)",
                 tooltip::Position::Top,
+                scale,
             )
         }))
         .push(icon_button(
@@ -1082,6 +1105,7 @@ impl PlayerDomainState {
                         .text_size(14.0 * scale)
                         .padding(5.0 * scale)
                         .style(theme::pick_list_dark::<f64>)
+                        .menu_style(theme::pick_list_menu)
                     ),
                 ]
                 .align_y(Alignment::Center),
@@ -1106,6 +1130,7 @@ impl PlayerDomainState {
                         .text_size(14.0 * scale)
                         .padding(5.0 * scale)
                         .style(theme::pick_list_dark::<ContentFit>)
+                        .menu_style(theme::pick_list_menu)
                     ),
                 ]
                 .align_y(Alignment::Center),
@@ -1217,6 +1242,7 @@ impl PlayerDomainState {
                         ]
                         .spacing(2.0 * scale),
                     )
+                    .width(Length::Fill)
                     .padding(6.0 * scale)
                     .style(theme::container_subtle)
                 } else {
@@ -1252,6 +1278,7 @@ impl PlayerDomainState {
                     ]
                     .spacing(2.0 * scale)
                 )
+                .width(Length::Fill)
                 .padding(6.0 * scale)
                 .style(theme::container_subtle),
             ]
@@ -1373,6 +1400,7 @@ impl PlayerDomainState {
                     )
                     .width(Length::Fill)
                     .style(theme::pick_list_dark::<TrackOption>)
+                    .menu_style(theme::pick_list_menu)
                     .text_size(14.0 * scale)
                     .padding(5.0 * scale)
                 ),
@@ -1437,6 +1465,7 @@ impl PlayerDomainState {
                     })
                     .width(Length::Fill)
                     .style(theme::pick_list_dark::<SubtitleOption>)
+                    .menu_style(theme::pick_list_menu)
                     .text_size(14.0 * scale)
                     .padding(5.0 * scale)
                 ),
@@ -1505,6 +1534,7 @@ impl PlayerDomainState {
                         .width(Length::Fill)
                         .placeholder("Choose chapter")
                         .style(theme::pick_list_dark::<ChapterOption>)
+                        .menu_style(theme::pick_list_menu)
                         .text_size(14.0 * scale)
                         .padding(5.0 * scale)
                     ),
@@ -1544,6 +1574,7 @@ impl PlayerDomainState {
                         .width(Length::Fill)
                         .placeholder("Choose edition")
                         .style(theme::pick_list_dark::<EditionOption>)
+                        .menu_style(theme::pick_list_menu)
                         .text_size(14.0 * scale)
                         .padding(5.0 * scale)
                     ),

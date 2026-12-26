@@ -70,7 +70,7 @@ pub fn quality_scale(
                     border: Border {
                         color: theme::accent(),
                         width: if focused { 2.0 * scale } else { 0.0 },
-                        radius: (4.0 * scale).into(),
+                        ..Border::default()
                     },
                     ..Default::default()
                 })
