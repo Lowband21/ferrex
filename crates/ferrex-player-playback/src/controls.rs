@@ -31,6 +31,8 @@ use iced::{
 };
 use lucide_icons::Icon;
 
+mod story;
+
 /// Keep the player menu recognizable when switching from mouse to remote.
 pub fn story_choice<'a>(
     action: &StoryAction,
@@ -46,6 +48,10 @@ pub fn story_choice<'a>(
     };
     let icon = match action {
         StoryAction::Callback => Icon::Rewind,
+        StoryAction::Recent => Icon::RotateCcw,
+        StoryAction::Earlier | StoryAction::Movie => Icon::ListVideo,
+        StoryAction::TogglePause => Icon::Eye,
+        StoryAction::RetryContext => Icon::RefreshCw,
         StoryAction::Recap => Icon::History,
         StoryAction::Thread => Icon::Waypoints,
         StoryAction::BrowseThreads => Icon::ListVideo,
@@ -67,6 +73,14 @@ fn story_button(
     status: button::Status,
 ) -> button::Style {
     use iced::Color;
+    if status == button::Status::Disabled {
+        return button::Style {
+            background: Some(Color::from_rgb8(22, 31, 38).into()),
+            text_color: Color::from_rgb8(146, 159, 164),
+            border: iced::Border::default().rounded(5),
+            ..Default::default()
+        };
+    }
     let ink = Color::from_rgb8(11, 21, 26);
     let background = match (emphasis, status) {
         (true, button::Status::Hovered) => theme::accent_hover(),
@@ -1534,87 +1548,6 @@ impl PlayerDomainState {
         }
 
         controls.into()
-    }
-
-    pub(crate) fn story_panel(&self, scale: f32) -> Element<'_, PlayerMessage> {
-        let story = &self.story;
-        let title = story.edits.selection().map_or_else(
-            || {
-                if story.edits.open {
-                    "My story edits"
-                } else {
-                    "Story"
-                }
-            },
-            |saved| saved.name.as_str(),
-        );
-        let mut body =
-            column![text(title).size(24.0 * scale)].spacing(10.0 * scale);
-        if story.threads.is_empty() || story.status.is_none() {
-            body = body.push(text(story.description()).size(15.0 * scale));
-        }
-        if let Some(status) = story.status {
-            body = body.push(text(status).size(15.0 * scale));
-        }
-        if !story.busy
-            && story.edits.open
-            && story.edits.cuts.is_none()
-            && (story.edits.composing || story.edits.review.is_some())
-        {
-            body = body.push(
-                iced::widget::text_input("Edit name", &story.edits.name)
-                    .on_input(|name| {
-                        PlayerMessage::Story(StoryAction::Edit(
-                            crate::story::EditAction::Name(name),
-                        ))
-                    })
-                    .size(16.0 * scale)
-                    .padding(10.0 * scale),
-            );
-        }
-        if let Some(pair) =
-            story.edits.adjustments.get(story.edits.review_index)
-        {
-            body = body.push(text(pair.as_str()).size(14.0 * scale));
-        }
-        for (action, label) in story.choices() {
-            if action == StoryAction::Thread {
-                body = body.push(
-                    iced::widget::text_input(
-                        "Name or phrase (optional)",
-                        &story.query,
-                    )
-                    .on_input(|query| {
-                        PlayerMessage::Story(StoryAction::Query(query))
-                    })
-                    .on_submit(PlayerMessage::Story(StoryAction::Thread))
-                    .size(16.0 * scale)
-                    .padding(10.0 * scale),
-                );
-            }
-            let primary =
-                matches!(action, StoryAction::Callback | StoryAction::Enable);
-            let quiet =
-                matches!(action, StoryAction::Back | StoryAction::Disable)
-                    && !story.confirm_erase;
-            body = body.push(
-                button(story_choice(
-                    &action,
-                    story.label(&action, label),
-                    16.0 * scale,
-                    false,
-                ))
-                .style(move |_, status| story_button(primary, quiet, status))
-                .padding(10.0 * scale)
-                .width(Length::Fill)
-                .on_press(PlayerMessage::Story(action)),
-            );
-        }
-        container(iced::widget::scrollable(body))
-            .width(Length::Fixed(380.0 * scale))
-            .max_height(620.0 * scale)
-            .padding(18.0 * scale)
-            .into()
     }
 
     /// Both layouts replace the ordinary controls and timeline during a

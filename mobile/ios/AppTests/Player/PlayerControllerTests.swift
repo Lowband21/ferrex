@@ -16,6 +16,35 @@ final class PlayerControllerTests: XCTestCase {
     private typealias H = PlayerHarness
 
     @MainActor
+    func testStoryShortcutStartsPausedReportsUnavailableAndDoesNotFollowTheNextStart() async throws {
+        let harness = PlayerHarness()
+        var request = H.request(start: .at(seconds: 754))
+        request.catchUp = true
+        harness.controller.playInParty(request)
+        XCTAssertFalse(harness.controller.presented)
+        harness.controller.play(request)
+        try await playerEventually { harness.owner.plays.count == 1 }
+        let played = try XCTUnwrap(harness.owner.plays.first)
+        XCTAssertTrue(played.startPaused && played.storyStart)
+        XCTAssertEqual(played.startMS, 754_000)
+        XCTAssertNil(harness.controller.partySource)
+        harness.owner.phase = .paused
+        try await playerEventually { harness.controller.catchUpNotice != nil }
+        XCTAssertFalse(harness.controller.catchingUp)
+        XCTAssertEqual(harness.owner.resumes, 0)
+        XCTAssertTrue(harness.owner.seeks.isEmpty)
+        XCTAssertEqual(harness.controller.partySource?.storyStart, false)
+        harness.controller.close()
+        request.catchUp = false
+        harness.controller.play(request)
+        try await playerEventually { harness.owner.plays.count == 2 }
+        XCTAssertFalse(harness.owner.plays[1].startPaused)
+        XCTAssertFalse(harness.owner.plays[1].storyStart)
+        XCTAssertNil(harness.controller.catchUpNotice)
+        harness.controller.close()
+    }
+
+    @MainActor
     func testTimingTheReadLeavesExplicitStartsAndClosedLookupsAlone() async throws {
         let capture = PlaybackProbeCapture()
         capture.start()

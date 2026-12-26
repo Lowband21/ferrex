@@ -60,6 +60,7 @@ final class FakeDetailWatch: DetailWatchSource {
 
 @MainActor
 final class FakeDetailPlayback: DetailPlaybackRequesting {
+    var catchUpBlocker: String?
     private(set) var requests: [DetailPlayRequest] = []
 
     func play(_ request: DetailPlayRequest) {

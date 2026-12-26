@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod context;
+pub use context::{StoryContext, StoryDialogue, StoryQuote};
 pub mod edit;
 pub mod together;
 
@@ -33,6 +35,9 @@ pub struct StorySource {
     /// PIN sessions may use protected replays after a full login opts in.
     #[serde(default)]
     pub can_manage: bool,
+    /// Can describe a pause without compiling or allocating a replay.
+    #[serde(default)]
+    pub pause_context: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +68,10 @@ pub enum StoryMode {
     Callback,
     Recap,
     Thread,
+    Recent,
+    /// One confirmed recap of this film through the current position.
+    /// This is never a coverage report, search, or standing preference.
+    MovieSoFar,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +89,9 @@ pub struct StoryPreview {
     /// Prefer the ordinary soundtrack language independently of subtitles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_language: Option<String>,
+    /// Personal request only. Never a change to recorded history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_earlier: bool,
 }
 
 impl std::fmt::Debug for StoryPreview {

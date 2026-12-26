@@ -489,7 +489,8 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
             )
         }
         DomainMessage::Ui(UiMessage::Playback(
-            PlaybackMessage::PlayMediaWithId(_)
+            PlaybackMessage::CatchUp(_)
+            | PlaybackMessage::PlayMediaWithId(_)
             | PlaybackMessage::PlayMediaWithIdFromStart(_)
             | PlaybackMessage::PlayMediaWithIdAt(..)
             | PlaybackMessage::PlaySeriesNextEpisode(_),

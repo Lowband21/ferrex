@@ -73,11 +73,14 @@ impl Inside {
         file: File,
         container: &str,
         start: f64,
-        selected: Option<u32>,
+        private: Option<(u32, &complete::Budget<'_>)>,
     ) -> io::Result<Self> {
-        let limited = complete::Limited::new(&file, 64 << 20);
-        let reader: &dyn ReadAt =
-            if selected.is_some() { &limited } else { &file };
+        let selected = private.map(|(index, _)| index);
+        let limited = private.map(|(_, budget)| budget.index(&file));
+        let reader: &dyn ReadAt = match limited.as_ref() {
+            Some(limited) => limited,
+            None => &file,
+        };
         let form = match container {
             "matroska" | "webm" => {
                 let film = Matroska::open(reader).map_err(matroska)?;
@@ -422,7 +425,7 @@ mod tests {
         3\n00:00:20,000 --> 00:00:21,000\nLast\n\n";
 
     /// Half a minute of film with these words in it.
-    fn film(codec: &str, name: &str) -> (TempDir, PathBuf) {
+    pub(super) fn film(codec: &str, name: &str) -> (TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let words = directory.path().join("words.srt");
         fs::write(&words, WORDS).unwrap();
@@ -477,7 +480,9 @@ mod tests {
                 // A common MKV indexes the picture but not the words. The
                 // private reader must qualify each block on its own clock.
                 let spans = [1_000..8_000, 9_000..21_000];
-                let complete = film.contained(1, 0.0, &spans).unwrap();
+                let mut budget = complete::Budget::new(&|| false);
+                let complete =
+                    film.contained(1, 0.0, &spans, &mut budget).unwrap();
                 let times =
                     complete.iter().map(|one| (one.start_ms, one.end_ms));
                 assert_eq!(

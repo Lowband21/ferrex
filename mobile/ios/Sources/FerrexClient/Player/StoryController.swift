@@ -5,6 +5,7 @@ import FerrexFoundation
 
 @MainActor
 protocol StoryOwner: AnyObject {
+    func pausedStory(file: UUID) -> (attempt: UUID, positionMS: UInt64, captions: String?, audio: String?)?
     func holdForStory(file: UUID) -> (token: UUID, positionMS: UInt64)?
     func ownsStoryHold(_ token: UUID) -> Bool
     func storyLanguages(_ token: UUID) -> (captions: String?, audio: String?)
@@ -48,11 +49,28 @@ final class StoryReplayOverlay {
 @Observable
 final class StoryController {
     private(set) var source: StorySource?
+    private(set) var sourceUnavailable = false
+    private(set) var eraseReceipt: UUID?
     private(set) var room: StoryRoom?
     private(set) var showing = false
     private(set) var busy = false
     private(set) var unverified = false
     private(set) var notice: String?
+    private(set) var suggestion: StoryPauseCard?
+    private(set) var context: StoryContext?
+    private(set) var loadingContext = false
+    private(set) var contextFailed = false
+    private(set) var reportFailed = false
+    private(set) var includeEarlier = false
+    private(set) var confirmation: StoryConfirmation?
+    private let preferences: (any FerrexPreferenceStore)?
+    private var locallyHidden = false
+    @ObservationIgnored private var lookup: Task<Void, Never>?
+    @ObservationIgnored private var lookupID: UUID?
+    @ObservationIgnored private var pausePoint: StoryPausePoint?
+    @ObservationIgnored private var dismissedPause: StoryPausePoint?
+    @ObservationIgnored private var invited = false
+    @ObservationIgnored private var canRememberReplay = false
     private(set) var engine: AVPlayer?
     private(set) var replayOverlay: StoryReplayOverlay?
     private(set) var paused = false
@@ -109,6 +127,7 @@ final class StoryController {
     @ObservationIgnored private var captionGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var captionChoice: Bool?
     @ObservationIgnored private var token: UUID?
+    @ObservationIgnored private var pendingRecap: UUID?
     @ObservationIgnored private var position: UInt64 = 0
     @ObservationIgnored private var evidence = StoryEvidence()
     @ObservationIgnored private var reports: StoryReports?
@@ -122,8 +141,9 @@ final class StoryController {
     @ObservationIgnored private var lastTime = 0.0
     @ObservationIgnored private var duration = 0.0
 
-    init(owner: (any StoryOwner)?) {
+    init(owner: (any StoryOwner)?, preferences: (any FerrexPreferenceStore)? = nil) {
         self.owner = owner
+        self.preferences = preferences
     }
 
     func follow(file: UUID, connection: StoryConnection, room: StoryRoom? = nil) {
@@ -139,6 +159,7 @@ final class StoryController {
                 clearEditor()
                 query = ""
                 thread = nil
+                clearVisit()
                 self.room = room
             }
             return
@@ -150,9 +171,10 @@ final class StoryController {
         self.connection = connection
         loading = Task { @MainActor [weak self] in
             // A 404 on an older server leaves the ordinary player unchanged.
-            guard let source = try? await connection.source(file), !Task.isCancelled,
-                  self?.file == file else { return }
-            self?.install(source, connection: connection)
+            let fetched = try? await connection.source(file)
+            guard !Task.isCancelled, let self, self.file == file else { return }
+            guard let fetched else { self.sourceUnavailable = true; return }
+            self.install(fetched, connection: connection)
         }
     }
 
@@ -169,11 +191,13 @@ final class StoryController {
                 return false
             }
         }
+        sourceUnavailable = false
         binding = (value.file_id, value.revision, value.file_revision)
         unverified = false
         if source != value || (value.enabled && reports == nil) {
             evidence = StoryEvidence()
             forgetLastReplay()
+            clearVisit()
             source = value
             edits = nil
             clearEditor()
@@ -204,12 +228,16 @@ final class StoryController {
         reports.enqueue(evidence.observe(!showing && permitted() ? value : nil))
     }
 
-    func present() {
+    func present(shortcut: StoryPauseCard.Choice = .open) {
         guard !showing, available, let connection, (try? connection.requireCurrent()) != nil,
               let source, let point = owner?.holdForStory(file: source.file_id) else { return }
         reports?.enqueue(evidence.interrupt())
+        clearMoment()
+        // A viewer who declines setup has already seen the invitation.
+        if !source.enabled { invited = true }
         showing = true
         token = point.token
+        pendingRecap = shortcut == .recap ? point.token : nil
         position = point.positionMS
         // A backwards seek lowers the spoiler boundary. Never continue an
         // older thread from a point later than this installation's hold.
@@ -222,7 +250,7 @@ final class StoryController {
                 self.tick(point.token)
             }
         }
-        refresh()
+        refresh(shortcut: shortcut)
     }
 
     private func current(_ token: UUID) -> Bool {
@@ -232,8 +260,9 @@ final class StoryController {
         return (try? connection.requireCurrent()) != nil
     }
 
-    func refresh() {
+    func refresh(shortcut: StoryPauseCard.Choice = .open) {
         guard !busy, let token, current(token), let connection, let file else { return }
+        clearMoment()
         busy = true
         action = Task { @MainActor [weak self] in
             do {
@@ -244,6 +273,9 @@ final class StoryController {
                 self.composing = self.draft.marking != nil && value.enabled
                 self.notice = nil
                 self.busy = false
+                if value.enabled, self.room == nil, !self.composing {
+                    self.continueStory(token, shortcut: shortcut)
+                }
             } catch { self?.uncertain(token) }
         }
     }
@@ -255,6 +287,7 @@ final class StoryController {
         // Delivery can be unknown after a cancellation. Require a fresh read
         // before collecting any more intervals for this version.
         unverified = true
+        clearVisit()
         query = ""
         thread = nil
         forgetLastReplay()
@@ -267,8 +300,17 @@ final class StoryController {
                 guard let self, self.current(token) else { return }
                 // Our own acknowledged settings write rotates the revision.
                 guard self.install(value, connection: connection, changedSettings: true) else { return }
-                self.notice = enabled ? "Story will use scenes you play from now on." : nil
+                self.notice = nil
                 self.busy = false
+                if enabled {
+                    if value.pause_context != true { self.notice = "Story will use scenes you play from now on." }
+                    self.continueStory(token, shortcut: .open)
+                } else {
+                    // Acknowledge the deletion only after verifying the new source.
+                    self.invited = true
+                    self.leave()
+                    self.eraseReceipt = UUID()
+                }
             } catch { self?.uncertain(token) }
         }
     }
@@ -283,12 +325,14 @@ final class StoryController {
     func listEdits() {
         guard !busy, !unverified, let token, current(token), let connection, canManage,
               let source, source.enabled else { return }
+        interruptLookup()
         busy = true
         notice = nil
         action = Task { @MainActor [weak self] in
             do {
                 let edits = try await connection.savedEdits(source)
                 guard let self, self.current(token) else { return }
+                self.clearMoment()
                 self.edits = edits
                 self.busy = false
             } catch {
@@ -304,6 +348,7 @@ final class StoryController {
         scenePicker = nil
         edits = nil
         notice = nil
+        checkMoment()
     }
 
     private func clearEditor() {
@@ -660,6 +705,8 @@ final class StoryController {
     }
 
     func preview(_ mode: StoryMode, offset: UInt32 = 0) {
+        // The movie exception can only be consumed by confirm(_:).
+        guard mode != .movieSoFar else { return }
         requestReplay(mode, offset: offset)
     }
 
@@ -678,11 +725,30 @@ final class StoryController {
     private func requestReplay(_ mode: StoryMode, offset: UInt32 = 0, browse: Bool = false, phrase: String? = nil) {
         guard room == nil, !busy, !unverified, engine == nil, let token, current(token), let connection,
               let source, source.enabled, offset == 0 || (mode == .thread && more == offset) else { return }
+        guard mode != .recent || source.pause_context == true, !includeEarlier || canManage else { return }
+        interruptLookup()
+        if offset == 0, !reportFailed, let context {
+            if let reason = browse ? context.browseReason : context.reason(mode, query: phrase ?? query) {
+                notice = reason
+                return
+            }
+            if browse, context.earlier_unavailable != true, !context.threads.phrases.isEmpty {
+                threads = context.threads.phrases
+                notice = nil
+                return
+            }
+            if mode == .callback, let suggestions = context.suggestions {
+                threads = suggestions.phrases
+                notice = "No clear match. Choose a phrase to replay earlier mentions."
+                return
+            }
+        }
+        let extended = includeEarlier && mode != .recent && mode != .movieSoFar
         let previous = offset == 0 ? nil : thread
         let position = previous?.position ?? self.position
         guard position <= self.position else { thread = nil; return }
         busy = true
-        notice = browse ? "Looking for recurring names and phrases…" : nil
+        notice = browse ? "Looking for recurring names and phrases…" : "Preparing replay…"
         let original = query
         let text = mode == .thread ? (previous?.text ?? phrase ?? query) : ""
         let selected = owner?.storyLanguages(token)
@@ -695,7 +761,8 @@ final class StoryController {
             guard self?.current(token) == true else { return }
             do {
                 if browse {
-                    let phrases = try await connection.threads(source, at: position, language: captions, audioLanguage: audio)
+                    let phrases = try await connection.threads(source, at: position, language: captions,
+                                                               audioLanguage: audio, includeEarlier: extended)
                     guard let self, self.current(token), self.room == nil else { return }
                     self.threads = phrases
                     self.notice = phrases.isEmpty ? "No recurring phrases yet. Try entering a name or phrase." : nil
@@ -703,7 +770,8 @@ final class StoryController {
                     return
                 }
                 let result = try await connection.preview(source, at: position, mode: mode, query: text,
-                                                          offset: offset, language: captions, audioLanguage: audio)
+                                                          offset: offset, language: captions, audioLanguage: audio,
+                                                          includeEarlier: extended)
                 guard self?.current(token) == true else { return }
                 guard let reel = result.reel else {
                     self?.busy = false
@@ -722,6 +790,9 @@ final class StoryController {
                     read: { try await connection.chunk(reel, first: $0, last: $1) })
                 self.start(loader, reel: reel, token: token)
                 if self.engine != nil {
+                    // A temporary exception can’t seed an edit or export.
+                    self.canRememberReplay = !extended && mode != .movieSoFar && mode != .recent
+                    if !self.canRememberReplay { self.forgetLastReplay() }
                     self.threads = []
                     self.thread = mode == .thread && self.query == original
                         ? reel.next_offset.map { (offset: $0, position: position, captions: captions, audio: audio, text: text) } : nil
@@ -783,7 +854,12 @@ final class StoryController {
     private func start(_ resource: CatalogResourceLoader, reel: StoryReel, token: UUID) {
         guard together != nil || owner?.activateStoryAudio(token) == true, current(token) else {
             resource.retire()
-            leave(resume: false)
+            if current(token), editClock == nil, together == nil {
+                busy = false
+                notice = "Audio couldn’t start. Check your audio output and try again."
+            } else {
+                leave(resume: false)
+            }
             return
         }
         busy = false
@@ -815,7 +891,7 @@ final class StoryController {
     private func rememberReplay(at time: Double) {
         // Waiting on a probe or a paused decoder is not playback. The
         // personal reel is deliberately absent for parties and full edits.
-        guard lastTime == 0, time.isFinite, time > 0, engine?.status == .readyToPlay,
+        guard canRememberReplay, lastTime == 0, time.isFinite, time > 0, engine?.status == .readyToPlay,
               let reel = personalReel, lastReplay?.id != reel.id, canManage, let source, source.enabled else { return }
         forgetLastReplay()
         let replay = StoryLastReplay(reel, source: source)
@@ -885,6 +961,13 @@ final class StoryController {
     private func tick(_ token: UUID) {
         guard current(token), together?.expired != true else { leave(resume: false); return }
         if editClock?.failed == true { editUnavailable(); return }
+        if !busy, engine == nil, let pausePoint, snapshot() != pausePoint {
+            clearMoment()
+            thread = nil
+            threads = []
+            notice = nil
+            checkMoment()
+        }
         guard let engine, let loader else { return }
         let now = ContinuousClock.now
         guard now - lastVerified < .seconds(7), engine.status != .failed,
@@ -969,6 +1052,8 @@ final class StoryController {
             recordEdit(force: true)
         }
         self.token = nil
+        pendingRecap = nil
+        clearMoment()
         action?.cancel()
         together?.end()
         together = nil
@@ -991,6 +1076,9 @@ final class StoryController {
         showing = false
         notice = nil
         owner?.endStoryHold(token, resume: restore)
+        // Going back to a paused film should not immediately invite the
+        // viewer back into the same replay. Keep only the key, no text.
+        if restore { dismissedPause = snapshot() }
     }
 
     private func secondsRemaining(at time: Double) -> Int {
@@ -1016,6 +1104,7 @@ final class StoryController {
         engine?.replaceCurrentItem(with: nil)
         engine = nil
         personalReel = nil
+        canRememberReplay = false
         origin = nil
         loader?.retire()
         loader = nil
@@ -1028,6 +1117,7 @@ final class StoryController {
 
     func suspend() {
         leave(resume: false)
+        clearVisit()
         forgetLastReplay()
         loading?.cancel()
         loading = nil
@@ -1037,9 +1127,237 @@ final class StoryController {
         room = nil
         connection = nil
         source = nil
+        sourceUnavailable = false
         clearEditor()
         query = ""
         thread = nil
         unverified = false
+    }
+}
+
+extension StoryController {
+    var hidden: Bool {
+        preferences?.value(SettingsPreferenceKeys.hideStoryOnPause) ?? locallyHidden
+    }
+
+    func setHidden(_ value: Bool) {
+        locallyHidden = value
+        preferences?.set(value, for: SettingsPreferenceKeys.hideStoryOnPause)
+        if value { stopPause() } else { dismissedPause = nil }
+    }
+
+    var canSuggest: Bool {
+        !showing && !unverified && !hidden && room == nil && draft.marking == nil && source?.pause_context == true
+            && (source?.enabled == true || (canManage && (!invited || suggestion != nil)))
+    }
+
+    /// The panel and a passive pause are deliberately distinct. A read never
+    /// acquires audio, takes a hold, or asks the decoder to play or seek.
+    private func snapshot() -> StoryPausePoint? {
+        guard let owner, let source, room == nil, !unverified, permitted(),
+              let connection, (try? connection.requireCurrent()) != nil,
+              !includeEarlier || canManage else { return nil }
+        let attempt: UUID
+        let clock: UInt64
+        let languages: (captions: String?, audio: String?)
+        if let token, current(token) {
+            attempt = token
+            clock = position
+            languages = owner.storyLanguages(token)
+        } else {
+            guard canSuggest, let pause = owner.pausedStory(file: source.file_id) else { return nil }
+            attempt = pause.attempt
+            clock = pause.positionMS
+            languages = (pause.captions, pause.audio)
+        }
+        let captions = StoryConnection.languageCode(languages.captions) ?? Locale.current.language.languageCode?.identifier
+        return StoryPausePoint(source: source, attempt: attempt, position: clock, captions: captions,
+                               audio: StoryConnection.languageCode(languages.audio),
+                               includeEarlier: includeEarlier, held: showing)
+    }
+
+    /// An explicit shortcut ignores the device's ambient preference. Wait
+    /// for the actual decoder to reach the resolved start, including zero.
+    func presentCatchUp(file: UUID, at start: UInt64) -> Bool {
+        guard available, !showing, room == nil, source?.file_id == file,
+              let clock = owner?.pausedStory(file: file)?.positionMS,
+              max(clock, start) - min(clock, start) <= 1_000 else { return false }
+        present(shortcut: .recap)
+        return showing
+    }
+
+    func observePause() {
+        guard !showing else { return }
+        guard let point = snapshot() else { stopPause(); return }
+        guard point != pausePoint, point != dismissedPause else { return }
+        dismissedPause = nil
+        clearMoment()
+        load(point, shortcut: .open)
+    }
+
+    func stopPause() {
+        if !showing, pausePoint != nil { clearMoment() }
+    }
+
+    func dismiss(_ card: StoryPauseCard) {
+        guard suggestion?.id == card.id else { return }
+        // Keep only the key across temporary changes of control visibility.
+        dismissedPause = pausePoint
+        clearMoment()
+    }
+
+    func choose(_ card: StoryPauseCard, explore: Bool = false, alternate: Bool = false) {
+        guard let suggestion, suggestion.id == card.id, let pausePoint, snapshot() == pausePoint else { return }
+        if alternate, let shortcut = suggestion.alternate { present(shortcut: shortcut) }
+        else { present(shortcut: explore ? .open : suggestion.choice) }
+    }
+
+    /// Context is advisory. After the consent check, an explicit action
+    /// can take precedence over a slow suggestion without racing its reply.
+    private func interruptLookup() {
+        if loadingContext {
+            clearMoment()
+            contextFailed = true
+        }
+    }
+
+    private func clearMoment() {
+        lookup?.cancel()
+        lookup = nil
+        lookupID = nil
+        pausePoint = nil
+        suggestion = nil
+        context = nil
+        confirmation = nil
+        contextFailed = false
+        reportFailed = false
+        loadingContext = false
+    }
+
+    private func clearVisit() {
+        clearMoment()
+        includeEarlier = false
+        dismissedPause = nil
+        invited = false
+    }
+
+    /// A details tap asks for a recap. It does not grant enrollment or
+    /// permission to use missing history. Honor each decision separately.
+    private func continueStory(_ token: UUID, shortcut: StoryPauseCard.Choice) {
+        let requested = pendingRecap == token
+        pendingRecap = nil
+        checkMoment(shortcut: requested ? .recap : shortcut)
+    }
+
+    private func checkMoment(shortcut: StoryPauseCard.Choice = .open) {
+        guard showing, let point = snapshot(), point.source.enabled else { return }
+        guard point.source.pause_context == true else {
+            if shortcut == .recap { requestReplay(.recap) }
+            return
+        }
+        load(point, shortcut: shortcut)
+    }
+
+    private func load(_ point: StoryPausePoint, shortcut: StoryPauseCard.Choice) {
+        guard let connection else { return }
+        let id = UUID()
+        lookupID = id
+        pausePoint = point
+        loadingContext = true
+        reports?.enqueue(evidence.interrupt())
+        lookup = Task { @MainActor [weak self, reports] in
+            if !point.held {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            }
+            await reports?.drain()
+            guard !Task.isCancelled, self?.lookupID == id, self?.snapshot() == point else { return }
+            if !point.source.enabled {
+                guard let self, self.canManage, !self.invited else { return }
+                self.suggestion = StoryPauseCard.invitation()
+                self.invited = true
+                self.loadingContext = false
+                return
+            }
+            let answer = try? await connection.context(point.source, at: point.position, language: point.captions,
+                                                       audioLanguage: point.audio, includeEarlier: point.includeEarlier)
+            guard let self, !Task.isCancelled, self.lookupID == id, self.snapshot() == point else { return }
+            self.loadingContext = false
+            self.context = answer
+            self.contextFailed = answer == nil
+            self.reportFailed = reports?.failed == true
+            if point.held {
+                switch shortcut {
+                case .open: break
+                case .callback: self.preview(.callback)
+                case .recent: self.preview(.recent)
+                case .recap:
+                    // A missing history can lead straight to the applicable
+                    // confirmation in the panel, without another empty call.
+                    if self.reportFailed || answer?.reason(.recap) == nil { self.preview(.recap) }
+                    else if self.offerEarlier { self.ask(.earlier, recap: true) }
+                    else if self.offerMovie { self.ask(.movie, recap: true) }
+                case .earlier: self.ask(.earlier, recap: true)
+                case .movie: self.ask(.movie, recap: true)
+                case .follow(let phrase):
+                    guard answer?.followPhrase == phrase else {
+                        self.notice = "That phrase is no longer available here. Choose another in Story."
+                        return
+                    }
+                    self.requestReplay(.thread, phrase: phrase)
+                }
+            } else if let answer {
+                self.suggestion = .make(answer, canManage: self.canManage, includeEarlier: self.includeEarlier)
+            }
+        }
+    }
+
+    var offerEarlier: Bool {
+        canManage && !includeEarlier && context?.can_include_earlier == true
+    }
+    var offerMovie: Bool {
+        canManage && context?.can_recap_movie == true
+    }
+
+    func ask(_ kind: StoryConfirmation.Kind, recap: Bool = false) {
+        guard !busy, !loadingContext, let token, current(token), engine == nil,
+              let pausePoint, snapshot() == pausePoint,
+              kind == .earlier ? offerEarlier : offerMovie else { return }
+        confirmation = StoryConfirmation(kind: kind, token: token, position: position, recap: recap)
+    }
+
+    func cancelConfirmation() {
+        guard let prompt = confirmation else { return }
+        confirmation = nil
+        // A direct reminder has no parent menu to return to.
+        if prompt.recap { leave() }
+    }
+
+    func confirm(_ prompt: StoryConfirmation) {
+        guard confirmation?.id == prompt.id else { return }
+        confirmation = nil
+        guard !busy, !loadingContext, engine == nil, current(prompt.token), prompt.position == position,
+              let pausePoint, snapshot() == pausePoint else { return }
+        if prompt.kind == .earlier, offerEarlier {
+            changeScope(true, recap: prompt.recap)
+        } else if prompt.kind == .movie, offerMovie {
+            forgetLastReplay()
+            requestReplay(.movieSoFar)
+        }
+    }
+
+    func excludeEarlier() {
+        guard includeEarlier, canManage, !busy, !loadingContext, let token, current(token), engine == nil else { return }
+        changeScope(false)
+    }
+
+    private func changeScope(_ extended: Bool, recap: Bool = false) {
+        clearMoment()
+        includeEarlier = extended
+        query = ""
+        thread = nil
+        threads = []
+        notice = nil
+        forgetLastReplay()
+        checkMoment(shortcut: recap ? .recap : .open)
     }
 }

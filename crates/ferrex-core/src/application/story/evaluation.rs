@@ -124,6 +124,14 @@ fn evaluate(suite: &str, corpus: &str) -> Scores {
         let here = latest.file;
         let input = [setup.clone(), other.clone(), latest.clone()];
         let result = plan(&input, here, 15_000, Mode::Callback);
+        let hint = pause(&input, here, 15_000);
+        assert_eq!(hint.callback.is_none(), !result.clips.is_empty());
+        assert_eq!(
+            hint.earlier.as_ref().map(|q| q.file),
+            result.clips.first().map(|c| c.file),
+            "pause quote on row {}",
+            index + 1
+        );
         // The distractor may have happened before or after the setup.
         // An answer only counts when both orderings return the right scene.
         let reversed = [other.clone(), setup.clone(), latest.clone()];
@@ -169,6 +177,12 @@ fn evaluate(suite: &str, corpus: &str) -> Scores {
             text: latest.cues[0].text.clone(),
         });
         let changed = [setup, other, latest];
+        assert_eq!(
+            pause(&changed, here, 15_000),
+            hint,
+            "pause evidence on row {}",
+            index + 1
+        );
         assert_eq!(
             plan(&changed, here, 15_000, Mode::Callback),
             result,
@@ -284,6 +298,12 @@ fn selection_at_evidence_limits() {
     let labels = threads(&input, last.file, at);
     eprintln!("Story thread selection elapsed={:?}", began.elapsed());
     assert!(labels.iter().any(|label| label == "copper locket"));
+    let began = std::time::Instant::now();
+    let hint = pause(&input, last.file, at);
+    eprintln!("Story pause elapsed={:?}", began.elapsed());
+    assert_eq!(hint.earlier.unwrap().file, input[1].file);
+    assert_eq!(hint.threads.phrases, labels);
+    assert_eq!(hint.recent_ms, MOMENT_MS);
 }
 
 /// A two-scene comparison is unusually easy. Put every setup and every

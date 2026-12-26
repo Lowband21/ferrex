@@ -25,6 +25,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * rotates the server revision. A status refresh alone cannot do that. */
 internal class StorySourcePin {
     private var bound: StorySource? = null
+    var entry: StoryEntry? = null
     var retired by mutableStateOf(false)
         private set
 
@@ -50,6 +51,7 @@ internal class StorySourcePin {
     fun retire() {
         retired = true
         bound = null
+        entry = null
     }
 }
 
@@ -67,6 +69,9 @@ internal class StorySession(
     private val shared: () -> Boolean = { false },
     private val party: () -> StoryRoom? = { null },
     private val sourcePin: StorySourcePin = StorySourcePin(),
+    initiallyHidden: Boolean = false,
+    private val saveHidden: (Boolean) -> Unit = {},
+    private val playerNotice: (String) -> Unit = {},
 ) : Player.Listener {
     private val intervals = StoryIntervals()
     private var source by mutableStateOf<StorySource?>(null)
@@ -80,18 +85,22 @@ internal class StorySession(
     private var stopped = false
     private var nextFlush = 0L
     private var priorIntent = 0L
-    private class Pause(val at: Long, val intent: Long, var resume: Boolean, val room: StoryRoom?)
+    private class Pause(val at: Long, val intent: Long, var resume: Boolean, val room: StoryRoom?) {
+        var catchUpAfterConsent = false
+    }
     private var pause by mutableStateOf<Pause?>(null)
     private class Child(val replay: StoryReader, val player: Player)
     private var child: Child? = null
 
-    // No captions, query or scene data survive dismissal. Retain only
-    // this private lease reference and the counts needed to verify a copy.
+    // A played replay retains only the private lease reference and the
+    // counts needed to verify a copy. Temporary context is never copied.
     private class Played(val id: String, val duration: Long, val clips: Int, val at: Long) {
         fun fresh(now: Long) = now - at in 0 until 600_000L
     }
     private var recent by mutableStateOf<Played?>(null)
 
+    var checkingEntry by mutableStateOf(false)
+        private set
     var available by mutableStateOf(false)
         private set
     val open get() = pause != null
@@ -100,6 +109,8 @@ internal class StorySession(
     val sourceChanged get() = sourcePin.retired
     val canManage get() = !sharing && !sourceChanged && source?.canManage == true
     var together by mutableStateOf<StoryTogether?>(null)
+        private set
+    var reportFailed by mutableStateOf(false)
         private set
     var unverified by mutableStateOf(false)
         private set
@@ -142,6 +153,183 @@ internal class StorySession(
     val canAppendReplay get() = managing && authoring && draft.start == null && cuts == null &&
         recent?.fresh(clock()) == true
 
+    val pauseSupported get() = source?.pauseContext == true && !sharing && !sourceChanged && !unverified
+    var hiddenOnPause by mutableStateOf(initiallyHidden)
+        private set
+    var moment by mutableStateOf<StoryPause?>(null)
+        private set
+    val card get() = moment?.takeIf {
+        available && pauseSupported && !hiddenOnPause && !open && !it.dismissed &&
+            (it.context != null || !enabled && canManage)
+    }
+    var includeEarlier by mutableStateOf(false)
+        private set
+    var confirmation by mutableStateOf<StoryConfirmation?>(null)
+        private set
+    private var provisional: StoryReader? = null
+    private var invitationShown = false
+    private var catchUp = false
+    var recapAfterConfirm by mutableStateOf(false)
+        private set
+
+    private fun here(token: StoryPause): Boolean = pauseSupported &&
+        moment === token && source === token.source && eligible() && !parent.playWhenReady &&
+        mutation() == token.intent && token.at == parent.currentPosition && token.includeEarlier == includeEarlier &&
+        (!enabled || token.language == selectedLanguage(C.TRACK_TYPE_TEXT) &&
+            token.audio == selectedLanguage(C.TRACK_TYPE_AUDIO))
+
+    private fun forgetMoment() {
+        moment?.read?.cancel()
+        moment = null
+        confirmation = null
+        recapAfterConfirm = false
+        catchUp = false
+    }
+
+    private fun clearExtra() {
+        includeEarlier = false
+        forgetMoment()
+    }
+
+    private fun refreshMoment() {
+        val current = moment
+        if (sharing || sourceChanged || unverified) {
+            clearExtra()
+            return
+        }
+        if (current != null && here(current)) return
+        forgetMoment()
+        if (!pauseSupported || !available || busy || !eligible() || parent.playWhenReady ||
+            !open && hiddenOnPause || reader != null || edits != null || authoring || confirming
+        ) return
+        if (!enabled && (!canManage || invitationShown || open)) return
+        val token = StoryPause(source ?: return, parent.currentPosition, mutation(),
+            if (enabled) selectedLanguage(C.TRACK_TYPE_TEXT) else null,
+            if (enabled) selectedLanguage(C.TRACK_TYPE_AUDIO) else null, includeEarlier)
+        moment = token
+        if (!enabled) {
+            invitationShown = true
+            return
+        }
+        token.read = scope.launch {
+            try {
+                if (!open) delay(350) // brief transport transitions and scrubbing
+                if (!settleReports { here(token) }) return@launch
+                val result = connection.context(token.source, token.at, token.language, token.audio, token.includeEarlier)
+                if (!here(token)) return@launch
+                token.context = result
+                if (catchUp && open && !busy) {
+                    when {
+                        result.hasRecap -> preview(StoryMode.Recap)
+                        result.canIncludeEarlier && !includeEarlier && canManage -> {
+                            recapAfterConfirm = true
+                            confirmation = StoryConfirmation.Earlier
+                        }
+                        result.canRecapMovie && canManage -> {
+                            recapAfterConfirm = true
+                            confirmation = StoryConfirmation.Movie
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (here(token)) token.failed = true
+            } finally {
+                if (moment === token) catchUp = false
+            }
+        }
+    }
+
+    /** The user asked for a recap on Details. Account consent can unblock
+     * the read, but never substitutes for consent to use missing history. */
+    private fun beginCatchUp(token: Pause) {
+        if (sharing || sourceChanged || !holds(token)) return
+        token.catchUpAfterConsent = !enabled
+        if (!enabled) return
+        if (!pauseSupported) {
+            preview(StoryMode.Recap)
+            return
+        }
+        refreshMoment()
+        catchUp = true
+    }
+
+    fun retryContext() {
+        if (busy || !open || !pauseSupported) return
+        message = null
+        forgetMoment()
+        refreshMoment()
+    }
+
+    fun hideOnPause(hidden: Boolean) {
+        if (!pauseSupported || busy) return
+        hiddenOnPause = hidden
+        saveHidden(hidden)
+        if (hidden && !open) forgetMoment()
+    }
+
+    fun dismissCard(token: StoryPause) {
+        if (moment === token && !open) token.dismissed = true
+    }
+
+    fun shortcut(token: StoryPause, action: StoryShortcut) {
+        if (card !== token || !here(token)) return
+        show()
+        if (open && here(token)) {
+            act(token, action)
+            if (confirmation != null) recapAfterConfirm = true
+        }
+    }
+
+    fun act(token: StoryPause, action: StoryShortcut) {
+        if (!open || busy || !here(token) || !enabled || confirmation != null) return
+        val context = token.context ?: return
+        catchUp = false
+        when (action) {
+            StoryShortcut.Explore -> Unit
+            StoryShortcut.Follow -> {
+                changeQuery(context.phrase ?: return)
+                preview(StoryMode.Thread)
+            }
+            StoryShortcut.Recent -> if (context.recent > 0) preview(StoryMode.Recent)
+            StoryShortcut.Callback -> if (context.connection) preview(StoryMode.Callback)
+            StoryShortcut.Recap -> if (context.hasRecap) preview(StoryMode.Recap)
+            StoryShortcut.Earlier -> if (canManage && context.canIncludeEarlier && !includeEarlier) {
+                confirmation = StoryConfirmation.Earlier
+            }
+            StoryShortcut.Movie -> if (canManage && context.canRecapMovie) confirmation = StoryConfirmation.Movie
+        }
+    }
+
+    fun onlyWatchedHere() {
+        if (open && !busy && includeEarlier && canManage) useEarlier(false)
+    }
+
+    private fun useEarlier(include: Boolean) {
+        includeEarlier = include
+        phrases = null
+        more = null
+        query = ""
+        recent = null
+        retryContext()
+    }
+
+    fun confirmExtra(token: StoryPause) {
+        if (!open || busy || !here(token) || !canManage) return
+        when (confirmation) {
+            StoryConfirmation.Earlier -> if (token.context?.canIncludeEarlier == true) {
+                val requested = recapAfterConfirm
+                useEarlier(true)
+                catchUp = requested
+            }
+            StoryConfirmation.Movie -> if (token.context?.canRecapMovie == true) {
+                requestPreview(StoryMode.MovieSoFar, approved = token)
+            }
+            null -> Unit
+        }
+    }
+
     private fun eligible() = !stopped && connection.current() && admitted() &&
         parent.playbackState == Player.STATE_READY && parent.playerError == null &&
         !parent.isPlayingAd && parent.duration > 0 && parent.currentPosition in 0..parent.duration
@@ -162,6 +350,15 @@ internal class StorySession(
     private fun stillOpen(token: Pause) = frozen(token) && (document != null || eligible())
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (checkingEntry && (player.playWhenReady || shared() || events.containsAny(
+                Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYER_ERROR))) {
+            checkingEntry = false
+            sourcePin.entry = null
+        }
+        if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_PLAYER_ERROR, Player.EVENT_TRACKS_CHANGED) || player.playWhenReady) {
+            forgetMoment()
+        }
         if (events.containsAny(
                 Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION,
                 Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
@@ -179,20 +376,48 @@ internal class StorySession(
         }
     }
 
+    private fun entryUnavailable() {
+        playerNotice("Story isn’t available here. Press play to continue.")
+    }
+
     /** A missing source route on an older server hides Story for this visit.
      * The ordinary player neither waits for this probe nor handles its errors. */
     suspend fun observe() {
         if (sourceChanged) return
         while (!eligible() && !stopped && connection.current()) delay(300)
         if (!eligible() || sourceChanged) return
+        val entry = sourcePin.entry
+        fun entryCurrent() = entry != null && sourcePin.entry === entry && !shared() &&
+            eligible() && !parent.playWhenReady && mutation() == entry.intent && parent.currentPosition == entry.at
+        checkingEntry = entryCurrent()
         val initial = try { connection.source() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { return }
+            catch (_: Exception) {
+                if (entryCurrent()) {
+                    sourcePin.entry = null
+                    entryUnavailable()
+                }
+                return
+            } finally {
+                checkingEntry = false
+            }
         if (stopped || !sourcePin.accept(initial)) return
         source = initial
-        if (source?.canManage != true && !enabled) return
+        val requested = entryCurrent()
+        if (!requested && entry != null && sourcePin.entry === entry && eligible() && !shared() &&
+            !parent.playWhenReady && mutation() == entry.intent) entryUnavailable()
+        sourcePin.entry = null
+        if (source?.canManage != true && !enabled) {
+            if (requested) entryUnavailable()
+            return
+        }
         nextFlush = clock() + 15_000
         priorIntent = mutation()
+        if (requested) {
+            available = true
+            show()
+            pause?.let(::beginCatchUp)
+        }
         while (currentCoroutineContext().isActive && !stopped && connection.current()) {
             val ordinary = eligible()
             available = ordinary && !sourceChanged && (if (shared()) pausedRoom() != null else canManage || enabled)
@@ -213,9 +438,28 @@ internal class StorySession(
                 nextFlush = now + 15_000
                 report = scope.launch { flush() }
             }
+            refreshMoment()
             delay(300)
         }
         stop()
+    }
+
+    // A pause read, manual preview and periodic sampler may meet at the
+    // same frame. Only one job owns a pending report, and a cancelled read
+    // never cancels evidence of frames already presented.
+    private suspend fun settleReports(current: () -> Boolean): Boolean {
+        while (enabled && !unverified && !sourceChanged && current()) {
+            val running = report
+            when {
+                running?.isActive == true -> running.join()
+                intervals.interrupted -> {
+                    report = scope.launch { flush() }
+                    report?.join()
+                }
+                else -> return true
+            }
+        }
+        return false
     }
 
     private suspend fun flush() {
@@ -233,6 +477,8 @@ internal class StorySession(
                 intervals.clear()
                 recent = null
                 unverified = true
+                reportFailed = true
+                clearExtra()
                 if (problem is StoryCoverageRejected) sourcePin.retire()
             }
         } finally {
@@ -253,11 +499,18 @@ internal class StorySession(
         if (resume) parent.pause()
         if (!eligible() || parent.playWhenReady) return
         pause = Pause(parent.currentPosition, mutation(), resume, room)
+        if (!enabled) {
+            // The setup panel itself is the invitation for this visit.
+            invitationShown = true
+            moment?.dismissed = true
+        }
         authoring = managing && draft.start != null
+        refreshMoment()
     }
 
     fun changeQuery(text: String) {
         if (sharing || busy || !open || text.encodeToByteArray().size > STORY_QUERY_BYTES) return
+        catchUp = false
         query = text
         more = null
         message = null
@@ -341,6 +594,15 @@ internal class StorySession(
             }
             busy || reader != null -> dismiss(true)
             confirming -> confirming = false
+            confirmation != null && recapAfterConfirm -> {
+                // A direct reminder has no parent panel.
+                moment?.dismissed = true
+                dismiss(true)
+            }
+            confirmation != null -> {
+                confirmation = null
+                recapAfterConfirm = false
+            }
             phrases != null -> { phrases = null; message = null }
             deleting -> deleting = false
             review != null -> { review = null; message = null }
@@ -358,6 +620,14 @@ internal class StorySession(
         val token = pause ?: return
         val resume = restore && token.resume && holds(token)
         pause = null
+        // A details request may still be reading context. Keep its answer
+        // for an explicit reopen, without resurfacing a suggestion on Back.
+        if (catchUp) moment?.dismissed = true
+        catchUp = false
+        provisional = null
+        confirmation = null
+        recapAfterConfirm = false
+        if (!restore || resume || hiddenOnPause) forgetMoment()
         child?.player?.pause()
         child = null
         operation?.cancel()
@@ -398,6 +668,9 @@ internal class StorySession(
     /** Background, PiP or a lost screen never implies permission to resume. */
     fun interrupt() {
         available = false
+        checkingEntry = false
+        sourcePin.entry = null
+        clearExtra()
         intervals.interrupt()
         if (document == null) dismiss(false)
     }
@@ -426,6 +699,7 @@ internal class StorySession(
         val token = pause ?: return
         if (!holds(token) || busy || reader !== during || document != null) return
         busy = true
+        catchUp = false
         message = null
         operation = scope.launch {
             try {
@@ -438,7 +712,10 @@ internal class StorySession(
                 if (holds(token)) message = if (sharing) "The shared replay is unavailable."
                     else "Story could not finish this request."
             } finally {
-                if (pause === token) busy = false
+                if (pause === token) {
+                    busy = false
+                    if (token.catchUpAfterConsent && enabled && !unverified) beginCatchUp(token)
+                }
             }
         }
     }
@@ -452,6 +729,8 @@ internal class StorySession(
         run { token ->
             confirming = false
             unverified = true
+            reportFailed = false
+            clearExtra()
             recent = null
             draft = StoryDraft()
             report?.cancel()
@@ -469,21 +748,29 @@ internal class StorySession(
                 source = fresh
                 unverified = false
                 nextFlush = clock() + 15_000
-                if (!fresh.enabled && (!fresh.canManage || sharing)) dismiss(true)
+                if (turnOn == false) {
+                    invitationShown = true
+                    dismiss(true)
+                    playerNotice("Story is off. Only your Story data was deleted.")
+                } else if (!fresh.enabled && (!fresh.canManage || sharing)) dismiss(true)
             }
         }
     }
 
     fun browseThreads() {
-        if (sharing || !enabled || unverified || confirming || edits != null || authoring) return
+        if (sharing || !enabled || unverified || confirming || edits != null || authoring || busy || !open) return
         val selected = source ?: return
+        val context = moment?.takeIf { here(it) }?.context
+        context?.browseReason?.let { message = it; return }
+        context?.threads?.phrases?.takeIf { it.isNotEmpty() }?.let {
+            phrases = it
+            message = null
+            return
+        }
         run { token ->
-            report?.join()
-            if (!holds(token) || unverified) return@run
-            flush()
-            if (!holds(token) || unverified) return@run
+            if (!settleReports { holds(token) }) return@run
             val suggestions = connection.threads(selected, token.at,
-                selectedLanguage(C.TRACK_TYPE_TEXT), selectedLanguage(C.TRACK_TYPE_AUDIO))
+                selectedLanguage(C.TRACK_TYPE_TEXT), selectedLanguage(C.TRACK_TYPE_AUDIO), includeEarlier)
             if (holds(token) && !unverified) phrases = suggestions
         }
     }
@@ -495,19 +782,36 @@ internal class StorySession(
         preview(StoryMode.Thread)
     }
 
-    fun preview(mode: StoryMode, next: Boolean = false) {
+    fun preview(mode: StoryMode, next: Boolean = false) = requestPreview(mode, next)
+
+    private fun requestPreview(mode: StoryMode, next: Boolean = false, approved: StoryPause? = null) {
         if (!enabled || unverified || confirming || next && mode != StoryMode.Thread) return
-        if (sharing && mode == StoryMode.Thread) return
+        if (busy || !open || sharing && !mode.shared) return
         val selected = source ?: return
+        val context = moment?.takeIf { here(it) }?.context
+        if (!next) context?.reason(mode, query)?.let { message = it; return }
+        if (mode == StoryMode.MovieSoFar) {
+            if (approved == null || approved !== moment || confirmation != StoryConfirmation.Movie ||
+                !canManage || context?.canRecapMovie != true) return
+            confirmation = null
+            recapAfterConfirm = false
+        }
+        val earlier = includeEarlier && canManage && mode != StoryMode.MovieSoFar && mode != StoryMode.Recent
+        if (mode == StoryMode.Callback) {
+            context?.takeUnless { it.earlierUnavailable }?.suggestions?.let {
+                phrases = it.phrases
+                message = "Choose a clue to replay earlier mentions."
+                return
+            }
+        }
         val offset = if (next) more ?: return else 0
-        val words = query.trim().takeIf { mode == StoryMode.Thread && it.isNotEmpty() }
+        val words = query.takeIf { mode == StoryMode.Thread && it.isNotBlank() }?.let {
+            if (it == context?.phrase) it else it.trim()
+        }
         run { token ->
             // Include the last complete samples before pausing, without
             // racing a periodic report or filling in a seek gap.
-            report?.join()
-            if (!holds(token) || unverified) return@run
-            flush()
-            if (!holds(token) || unverified) return@run
+            if (!settleReports { holds(token) }) return@run
             if (token.room != null) {
                 val group = StoryTogether(connection, token.room, clock)
                 together = group
@@ -524,7 +828,7 @@ internal class StorySession(
                 return@run
             }
             val reply = connection.preview(selected, token.at, mode, words, offset,
-                selectedLanguage(C.TRACK_TYPE_TEXT), selectedLanguage(C.TRACK_TYPE_AUDIO))
+                selectedLanguage(C.TRACK_TYPE_TEXT), selectedLanguage(C.TRACK_TYPE_AUDIO), earlier)
             if (!holds(token) || unverified) return@run
             val reel = reply.reel
             more = reel?.next
@@ -533,7 +837,10 @@ internal class StorySession(
                 message = if (phrases == null) reply.emptyMessage(mode)
                     else "No clear match. Choose a phrase to replay earlier mentions."
             } else {
-                reader = connection.open(reel)
+                val replay = connection.open(reel)
+                provisional = replay.takeIf { earlier || mode == StoryMode.MovieSoFar }
+                if (provisional != null) recent = null
+                reader = replay
             }
         }
     }
@@ -647,7 +954,7 @@ internal class StorySession(
      * Only the private replay's first rendered, playing frame qualifies. */
     fun playedFrame(replay: StoryReader) {
         val token = pause ?: return
-        if (!managing || token.room != null || together != null || playback != null ||
+        if (!managing || token.room != null || together != null || playback != null || replay === provisional ||
             reader !== replay || !replay.current() || !holds(token) || recent?.id == replay.reel.id
         ) return
         val reel = replay.reel
@@ -817,10 +1124,7 @@ internal class StorySession(
     private fun startEdit(item: SavedStoryEdit, at: Long, exact: Boolean) {
         if (!managing || deleting || item !== selected || at !in 0 until item.duration) return
         run { token ->
-            report?.join()
-            if (!holds(token) || unverified) return@run
-            flush()
-            if (!holds(token) || unverified) return@run
+            if (!settleReports { holds(token) }) return@run
             val captions = selectedLanguage(C.TRACK_TYPE_TEXT)
             val audio = selectedLanguage(C.TRACK_TYPE_AUDIO)
             val window = connection.window(item, item.revision, at, captions, audio)

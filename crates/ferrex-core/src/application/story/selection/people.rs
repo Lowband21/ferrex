@@ -3,8 +3,8 @@
 //! permanent identity index and never ascribe a face or voice to a name.
 
 use super::{
-    Clip, Line, MOMENT_MS, Played, Uuid, earlier, excerpt, meaningful, number,
-    recent, temporal, title,
+    Line, MOMENT_MS, Moments, Played, Uuid, earlier, excerpt, meaningful,
+    number, recent, temporal, title,
 };
 
 /// Keep the spelling and capitalization evidence from this line alone.
@@ -71,11 +71,11 @@ pub(super) fn answer(
     seen: &[Played],
     current: Uuid,
     position: u64,
-) -> Option<Vec<Clip>> {
+) -> Option<Moments<'_>> {
     let now = seen.last().filter(|part| part.clip.file == current)?;
     let (_, last) = recent(&now.lines, position).next()?;
     let asked = question(last)?;
-    let mut found: Option<Clip> = None;
+    let mut found = None;
     for part in seen {
         for (i, line) in part.lines.iter().enumerate() {
             if !earlier(part.clip.file, current, position, line.end_ms)
@@ -84,13 +84,13 @@ pub(super) fn answer(
                 continue;
             }
             if found.is_some() {
-                return Some(vec![]);
+                return Some(Moments::default());
             }
             let Some(scene) = excerpt(part, i, i, MOMENT_MS) else {
-                return Some(vec![]);
+                return Some(Moments::default());
             };
-            found = Some(scene);
+            found = Some(Moments::one(scene, part, i, i));
         }
     }
-    found.map(|scene| vec![scene])
+    found
 }

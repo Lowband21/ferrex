@@ -270,6 +270,13 @@ impl PlayerDomainState {
             } else if !menu_open && let Some(note) = self.new_film_note() {
                 children.push(note_overlay(note, scale));
             }
+            if !menu_open
+                && self.track_notification.is_none()
+                && self.story.replay.is_none()
+                && let Some(card) = self.pause_card(size, scale, false, None)
+            {
+                children.push(card);
+            }
             if !menu_open && let Some(notification) = &self.track_notification {
                 children.push(self.notification_overlay(notification, scale));
             }
@@ -278,7 +285,7 @@ impl PlayerDomainState {
             let active_menu = if self.story.open && self.story.replay.is_none()
             {
                 Some((
-                    self.story_panel(scale),
+                    self.story_panel(size, scale),
                     PlayerMessage::Story(crate::story::Action::Back),
                 ))
             } else if self.queue_open {

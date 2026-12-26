@@ -66,6 +66,20 @@ impl Inspector {
         self.store.progress().await
     }
 
+    /// Read only a matching cached duration. A hint about earlier episodes
+    /// must not start a probe or read the contents of an unconfirmed file.
+    pub(crate) async fn cached_duration(
+        &self,
+        id: Uuid,
+        stamp: Stamp,
+    ) -> Option<f64> {
+        let stored = self.store.get(id).await.ok()??;
+        if stored.stamp != stamp {
+            return None;
+        }
+        stored.outcome.ok()?.facts.duration
+    }
+
     /// What is in a file someone wants to watch now.
     pub async fn facts(
         &self,

@@ -79,6 +79,8 @@ public enum SettingsPreferenceKeys {
     /// unscoped, locked to landscape until the user changes it).
     public static let playerOrientation = DevicePreferenceKey<PlayerOrientationPreference>(
         "player.orientation", default: PlayerOrientationPreference())
+    /// Hiding the card never changes Story enrollment or erases coverage.
+    public static let hideStoryOnPause = DevicePreferenceKey<Bool>("player.hide-story-on-pause", default: false)
     /// The most bits a second that playback may take of this device's mobile
     /// data. Nil until the user sets it: the original plays there too.
     public static let mobileDataLimit = DevicePreferenceKey<UInt64?>("player.mobile-data-limit", default: nil)

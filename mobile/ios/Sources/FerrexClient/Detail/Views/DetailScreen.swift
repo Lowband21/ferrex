@@ -118,6 +118,27 @@ struct DetailScreen: View {
         DetailActionBar(shown: model.actions) { action, shown in
             Task { await model.activate(action, in: shown) }
         }
+        if let story = model.catchUp {
+            Button { Task { await model.openStory(in: story.shown) } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Catch me up").font(.subheadline.weight(.semibold))
+                        Text(story.blocker ?? story.hint)
+                            .font(.footnote)
+                            .foregroundStyle(DetailPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(story.blocker == nil ? DetailPalette.accent : DetailPalette.muted)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .multilineTextAlignment(.leading)
+            .buttonStyle(.plain)
+            .disabled(story.blocker != nil)
+            .accessibilityIdentifier("detail-story-catch-up")
+        }
         if let series = model.followSeriesID, let features = store?.features,
            let session = features.session, session.fullAccess {
             SeriesFollowAction(features: features, session: session, item: model.item, series: series)

@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -20,6 +21,8 @@ import com.ferrex.android.core.admin.StoryPreference
 import com.ferrex.android.core.admin.StoryPreference.State
 import com.ferrex.android.ui.components.STORY_ERASE_WARNING
 import com.ferrex.android.ui.components.STORY_OPT_IN
+import com.ferrex.android.ui.components.StoryCardPreference
+import com.ferrex.android.ui.components.storyVisibilityLabel
 import kotlinx.coroutines.launch
 
 /** Called outside the scrolling list. Recycling a row cannot repeat a
@@ -45,6 +48,9 @@ internal fun StoryPreferenceControls(
 ) {
     if (!preference.visible) return
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val display = remember(context) { StoryCardPreference(context) }
+    var hidden by remember(display) { mutableStateOf(display.hidden) }
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("account.story"),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Story", style = MaterialTheme.typography.titleMedium)
@@ -63,6 +69,13 @@ internal fun StoryPreferenceControls(
                 Text("Could not confirm the change. Check the current setting before trying again.")
                 action("Check Story status", null) { scope.launch { preference.read() } }
             }
+        }
+        if (preference.state == State.On || preference.state == State.Off) {
+            action(storyVisibilityLabel(hidden), null) {
+                hidden = !hidden
+                display.hidden = hidden
+            }
+            Text("Hiding the card keeps Story and your history unchanged.", style = MaterialTheme.typography.bodySmall)
         }
     }
     if (preference.state == State.Confirm) {

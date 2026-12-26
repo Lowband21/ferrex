@@ -168,6 +168,43 @@ final class StoryDecoderTests: XCTestCase {
         XCTAssertEqual(offsets, [0, 3])
     }
 
+    func testPauseShortcutsAndConfirmedRecapsPlayPrivatelyWithoutSeedingAnEdit() async throws {
+        let movie = try await makeMovie()
+        let flows = [(StoryPauseFixture.silent, StoryMode.recent),
+                     (StoryPauseFixture.partial, StoryMode.recap),
+                     (StoryPauseFixture.movie, StoryMode.movieSoFar)]
+        for (context, expected) in flows {
+            let server = StoryPauseFixture()
+            server.movieBytes = movie
+            server.response = context
+            server.owner.allowAudio = true
+            let story = try await server.follow()
+            defer { story.retire() }
+            if expected == .recent {
+                story.observePause()
+                try await playerEventually { story.suggestion != nil }
+                story.choose(try XCTUnwrap(story.suggestion))
+            } else {
+                XCTAssertTrue(story.presentCatchUp(file: server.owner.file, at: server.owner.positionMS))
+                try await playerEventually { story.confirmation != nil }
+                XCTAssertTrue(server.previews.isEmpty)
+                story.confirm(try XCTUnwrap(story.confirmation))
+            }
+            try await playerEventually("The protected replay never started", seconds: 12) {
+                (story.engine?.currentTime().seconds ?? 0) > 0.2
+            }
+            XCTAssertEqual(server.previews.count, 1)
+            XCTAssertEqual(server.previews.first?["mode"] as? String, expected.rawValue)
+            story.leave()
+            XCTAssertNil(story.engine)
+            XCTAssertNil(story.context)
+            XCTAssertFalse(story.canAddLastReplay)
+            XCTAssertEqual(server.owner.returned, [true])
+            XCTAssertEqual(server.reports, 0)
+            XCTAssertEqual(server.writes, 0)
+        }
+    }
+
     func testPartyDecoderParksUntilReadyAndCannotRunPastTheServerClock() async throws {
         let server = StoryPartyServer()
         server.owner.allowAudio = true

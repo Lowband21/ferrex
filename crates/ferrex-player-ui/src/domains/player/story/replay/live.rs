@@ -172,7 +172,7 @@ fn check_isolation(
     let observed = queue.last_sample().unwrap().clone();
     let standby = Visit::discover(state, visit.file).unwrap();
     assert!(state.story.visit.is_none());
-    state.story.visit = Some(std::mem::replace(visit, standby));
+    state.story.visit = Some(Box::new(std::mem::replace(visit, standby)));
     for event in [
         PlayerMessage::ProgressHeartbeat,
         PlayerMessage::SeekTo(Duration::from_secs(22)),
@@ -200,7 +200,7 @@ fn check_isolation(
             child
         );
     }
-    *visit = state.story.visit.take().unwrap();
+    *visit = *state.story.visit.take().unwrap();
     assert!(visit.active.is_some());
 }
 
@@ -380,10 +380,47 @@ async fn story_live_player() {
     deliver(&mut visit, &mut state, load).await;
     assert!(state.domains.player.state.story.available);
     assert!(!state.domains.player.state.story.enabled);
-    choose(&mut visit, &mut state, Action::Open).await;
+    // Simulate the one-shot detail intent after the ordinary player has
+    // acknowledged its target. Neither the resume offset nor enrollment
+    // should confer permission to play scenes from an unseen episode.
+    visit.catch_up = Some(super::super::pause::CatchUp::new(start));
+    let enter = visit.advance(&mut state);
+    deliver(&mut visit, &mut state, enter).await;
+    let story = &state.domains.player.state.story;
+    assert!(story.open && !story.enabled && !story.busy);
+    assert!(visit.active.is_none());
     choose(&mut visit, &mut state, Action::Enable).await;
-    assert!(state.domains.player.state.story.enabled);
+    let story = &state.domains.player.state.story;
+    assert!(story.enabled && story.pause.confirm_earlier);
+    assert!(!story.pause.include_earlier && visit.active.is_none());
+    assert_eq!(story.choices()[0].0, Action::Back);
+    assert_eq!(parent(&mut state, true).await, start);
+    choose(&mut visit, &mut state, Action::ConfirmEarlier).await;
+    let reel = &visit
+        .active
+        .as_ref()
+        .expect("confirmed earlier recap")
+        .prepared
+        .reel;
+    assert!(
+        !reel.moments.is_empty()
+            && reel.moments.iter().all(|m| m.episode == Some(1))
+    );
+    assert!(play(&mut visit, &mut state, false).await.0 >= 1);
+    assert!(visit.last_replay.is_none());
+    assert!(parent(&mut state, true).await.abs_diff(start) < 100);
+    choose(&mut visit, &mut state, Action::Open).await;
+    choose(&mut visit, &mut state, Action::Earlier).await;
+    let pause = &state.domains.player.state.story.pause;
+    assert!(!pause.include_earlier);
+    assert_eq!(
+        pause.context.as_ref().unwrap().recap,
+        Some(StoryMiss::NoCoverage)
+    );
     choose(&mut visit, &mut state, Action::Back).await;
+    eprintln!(
+        "Story trial paused detail start, opt-in, one-visit recap, no inherited coverage"
+    );
 
     // A previous episode watched on a different screen. For this episode,
     // samples must come from a moving native decoder.
@@ -474,6 +511,26 @@ async fn story_live_player() {
         .unwrap()
         .set_paused(true);
     let anchor = parent(&mut state, true).await;
+    let began = Instant::now();
+    for _ in 0..2 {
+        let task = visit.advance(&mut state);
+        deliver(&mut visit, &mut state, task).await;
+    }
+    let story = &state.domains.player.state.story;
+    let card = story
+        .pause
+        .context
+        .as_ref()
+        .expect("automatic pause after native replay");
+    assert!(!story.open && story.pause.visible(true));
+    assert_eq!(card.earlier.as_ref().unwrap().episode, Some(1));
+    assert!(card.line.as_ref().unwrap().text.contains("blue envelope"));
+    assert!(card.recent_ms >= 1_000);
+    assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
+    eprintln!(
+        "Story trial auto pause and protected quote in {:?} including debounce",
+        began.elapsed()
+    );
     choose(&mut visit, &mut state, Action::Open).await;
     for action in [
         EditAction::Open,
@@ -503,6 +560,41 @@ async fn story_live_player() {
         back.elapsed()
     );
     assert!(first_clip.moments[0].source_ms < 5_000);
+
+    // A click on the passive suggestion goes directly to replay and returns
+    // to exactly the same paused decoder. No menu action or typing first.
+    for _ in 0..2 {
+        let task = visit.advance(&mut state);
+        deliver(&mut visit, &mut state, task).await;
+    }
+    let token = state.domains.player.state.story.pause.token.unwrap();
+    use ferrex_player_playback::story::OnPause;
+    choose(
+        &mut visit,
+        &mut state,
+        Action::OnPause(token, OnPause::Callback),
+    )
+    .await;
+    assert_eq!(
+        visit.active.as_ref().unwrap().prepared.reel.moments[0].episode,
+        Some(1)
+    );
+    assert_eq!(play(&mut visit, &mut state, false).await.0, 1);
+    assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
+    choose(&mut visit, &mut state, Action::Open).await;
+    choose(&mut visit, &mut state, Action::Recent).await;
+    let recent = &visit
+        .active
+        .as_ref()
+        .expect("recent replay without subtitles")
+        .prepared
+        .reel;
+    assert_eq!(recent.moments.len(), 1);
+    assert_eq!(recent.moments[0].episode, Some(2));
+    assert!(recent.moments[0].source_ms + recent.duration_ms <= anchor);
+    let (windows, _) = play(&mut visit, &mut state, false).await;
+    assert_eq!(windows, 1);
+    assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
 
     // Repeated visits force a second window even on short test footage.
     let binding = Binding {

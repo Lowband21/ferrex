@@ -19,7 +19,9 @@ use std::{
 use uuid::Uuid;
 
 pub mod edits;
+mod pause;
 pub use edits::{EditAction, Edits};
+pub use pause::{OnPause, Pause};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -32,6 +34,14 @@ pub enum Action {
     Query(String),
     Callback,
     Recap,
+    Recent,
+    OnPause(Uuid, OnPause),
+    TogglePause,
+    Earlier,
+    ConfirmEarlier,
+    Movie,
+    ConfirmMovie,
+    RetryContext,
     Thread,
     BrowseThreads,
     Follow(usize),
@@ -57,6 +67,7 @@ pub struct Controls {
     pub enabled: bool,
     pub open: bool,
     pub confirm_erase: bool,
+    pub pause: Pause,
     pub query: String,
     pub threads: Vec<String>,
     pub busy: bool,
@@ -161,7 +172,8 @@ impl fmt::Debug for ReturnPoint {
 }
 
 impl ReturnPoint {
-    pub fn capture(state: &PlayerDomainState, paused: bool) -> Option<Self> {
+    /// Inspect a settled playhead without creating a replay generation.
+    pub fn paused(state: &PlayerDomainState) -> Option<&PlaybackSnapshot> {
         let snapshot = state.playback_snapshot()?;
         if snapshot.generation != state.playback_generation
             || snapshot.generation.get() > i64::MAX as u64
@@ -181,12 +193,18 @@ impl ReturnPoint {
         {
             return None;
         }
+        Some(snapshot)
+    }
+
+    pub fn track_languages(
+        state: &PlayerDomainState,
+    ) -> (Option<String>, Option<String>) {
         let code = |s: &String| {
             !s.is_empty()
                 && s.len() <= 32
                 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
         };
-        let languages = state
+        state
             .playback_track_intent()
             .map(|t| {
                 let sound = t.audio_language.filter(code);
@@ -194,7 +212,12 @@ impl ReturnPoint {
                     t.subtitle_language.filter(code).or_else(|| sound.clone());
                 (sound, text)
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub fn capture(state: &PlayerDomainState, paused: bool) -> Option<Self> {
+        let snapshot = Self::paused(state)?;
+        let languages = Self::track_languages(state);
         Some(Self {
             file: state.current_media.as_ref()?.id,
             attempt: state.playback_attempt,
@@ -391,6 +414,20 @@ impl Controls {
     }
 
     pub fn label(&self, action: &Action, fallback: &str) -> String {
+        if *action == Action::ConfirmMovie
+            && let Some(ms) = self.pause.confirm_movie
+        {
+            return format!(
+                "Recap through {}",
+                crate::view::format_time(ms as f64 / 1000.)
+            );
+        }
+        if *action == Action::Recent
+            && let Some(info) = &self.pause.context
+            && info.recent_ms != 0
+        {
+            return pause::replay_label(info.recent_ms);
+        }
         if let Action::Follow(index) = action
             && let Some(label) = self.threads.get(*index)
         {
@@ -410,16 +447,22 @@ impl Controls {
             "Could not verify your Story setting. Recording is paused on this player."
         } else if self.confirm_erase && self.can_manage {
             "Turn off Story and delete played ranges, saved Story edits and edit progress for this account on all devices? Ordinary watch history stays intact."
+        } else if self.pause.confirm_movie.is_some() {
+            "Seen the movie up to here? This recap can include anything before this point, even scenes you skipped. It won’t change your history."
+        } else if self.pause.confirm_earlier {
+            "Seen every earlier episode? Story may show spoilers from up to six previous episodes, including parts you skipped. Only for this visit. Your watch history stays the same."
         } else if !self.threads.is_empty() {
             "These names and phrases came up in different scenes you’ve watched. Choose one to follow it in order."
         } else if self.enabled && self.can_manage && self.edits.open {
             self.edits.description()
         } else if self.enabled {
-            "Replay scenes you’ve watched, then return here."
+            self.pause.guidance()
         } else if !self.can_manage {
             "Sign in with full access to turn on Story."
+        } else if self.pause.recap_after_confirm {
+            "Turn on Story to catch up. This server remembers the parts you watch and can read their subtitles on pause. You choose whether to include earlier scenes. Turn it off to erase Story history and edits."
         } else {
-            "Let this server remember which parts you watch. On request it can read embedded subtitles for those parts and include captions in temporary replays. Turn off Story to delete your intervals and edits."
+            "Story remembers the parts you watch on this server. It can read their subtitles on pause or when you ask. Turn it off to erase Story history and edits."
         }
     }
 
@@ -465,7 +508,7 @@ impl Controls {
             return actions;
         }
         if self.shared {
-            if self.enabled && !self.busy {
+            if self.enabled {
                 actions.push((Action::Callback, "Show us why"));
                 actions.push((Action::Recap, "Catch us up"));
             }
@@ -475,7 +518,9 @@ impl Controls {
             ));
             return actions;
         }
-        if !self.busy {
+        // Keep the same rows and their scroll position while a replay is
+        // being prepared. A click should never collapse the menu to Back.
+        if !self.busy || self.main_panel() || !self.threads.is_empty() {
             if self.unverified {
                 return vec![
                     (Action::CheckSettings, "Check Story status"),
@@ -487,6 +532,39 @@ impl Controls {
                 return vec![
                     (Action::Back, "Keep Story on"),
                     (Action::ConfirmErase, "Turn off and delete"),
+                ];
+            }
+            if self.pause.confirm_movie.is_some() && self.can_manage {
+                return vec![
+                    (
+                        Action::Back,
+                        if self.pause.recap_after_confirm {
+                            "Back to video"
+                        } else {
+                            "Keep my place"
+                        },
+                    ),
+                    (Action::ConfirmMovie, "Recap from the start"),
+                ];
+            }
+            if self.pause.confirm_earlier && self.can_manage {
+                return vec![
+                    (
+                        Action::Back,
+                        if self.pause.recap_after_confirm {
+                            "Back to video"
+                        } else {
+                            "Only what I watched here"
+                        },
+                    ),
+                    (
+                        Action::ConfirmEarlier,
+                        if self.pause.recap_after_confirm {
+                            "I’ve seen them · Play recap"
+                        } else {
+                            "I’ve seen all earlier episodes"
+                        },
+                    ),
                 ];
             }
             if self.enabled {
@@ -501,22 +579,70 @@ impl Controls {
                     actions.push((Action::Back, "Back"));
                     return actions;
                 }
-                actions.push((Action::Callback, "Show me why"));
+                actions.push((
+                    Action::Callback,
+                    if self.pause.has_choices() {
+                        "Explore possible clues"
+                    } else {
+                        "Show me why"
+                    },
+                ));
                 actions.push((Action::Recap, "Catch me up"));
+                if self.pause.supported {
+                    actions.push((Action::Recent, "Replay last few seconds"));
+                }
                 actions.push((Action::Thread, "Follow this thread"));
                 actions.push((Action::BrowseThreads, "Browse story threads"));
                 if self.more {
                     actions.push((Action::More, "More from this thread"));
+                }
+                if self.pause.needs_retry() {
+                    actions.push((Action::RetryContext, "Check again"));
+                }
+                if self.can_manage && self.pause.offer_movie() {
+                    actions.push((
+                        Action::Movie,
+                        "I’ve seen the movie up to here…",
+                    ));
+                }
+                if self.can_manage && self.pause.offer_earlier() {
+                    actions.push((
+                        Action::Earlier,
+                        if self.pause.include_earlier {
+                            "Use only what I watched here"
+                        } else {
+                            "I’ve seen earlier episodes…"
+                        },
+                    ));
+                }
+                // On a cold start the only useful way into a recap may
+                // otherwise be off screen, below five unavailable actions.
+                if self.pause.context.as_ref().is_some_and(|c| c.recap == Some(ferrex_core::api::types::story::StoryMiss::NoCoverage))
+                    && let Some(index) = actions.iter().position(|(a, _)| matches!(a, Action::Earlier | Action::Movie))
+                {
+                    actions[..=index].rotate_right(1);
                 }
                 if self.can_manage {
                     actions.push((
                         Action::Edit(EditAction::Open),
                         "My story edits",
                     ));
-                    actions.push((Action::Disable, "Turn off Story…"));
                 }
             } else if self.can_manage {
                 actions.push((Action::Enable, "Turn on Story"));
+            }
+            if self.pause.supported && (self.enabled || self.can_manage) {
+                actions.push((
+                    Action::TogglePause,
+                    if self.pause.hidden {
+                        "Show Story on pause"
+                    } else {
+                        "Hide Story on pause"
+                    },
+                ));
+            }
+            if self.enabled && self.can_manage {
+                actions.push((Action::Disable, "Turn off Story…"));
             }
         }
         actions.push((Action::Back, "Back"));

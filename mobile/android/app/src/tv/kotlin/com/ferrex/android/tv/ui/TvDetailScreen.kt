@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.core.detail.storyCatchUp
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -166,6 +168,7 @@ internal fun TvMediaDetailScreen(
     follow: PhoneDetailFollow? = null,
     /** Left from the first control of a row. */
     onLeaveToSidebar: () -> Unit = {},
+    onCatchUp: ((PlaybackRouteContract) -> Unit)? = null,
     retainedCouch: TvCouchPage? = null,
     retainedScrollState: ScrollState? = null,
     retainedRailStates: MutableMap<String, LazyListState>? = null,
@@ -249,7 +252,16 @@ internal fun TvMediaDetailScreen(
             val seasonBar = remember(selector?.actions) {
                 selector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.WIDE) } ?: DetailWatchBar.Empty
             }
-            val notices = tvDetailNotices(page, bar, connectionStatus, follow?.recovery, ::activate, onRetryConnection, onRetryCacheSync)
+            val notices = buildList {
+                val recap = page?.storyCatchUp(detailResult)
+                if (recap != null && onCatchUp != null && pageRevision != null) {
+                    add(TvDetailNotice("story", "Story", recap.disabledReason ?: "Revisit earlier scenes before you continue.",
+                        "Catch me up", recap.enabled) {
+                        if (pageSession.activate(pageRevision, recap)) recap.playbackContract?.let(onCatchUp)
+                    })
+                }
+                addAll(tvDetailNotices(page, bar, connectionStatus, follow?.recovery, ::activate, onRetryConnection, onRetryCacheSync))
+            }
             val actionable = notices.filter { it.action != null }
             val rails = remember(page?.rails, selector) { page?.rails.orEmpty().filter { it.items.isNotEmpty() && it.kind in TvRails } }
             val facts = remember(page, detailResult) { page?.let { it.aboutFacts(detailResult) }.orEmpty() }

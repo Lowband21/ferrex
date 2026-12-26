@@ -1,6 +1,7 @@
 -- The player and the replay must agree on a single cut. Shared episode
 -- files without boundaries cannot be used for a replay.
 SELECT f.id AS "file!", f.library_id AS "library!", f.media_id AS "item!",
+       (f.media_type = 'movie') AS "is_movie!",
        f.file_path AS "path!", e.series_id AS "series?",
        e.season_number AS "season?", e.episode_number AS "episode?",
        coalesce(e.tmdb_series_id, m.tmdb_id) AS "external_id?",

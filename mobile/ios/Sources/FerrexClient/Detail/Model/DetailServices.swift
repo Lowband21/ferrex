@@ -55,12 +55,19 @@ struct DetailPlayRequest: Hashable, Sendable {
     var caller: CallerToken
     /// What plays, for the player's chrome.
     var title: String
+    /// Open personal Story before the first Play, at the original start.
+    var catchUp = false
 }
 
 /// Seam: the player slice (slice 10, `PlayIntentHandle`).
 @MainActor
 protocol DetailPlaybackRequesting: AnyObject {
+    var catchUpBlocker: String? { get }
     func play(_ request: DetailPlayRequest)
+}
+
+extension DetailPlaybackRequesting {
+    var catchUpBlocker: String? { "Story isn’t available on this device." }
 }
 
 /// The navigation a detail page asks for. Every call names the caller token

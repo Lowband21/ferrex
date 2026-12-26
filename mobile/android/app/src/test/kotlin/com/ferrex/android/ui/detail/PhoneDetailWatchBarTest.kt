@@ -35,6 +35,9 @@ class PhoneDetailWatchBarTest {
     private val sample = SampleDetails()
     private var saves = 0
     private var connections: (() -> Unit)? = null
+    private var offerStory = false
+    private var fresh = false
+    private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val played = mutableListOf<PlaybackRouteContract>()
     private val marked = mutableListOf<Pair<BulkWatchScope, Boolean>>()
 
@@ -87,6 +90,44 @@ class PhoneDetailWatchBarTest {
         }
     }
 
+    @Test(timeout = 120_000) fun aLaterEpisodeCanStartColdButTheSeriesNeverAssumesPastViewing() {
+        offerStory = true
+        fresh = true
+        visit(sample.series()) { assertNull(says("phone-detail-catch-up")) }
+        visit(sample.episodePage()) {
+            tap("phone-detail-catch-up")
+            assertEquals(sample.episodeId(2, 3), catchUp.single().logicalMediaId)
+            assertTrue(catchUp.single().startOver)
+            assertTrue(played.isEmpty())
+            assertTrue(marked.isEmpty())
+        }
+    }
+
+    @Test(timeout = 120_000) fun catchUpIsSeparateFromPlayAndUsesTheDisplayedResumeContract() {
+        offerStory = true
+        var visits = 0
+        connections = { visits++ }
+        val titles = listOf(sample.movie(), sample.series(), sample.episodePage())
+        for ((index, result) in titles.withIndex()) {
+            visit(result) {
+                assertStarts("Catch me up", says("phone-detail-catch-up"))
+                tap("phone-detail-connection-art")
+                assertEquals(index + 1, visits)
+                assertEquals(index, catchUp.size)
+                assertEquals(index, played.size)
+                tap("phone-detail-catch-up")
+                assertEquals(index + 1, catchUp.size)
+                assertEquals(index, played.size)
+                tap("phone-detail-playback")
+                assertEquals(played.last(), catchUp.last())
+                assertEquals(index + 1, visits)
+            }
+        }
+        assertEquals(listOf(SampleDetails.MOVIE, sample.episodeId(2, 3), sample.episodeId(2, 3)),
+            catchUp.map { it.logicalMediaId })
+        assertTrue(marked.isEmpty())
+    }
+
     private fun assertStarts(expected: String, actual: String?) = assertTrue("expected $expected, not $actual", actual?.startsWith(expected) == true)
 
     @Composable
@@ -94,12 +135,14 @@ class PhoneDetailWatchBarTest {
         // The app's own surface colours its text; here the page stands alone.
         CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text, LocalBulkWatchActions provides BulkWatchActions(null, true) { scope, watched -> marked += scope to watched }) {
             PhoneDetailScreen(
-                detailResult = result, watchState = sample.watching(), imageResolutions = sample.art, imageLoaderAvailable = true,
+                detailResult = result, watchState = if (fresh) com.ferrex.android.core.watch.WatchRepositoryState() else sample.watching(),
+                imageResolutions = sample.art, imageLoaderAvailable = true,
                 imageLoader = sample.loader, scope = sample.scope, preparedPlaybackContract = null,
                 connectionStatus = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null), actionNotice = null,
                 onBack = {}, onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {}, onChangeServer = {},
                 onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
                 onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { played += it },
+                onCatchUp = if (offerStory) ({ catchUp += it }) else null,
                 onSave = if (result is DetailLoadResult.Episode) null else ({ saves++; Unit }), callerLabel = "library",
                 onConnections = connections,
             )

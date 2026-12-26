@@ -483,13 +483,15 @@ fn bar<'a>(
                     };
                     let tint = control_tint(draw, control, primary);
                     let mark = mark_tint(slot.icon, control, tint);
+                    let icon = if control.catch_up() {
+                        Icon::History
+                    } else {
+                        bar_icon(slot.icon)
+                    };
                     (
                         row![
-                            icon_text_with_size(
-                                bar_icon(slot.icon),
-                                m.px(BAR_ICON)
-                            )
-                            .color(mark),
+                            icon_text_with_size(icon, m.px(BAR_ICON))
+                                .color(mark),
                             label(name, m.px(size))
                                 .font(font)
                                 .color(tint)
@@ -1068,6 +1070,11 @@ fn options_panel<'a>(
     let mut list = Column::new().spacing(m.px(4.0));
     let connection_index = slots.len();
     for (index, (mark, control)) in slots.into_iter().enumerate() {
+        let icon = if control.catch_up() {
+            Icon::History
+        } else {
+            bar_icon(mark)
+        };
         let tint = control_tint(draw, control, false);
         let mut copy =
             column![label(control.label.clone(), m.px(12.0)).color(tint)];
@@ -1080,7 +1087,7 @@ fn options_panel<'a>(
             container(
                 button(
                     row![
-                        icon_text_with_size(bar_icon(mark), m.px(BAR_ICON))
+                        icon_text_with_size(icon, m.px(BAR_ICON))
                             .color(mark_tint(mark, control, tint)),
                         copy.width(Length::Fill),
                     ]

@@ -44,6 +44,7 @@ enum Phase {
 pub enum Message {
     Check,
     TurnOn(Uuid),
+    HideOnPause(Uuid, bool),
     Review(Uuid),
     Keep(Uuid),
     Erase(Uuid),
@@ -84,16 +85,16 @@ pub(crate) fn panel(state: &State) -> Option<Panel> {
         });
     };
     let id = session.id;
-    let (text, buttons) = match session.phase {
+    let (text, mut buttons) = match session.phase {
         Phase::Unsupported => return None,
         Phase::Loading => ("Checking Story on this server…", vec![]),
         Phase::Saving => ("Saving your Story setting…", vec![]),
         Phase::Off => (
-            "Story is off. Turn it on to let the server remember the parts you watch. On request it can read embedded subtitles for those parts and include captions in temporary replays.",
+            "Story is off. Turning it on lets this server remember the parts you watch and read their subtitles on pause or when you ask.",
             vec![("story-enable", "Turn on Story", TurnOn(id)), check],
         ),
         Phase::On => (
-            "Story is on for this account. Choose Story in the player to revisit a scene or get a recap.",
+            "Story is on. Hiding suggestions on this device keeps your history. Open Story in the player for a recap.",
             vec![("story-review", "Turn off Story…", Review(id)), check],
         ),
         Phase::Confirm => (
@@ -108,6 +109,18 @@ pub(crate) fn panel(state: &State) -> Option<Panel> {
             vec![check],
         ),
     };
+    if matches!(session.phase, Phase::Off | Phase::On) {
+        let hidden = state.domains.settings.playback.hide_story_on_pause;
+        buttons.push((
+            "story-pause",
+            if hidden {
+                "Show Story on pause"
+            } else {
+                "Hide Story on pause"
+            },
+            HideOnPause(id, !hidden),
+        ));
+    }
     Some(Panel { text, buttons })
 }
 
@@ -121,6 +134,21 @@ pub(crate) fn update(state: &mut State, m: Message) -> DomainUpdateResult {
 
 pub(crate) fn refresh(state: &mut State) -> Task<DomainMessage> {
     handle(state, Message::Check)
+}
+
+/// A local display preference. This path never calls the account API.
+pub(crate) fn set_hidden(state: &mut State, hidden: bool) -> bool {
+    use super::persistence;
+    state.domains.settings.playback.hide_story_on_pause = hidden;
+    state.domains.player.state.story.pause.hidden = hidden;
+    let saved = persistence::save(state);
+    let ok = saved.is_ok();
+    persistence::record_save(
+        &mut state.domains.settings.preferences.error,
+        saved,
+        persistence::APPLIED_NOT_SAVED,
+    );
+    ok
 }
 
 fn handle(state: &mut State, m: Message) -> Task<DomainMessage> {
@@ -162,6 +190,13 @@ fn handle(state: &mut State, m: Message) -> Task<DomainMessage> {
         return Task::none();
     };
     let id = session.id;
+    if let HideOnPause(key, hidden) = m {
+        if id == key && matches!(session.phase, Phase::On | Phase::Off) {
+            session.id = request;
+            set_hidden(state, hidden);
+        }
+        return Task::none();
+    }
     // Every transition changes the action token. A second click, a queued
     // confirmation or a reply to an older request cannot alter another view.
     let next =

@@ -21,7 +21,7 @@ use crate::{
     inspect::Stamp,
 };
 use bytes::Bytes;
-pub use dialogue::dialogue;
+pub use dialogue::{Dialogue, dialogue, read_dialogue};
 use ferrex_model::playback::facts::MediaFacts;
 use std::{fmt, path::PathBuf, time::Duration};
 

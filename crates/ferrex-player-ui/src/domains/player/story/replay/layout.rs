@@ -1,6 +1,7 @@
 //! Run in a headless WGPU slot. Build and measure the actual player
 //! overlays, including the video widget, without a desktop window.
 use super::*;
+mod details;
 use crate::domains::ui::{
     theme::MediaServerTheme, views::tenfoot::player_overlay,
 };
@@ -52,12 +53,34 @@ fn screen(
         return;
     }
     let mut frame = Vec::new();
-    for _ in 0..3 {
+    let mut cursor = mouse::Cursor::Unavailable;
+    for pass in 0..3 {
+        if pass == 1 && name == "no-track-hover" {
+            let mut find = Selector::find("Show me why");
+            ui.operate(
+                renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut find),
+            );
+            let iced::advanced::widget::operation::Outcome::Some(Some(row)) =
+                find.finish()
+            else {
+                panic!("missing disabled story action");
+            };
+            let position = row.bounds().center();
+            cursor = mouse::Cursor::Available(position);
+            ui.update(
+                &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut vec![],
+            );
+        }
         ui.update(
             &[iced::Event::Window(iced::window::Event::RedrawRequested(
                 Instant::now(),
             ))],
-            mouse::Cursor::Unavailable,
+            cursor,
             renderer,
             &mut clipboard::Null,
             &mut vec![],
@@ -68,7 +91,7 @@ fn screen(
             &iced::advanced::renderer::Style {
                 text_color: iced::Color::WHITE,
             },
-            mouse::Cursor::Unavailable,
+            cursor,
         );
         frame = <iced::Renderer as Headless>::screenshot(
             renderer,
@@ -115,6 +138,66 @@ fn screen(
                 && shown.y + shown.height <= size.height + 0.1,
             "{name} clipped {label} to {shown:?} from {full:?}"
         );
+        if name == "small-pause" {
+            // 640x360 at 125% has a 3-row transport. The top of the
+            // seek hit zone is at y = 115. Include the button padding.
+            assert!(
+                shown.y - 7. * scale >= 55. * scale
+                    && shown.y + shown.height + 7. * scale < 115.,
+                "compact reminder overlaps playback controls: {shown:?}"
+            );
+        }
+        // Exercise the actual iced hit targets, including propagation to the
+        // background on disabled rows and on a click inside the pause card.
+        let press = match (name, label) {
+            ("pause" | "pause-couch", "Earlier in S1 E1  ·  03:21") => {
+                Some(None)
+            }
+            ("pause-recent", "Just played") => Some(None),
+            ("no-track-hover" | "preparing", "Show me why") => Some(None),
+            ("no-track", "Replay last 12 seconds") => {
+                Some(Some(Action::Recent))
+            }
+            ("pause" | "small-pause", "Replay connection") => {
+                Some(Some(Action::OnPause(
+                    state.domains.player.state.story.pause.token.unwrap(),
+                    ferrex_player_playback::story::OnPause::Callback,
+                )))
+            }
+            _ => None,
+        };
+        if let Some(expected) = press {
+            let mut messages = Vec::new();
+            let position = shown.center();
+            for event in [
+                mouse::Event::CursorMoved { position },
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                ui.update(
+                    &[iced::Event::Mouse(event)],
+                    mouse::Cursor::Available(position),
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+            }
+            let mut received = Vec::new();
+            for message in messages {
+                match message {
+                    PlayerMessage::Story(action) => received.push(action),
+                    PlayerMessage::VideoClicked | PlayerMessage::PlayPause => {
+                        panic!("click on {label} passed through to playback")
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                received,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{name} {label}"
+            );
+        }
         if state.domains.player.state.story.replay.is_some() {
             assert!(
                 shown.y + shown.height < size.height * 0.4,
@@ -172,6 +255,18 @@ async fn story_layout_in_desktop_and_couch_players() {
     player.story.can_manage = true;
     player.story.open = true;
     state.window_size = iced::Size::new(1280., 720.);
+    // libmpv may be in the act of opening. Wait for its acknowledged
+    // pause instead of rendering a fake playing snapshot.
+    let deadline = Instant::now() + Duration::from_secs(7);
+    loop {
+        let player = &mut state.domains.player.state;
+        player.video_opt.as_mut().unwrap().synchronize_snapshot();
+        if player.playback_snapshot().is_some_and(|s| s.is_paused()) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     screen(
         &state,
         &mut renderer,
@@ -189,6 +284,168 @@ async fn story_layout_in_desktop_and_couch_players() {
     ];
     screen(&state, &mut renderer, "couch", true, 1., &primary);
     screen(&state, &mut renderer, "desktop", false, 1., &primary);
+    // Keep all menu actions in the same place as an actual read begins,
+    // including a measured disabled row with a real hover explanation.
+    let panel = &mut state.domains.player.state.story;
+    panel.pause.supported = true;
+    panel.pause.context =
+        Some(Box::new(super::super::tests::moments::without_dialogue()));
+    let menu = [
+        "Show me why",
+        "Catch me up",
+        "Replay last 12 seconds",
+        "Follow this thread",
+    ];
+    screen(&state, &mut renderer, "no-track", false, 1., &menu);
+    screen(&state, &mut renderer, "no-track-hover", false, 1., &menu);
+    screen(&state, &mut renderer, "no-track-couch", true, 1., &menu);
+    state.domains.player.state.story.status =
+        Some("Couldn’t prepare that replay. Try again.");
+    screen(
+        &state,
+        &mut renderer,
+        "retry-couch",
+        true,
+        1.,
+        &["Couldn’t prepare that replay. Try again.", "Show me why"],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.busy = true;
+    panel.status = Some("Preparing the last few seconds…");
+    screen(&state, &mut renderer, "preparing", false, 1., &menu);
+    state.window_size = iced::Size::new(640., 360.);
+    screen(
+        &state,
+        &mut renderer,
+        "small-notice",
+        false,
+        1.25,
+        &["Story", "Preparing the last few seconds…", "Cancel"],
+    );
+    state.window_size = iced::Size::new(1280., 720.);
+    let player = &mut state.domains.player.state;
+    player.controls = true;
+    player.story.busy = false;
+    player.story.status = None;
+    player.story.open = false;
+    player.story.pause.hidden = false;
+    player.story.pause.shown_at = Some(Instant::now());
+    player.story.pause.token = Some(Uuid::new_v4());
+    screen(
+        &state,
+        &mut renderer,
+        "pause-recent",
+        false,
+        1.,
+        &["Just played", "Replay last 12 seconds"],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.enabled = false;
+    screen(
+        &state,
+        &mut renderer,
+        "pause-invitation",
+        false,
+        1.,
+        &["Story", "Try Story"],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.enabled = true;
+    let context = panel.pause.context.as_mut().unwrap();
+    context.season = Some(2);
+    context.episode = Some(3);
+    context.can_include_earlier = true;
+    screen(
+        &state,
+        &mut renderer,
+        "pause-partial",
+        false,
+        1.,
+        &["Just played", "Replay last 12 seconds", "Earlier episodes…"],
+    );
+    let context = state
+        .domains
+        .player
+        .state
+        .story
+        .pause
+        .context
+        .as_mut()
+        .unwrap();
+    context.can_search = true;
+    context.threads.phrases = vec!["brass key".into()];
+    screen(
+        &state,
+        &mut renderer,
+        "pause-recurring",
+        false,
+        1.,
+        &[
+            "In scenes you’ve seen",
+            "Follow this thread",
+            "Replay last 12 seconds",
+        ],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.pause.movie_position = Some(1_249_000);
+    panel.pause.context = Some(Box::new(super::super::tests::moments::empty()));
+    screen(
+        &state,
+        &mut renderer,
+        "pause-movie",
+        false,
+        1.,
+        &["Returning to this movie?", "Recap from the start…"],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.open = true;
+    panel.pause.confirm_movie = panel.pause.movie_position;
+    panel.pause.recap_after_confirm = true;
+    screen(
+        &state,
+        &mut renderer,
+        "confirm-movie",
+        false,
+        1.,
+        &["The movie so far", "Back to video"],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.open = false;
+    panel.pause.recap_after_confirm = false;
+    panel.pause.movie_position = None;
+    panel.pause.confirm_movie = None;
+    state.domains.player.state.story.pause.context =
+        Some(Box::new(super::super::tests::moments::connection()));
+    let card = [
+        "Earlier in S1 E1  ·  03:21",
+        "Replay connection",
+        "Follow “brass key”",
+    ];
+    screen(&state, &mut renderer, "pause", false, 1., &card);
+    screen(&state, &mut renderer, "pause-couch", true, 1., &card);
+    state.window_size = iced::Size::new(640., 360.);
+    screen(
+        &state,
+        &mut renderer,
+        "small-pause",
+        false,
+        1.25,
+        &["Replay connection"],
+    );
+    state.window_size = iced::Size::new(1280., 720.);
+    let panel = &mut state.domains.player.state.story;
+    panel.open = true;
+    panel.pause.confirm_earlier = true;
+    screen(
+        &state,
+        &mut renderer,
+        "earlier",
+        false,
+        1.,
+        &["Only what I watched here", "I’ve seen all earlier episodes"],
+    );
+    let panel = &mut state.domains.player.state.story;
+    panel.pause = Default::default();
     let options = ["envelope", "station", "dining car", "Back"];
     let panel = &mut state.domains.player.state.story;
     panel.status = Some(CHOOSE_TERM);
@@ -233,4 +490,6 @@ async fn story_layout_in_desktop_and_couch_players() {
     screen(&state, &mut renderer, "desktop-hidden", false, 1.25, &[]);
     state.window_size = iced::Size::new(1280., 720.);
     screen(&state, &mut renderer, "couch-hidden", true, 1., &[]);
+    drop(state);
+    Box::pin(details::returning_series(&mut renderer)).await;
 }

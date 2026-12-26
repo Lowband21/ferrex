@@ -46,6 +46,53 @@ class DetailPageSessionTest {
         assertFalse("an action the view does not show does nothing", session.activate(next, play))
     }
 
+    @Test fun onlyADedicatedLaterEpisodeCanOfferARecapWithoutOrdinaryProgress() {
+        val sample = SampleDetails()
+        fun offered(loaded: DetailLoadResult, watch: WatchRepositoryState = WatchRepositoryState()) =
+            DetailPageMapper.toPage(loaded, watch).storyCatchUp(loaded)
+        val episode = sample.episodePage()
+        val resume = requireNotNull(offered(episode))
+        assertEquals(DetailPageActionKind.Play, resume.kind)
+        assertEquals(sample.episodeId(2, 3), resume.playbackContract?.logicalMediaId)
+        assertEquals(true, resume.playbackContract?.startOver)
+        assertEquals(null, offered(sample.movie()))
+        assertEquals(null, offered(sample.series()))
+        val invalid = listOf(sample.episode(0, 2), sample.episode(2, 4), sample.episode(2, 2).copy(fileId = null),
+            sample.episode(2, 2).copy(seriesId = "other"), sample.episode(2, 2).copy(libraryId = "other"),
+            sample.episode(2, 2).copy(fileId = episode.detail.fileId))
+        assertEquals(null, offered(episode.copy(siblingEpisodes = invalid)))
+        val first = sample.episode(2, 1)
+        val opener = episode.copy(route = episode.route.copy(mediaId = first.id), detail = first)
+        assertEquals(null, offered(opener))
+        assertEquals(first.id, offered(opener.copy(earlierSeasonAvailable = true))?.playbackContract?.logicalMediaId)
+
+        val watching = sample.watching()
+        val series = watching.series.getValue(SampleDetails.SHOW)
+        val next = series.copy(nextEpisode = requireNotNull(series.nextEpisode).copy(reason = "next_unwatched"))
+        val progress = watching.copy(media = emptyMap(), series = mapOf(SampleDetails.SHOW to next))
+        assertEquals(sample.episodeId(2, 3), offered(sample.series(), progress)?.playbackContract?.logicalMediaId)
+    }
+
+    @Test fun storyOnlyUsesAnApplicableDisplayedRevisitableResume() {
+        val session = DetailPageSession()
+        assertEquals(null, page(null).storyCatchUp())
+        assertEquals(null, page(1.0).storyCatchUp())
+        val returning = page(1200.0)
+        val recap = requireNotNull(returning.storyCatchUp())
+        assertEquals(DetailPageActionKind.Resume, recap.kind)
+        assertEquals(1200.0, recap.playbackContract?.startPositionSeconds)
+        val before = session.show(requireNotNull(returning.detailFacts))
+        assertTrue(session.activate(before, recap))
+        val offline = page(1200.0, network = false)
+        val revision = session.show(requireNotNull(offline.detailFacts))
+        assertFalse(session.activate(before, recap))
+        offline.storyCatchUp()?.let {
+            assertFalse(it.enabled)
+            assertFalse(it.disabledReason.isNullOrBlank())
+            assertFalse(session.activate(revision, it))
+        }
+    }
+
     @Test fun aDisabledActionYieldsNothing() {
         val session = DetailPageSession()
         val offline = page(1200.0, network = false)

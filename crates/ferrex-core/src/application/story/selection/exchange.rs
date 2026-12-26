@@ -4,8 +4,8 @@
 //! episode's bag of words. Whichever order the speakers mention the clues
 //! in, include both lines in the replay.
 use super::{
-    Clip, Line, MOMENT_MS, Played, Uuid, adjacent, clue_word, compact, earlier,
-    excerpt, number, recent, root, temporal, title,
+    Clip, Line, MOMENT_MS, Moments, Played, Uuid, adjacent, clue_word, compact,
+    earlier, excerpt, number, recent, root, temporal, title,
 };
 use std::collections::BTreeMap;
 
@@ -98,7 +98,7 @@ pub(super) fn setup(
     seen: &[Played],
     current: Uuid,
     position: u64,
-) -> Option<Clip> {
+) -> Option<Moments<'_>> {
     let now = seen.last().filter(|part| part.clip.file == current)?;
     let mut turns = recent(&now.lines, position).peekable();
     let last = turns.peek()?.0;
@@ -165,7 +165,7 @@ pub(super) fn setup(
         .collect::<Vec<_>>();
     hits.sort_unstable_by_key(|h| (h.span, h.line, h.stem));
     let mut strongest = 0;
-    let mut best: Option<Clip> = None;
+    let mut best: Option<(Clip, &Played, usize, usize)> = None;
     let mut tied = false;
     for (index, first) in hits.iter().enumerate() {
         let part = &seen[first.span];
@@ -212,17 +212,18 @@ pub(super) fn setup(
                 continue;
             };
             if score == strongest {
-                if best.is_some_and(|other| {
+                if best.is_some_and(|(other, _, _, _)| {
                     other.file != clip.file || other.end_ms <= clip.start_ms
                 }) {
                     tied = true;
                 }
             } else {
                 strongest = score;
-                best = Some(clip);
+                best = Some((clip, part, first.line, hit.line));
                 tied = false;
             }
         }
     }
     best.filter(|_| !tied)
+        .map(|(clip, part, first, last)| Moments::one(clip, part, first, last))
 }

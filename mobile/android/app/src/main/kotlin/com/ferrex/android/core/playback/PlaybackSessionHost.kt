@@ -71,6 +71,16 @@ internal class PlaybackSessionHost(
     internal var storySourcePin = StorySourcePin()
         private set
     internal var storyScreen: StorySession? = null
+
+    /** Only an explicitly installed ordinary details launch can arm this.
+     * The first preparation rotates the pin, so transfer the request there. */
+    internal fun armStoryEntry(route: PlaybackRouteContract) {
+        val session = live ?: return
+        if (route != activeRoute || session.startState?.playing != false || session.preparation >= 0 ||
+            session.context?.kind != PlaybackContextKind.Ordinary || remoteSelected || sharedPlayback()
+        ) return
+        session.storyEntry = StoryEntry(route.initialStartPositionMs, localMutationSequence)
+    }
     internal val activeStory get() = storyScreen?.takeIf { !remoteSelected && it.owns(screenPlayer) }
     internal var sharedPlayback: () -> Boolean = { false }
     internal var sharedObservation: () -> Boolean = { false }
@@ -328,6 +338,7 @@ internal class PlaybackSessionHost(
         val film: FilmOpening? = null,
     ) {
         var screenPlayer: Player? = null
+        var storyEntry: StoryEntry? = null
         var sourceEpoch = 0L
         var preparation = -1L
         var terminalReported = false
@@ -631,7 +642,12 @@ internal class PlaybackSessionHost(
                         session.preparation = state.preparationId
                         val before = nativeGeneration
                         if (!(first && session.allocatedGeneration != null)) rotateNativeOwnership()
-                        if (!first) onPreparedAgain(before)
+                        if (first) {
+                            storySourcePin.entry = session.storyEntry?.takeIf {
+                                it.intent == localMutationSequence && !remoteSelected && !sharedPlayback()
+                            }
+                            session.storyEntry = null
+                        } else onPreparedAgain(before)
                         val desired = session.startState
                         // Later on, the player knows best whether the viewer wants it to play.
                         val playing = if (first) desired?.playing else player.media3?.playWhenReady ?: desired?.playing

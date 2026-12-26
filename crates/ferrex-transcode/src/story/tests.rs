@@ -611,6 +611,58 @@ async fn embedded_dialogue_never_clips_across_a_gap_or_reads_a_sidecar() {
             dialogue(&source, &facts, &vec![0..1; 513], None, &[]).unwrap_err(),
             Error::TooLarge
         );
+        let last = [3000..4000, 4500..4900];
+        let read_last = |facts: &MediaFacts, allowed: &[String]| {
+            read_dialogue(&source, facts, &last, Some("en"), allowed, || false)
+                .unwrap()
+        };
+        assert!(matches!(
+            read_last(&facts, &[]),
+            Dialogue::Lines(cues) if cues.is_empty()
+        ));
+        let mut variants = facts.clone();
+        variants.subtitles[2].label.language = Some("eng".into());
+        // A default track without a complete cue shouldn't hide another
+        // same-language track. Don't reintroduce a line crossing the cut.
+        assert!(matches!(
+            read_last(&variants, &[]),
+            Dialogue::Lines(v) if v.len() == 1 && v[0].text == "Dernier"
+        ));
+        variants.subtitles[0].label.title = Some("Signs & Songs".into());
+        // With no preference the default still determines the language,
+        // even with an earlier full track in a different language.
+        variants.subtitles[0].label.default = true;
+        variants.subtitles[1].label.forced = false;
+        variants.subtitles[1].label.default = false;
+        let full = dialogue(&source, &variants, &spans, None, &[]).unwrap();
+        assert_eq!(full.len(), 2);
+        assert_eq!(full[0].text, "Premier & ami");
+        assert!(matches!(
+            read_last(&variants, &["ja".into()]),
+            Dialogue::Restricted
+        ));
+        variants.subtitles[2].label.title = Some("Commentary".into());
+        variants.subtitles[0].label.commentary = true;
+        assert!(matches!(
+            read_last(&variants, &["eng".into()]),
+            Dialogue::Restricted
+        ));
+        for track in &mut variants.subtitles {
+            track.form = ferrex_model::playback::facts::SubtitleForm::Image;
+        }
+        assert!(matches!(read_last(&variants, &[]), Dialogue::Unsupported));
+        variants.subtitles.clear();
+        assert!(matches!(read_last(&variants, &[]), Dialogue::NoTrack));
+
+        // Cooperatively stop even an already running blocking read.
+        let started = std::cell::Cell::new(false);
+        assert_eq!(
+            read_dialogue(&source, &facts, &spans, None, &[], || {
+                started.replace(true)
+            })
+            .unwrap_err(),
+            Error::Timeout
+        );
         std::fs::write(&path, b"replaced").unwrap();
         assert_eq!(
             dialogue(&source, &facts, &spans, None, &[]).unwrap_err(),

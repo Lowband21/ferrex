@@ -48,6 +48,7 @@ internal class StorySource(
     val enabled: Boolean,
     @SerialName("can_manage") val canManage: Boolean = false,
     @SerialName("file_revision") val fileRevision: String? = null,
+    @SerialName("pause_context") val pauseContext: Boolean = false,
 )
 
 @Serializable
@@ -92,7 +93,10 @@ internal class StoryReel(
     }
 }
 
-internal enum class StoryMode { Callback, Recap, Thread }
+internal enum class StoryMode(val wire: String) {
+    Callback("callback"), Recap("recap"), Thread("thread"), Recent("recent"), MovieSoFar("movie_so_far");
+    val shared get() = this == Callback || this == Recap
+}
 
 @Serializable private class Settings(val enabled: Boolean)
 @Serializable
@@ -118,14 +122,16 @@ internal class StoryPreviewReply(
         else -> when (mode) {
             StoryMode.Callback -> "No earlier match for the last few lines."
             StoryMode.Recap -> "No played scenes to revisit yet."
+            StoryMode.Recent -> "Play a few seconds without seeking, then pause."
+            StoryMode.MovieSoFar -> "Couldn’t make this recap. Try playing a little more."
             StoryMode.Thread -> "No matching dialogue in the parts you’ve watched."
         }
     }
 }
-@Serializable private class ThreadList(val phrases: List<String>) {
+@Serializable internal class ThreadList(val phrases: List<String>) {
     fun checked(count: IntRange) = phrases.takeIf {
         it.size in count && it.distinct().size == it.size && it.all { phrase ->
-            phrase.isNotBlank() && phrase.encodeToByteArray().size <= 96 && phrase.none { c -> c.isISOControl() }
+            phrase.isNotBlank() && phrase.encodeToByteArray().size <= 96 && phrase.safeStoryText()
         }
     }
 }
@@ -154,6 +160,7 @@ internal class StoryPreviewReply(
     val offset: Int,
     val language: String?,
     @SerialName("audio_language") val audio: String? = null,
+    @SerialName("include_earlier") val includeEarlier: Boolean = false,
 )
 
 /** Separate calls from watch progress and ticket renewal. Only this
@@ -191,7 +198,7 @@ internal class StoryConnection(
             // Match the server budget for hashing both copies and comparing
             // picture and sound. Closing the editor still cancels the call.
             path == "edits/align" -> 4_200L
-            path == "preview" || path == "threads" || path.endsWith("/window") -> 150L
+            path == "context" || path == "preview" || path == "threads" || path.endsWith("/window") -> 150L
             method == "POST" && path.startsWith("edits") -> 600L
             else -> 15L
         }
@@ -267,15 +274,36 @@ internal class StoryConnection(
         ) throw StoryCoverageRejected()
     }
 
+    private fun verifyContext(source: StorySource, includeEarlier: Boolean) {
+        verify(source.enabled && source.pauseContext && source.file.equals(file, ignoreCase = true))
+        verify(!includeEarlier || management && source.canManage)
+    }
+
+    suspend fun context(source: StorySource, position: Long, language: String?, audioLanguage: String?,
+        includeEarlier: Boolean): StoryContext {
+        verifyContext(source, includeEarlier)
+        verify(position >= 0)
+        val body = Preview(file, source.revision, position, "callback", null, 0,
+            language.storyLanguage(), audioLanguage.storyLanguage(), includeEarlier)
+        return json<StoryContext>("context", "POST", Json.encodeToString(body)).also {
+            verify(it.valid(position, includeEarlier, management && source.canManage))
+        }
+    }
+
     suspend fun preview(
         source: StorySource, position: Long, mode: StoryMode, query: String?, offset: Int, language: String?,
-        audioLanguage: String? = null,
+        audioLanguage: String? = null, includeEarlier: Boolean = false,
     ): StoryPreviewReply {
+        if (includeEarlier || mode == StoryMode.MovieSoFar || mode == StoryMode.Recent) {
+            verifyContext(source, includeEarlier || mode == StoryMode.MovieSoFar)
+            verify(mode != StoryMode.MovieSoFar || (position > 0 && !includeEarlier))
+            verify(mode != StoryMode.Recent || !includeEarlier)
+        }
         verify(source.enabled && source.file.equals(file, ignoreCase = true) && position >= 0 &&
             offset in 0..16_000 && (mode == StoryMode.Thread || (query == null && offset == 0)) &&
             (query == null || query.encodeToByteArray().size <= STORY_QUERY_BYTES))
-        val body = Preview(file, source.revision, position, mode.name.lowercase(), query, offset,
-            language.storyLanguage(), audioLanguage.storyLanguage())
+        val body = Preview(file, source.revision, position, mode.wire, query, offset,
+            language.storyLanguage(), audioLanguage.storyLanguage(), includeEarlier)
         val reply = json<StoryPreviewReply>("preview", "POST", Json.encodeToString(body))
         reply.reel?.let {
             verify(it.valid(offset) && (it.next == null || mode == StoryMode.Thread))
@@ -283,10 +311,12 @@ internal class StoryConnection(
         return reply
     }
 
-    suspend fun threads(source: StorySource, position: Long, language: String?, audioLanguage: String?): List<String> {
+    suspend fun threads(source: StorySource, position: Long, language: String?, audioLanguage: String?,
+        includeEarlier: Boolean = false): List<String> {
+        if (includeEarlier) verifyContext(source, true)
         verify(source.enabled && source.file.equals(file, ignoreCase = true) && position >= 0)
         val body = Preview(file, source.revision, position, "thread", null, 0,
-            language.storyLanguage(), audioLanguage.storyLanguage())
+            language.storyLanguage(), audioLanguage.storyLanguage(), includeEarlier)
         return json<ThreadList>("threads", "POST", Json.encodeToString(body)).checked(0..6) ?: throw unavailable()
     }
 
@@ -311,8 +341,8 @@ internal class StoryConnection(
     }
 
     suspend fun join(room: StoryRoom, source: StorySource, at: Long, mode: StoryMode): StoryShared {
-        verify(source.enabled && source.file == file && room.matches(file, at) && mode != StoryMode.Thread)
-        val body = StoryJoin(room.room, room.revision, file, source.revision, at, mode.name.lowercase())
+        verify(source.enabled && source.file == file && room.matches(file, at) && mode.shared)
+        val body = StoryJoin(room.room, room.revision, file, source.revision, at, mode.wire)
         return json("together", "POST", storyJson.encodeToString(body))
     }
 

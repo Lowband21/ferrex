@@ -22,6 +22,9 @@ use ferrex_player_playback::{
 use iced::Task;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+mod catch_up;
+pub use catch_up::CatchUp;
+pub(crate) use catch_up::take_catch_up;
 pub(crate) mod connected;
 pub mod legacy;
 
@@ -34,6 +37,7 @@ pub struct Start {
     pub duration: f64,
     pub backend: BackendRequest,
     pub start_paused: bool,
+    pub(crate) catch_up: Option<Box<CatchUp>>,
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +169,7 @@ enum Projections {
 
 #[derive(Debug, Default)]
 pub(crate) struct Controller {
+    catch_up: Option<Box<CatchUp>>,
     scope: Option<Scope>,
     api: Option<PersonalChannelApi>,
     begin: Option<Begin>,
@@ -185,6 +190,10 @@ pub(crate) struct Controller {
     pub error: Option<PersonalChannelError>,
 }
 impl Controller {
+    pub(crate) fn catch_up_pending(&self) -> bool {
+        self.catch_up.is_some()
+    }
+
     /// A different kind of player must not reset this attempt while the
     /// ordinary ticket is pending or waiting for its previous delivery.
     pub(crate) fn starting(&self) -> bool {
@@ -199,6 +208,7 @@ impl Controller {
 /// Cancel the ordinary request before replacement or Stop. Existing attempt checks
 /// reject asynchronous completions; outgoing progress writes remain owned here.
 pub(crate) fn cancel_pending(state: &mut State) {
+    state.ordinary_playback.catch_up = None;
     state.ordinary_playback.begin = None;
     state.ordinary_playback.deferred = None;
     state.ordinary_playback.watch_read = None;
@@ -252,6 +262,7 @@ fn update_player(
 /// Pending requests have an account/content scope, independent of the channel
 /// delivery epoch. A mode switch must not discard an outgoing ordinary sample.
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
+    catch_up::synchronize(state);
     if state
         .ordinary_playback
         .scope
@@ -316,6 +327,11 @@ fn install(
     start: Start,
     binding: Option<OrdinaryViewingBinding>,
 ) -> Task<DomainMessage> {
+    if let Some(request) = &start.catch_up
+        && !request.accepts(state, &start)
+    {
+        return Task::none();
+    }
     state.domains.player.state.start_paused = start.start_paused;
     state.domains.player.state.backend_request = start.backend;
     state.domains.player.state.last_valid_position =
@@ -346,6 +362,9 @@ fn install(
         media_id,
         file,
     );
+    // The decoder gets its own attempt when the ordinary start is installed.
+    // Bind only after that transition, never to an earlier lookup attempt.
+    catch_up::installed(state, start.catch_up);
     task
 }
 pub(crate) fn catalog_title(state: &State, id: MediaID) -> Option<String> {
@@ -386,6 +405,10 @@ fn start(
 ) -> Task<DomainMessage> {
     if !state.is_authenticated
         || start.attempt != state.domains.player.state.playback_attempt
+        || start
+            .catch_up
+            .as_ref()
+            .is_some_and(|r| !r.accepts(state, &start))
     {
         return Task::none();
     }
@@ -685,6 +708,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 duration: player.last_valid_duration,
                 backend: player.backend_request,
                 start_paused: player.start_paused,
+                catch_up: None,
             };
             start(state, recovered, Some(binding.viewing_id))
         }

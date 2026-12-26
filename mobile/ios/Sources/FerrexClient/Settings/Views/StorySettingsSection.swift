@@ -14,6 +14,7 @@ extension View {
 
 struct StorySettingsSection: View {
     let preference: StoryPreference
+    let preferences: any FerrexPreferenceStore
 
     var body: some View {
         let state = preference.state
@@ -21,6 +22,15 @@ struct StorySettingsSection: View {
             Section {
                 switch state {
                 case .choice(let choice):
+                    Toggle(isOn: Binding(
+                        get: { !preferences.value(SettingsPreferenceKeys.hideStoryOnPause) },
+                        set: { preferences.set(!$0, for: SettingsPreferenceKeys.hideStoryOnPause) }
+                    )) {
+                        SettingsRowLabel(title: "Show Story on pause",
+                                         detail: "This device only. Hiding keeps your Story history and edits.",
+                                         symbol: "pause.circle")
+                    }
+                    .settingsRow()
                     StoryPreferenceRow(preference: preference, choice: choice).id(choice.id)
                 case .saving:
                     ProgressView("Updating Story…").settingsRow()

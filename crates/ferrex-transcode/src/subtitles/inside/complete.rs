@@ -61,30 +61,55 @@ impl Coverage {
     }
 }
 
-/// Even with no subtitle index, do not walk an unbounded number of blocks.
-pub(super) struct Limited<'a> {
-    file: &'a File,
-    remaining: Cell<usize>,
+/// A fallback track shares the first track's limits and cancellation. In
+/// particular, retrying an empty track cannot double the disk budget.
+pub(super) struct Budget<'a> {
+    index: Cell<Option<usize>>,
+    data: Cell<Option<usize>>,
+    track: Track,
+    cancelled: &'a dyn Fn() -> bool,
 }
 
-impl<'a> Limited<'a> {
-    pub(super) fn new(file: &'a File, bytes: usize) -> Self {
+impl<'a> Budget<'a> {
+    pub(super) fn new(cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
+            index: Cell::new(Some(64 << 20)),
+            data: Cell::new(Some(32 << 20)),
+            track: Track::default(),
+            cancelled,
+        }
+    }
+
+    pub(super) fn index<'b>(&'b self, file: &'b File) -> Limited<'b> {
+        Limited {
             file,
-            remaining: Cell::new(bytes),
+            remaining: &self.index,
+            cancelled: self.cancelled,
         }
     }
 }
 
+/// Even with no subtitle index, do not walk an unbounded number of blocks.
+pub(super) struct Limited<'a> {
+    file: &'a File,
+    // None only when our disk budget stopped the read. Keep file errors,
+    // packet size limits and cancellation distinct.
+    remaining: &'a Cell<Option<usize>>,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
 impl ReadAt for Limited<'_> {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        if (self.cancelled)() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         // Charge a minimum cost even for an empty read or a short header.
         let left = self
             .remaining
             .get()
-            .checked_sub(buffer.len().max(32))
-            .ok_or(io::ErrorKind::FileTooLarge)?;
+            .and_then(|n| n.checked_sub(buffer.len().max(32)));
         self.remaining.set(left);
+        left.ok_or(io::ErrorKind::FileTooLarge)?;
         self.file.read_at(offset, buffer)
     }
 }
@@ -131,17 +156,31 @@ impl Track {
 }
 
 impl Inside {
-    /// One embedded track. All times are relative to the beginning of the
-    /// file. Preserve each input boundary, even when two spans touch.
+    /// Return the first nonempty track, never a mixture. All times are
+    /// relative to the beginning of the file. Preserve each input boundary,
+    /// even when two spans touch.
     pub(crate) fn complete(
         file: File,
         container: &str,
         start: f64,
-        index: u32,
+        tracks: &[u32],
         spans: &[Range<u64>],
+        cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Vec<Line>> {
-        Self::from_file(file, container, start, Some(index))?
-            .contained(index, start, spans)
+        let mut budget = Budget::new(cancelled);
+        for &index in tracks {
+            let inside = Self::from_file(
+                file.try_clone()?,
+                container,
+                start,
+                Some((index, &budget)),
+            )?;
+            let lines = inside.contained(index, start, spans, &mut budget)?;
+            if !lines.is_empty() {
+                return Ok(lines);
+            }
+        }
+        Ok(Vec::new())
     }
 
     pub(super) fn contained(
@@ -149,13 +188,19 @@ impl Inside {
         index: u32,
         start: f64,
         spans: &[Range<u64>],
+        budget: &mut Budget<'_>,
     ) -> io::Result<Vec<Line>> {
         if self.settings(index).len() > 128 << 10 {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         let kind = self.kind(index)?;
-        let mut track = Track::default();
-        let source = Limited::new(&self.file, 32 << 20);
+        let track = &mut budget.track;
+        track.packets.clear();
+        let source = Limited {
+            file: &self.file,
+            remaining: &budget.data,
+            cancelled: budget.cancelled,
+        };
         let coverage = Coverage::new(start, spans);
         match &self.form {
             Form::Mp4(tracks) => {
@@ -192,6 +237,11 @@ impl Inside {
                 entries,
                 places,
             } => {
+                if places.is_empty() {
+                    // No cue table at all. Walking the whole movie on
+                    // every pause is outside the private reader's scope.
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
                 let words =
                     film.stream(index).ok_or(io::ErrorKind::InvalidData)?;
                 let wanted = |time| coverage.contains(time, 1).is_some();
@@ -213,9 +263,11 @@ impl Inside {
                         }
                     }
                 } else {
-                    // Use the picture index to visit just the cluster ranges
-                    // touching played spans, then qualify each block by PTS.
-                    for (n, &(time, from)) in places.iter().enumerate() {
+                    // With only a picture index, long films can exhaust
+                    // the disk budget on audio and video block headers.
+                    // Start near the pause so we can keep the most recent
+                    // complete lines even if older clusters won't fit.
+                    for (n, &(time, from)) in places.iter().enumerate().rev() {
                         let (until, to) = places
                             .get(n + 1)
                             .copied()
@@ -223,7 +275,7 @@ impl Inside {
                         if from >= to || !coverage.overlaps(time, until) {
                             continue;
                         }
-                        film.visit_packets(
+                        let result = film.visit_packets(
                             &source,
                             words,
                             from..to,
@@ -233,8 +285,13 @@ impl Inside {
                                     .include(&coverage, one)
                                     .map_err(Into::into)
                             },
-                        )
-                        .map_err(matroska)?;
+                        );
+                        if source.remaining.get().is_none()
+                            && !track.packets.is_empty()
+                        {
+                            break;
+                        }
+                        result.map_err(matroska)?;
                     }
                 }
             }
@@ -248,6 +305,44 @@ impl Inside {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_film_with_only_a_picture_index_keeps_recent_complete_lines() {
+        let (_dir, path) = super::super::tests::film("srt", "film.mkv");
+        let mut film = Inside::open(&path, "matroska", 0.0).unwrap();
+        let Form::Matroska { entries, .. } = &mut film.form else {
+            unreachable!()
+        };
+        entries.clear();
+        let mut budget = Budget::new(&|| false);
+        budget.data.set(Some(12 << 10));
+        let spans = [1_000..8_000, 9_000..21_000];
+        let lines = film.contained(1, 0.0, &spans, &mut budget).unwrap();
+        assert!(budget.data.get().is_none());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Last");
+        assert_eq!((lines[0].start_ms, lines[0].end_ms), (20_000, 21_000));
+        // Exhaustion before the first complete cue is a failure, never
+        // evidence that the viewer hasn't watched enough.
+        let mut budget = Budget::new(&|| false);
+        budget.data.set(Some(1));
+        assert_eq!(
+            film.contained(1, 0.0, &spans, &mut budget)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        if let Form::Matroska { places, .. } = &mut film.form {
+            places.clear();
+        }
+        let mut budget = Budget::new(&|| false);
+        assert_eq!(
+            film.contained(1, 0.0, &spans, &mut budget)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
 
     #[test]
     fn one_complete_span_must_cover_even_fractional_timestamps() {

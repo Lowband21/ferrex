@@ -63,7 +63,9 @@ pub(super) enum Art {
 /// One control, and what pressing it does.
 #[derive(Debug, Clone)]
 pub(super) struct Control {
-    pub(super) control: BarControl,
+    // The local Story alternative shares the primary controller action
+    // but has no separate cross-platform watch-bar control.
+    control: Option<BarControl>,
     pub(super) label: String,
     /// Why it cannot be used.
     pub(super) reason: Option<String>,
@@ -80,7 +82,7 @@ impl Control {
         reason: Option<String>,
     ) -> Self {
         Self {
-            control,
+            control: Some(control),
             label: label.into(),
             reason,
             press,
@@ -90,6 +92,10 @@ impl Control {
 
     pub(super) fn enabled(&self) -> bool {
         self.press.is_some()
+    }
+
+    pub(super) fn catch_up(&self) -> bool {
+        self.control.is_none()
     }
 }
 
@@ -101,12 +107,22 @@ pub(super) struct Bar {
 }
 
 impl Bar {
-    fn new(controls: Vec<Control>, scope: BarScope) -> Self {
-        let kinds = controls.iter().map(|c| c.control).collect::<Vec<_>>();
-        Self {
-            placed: watch_bar::watch_bar(&kinds, scope, BarRoom::Wide),
-            controls,
+    fn new(mut controls: Vec<Control>, scope: BarScope) -> Self {
+        let story = controls
+            .iter()
+            .position(Control::catch_up)
+            .map(|index| controls.remove(index));
+        let kinds = controls
+            .iter()
+            .filter_map(|c| c.control)
+            .collect::<Vec<_>>();
+        let mut placed = watch_bar::watch_bar(&kinds, scope, BarRoom::Wide);
+        if let Some(extra) = story {
+            let slot = page::catch_up_slot(controls.len());
+            placed.more.insert(0, slot);
+            controls.push(extra);
         }
+        Self { placed, controls }
     }
 
     fn of(&self, slot: &BarSlot) -> &Control {
@@ -115,6 +131,17 @@ impl Bar {
 
     /// Leaves behind `⋯` whatever a row `width` wide has no room for.
     fn fit(&mut self, metrics: &Metrics, width: f32) {
+        if let (Some(primary), Some(story)) =
+            (&self.placed.primary, self.placed.more.first())
+            && self.of(story).catch_up()
+            && metrics.control_width(primary.place, self.name(primary))
+                + metrics.control_width(story.place, self.name(story))
+                + metrics.more_width()
+                + 2.0 * metrics.bar_gap()
+                <= width
+        {
+            self.placed.inline.insert(0, self.placed.more.remove(0));
+        }
         let mut widths = BarWidths {
             controls: vec![0.0; self.controls.len()],
             more: metrics.more_width().into(),
@@ -864,7 +891,7 @@ fn controls(
         sections: Vec::new(),
     };
     let (view, _) = page::shown(state, site, &facts);
-    let controls = view
+    let mut controls = view
         .actions
         .iter()
         .map(|action| {
@@ -877,17 +904,30 @@ fn controls(
                 }
             };
             Control {
-                control: BarControl::Action {
+                control: Some(BarControl::Action {
                     kind: action.kind,
                     enabled: press.is_some(),
-                },
+                }),
                 label: action.label.en.clone(),
                 reason,
                 press: press.map(DomainMessage::Ui),
                 source: Some((site, action.kind)),
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if site == DetailSite::TenFoot
+        && kind != DetailKind::Season
+        && let Some(action) = page::catch_up(state, &view, targets, None)
+        && let Some(source) = controls.first().and_then(|c| c.source)
+    {
+        controls.push(Control {
+            control: None,
+            label: action.label,
+            reason: action.subtitle,
+            press: action.on_press.map(DomainMessage::Ui),
+            source: Some(source),
+        });
+    }
     (controls, view)
 }
 
@@ -927,6 +967,9 @@ fn name_episode(
     };
     let (season, number) = coordinates(&episode);
     for control in controls {
+        if control.catch_up() {
+            continue;
+        }
         let resume = match control.source {
             Some((_, DetailActionKind::Resume)) => true,
             Some((

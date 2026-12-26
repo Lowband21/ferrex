@@ -1105,6 +1105,7 @@ private fun PlayerContent(
                 tvControlsContent = tvControlsContent,
                 tvDialogVisible = tvDialogVisible || story?.open == true,
                 onOpenStory = onStory,
+                story = story.takeUnless { queueOpen || localNowPlayingOpen },
                 onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                 note = note,
                 modifier = Modifier.fillMaxSize(),
@@ -1114,6 +1115,11 @@ private fun PlayerContent(
             val overBar = Modifier.padding(bottom = with(LocalDensity.current) { barHeight.toDp() })
                 .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal))
             FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(top = 8.dp, start = 8.dp))
+            if (story != null && controlsVisible && filmPanel == null && note == null &&
+                !queueOpen && !localNowPlayingOpen) {
+                StoryPauseCard(story, tv = false, Modifier.align(Alignment.TopStart)
+                    .windowInsetsPadding(safe).padding(8.dp))
+            }
             when (filmPanel) {
                 FilmPanel.Quality -> film?.scale?.let { scale ->
                     QualityScale(scale, { quality ->
@@ -1216,6 +1222,7 @@ internal fun TvPlayerOverlay(
     modifier: Modifier = Modifier,
     onOpenStory: (() -> Unit)? = null,
     onOpenQueue: () -> Unit = {},
+    story: com.ferrex.android.core.playback.StorySession? = null,
 ) {
     var overlayState by remember(player) {
         mutableStateOf(
@@ -1551,6 +1558,9 @@ internal fun TvPlayerOverlay(
             }
         }
 
+        if (story != null && controlsVisible && overlayState.picker == null && !tvDialogVisible && pendingSeek == null) {
+            StoryPauseCard(story, tv = true, Modifier.align(Alignment.TopEnd).padding(end = 40.dp, top = 24.dp))
+        }
         FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).padding(start = 40.dp, top = 28.dp))
 
         overlayState.picker?.takeIf { filmPanel == null }?.let { picker ->

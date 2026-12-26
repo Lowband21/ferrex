@@ -87,6 +87,9 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     public var startMS: UInt64
     /// Load at the chosen position without starting either decoder's clock.
     public var startPaused: Bool = false
+    /// Explicit details shortcut only. A party preroll alone never enables
+    /// Story before the first real Play.
+    public var storyStart: Bool = false
     /// Chosen in the open player: languages chosen by hand for the episode before go on.
     public var nextEpisode: Bool = false
     /// Channel playback reports through its own receipt chain. It must never

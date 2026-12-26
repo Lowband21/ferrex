@@ -59,15 +59,45 @@ struct PlayerScreen: View {
             if case .failed = status { sheet = nil }
             if controller.engine == nil || status == .loading { panel = nil }
         }
+        .onChange(of: controller.story.eraseReceipt) { _, receipt in
+            if receipt != nil { display.message = "Story is off. Only your Story data was deleted." }
+        }
+        .onChange(of: controller.catchUpNotice, initial: true) { _, message in
+            if let message {
+                display.message = message
+                controller.cancelCatchUp()
+            }
+        }
+        .onChange(of: scrubbing || panel != nil || sheet != nil || choosingRoute || controller.party?.showing == true) {
+            _, interacting in if interacting { controller.cancelCatchUp() }
+        }
         .onChange(of: voiceOver) { _, enabled in if enabled { show() } }
         .onChange(of: scenePhase) { _, phase in
             let story = controller.story
+            if phase != .active {
+                controller.cancelCatchUp()
+                story.stopPause()
+            }
             let protected = story.engine != nil || story.participating || !story.threads.isEmpty
+                || !story.query.isEmpty || story.context != nil || story.loadingContext || story.confirmation != nil
             if phase == .background || (phase == .inactive && protected) {
                 controller.story.leave(resume: false)
             }
         }
-        .onDisappear { controller.story.leave(resume: false) }
+        .onDisappear {
+            controller.cancelCatchUp()
+            controller.story.stopPause()
+            controller.story.leave(resume: false)
+        }
+        .task(id: allowsStoryPause) {
+            guard allowsStoryPause else { controller.story.stopPause(); return }
+            // A track, seek or installation can change while still paused.
+            // Re-read the local clock. Identical snapshots make no request.
+            while !Task.isCancelled {
+                controller.story.observePause()
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
         .task(id: hideAfter) {
             guard let ticket = hideAfter else { return }
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
@@ -80,6 +110,13 @@ struct PlayerScreen: View {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    private var allowsStoryPause: Bool {
+        scenePhase == .active && visible && !scrubbing && !choosingRoute && !needsAudioRetry
+            && sheet == nil && panel == nil && display.message == nil && controller.party?.showing != true
+            && !controller.catchingUp && controller.status == .paused && controller.canUseStory
+            && controller.story.canSuggest
     }
 
     /// Only user activity or playback state affects this task. Position
@@ -122,7 +159,7 @@ struct PlayerScreen: View {
                 }
                 .accessibilityAction(.escape) { panel = nil }
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            } else {
+            } else if !allowsStoryPause || controller.story.suggestion == nil {
                 FilmNote(note: controller.owner.note, controls: visible)
                     .id(controller.playbackGeneration)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,7 +219,17 @@ struct PlayerScreen: View {
                     .padding(8).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
                     .allowsHitTesting(false)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: allowsStoryPause ? 44 : 0)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    if allowsStoryPause, let card = controller.story.suggestion {
+                        StoryPauseView(story: controller.story, card: card)
+                            .id(card.id)
+                            .padding(.horizontal, 14)
+                    } else if controller.catchingUp {
+                        ProgressView("Checking Story…").tint(.white)
+                    }
+                }
             transport
                 .disabled(controller.channel?.changing == true)
             Spacer(minLength: 0)
@@ -228,6 +275,7 @@ struct PlayerScreen: View {
                 button("clock.arrow.circlepath", "Story") {
                     panel = nil
                     show()
+                    controller.cancelCatchUp()
                     controller.story.present()
                 }
                 .disabled(scrubbing || choosingRoute || controller.status == .buffering)

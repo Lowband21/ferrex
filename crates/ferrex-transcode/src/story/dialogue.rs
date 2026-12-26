@@ -15,6 +15,20 @@ use std::{
     ops::Range,
 };
 
+/// Why an authorized request could or could not use embedded text. No
+/// language, title, track number or other metadata leaves the reader.
+#[derive(Debug)]
+pub enum Dialogue {
+    /// The file has no embedded subtitle stream.
+    NoTrack,
+    /// The private reader cannot decode any of the embedded tracks.
+    Unsupported,
+    /// Only commentary or languages excluded by policy are readable.
+    Restricted,
+    /// One eligible track, possibly without any complete lines in the spans.
+    Lines(Vec<Cue>),
+}
+
 fn tag(value: &str) -> Option<String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("und")
@@ -28,14 +42,32 @@ fn tag(value: &str) -> Option<String> {
     normalize_language_tag(&language::tag(value)?)
 }
 
+// A signs-only track is often marked default (and not marked forced).
+// Use this after language preference, never to discard a track.
+fn partial(title: Option<&str>) -> bool {
+    let Some(title) = title.filter(|s| s.len() <= 4096) else {
+        return false;
+    };
+    let title = title.to_ascii_lowercase();
+    let mut words = title.split(|c: char| !c.is_alphanumeric());
+    !words
+        .clone()
+        .any(|w| matches!(w, "full" | "dialogue" | "dialog" | "sdh"))
+        && words.any(|w| matches!(w, "forced" | "signs" | "songs" | "lyrics"))
+}
+
 fn select(
     facts: &MediaFacts,
     language: Option<&str>,
     allowed: &[String],
-) -> Option<u32> {
+) -> Result<Vec<u32>, Dialogue> {
+    if facts.subtitles.is_empty() {
+        return Err(Dialogue::NoTrack);
+    }
     let preferred = language.and_then(tag);
     let permitted = allowed.iter().filter_map(|v| tag(v)).collect::<Vec<_>>();
-    let choices = facts
+    let mut missing = Dialogue::Unsupported;
+    let mut choices = facts
         .subtitles
         .iter()
         .take(MAX_SELECTION_TRACKS)
@@ -43,7 +75,11 @@ fn select(
             let label = &track.label;
             if track.form != SubtitleForm::Text
                 || !subtitles::readable(&facts.container, &track.codec)
-                || label.commentary
+            {
+                return None;
+            }
+            missing = Dialogue::Restricted;
+            if label.commentary
                 || resolve_audio_track_role(
                     AudioTrackRole::Unknown,
                     label.title.as_deref(),
@@ -66,9 +102,36 @@ fn select(
                 }
                 _ => 0,
             };
-            Some((!label.forced, score, label.default, Reverse(track.index)))
-        });
-    choices.max().map(|(_, _, _, Reverse(index))| index)
+            let rank = (
+                !label.forced,
+                score,
+                !partial(label.title.as_deref()),
+                label.default,
+                Reverse(track.index),
+            );
+            Some((rank, actual, track.index))
+        })
+        .collect::<Vec<_>>();
+    choices.sort_unstable_by_key(|(rank, _, _)| Reverse(*rank));
+    // Establish the viewer's language using the ordinary default and forced
+    // flags first. A signs-only default must not promote a different language
+    // just because its full track appears earlier in the file.
+    let Some((_, first, _)) = choices.iter().max_by_key(
+        |((full, score, _, default, index), _, _)| {
+            (*full, *score, *default, *index)
+        },
+    ) else {
+        return Err(missing);
+    };
+    // Try one alternative if the preferred track has no complete line.
+    // A quiet moment must not switch the viewer to a different language.
+    let base = first.as_deref().and_then(language::short);
+    Ok(choices
+        .iter()
+        .filter(|(_, tag, _)| tag.as_deref().and_then(language::short) == base)
+        .map(|(_, _, index)| *index)
+        .take(2)
+        .collect())
 }
 
 fn check(
@@ -89,11 +152,14 @@ fn check(
 ///
 /// The language allow-list is binding (empty means unrestricted, `und` is
 /// untagged). Prefer full dialogue in the requested language, falling back
-/// to a default track. No eligible track, or no complete lines, yields an
-/// empty list. Every returned cue belongs to one span in its entirety.
+/// to a default track. Try one same-language alternative when the first
+/// track has no complete lines. No eligible track, or no complete lines,
+/// yields an empty list. Every cue belongs to one span in its entirety.
 ///
 /// Up to 512 spans, 16,000 cues and 4 MiB of dialogue per call. The caller
 /// must check access and the source revision again before using the result.
+/// On a long file with only a picture index, the scan can retain the most
+/// recent complete cues when older blocks exceed the disk budget.
 pub fn dialogue(
     source: &Source,
     facts: &MediaFacts,
@@ -101,6 +167,23 @@ pub fn dialogue(
     language: Option<&str>,
     allowed: &[String],
 ) -> Result<Vec<Cue>, Error> {
+    match read_dialogue(source, facts, spans, language, allowed, || false)? {
+        Dialogue::Lines(cues) => Ok(cues),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// As [`dialogue()`], with a reason for missing text and cooperative
+/// cancellation between disk reads. A cancelled request returns
+/// [`Error::Timeout`] and never a partial result.
+pub fn read_dialogue(
+    source: &Source,
+    facts: &MediaFacts,
+    spans: &[Range<u64>],
+    language: Option<&str>,
+    allowed: &[String],
+    cancelled: impl Fn() -> bool,
+) -> Result<Dialogue, Error> {
     if spans.len() > 512 || allowed.len() > MAX_SELECTION_TRACKS {
         return Err(Error::TooLarge);
     }
@@ -111,28 +194,43 @@ pub fn dialogue(
         return Err(Error::Invalid);
     }
     if spans.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Dialogue::Lines(Vec::new()));
     }
-    let Some(track) = select(facts, language, allowed) else {
-        return Ok(Vec::new());
+    let tracks = match select(facts, language, allowed) {
+        Ok(tracks) => tracks,
+        Err(missing) => return Ok(missing),
     };
     if !facts.start.is_finite()
         || facts.start.abs() > MAX_SOURCE_MS as f64 / 1000.0
     {
         return Err(Error::Unsupported);
     }
+    if cancelled() {
+        return Err(Error::Timeout);
+    }
     let file = File::open(&source.path).map_err(|_| Error::Changed)?;
     check(source, file.metadata())?;
-    let lines =
-        Inside::complete(file, &facts.container, facts.start, track, spans)
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::FileTooLarge => Error::TooLarge,
-                _ => Error::Failed,
-            })?;
+    let lines = Inside::complete(
+        file,
+        &facts.container,
+        facts.start,
+        &tracks,
+        spans,
+        &cancelled,
+    )
+    .map_err(|error| match error.kind() {
+        io::ErrorKind::FileTooLarge => Error::TooLarge,
+        io::ErrorKind::TimedOut => Error::Timeout,
+        io::ErrorKind::Unsupported => Error::Unsupported,
+        _ => Error::Failed,
+    })?;
     check(source, fs::metadata(&source.path))?;
     let mut left = 4usize << 20;
     let mut cues = Vec::with_capacity(lines.len());
     for line in lines {
+        if cancelled() {
+            return Err(Error::Timeout);
+        }
         // Inside emits balanced WebVTT markup. Remove just the styles it
         // generates, then decode its escapes once to preserve literal text.
         let mut text = line.text;
@@ -153,5 +251,5 @@ pub fn dialogue(
             text,
         });
     }
-    Ok(cues)
+    Ok(Dialogue::Lines(cues))
 }

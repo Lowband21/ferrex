@@ -140,6 +140,9 @@ struct DetailEpisode: Hashable, Sendable {
     var still: DetailImageRef? = nil
     var guestStars: [DetailCredit] = []
     var crew: [DetailCredit] = []
+    /// A season premiere can have a predecessor outside its sibling rail.
+    /// This is only a local availability hint, never a playback permission.
+    var hasEarlierSeasonForStory = false
 }
 
 extension DetailMovie {

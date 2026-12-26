@@ -21,6 +21,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod edit;
+mod familiar;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoryError {
@@ -47,6 +48,7 @@ struct Source {
     file: Uuid,
     library: Uuid,
     item: Uuid,
+    is_movie: bool,
     path: String,
     series: Option<Uuid>,
     season: Option<i16>,
@@ -134,6 +136,11 @@ impl Cut {
         self.source.indexed
     }
 
+    /// Read from the catalog each time a source or replay is verified.
+    pub fn is_movie(&self) -> bool {
+        self.source.is_movie
+    }
+
     pub fn episode_numbers(&self) -> Option<(u16, u16)> {
         Some((
             self.source.season?.try_into().ok()?,
@@ -144,6 +151,7 @@ impl Cut {
     pub fn describe(&self, can_manage: bool) -> StorySource {
         StorySource {
             can_manage,
+            pause_context: true,
             file_id: self.file(),
             file_revision: self.file_revision.clone(),
             enabled: self.source.generation.is_some(),
@@ -167,6 +175,7 @@ pub struct Evidence {
     /// its redaction and language policy. Never written with coverage.
     pub dialogue_revision: Option<u64>,
     edit: Option<Uuid>,
+    familiar: Option<familiar::Familiar>,
 }
 
 impl Evidence {
@@ -330,6 +339,21 @@ impl StoryRepository {
             .0)
     }
 
+    /// A repeat of the current moment cannot depend on any older file.
+    /// Keep the same enrollment, source revision and time intersection as
+    /// other replays without resolving prior episodes or fetching text.
+    pub async fn played_current(
+        &self,
+        corpus: &AuthorizedCorpus,
+        current: &Cut,
+        position_ms: u64,
+    ) -> Result<Played> {
+        Ok(self
+            .load_played(&[(corpus, current)], position_ms, None, false, false)
+            .await?
+            .0)
+    }
+
     /// Resolve every participant's authorization and exact source version.
     /// The first account supplies the render inputs. Others retain their own
     /// proofs so later reads can revalidate the entire group.
@@ -339,6 +363,18 @@ impl StoryRepository {
         position_ms: u64,
         language: Option<&str>,
         transcripts: bool,
+    ) -> Result<(Played, BTreeMap<Uuid, Evidence>)> {
+        self.load_played(viewers, position_ms, language, transcripts, true)
+            .await
+    }
+
+    async fn load_played(
+        &self,
+        viewers: &[(&AuthorizedCorpus, &Cut)],
+        position_ms: u64,
+        language: Option<&str>,
+        transcripts: bool,
+        include_series: bool,
     ) -> Result<(Played, BTreeMap<Uuid, Evidence>)> {
         let &(corpus, current) = viewers.first().ok_or(StoryError::Invalid)?;
         if viewers.len() > 10
@@ -365,7 +401,11 @@ impl StoryRepository {
             current.source.library,
             current.file(),
             i64::try_from(position_ms).map_err(|_| StoryError::Invalid)?,
-            current.source.series,
+            if include_series {
+                current.source.series
+            } else {
+                None
+            },
             current.source.season,
             current.source.episode,
             story::MAX_SPANS as i64
@@ -515,6 +555,7 @@ impl StoryRepository {
         if let Some(id) = evidence.edit {
             self.require_edit(corpus, id).await?;
         }
+        self.verify_familiar(corpus, evidence).await?;
         if !evidence.tracks.is_empty() {
             let (ids, times): (Vec<_>, Vec<_>) =
                 evidence.tracks.iter().map(|(id, at)| (*id, *at)).unzip();

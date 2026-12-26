@@ -34,7 +34,9 @@ pub(in crate::domains::player::story) async fn shared(
     let selection = match request.mode {
         StoryMode::Callback => Selection::Callback,
         StoryMode::Recap => Selection::Recap,
-        StoryMode::Thread => return Err(()),
+        StoryMode::Thread | StoryMode::Recent | StoryMode::MovieSoFar => {
+            return Err(());
+        }
     };
     let mut reply = connection
         .together(&Together::Join {

@@ -1259,6 +1259,16 @@ fn tv_actions(
         &targets,
         input.watch.as_ref(),
         &page::ActionRow {
+            catch_up: input.state.and_then(|state| {
+                if matches!(
+                    input.kind,
+                    DetailKind::Series | DetailKind::Episode
+                ) {
+                    page::catch_up(state, &view, &targets, gate)
+                } else {
+                    None
+                }
+            }),
             primary: input.primary,
             more: if season_row {
                 "season-more"
@@ -1668,6 +1678,104 @@ mod tests {
         match action.on_press.as_ref() {
             Some(UiMessage::Playback(message)) => Some(message),
             _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_catch_up_targets_the_same_series_or_episode_as_play() {
+        use crate::domains::ui::{
+            shell_ui::navigation, types::ViewState,
+            views::tenfoot::detail::tests::story_details,
+        };
+        use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+        let (mut state, series_id, episodes) = story_details().await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let episode_id = episodes[1];
+        let target = episode_playback_target(&state, episode_id).unwrap();
+        let mut watch = UserWatchState::new();
+        watch.completed.insert(episodes[0].0);
+        for kind in [DetailKind::Series, DetailKind::Episode] {
+            // The fixture already visited this series. Reopening the
+            // same frame after overwriting the view with Library would
+            // leave the visual route and the controller out of sync.
+            let (first, primary) = match kind {
+                DetailKind::Series => {
+                    assert!(matches!(state.domains.ui.state.view,
+                        ViewState::SeriesDetail { series_id: shown } if shown == series_id));
+                    (Some(episodes[0]), "play-next")
+                }
+                DetailKind::Episode => {
+                    drop(navigation::open(
+                        &mut state,
+                        ViewState::EpisodeDetail { episode_id },
+                        None,
+                    ));
+                    assert!(matches!(state.domains.ui.state.view,
+                        ViewState::EpisodeDetail { episode_id: shown } if shown == episode_id));
+                    (None, "play-episode")
+                }
+                _ => unreachable!(),
+            };
+            for position in [0.0, 361.25] {
+                watch.in_progress.remove(&episode_id.0);
+                if position > 0.0 {
+                    watch.in_progress.insert(
+                        episode_id.0,
+                        InProgressItem {
+                            media_id: episode_id.0,
+                            position,
+                            duration: 1_200.0,
+                            last_watched: 1,
+                        },
+                    );
+                }
+                state.domains.media.state.user_watch_state =
+                    Some(watch.clone());
+                if kind == DetailKind::Series {
+                    assert_eq!(
+                        selectors::select_next_episode_for_series(
+                            &state, series_id
+                        ),
+                        Some(episode_id)
+                    );
+                }
+                let (actions, context) = tv_actions(TvActionInput::new(
+                    &state,
+                    kind,
+                    Some(&target),
+                    first,
+                    primary,
+                ));
+                assert_eq!(
+                    context.unwrap().media_id,
+                    MediaID::Episode(episode_id)
+                );
+                assert_eq!(
+                    actions.get(1).map(|a| a.label.as_str()),
+                    Some("Catch me up"),
+                    "{kind:?} at {position} drew {:?}",
+                    actions.iter().map(|a| &a.label).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    actions.iter().filter(|a| a.id == "catch-up").count(),
+                    1
+                );
+                let Some(UiMessage::DetailActivate(tap)) = &actions[1].on_press
+                else {
+                    panic!("missing controller gate")
+                };
+                let UiMessage::Playback(PlaybackMessage::CatchUp(request)) =
+                    tap.then()
+                else {
+                    panic!("missing catch-up intent")
+                };
+                assert!(matches!(
+                    request.activation(&state),
+                    Some(PlaybackMessage::PlayMediaWithIdAt(
+                        MediaID::Episode(id), start
+                    )) if id == episode_id && start == position
+                ));
+            }
         }
     }
 

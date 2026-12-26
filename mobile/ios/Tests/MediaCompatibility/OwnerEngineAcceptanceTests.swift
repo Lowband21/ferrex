@@ -157,6 +157,8 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         XCTAssertEqual(owner.playback.engine, .local)
         // A room join must get its first clock before issuing Play.
         try await eventually("paused party preroll has a clock") { owner.localSynchronizationObservation?.playing == false }
+        XCTAssertNil(owner.pausedStory(file: input.file))
+        XCTAssertNil(owner.holdForStory(file: input.file))
         XCTAssertEqual(owner.playback.phase, .paused)
         owner.resume()
         try await frame(owner, name)

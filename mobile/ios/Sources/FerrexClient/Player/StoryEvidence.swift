@@ -71,6 +71,8 @@ final class StoryReports {
     private let withdrawn: @MainActor (StoryReports) -> Void
     private var task: Task<Void, Never>?
     private var pending = [StorySpan]()
+    // A transport error must not turn into “you haven't watched this”.
+    private(set) var failed = false
 
     init(connection: StoryConnection, source: StorySource, withdrawn: @escaping @MainActor (StoryReports) -> Void) {
         self.connection = connection
@@ -89,7 +91,9 @@ final class StoryReports {
                 pending.removeAll()
                 do {
                     try await connection.report(batch, source: source)
+                    failed = false
                 } catch {
+                    failed = true
                     let denied: Bool
                     switch error {
                     case NativeRequestError.stale, NativeRequestError.notReady: denied = true

@@ -68,6 +68,8 @@ sealed interface DetailLoadResult {
         val detail: EpisodeDetail,
         val parentSeries: SeriesDetail?,
         val siblingEpisodes: List<EpisodeDetail> = emptyList(),
+        /** The episode rail itself stays scoped to this season. */
+        val earlierSeasonAvailable: Boolean = false,
     ) : DetailLoadResult
 
     data class Missing(
@@ -465,7 +467,8 @@ object DetailCache {
     // lists are memoized on it. Only those pure conversions are shared: each call still builds its
     // own DetailLoadResult with the caller's exact route, and a miss (Missing) is never cached.
     private data class SeriesBundleDetailKey(val seriesId: String)
-    private data class SeasonEpisodesKey(val seriesId: String, val seasonNumber: Int)
+    private data class SeasonEpisodesKey(val seriesId: String, val seasonNumber: Int, val libraryId: String)
+    private class SeasonEpisodes(val siblings: List<EpisodeDetail>, val earlierFiles: List<String>)
 
     private fun resolveSeries(state: LibraryRepositoryState, route: MediaRouteArgs): DetailLoadResult {
         matchingSeriesLibraries(state, route.libraryId).forEach { cached ->
@@ -483,7 +486,8 @@ object DetailCache {
             val season = cached.accessor.seasonById(route.mediaId) ?: return@forEach
             val parentSeriesId = season.seriesId.toUuidString()
             val parent = cached.accessor.seriesById(parentSeriesId)?.toDetail()
-            val episodes = seasonEpisodes(cached.accessor, parentSeriesId, season.seasonNumber.toInt())
+            val episodes = seasonEpisodes(cached.accessor, parentSeriesId, season.seasonNumber.toInt(),
+                cached.library.id).siblings
             return DetailLoadResult.Season(route, parent, season.toDetail(), episodes)
         }
         return missing(route, "Season not found in cached series bundles. Retry episodes or recover the connection.")
@@ -494,18 +498,28 @@ object DetailCache {
             val episode = cached.accessor.episodeById(route.mediaId) ?: return@forEach
             val parentSeriesId = episode.seriesId.toUuidString()
             val parent = cached.accessor.seriesById(parentSeriesId)?.toDetail()
-            val siblingEpisodes = seasonEpisodes(cached.accessor, parentSeriesId, episode.seasonNumber.toInt())
-            return DetailLoadResult.Episode(route, episode.toDetail(), parent, siblingEpisodes)
+            val detail = episode.toDetail()
+            val season = seasonEpisodes(cached.accessor, parentSeriesId, detail.seasonNumber, cached.library.id)
+            return DetailLoadResult.Episode(route, detail, parent, season.siblings,
+                earlierSeasonAvailable = season.earlierFiles.any { it != detail.fileId })
         }
         return missing(route, "Episode not found in cached series bundles. Retry episodes or recover the connection.")
     }
 
-    private fun seasonEpisodes(accessor: SeriesLibraryAccessor, seriesId: String, seasonNumber: Int): List<EpisodeDetail> =
-        accessor.memoized(SeasonEpisodesKey(seriesId, seasonNumber)) {
-            accessor.episodesForSeason(seriesId, seasonNumber)
-                .map(EpisodeReference::toDetail)
-                .sortedWith(compareBy<EpisodeDetail> { it.seasonNumber }.thenBy { it.episodeNumber })
-        }
+    private fun seasonEpisodes(accessor: SeriesLibraryAccessor, seriesId: String, seasonNumber: Int,
+        libraryId: String): SeasonEpisodes = accessor.memoized(SeasonEpisodesKey(seriesId, seasonNumber, libraryId)) {
+        val episodes = accessor.episodesForSeries(seriesId)
+        val siblings = episodes.filter { it.seasonNumber.toInt() == seasonNumber }
+            .map(EpisodeReference::toDetail)
+            .sortedWith(compareBy<EpisodeDetail> { it.seasonNumber }.thenBy { it.episodeNumber })
+        // Two distinct files suffice to exclude the current file, even
+        // for an episode spanning multiple entries. No extra bundle read.
+        val earlier = if (seasonNumber <= 1) emptyList() else episodes.asSequence().filter {
+            it.seasonNumber.toInt() in 1 until seasonNumber && it.episodeNumber.toInt() > 0 &&
+                it.libraryId.toUuidString() == libraryId
+        }.mapNotNull { it.file?.safeId() }.distinct().take(2).toList()
+        SeasonEpisodes(siblings, earlier)
+    }
 
     private fun missing(route: MediaRouteArgs, message: String): DetailLoadResult.Missing = DetailLoadResult.Missing(
         route = route,

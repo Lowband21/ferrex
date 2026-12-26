@@ -40,6 +40,8 @@ class TvDetailRemoteTest {
     private var backs = 0
     private var follows = 0
     private var connections: (() -> Unit)? = null
+    private var offerStory = false
+    private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val opened = mutableListOf<MediaRouteArgs>()
     private val played = mutableListOf<PlaybackRouteContract>()
     private val marked = mutableListOf<Pair<BulkWatchScope, Boolean>>()
@@ -168,6 +170,28 @@ class TvDetailRemoteTest {
         assertEquals(sample.episodeId(2, 4), played.single().logicalMediaId)
     }
 
+    @Test(timeout = 120_000) fun storySitsUnderResumeAndUsesTheSameEpisodeWithoutStartingOrdinaryPlay() {
+        offerStory = true
+        var visits = 0
+        connections = { visits++ }
+        visit(sample.series()) {
+            assertStarts("Resume S2 E3", requireNotNull(focused()))
+            assertStarts("Catch me up", go(DOWN))
+            press(KeyEvent.KEYCODE_MENU)
+            assertEquals(1, visits)
+            assertTrue(catchUp.isEmpty())
+            assertStarts("Catch me up", requireNotNull(focused()))
+            press(OK)
+            assertEquals(1, visits)
+            assertEquals(sample.episodeId(2, 3), catchUp.single().logicalMediaId)
+            assertTrue(played.isEmpty())
+            assertTrue(marked.isEmpty())
+            assertStarts("Resume S2 E3", go(UP))
+            press(OK)
+            assertEquals(played.single(), catchUp.single())
+        }
+    }
+
     private fun assertStarts(expected: String, actual: String) = assertTrue("expected $expected, not $actual", actual.startsWith(expected))
 
     @Composable
@@ -185,6 +209,7 @@ class TvDetailRemoteTest {
                 onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> },
                 onBulkWatch = { target, watched -> marked += target to watched }, bulkWatchAvailable = true,
                 onPlaybackContract = { played += it },
+                onCatchUp = if (offerStory) ({ catchUp += it }) else null,
                 onOpenDetail = { route ->
                     opened += route
                     // A season is a selection on the same page, as the navigation controller makes it.

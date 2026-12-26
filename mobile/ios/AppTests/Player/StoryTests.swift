@@ -10,8 +10,15 @@ final class StoryTestOwner: StoryOwner {
     var returned = [Bool]()
     var allowAudio = false
     var positionMS: UInt64 = 54_321
+    var attempt = UUID()
+    var settled = true
     var captions: String?
     var audio: String?
+
+    func pausedStory(file: UUID) -> (attempt: UUID, positionMS: UInt64, captions: String?, audio: String?)? {
+        guard self.file == file, settled, active == nil else { return nil }
+        return (attempt, positionMS, captions, audio)
+    }
 
     func holdForStory(file: UUID) -> (token: UUID, positionMS: UInt64)? {
         guard self.file == file, active == nil else { return nil }

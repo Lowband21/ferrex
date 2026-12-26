@@ -978,7 +978,11 @@ internal fun TvHomeScreen(
         }
     }
 
-    fun launchPlayback(contract: PlaybackRouteContract) {
+    fun soloStory() = ordinaryPlayback != null && playbackSession != null &&
+        !playbackSession.host.remoteControlSelected && !playbackSession.host.sharedPlayback() &&
+        watchParty?.active != true
+
+    fun launchPlayback(contract: PlaybackRouteContract, catchUp: Boolean = false) {
         val detailCaller = childScreen as? TvHomeChild.Detail
         if (detailCaller != null && detailCaller.route.libraryId == null &&
             com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(contract.sourceDetailRoute)?.libraryId != null) {
@@ -1009,7 +1013,9 @@ internal fun TvHomeScreen(
             current = pressed,
             launch = { resolved ->
                 playbackNotice = null
-                if (watchParty?.offerMedia(resolved) == true) {
+                if (catchUp && (!soloStory() || playbackSession?.host?.storyConnection?.invoke(resolved) == null)) {
+                    playbackNotice = "Catch up with Story during solo playback on this device."
+                } else if (!catchUp && watchParty?.offerMedia(resolved) == true) {
                     // Installing the party output owns the eventual navigation.
                     Unit
                 } else if (ordinaryPlayback == null) {
@@ -1025,8 +1031,11 @@ internal fun TvHomeScreen(
                         playbackNotice = "Playback authorization changed. Reopen the media and try again."
                     }
                 } else {
-                    val current = { pressedSurface() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }
+                    val current = { pressedSurface() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
+                        (!catchUp || soloStory()) }
                     if (!ordinaryPlayback.request(resolved,
+                            startPaused = catchUp,
+                            installed = { if (catchUp && it == resolved) playbackSession?.host?.armStoryEntry(it) },
                             caller = when (nav.destination) {
                                 com.ferrex.android.core.browse.PhoneShellDestination.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
                                 com.ferrex.android.core.browse.PhoneShellDestination.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
@@ -1665,6 +1674,7 @@ internal fun TvHomeScreen(
                 }
             } },
             onPlaybackContract = { launchPlayback(it) },
+            onCatchUp = if (soloStory()) ({ launchPlayback(it, catchUp = true) }) else null,
             onOpenDetail = { openDetail(it) },
             onOpenDiagnostics = onOpenDiagnostics,
         )

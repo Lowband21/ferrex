@@ -111,7 +111,7 @@ pub(super) fn introduction(
         None,
         Some(alias),
     );
-    match previous.as_slice() {
+    match previous.clips.as_slice() {
         [only] => Some(*only),
         _ => None,
     }

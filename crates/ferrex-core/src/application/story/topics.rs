@@ -287,6 +287,10 @@ pub fn threads(spans: &[Span], current: Uuid, position_ms: u64) -> Vec<String> {
     let Some(seen) = played(spans, current, position_ms) else {
         return vec![];
     };
+    browse(&seen)
+}
+
+pub(super) fn browse(seen: &[Played]) -> Vec<String> {
     let mut choices = BTreeMap::new();
     let recent = seen
         .iter()
@@ -304,7 +308,7 @@ pub fn threads(spans: &[Span], current: Uuid, position_ms: u64) -> Vec<String> {
         return vec![];
     }
     let mut ordinal = 0;
-    for part in &seen {
+    for part in seen {
         for (index, line) in part.lines.iter().enumerate() {
             ordinal += 1;
             terms(&part.lines, index, |term| {

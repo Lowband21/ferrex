@@ -179,8 +179,20 @@ enum DetailMapping {
         case .episode:
             guard let value = accessor.episodeById(media) else { return nil }
             let seriesId = value.seriesId.canonical
-            let siblings = accessor.bundle(for: seriesId)?.episodes(inSeason: Int(value.seasonNumber)) ?? []
-            return .episode(episode(value), series: accessor.seriesById(seriesId).map(series),
+            let bundle = accessor.bundle(for: seriesId)
+            let siblings = bundle?.episodes(inSeason: Int(value.seasonNumber)) ?? []
+            var selected = episode(value)
+            if value.seasonNumber > 1, value.episodeNumber > 0, let current = selected.file {
+                selected.hasEarlierSeasonForStory = bundle?.episodes.contains { previous in
+                    guard previous.seasonNumber > 0, previous.seasonNumber < value.seasonNumber,
+                          previous.episodeNumber > 0, previous.seriesId.canonical == seriesId,
+                          previous.id.canonical != value.id.canonical,
+                          let file = previous.file.flatMap({ DetailMapping.file($0) })
+                    else { return false }
+                    return file.id != current.id
+                } == true
+            }
+            return .episode(selected, series: accessor.seriesById(seriesId).map(series),
                             siblings: ordered(siblings.map(episode)))
         }
     }

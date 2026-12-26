@@ -2,7 +2,7 @@
 use super::*;
 use ferrex_core::api::types::story::StoryReel;
 
-fn embed(folder: &Path, index: u8, words: &str) -> Result<()> {
+pub(super) fn embed(folder: &Path, index: u8, words: &str) -> Result<()> {
     let captions = folder.join("source.srt");
     std::fs::write(&captions, words)?;
     let status = Command::new("ffmpeg")

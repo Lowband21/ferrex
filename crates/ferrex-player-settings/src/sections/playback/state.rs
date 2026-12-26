@@ -11,6 +11,9 @@ pub struct PlaybackState {
     // General subsection
     /// Auto-play next episode in series
     pub auto_play_next: bool,
+    /// This device only. Hiding the pause card never changes account history.
+    #[serde(default)]
+    pub hide_story_on_pause: bool,
     /// How to handle resume points
     pub resume_behavior: ResumeBehavior,
 
@@ -44,6 +47,7 @@ impl Default for PlaybackState {
         Self {
             // General
             auto_play_next: true,
+            hide_story_on_pause: false,
             resume_behavior: ResumeBehavior::default(),
 
             // Seeking (matches constants::player::seeking defaults)

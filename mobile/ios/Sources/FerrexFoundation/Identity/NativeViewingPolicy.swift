@@ -10,7 +10,22 @@ enum NativeViewingPolicy {
         let route = String(path.dropFirst("api/v1/".count))
         switch request.method {
         case .get: return matches(route, in: reads)
-        case .post: return matches(route, in: posts)
+        case .post:
+            guard matches(route, in: posts) else { return false }
+            // A viewing session can use confirmed playback. Never send a
+            // personal exception under a PIN bearer, even on a viewing route.
+            if let body = request.body, ["story/context", "story/preview", "story/threads"].contains(route) {
+                guard case .json(let data) = body,
+                      let story = try? JSONDecoder().decode(StoryRequest.self, from: data),
+                      story.include_earlier != true else { return false }
+                switch route {
+                case "story/context":
+                    return story.mode == "callback" && story.query == nil && (story.offset ?? 0) == 0
+                case "story/threads": return story.mode == "thread"
+                default: return ["callback", "thread", "recap", "recent"].contains(story.mode)
+                }
+            }
+            return true
         case .delete: return matches(route, in: deletes)
         case .put:
             guard route == "users/me/preferences", case .json(let bytes) = request.body,
@@ -19,6 +34,13 @@ enum NativeViewingPolicy {
             return ["auto", "on", "off"].contains(mode)
         default: return false
         }
+    }
+
+    private struct StoryRequest: Decodable {
+        let mode: String
+        let include_earlier: Bool?
+        let query: String?
+        let offset: UInt32?
     }
 
     private static let reads = [
@@ -40,7 +62,7 @@ enum NativeViewingPolicy {
         "watch/movies/:id/watched", "watch/episodes/:id/watched", "watch/series/:number/watched",
     ]
     private static let posts = watched + [
-        "story/preview", "story/coverage", "story/together", "story/threads",
+        "story/context", "story/preview", "story/coverage", "story/together", "story/threads",
         "catalog/page", "catalog/changes", "catalog/children", "catalog/detail", "catalog/open", "catalog/position",
         "users/me/content-access/verify", "home/rows:read", "libraries/indices/all", "libraries/:id/indices/filter",
         "libraries/:id/movie-batches:sync", "libraries/:id/movie-batches:fetch",

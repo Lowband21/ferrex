@@ -8,6 +8,8 @@ use ferrex_player_playback::contract::{
 };
 use ferrex_player_playback::story::EditAction;
 
+pub(super) mod moments;
+
 /// Feed real shell completions separately so a late packet can arrive after
 /// cancellation, a seek or a new playback attempt.
 pub(crate) async fn fixture() -> (State, Uuid, StorySource) {
@@ -94,8 +96,29 @@ pub(super) async fn fixture_with_login(
             revision: "A".into(),
             enabled: true,
             can_manage: true,
+            pause_context: false,
         },
     )
+}
+
+pub(crate) fn source_ready(state: &mut State) {
+    drop(synchronize(state));
+    let visit = state
+        .story
+        .visit
+        .as_ref()
+        .expect("an attached ordinary player");
+    let source = StorySource {
+        file_id: visit.file,
+        file_revision: "film".into(),
+        revision: "A".into(),
+        enabled: true,
+        can_manage: true,
+        pause_context: true,
+    };
+    let id = visit.id;
+    send(state, id, Event::Source(Ok(source)));
+    drop(synchronize(state));
 }
 
 fn send(state: &mut State, visit: Uuid, event: Event) {
@@ -731,11 +754,23 @@ async fn the_remote_can_follow_a_played_phrase_and_drop_a_late_list() {
     assert_eq!(panel.label(&panel.choices()[0].0, ""), "blue envelope");
     action(&mut state, Action::Follow(10));
     assert!(!state.domains.player.state.story.busy);
+    let before = state.domains.player.state.story.choices();
     action(&mut state, Action::Follow(0));
-    assert!(state.domains.player.state.story.threads.is_empty());
-    assert!(state.domains.player.state.story.busy);
+    let controls = &state.domains.player.state.story;
+    assert_eq!(controls.choices(), before);
+    assert!(
+        controls.busy && controls.disabled_reason(&Action::Follow(0)).is_some()
+    );
+    let request = token(&state);
+    send(&mut state, id, Event::Prepared(request, Err(())));
+    let controls = &state.domains.player.state.story;
+    assert_eq!(controls.choices(), before);
+    assert!(!controls.busy && controls.status.is_some());
+    assert_eq!(controls.threads, ["blue envelope"]);
+    action(&mut state, Action::Follow(0));
     action(&mut state, Action::Back);
     assert!(!state.domains.player.state.story.open);
+    assert!(state.domains.player.state.story.threads.is_empty());
 }
 
 #[tokio::test]
@@ -750,6 +785,7 @@ async fn a_rewind_disarms_a_thread_that_could_now_reveal_later_dialogue() {
             revision: source.revision,
             position_ms: ceiling,
             mode: StoryMode::Thread,
+            include_earlier: false,
             query: Some("envelope".to_string()),
             offset: 5,
             language: None,
@@ -1015,7 +1051,10 @@ async fn story_suggested_search_needs_a_choice_and_clears_on_back() {
         assert!(!format!("{:?}", p.story).contains("compass"));
         if select {
             action(&mut state, Action::Follow(1));
-            assert!(state.domains.player.state.story.busy);
+            let story = &state.domains.player.state.story;
+            assert!(story.busy);
+            assert_eq!(story.threads, ["compass", "station"]);
+            action(&mut state, Action::Back);
         } else {
             action(&mut state, Action::Back);
             assert!(state.domains.player.state.story.open);

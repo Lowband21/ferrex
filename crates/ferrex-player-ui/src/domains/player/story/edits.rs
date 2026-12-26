@@ -684,6 +684,7 @@ mod tests {
             revision: "B".into(),
             enabled: true,
             can_manage: true,
+            pause_context: false,
         };
         let first = Binding {
             file_id: Uuid::new_v4(),
@@ -739,6 +740,7 @@ mod tests {
             revision: "v".into(),
             enabled: true,
             can_manage: true,
+            pause_context: false,
         };
         let earlier = Scene {
             source: 0,

@@ -439,7 +439,7 @@ enum DetailPagePlanner {
     }
 
     /// The server's per-episode state, else Rust's reading of the saved progress.
-    private static func episodeState(_ key: MediaKey, _ snapshot: DetailWatchSnapshot) -> EpisodeWatch {
+    static func episodeState(_ key: MediaKey, _ snapshot: DetailWatchSnapshot) -> EpisodeWatch {
         if let state = snapshot.series?.episodes[key] { return state }
         if let progress = snapshot.progress[key] { return episodeWatch(fact: progress.fact, policy: policy) }
         return .unwatched

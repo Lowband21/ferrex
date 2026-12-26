@@ -10,6 +10,7 @@ pub mod v1 {
         pub const SOURCE: &str = v1_path!("/story/source/{file_id}");
         pub const SETTINGS: &str = v1_path!("/story/settings");
         pub const COVERAGE: &str = v1_path!("/story/coverage");
+        pub const CONTEXT: &str = v1_path!("/story/context");
         pub const PREVIEW: &str = v1_path!("/story/preview");
         pub const THREADS: &str = v1_path!("/story/threads");
         pub const REEL: &str = v1_path!("/story/reels/{id}");

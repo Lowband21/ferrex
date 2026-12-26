@@ -325,6 +325,134 @@ fn in_progress(watch: &mut UserWatchState, id: EpisodeID, position: f32) {
     );
 }
 
+/// A real offline test repository and the native lifecycle grant used by
+/// Story. No player, decoder or network service is needed.
+pub(crate) async fn story_details() -> (Box<State>, SeriesID, Vec<EpisodeID>) {
+    story_details_with_seasons(&[1], 3).await
+}
+
+pub(crate) async fn story_details_with_seasons(
+    seasons: &[u16],
+    per_season: u16,
+) -> (Box<State>, SeriesID, Vec<EpisodeID>) {
+    let (state, series, _, episodes) = Box::pin(
+        series_detail_state_with_seasons(seasons, per_season, 0, false),
+    )
+    .await;
+    let mut state = Box::new(state);
+    let account = state.content_access.as_ref().unwrap().account_id;
+    state
+        .companion_api
+        .set_token(Some(ferrex_core::player_prelude::AuthToken {
+            access_token: "story-details-fixture".into(),
+            refresh_token: String::new(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: Some(account),
+            scope: Default::default(),
+        }))
+        .await;
+    // This fixture uses a separate repository API stub. Mirror its test
+    // grant onto the native client, as the ordinary production adapter does.
+    state
+        .companion_api
+        .publish_content_access(state.content_access.clone());
+    assert!(state.companion_api.story_connection(account).is_ok());
+    open_series(&mut state, series);
+    (state, series, episodes)
+}
+
+pub(crate) async fn story_movie_details()
+-> (Box<State>, ferrex_core::player_prelude::MovieID) {
+    use ferrex_core::player_prelude::{
+        Media, MovieBatchId, MovieReferenceBatchResponse,
+    };
+    use ferrex_model::MediaID;
+    use rkyv::rancor::Error;
+    let (mut state, _, episodes) = story_details().await;
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    let Media::Episode(episode) = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get(&MediaID::Episode(episodes[0]))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let library_id = episode.library_id;
+    let batch_id = MovieBatchId::new(1).unwrap();
+    let movie = ferrex_player_api::testing::media_fixtures::movie_reference(
+        library_id, batch_id, 43,
+    );
+    let movie_id = movie.id;
+    state
+        .media_repo
+        .write()
+        .as_mut()
+        .unwrap()
+        .install_movie_reference_batch_internal(
+            library_id,
+            batch_id,
+            rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                library_id,
+                batch_id,
+                movies: vec![movie],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    navigation::stack(
+        &mut state,
+        &[ViewState::Library, ViewState::MovieDetail { movie_id }],
+    );
+    let yoke = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_movie_yoke(&MediaID::Movie(movie_id))
+        .unwrap();
+    state
+        .domains
+        .ui
+        .state
+        .movie_yoke_cache
+        .insert(movie_id.0, std::sync::Arc::new(yoke));
+    (state, movie_id)
+}
+
+#[tokio::test]
+async fn catch_up_on_the_couch_is_local_and_uses_the_displayed_episode() {
+    let (mut state, _, episodes) = story_details().await;
+    let mut watch = UserWatchState::new();
+    state.domains.media.state.user_watch_state = Some(watch.clone());
+    assert!(Page::read(&state).bar.at(BarPlace::Other).is_none());
+    watch.completed.insert(episodes[0].to_uuid());
+    state.domains.media.state.user_watch_state = Some(watch.clone());
+    let page = Page::read(&state);
+    let (_, control) = page.bar.at(BarPlace::Other).unwrap();
+    assert_eq!(control.label, "Catch me up");
+    assert_eq!(page.bar.row()[1], BarPlace::Other);
+    let Some(DomainMessage::Ui(UiMessage::Playback(PlaybackMessage::CatchUp(
+        request,
+    )))) = &control.press
+    else {
+        panic!("expected local paused start")
+    };
+    assert!(matches!(
+        request.activation(&state),
+        Some(PlaybackMessage::PlayMediaWithIdAt(MediaID::Episode(id), 0.0))
+            if id == episodes[1]
+    ));
+    // A new next-up decision must not start the episode we drew before it.
+    watch.completed.insert(episodes[1].to_uuid());
+    state.domains.media.state.user_watch_state = Some(watch);
+    assert!(request.activation(&state).is_none());
+}
+
 /// Specials have their own controls behind their tab. A press made on them
 /// after another season was opened does nothing: it never plays or marks a
 /// season it was not drawn for.

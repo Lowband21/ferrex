@@ -31,9 +31,11 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSpec
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.components.StoryCardPreference
 import com.ferrex.android.ui.player.StoryChoices
 import com.ferrex.android.ui.player.StoryDocumentPicker
 import com.ferrex.android.ui.player.StoryPanel
+import com.ferrex.android.ui.player.StoryPauseCard
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.util.concurrent.TimeUnit
@@ -96,8 +98,19 @@ class StorySessionTest {
         connection = StoryConnection(server.url("/p").toString(), file, { true }) { client }
     }
     @After fun close() = server.shutdown()
-    private fun source(enabled: Boolean = true, manage: Boolean = true) = server.enqueue(MockResponse().setBody(
-        """{"status":"success","data":{"file_id":"$file","enabled":$enabled,"revision":"cut","can_manage":$manage}}"""))
+    private fun source(enabled: Boolean = true, manage: Boolean = true, pause: Boolean = false) =
+        ok("""{"file_id":"$file","enabled":$enabled,"revision":"cut","can_manage":$manage,"pause_context":$pause}""")
+    private val recent = """{"dialogue":"no_track","authored":false,"callback":"no_dialogue","thread":"no_dialogue",
+        "can_search":false,"threads":{"phrases":[]},"recent_ms":12000,
+        "can_include_earlier":false,"includes_earlier":false}"""
+    private val show = """{"season":1,"episode":4,"dialogue":"no_coverage","authored":false,"callback":"no_coverage",
+        "recap":"no_coverage","thread":"no_coverage","can_search":false,"threads":{"phrases":[]},"recent_ms":0,
+        "can_include_earlier":true,"includes_earlier":false}"""
+    private val clue = """{"season":1,"episode":4,"dialogue":"available","authored":false,
+        "line":{"season":1,"episode":4,"source_ms":29000,"text":"Find the compass"},
+        "earlier":{"season":1,"episode":2,"source_ms":51200,"text":"Where is the compass?"},
+        "can_search":true,"threads":{"phrases":["compass"]},"recent_ms":8000,
+        "can_include_earlier":true,"includes_earlier":false}"""
     private suspend fun until(done: () -> Boolean) = withTimeout(6_000) {
         while (!done()) delay(10)
     }
@@ -822,6 +835,37 @@ class StorySessionTest {
         } finally { story.stop(); observation.cancelAndJoin() }
     }
 
+    @Test fun acknowledgedEraseConfirmsOnceAndReturnsToTheSamePauseWithoutOfferingSetup() = runBlocking {
+        playing = false
+        source(pause = true)
+        ok(clue)
+        val notices = mutableListOf<String>()
+        val story = StorySession(connection, parent, this, { admitted }, { true }, { intent },
+            { samples++; time }, playerNotice = { notices.add(it) })
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            story.show()
+            story.confirmErase()
+            ok("""{"enabled":false}""")
+            source(enabled = false, pause = true)
+            story.settings(false)
+            until { !story.busy }
+            assertFalse(story.enabled)
+            assertFalse(story.open)
+            assertEquals(listOf("Story is off. Only your Story data was deleted."), notices)
+            val before = samples
+            until { samples > before }
+            assertNull(story.card)
+            assertFalse(playing)
+            assertEquals(0L, intent)
+            assertEquals(4, server.requestCount)
+            story.show()
+            assertTrue(story.open)
+            assertFalse(story.enabled)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
     @Test fun onlyConfirmedEraseSendsAPutAndAnUncertainResultStopsCollection() = runBlocking {
         source()
         val story = session()
@@ -852,6 +896,605 @@ class StorySessionTest {
             assertFalse(story.unverified)
             assertFalse(story.enabled)
             assertEquals("GET", server.takeRequest().method)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun pauseReportsTheLatestCoverageThenReadsOnceWithoutCreatingAReplay() = runBlocking {
+        source(pause = true)
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.available && samples >= 2 }
+            request()
+            position += 650
+            time += 650
+            val before = samples
+            until { samples > before }
+            assertEquals(1, server.requestCount)
+            source(pause = true)
+            ok(recent)
+            parent.pause()
+            until { story.card != null }
+            val coverage = request()
+            assertEquals("/p/api/v1/story/coverage", coverage.path)
+            assertTrue(coverage.body.readUtf8().contains("""{"start_ms":30000,"end_ms":30650}"""))
+            val context = request()
+            assertEquals("/p/api/v1/story/context", context.path)
+            assertTrue(context.body.readUtf8().contains("\"position_ms\":30650"))
+            val token = requireNotNull(story.card)
+            story.show()
+            assertSame(token, story.moment)
+            story.back()
+            assertFalse(playing)
+            assertEquals(30_650L, position)
+            story.dismissCard(token)
+            assertNull(story.card)
+            delay(400)
+            assertEquals(3, server.requestCount)
+            position += 100
+            story.shortcut(token, StoryShortcut.Recent)
+            assertFalse(story.open)
+            story.interrupt()
+            assertNull(story.moment)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun invitationAndDeviceVisibilityNeverEnrollOrDelete() = runBlocking {
+        source(enabled = false, pause = true)
+        playing = false
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val device = StoryCardPreference(app)
+        val story = StorySession(connection, parent, this, { admitted }, { true }, { intent },
+            saveHidden = { device.hidden = it })
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            val token = requireNotNull(story.card)
+            assertFalse(story.enabled)
+            assertNull(token.context)
+            story.shortcut(token, StoryShortcut.Explore)
+            assertTrue(story.open)
+            story.hideOnPause(true)
+            story.back()
+            assertTrue(StoryCardPreference(app).hidden)
+            assertNull(story.card)
+            story.show()
+            story.hideOnPause(false)
+            story.back()
+            assertFalse(StoryCardPreference(app).hidden)
+            delay(400)
+            assertNull(story.card)
+            assertEquals(1, server.requestCount)
+            assertEquals("GET", request().method)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun hiddenCardsStillAllowManualContextAndRejectLateActionsAfterASeekOrPartyChange() = runBlocking {
+        source(pause = true)
+        playing = false
+        var party = false
+        val story = StorySession(connection, parent, this, { admitted }, { true }, { intent },
+            shared = { party }, initiallyHidden = true)
+        val observation = launch { story.observe() }
+        try {
+            until { story.available }
+            delay(800)
+            assertEquals(1, server.requestCount)
+            assertNull(story.moment)
+            ok(clue)
+            story.show()
+            until { story.moment?.context != null }
+            val old = requireNotNull(story.moment)
+            story.hideOnPause(false)
+            story.back()
+            position += 100
+            story.shortcut(old, StoryShortcut.Callback)
+            assertFalse(story.open)
+            party = true
+            until { story.moment == null }
+            assertNull(story.card)
+            assertEquals(2, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun resumeCancelsAnOutstandingReadAndDropsItsLateLine() = runBlocking {
+        source(pause = true)
+        playing = false
+        server.enqueue(MockResponse().setBody("""{"status":"success","data":$clue}""")
+            .setBodyDelay(2, TimeUnit.SECONDS))
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { server.requestCount == 2 }
+            val token = requireNotNull(story.moment)
+            assertNull(token.context)
+            parent.play()
+            until { story.moment == null }
+            assertNull(story.card)
+            assertTrue(token.read?.isCancelled == true)
+            assertNull(token.context)
+            assertTrue(playing)
+            assertEquals(1L, intent)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun aFailedContextLeavesTheMenuUsableAndAnExplicitRetryCanRepairIt() = runBlocking {
+        source(pause = true)
+        playing = false
+        server.enqueue(MockResponse().setResponseCode(503))
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.moment?.failed == true }
+            assertNull(story.card)
+            story.show()
+            assertTrue(story.open)
+            assertFalse(story.busy)
+            assertFalse(story.unverified)
+            ok("""{"reel":null,"reason":"no_dialogue"}""")
+            story.preview(StoryMode.Callback)
+            until { !story.busy }
+            assertTrue(story.message.orEmpty().contains("Catch me up"))
+            ok(recent)
+            story.retryContext()
+            until { story.moment?.context != null }
+            assertNull(story.message)
+            assertFalse(story.busy)
+            assertEquals(4, server.requestCount)
+            story.preview(StoryMode.Callback)
+            assertFalse(story.busy)
+            assertTrue(story.message.orEmpty().contains("No embedded subtitles"))
+            assertEquals(4, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun pauseFollowsTheDisplayedWholePhraseWhileBrowseKeepsTheFullList() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok("""{"dialogue":"available","authored":false,"callback":"no_match",
+            "line":{"source_ms":29000,"text":"Board the train. Get the brass key."},"can_search":true,
+            "threads":{"phrases":["rain","train ticket","brass key"]},"recent_ms":8000,
+            "can_include_earlier":false,"includes_earlier":false}""")
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            val token = requireNotNull(story.card)
+            assertEquals("brass key", token.context?.phrase)
+            ok("""{"reel":null,"reason":"no_match"}""")
+            story.shortcut(token, StoryShortcut.Follow)
+            until { !story.busy }
+            request()
+            request()
+            val body = request().body.readUtf8()
+            assertTrue(body.contains("\"mode\":\"thread\""))
+            assertTrue(body.contains("\"query\":\"brass key\""))
+            story.browseThreads()
+            assertEquals(listOf("rain", "train ticket", "brass key"), story.phrases)
+            assertEquals(3, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun earlierEpisodesAreOptionalVisitScopedAndCannotBecomeAnEdit() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok(show)
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            request()
+            assertFalse(request().body.readUtf8().contains("include_earlier"))
+            val token = requireNotNull(story.card)
+            story.shortcut(token, StoryShortcut.Earlier)
+            assertEquals(StoryConfirmation.Earlier, story.confirmation)
+            assertFalse(story.includeEarlier)
+            assertEquals(2, server.requestCount)
+            story.back()
+            assertNull(story.confirmation)
+            story.confirmExtra(token)
+            assertFalse(story.includeEarlier)
+            assertFalse(story.open)
+            assertNull(story.card)
+            story.show()
+            story.act(token, StoryShortcut.Earlier)
+            assertFalse(story.recapAfterConfirm)
+            ok(clue.replace("includes_earlier\":false", "includes_earlier\":true"))
+            story.confirmExtra(token)
+            until { story.moment?.context?.includesEarlier == true }
+            assertTrue(request().body.readUtf8().contains("\"include_earlier\":true"))
+            assertTrue(story.includeEarlier)
+            story.browseThreads()
+            assertEquals(listOf("compass"), story.phrases)
+            ok("""{"reel":{"id":"$id","bytes":600,"duration_ms":4000,"clips":2}}""")
+            story.followPhrase("compass")
+            until { !story.busy }
+            val preview = request()
+            assertEquals("/p/api/v1/story/preview", preview.path)
+            assertTrue(preview.body.readUtf8().contains("\"include_earlier\":true"))
+            val reader = requireNotNull(story.reader)
+            story.playedFrame(reader)
+            story.ended(reader, false)
+            assertFalse(playing)
+            assertTrue(story.includeEarlier)
+            story.show()
+            ok("""{"edits":[]}""")
+            story.listEdits()
+            until { !story.busy }
+            story.composeEdit()
+            assertFalse(story.canAppendReplay)
+            story.interrupt()
+            assertFalse(story.includeEarlier)
+            assertNull(story.moment)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun movieSoFarAlwaysRequiresAnotherConfirmationAndNeverAltersTheParent() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok("""{"dialogue":"no_coverage","authored":false,"callback":"no_coverage","thread":"no_coverage",
+            "recap":"no_coverage","can_search":false,"threads":{"phrases":[]},"recent_ms":0,
+            "can_recap_movie":true,"can_include_earlier":false,"includes_earlier":false}""")
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            request()
+            request()
+            val token = requireNotNull(story.card)
+            story.show()
+            story.preview(StoryMode.MovieSoFar)
+            assertFalse(story.busy)
+            story.act(token, StoryShortcut.Movie)
+            assertEquals(StoryConfirmation.Movie, story.confirmation)
+            assertEquals(2, server.requestCount)
+            ok("""{"reel":null}""")
+            story.confirmExtra(token)
+            until { !story.busy }
+            val sent = request().body.readUtf8()
+            assertTrue(sent.contains("\"mode\":\"movie_so_far\""))
+            assertFalse(sent.contains("include_earlier"))
+            assertNull(story.confirmation)
+            assertNotNull(story.message)
+            story.preview(StoryMode.MovieSoFar)
+            assertFalse(story.busy)
+            story.back()
+            assertEquals(3, server.requestCount)
+            assertFalse(playing)
+            assertEquals(30_000L, position)
+            assertEquals(0L, intent)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun backDuringDetailsReadCannotRestoreTheSuggestionOrPrepareAnything() = runBlocking {
+        playing = false
+        source(pause = true)
+        server.enqueue(MockResponse().setBody("""{"status":"success","data":$show}""")
+            .setBodyDelay(1, TimeUnit.SECONDS))
+        val pin = StorySourcePin().also { it.entry = StoryEntry(position, intent) }
+        val story = session(pin)
+        val observation = launch { story.observe() }
+        try {
+            until { story.open && server.requestCount == 2 }
+            val token = requireNotNull(story.moment)
+            assertNull(token.context)
+            story.back()
+            until { token.context != null }
+            assertFalse(story.open)
+            assertNull(story.card)
+            assertNull(story.confirmation)
+            assertNull(story.reader)
+            assertEquals(0L, intent)
+            story.show()
+            assertTrue(story.open)
+            assertSame(token, story.moment)
+            assertNull(story.confirmation)
+            assertEquals(2, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun detailsRechecksAfterAnExplicitOptInAndWaitsForSeparateSpoilerConsent() = runBlocking {
+        playing = false
+        source(enabled = false, pause = true)
+        val pin = StorySourcePin().also { it.entry = StoryEntry(position, intent) }
+        val story = session(pin)
+        val observation = launch { story.observe() }
+        try {
+            until { story.open }
+            assertFalse(story.enabled)
+            assertEquals(1, server.requestCount)
+            request()
+            ok("""{"enabled":true}""")
+            source(pause = true)
+            ok(show)
+            story.settings(true)
+            until { story.confirmation == StoryConfirmation.Earlier }
+            assertEquals("/p/api/v1/story/settings", request().path)
+            assertEquals("/p/api/v1/story/source/$file", request().path)
+            val context = request()
+            assertEquals("/p/api/v1/story/context", context.path)
+            assertFalse(context.body.readUtf8().contains("include_earlier"))
+            assertTrue(story.enabled)
+            assertTrue(story.recapAfterConfirm)
+            assertFalse(story.includeEarlier)
+            story.back()
+            assertFalse(story.recapAfterConfirm)
+            assertFalse(story.open)
+            assertNull(story.card)
+            assertNull(story.reader)
+            assertEquals(4, server.requestCount)
+            assertEquals(0L, intent)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun coldDetailsNeverOptInAndAMovieStillRequiresExplicitConfirmation() = runBlocking {
+        playing = false
+        for (enabled in listOf(false, true)) {
+            source(enabled = enabled, pause = true)
+            if (enabled) ok("""{"dialogue":"no_coverage","authored":false,"callback":"no_coverage","thread":"no_coverage",
+                "recap":"no_coverage","can_search":false,"threads":{"phrases":[]},"recent_ms":0,
+                "can_recap_movie":true,"can_include_earlier":false,"includes_earlier":false}""")
+            val pin = StorySourcePin().also { it.entry = StoryEntry(position, intent) }
+            val story = session(pin)
+            val observation = launch { story.observe() }
+            try {
+                until { story.open && (!enabled || story.confirmation != null) }
+                assertEquals(enabled, story.enabled)
+                assertEquals(if (enabled) StoryConfirmation.Movie else null, story.confirmation)
+                assertFalse(story.busy)
+                assertNull(story.reader)
+                assertEquals(if (enabled) 3 else 1, server.requestCount)
+                story.back()
+                delay(400)
+                assertFalse(story.open)
+                assertNull(story.card)
+                assertEquals(if (enabled) 3 else 1, server.requestCount)
+                assertFalse(playing)
+                assertEquals(0L, intent)
+            } finally { story.stop(); observation.cancelAndJoin() }
+        }
+    }
+
+    @Test fun coldSeriesDetailEntryOffersOneConfirmationBeforeReplayingEarlierEpisodes() = runBlocking {
+        playing = false
+        position = 0
+        source(pause = true)
+        ok(show)
+        val pin = StorySourcePin().also { it.entry = StoryEntry(position, intent) }
+        val story = session(pin)
+        val observation = launch { story.observe() }
+        try {
+            until { story.confirmation != null }
+            assertEquals(StoryConfirmation.Earlier, story.confirmation)
+            assertTrue(story.recapAfterConfirm)
+            assertFalse(story.includeEarlier)
+            assertEquals(2, server.requestCount)
+            ok("""{"season":1,"episode":4,"dialogue":"no_track","authored":false,"callback":"no_dialogue",
+                "thread":"no_dialogue","can_search":true,"threads":{"phrases":[]},"recent_ms":0,
+                "can_include_earlier":true,"includes_earlier":true}""")
+            ok("""{"reel":{"id":"$id","bytes":600,"duration_ms":4000,"clips":2}}""")
+            story.confirmExtra(requireNotNull(story.moment))
+            until { story.reader != null }
+            request()
+            request()
+            assertTrue(request().body.readUtf8().contains("\"include_earlier\":true"))
+            val sent = request().body.readUtf8()
+            assertTrue(sent.contains("\"mode\":\"recap\""))
+            assertTrue(sent.contains("\"include_earlier\":true"))
+            assertTrue(sent.contains("\"position_ms\":0"))
+            story.ended(requireNotNull(story.reader), false)
+            assertFalse(playing)
+            assertEquals(0L, position)
+            assertEquals(0L, intent)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun exactSoloDetailEntryChecksBeforePlayingAndConsumesTheRequestOnce() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok(recent)
+        ok("""{"reel":{"id":"$id","bytes":600,"duration_ms":4000,"clips":2}}""")
+        val pin = StorySourcePin().also { it.entry = StoryEntry(position, intent) }
+        val story = session(pin)
+        val observation = launch { story.observe() }
+        try {
+            until { story.reader != null }
+            assertNull(pin.entry)
+            assertTrue(story.open)
+            assertEquals(position, story.pausedAt)
+            request()
+            assertEquals("/p/api/v1/story/context", request().path)
+            assertTrue(request().body.readUtf8().contains("\"mode\":\"recap\""))
+            story.ended(requireNotNull(story.reader), false)
+            assertFalse(story.open)
+            assertFalse(playing)
+            assertEquals(0L, intent)
+            assertEquals(30_000L, position)
+            assertEquals(3, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+
+        source(pause = true)
+        pin.entry = StoryEntry(position, intent)
+        intent++
+        val replacement = StorySession(connection, parent, this, { admitted }, { true }, { intent },
+            sourcePin = pin, initiallyHidden = true)
+        val next = launch { replacement.observe() }
+        try {
+            until { replacement.available }
+            assertNull(pin.entry)
+            assertFalse(replacement.open)
+            assertEquals(4, server.requestCount)
+        } finally { replacement.stop(); next.cancelAndJoin() }
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h720dp-port-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun phoneCardNamesAPriorThreadSeparatelyAndRetainsAnIndependentRecentReplay() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok("""{"dialogue":"no_track","authored":false,"callback":"no_dialogue","thread":"no_dialogue",
+            "can_search":true,"threads":{"phrases":["brass key","red compass"]},"recent_ms":12000,
+            "can_include_earlier":false,"includes_earlier":false}""")
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            RenderedScreen(480, 720, television = false) { StoryPauseCard(story, tv = false) }.use { screen ->
+                assertTrue(screen.visible("Story · In scenes you’ve seen"))
+                assertTrue(screen.visible("“brass key” came up in more than one scene."))
+                assertTrue(screen.visible("Replay 12s"))
+                ok("""{"reel":null,"reason":"no_match"}""")
+                screen.tap("story:seed")
+                until { !story.busy }
+                request()
+                request()
+                val thread = request().body.readUtf8()
+                assertTrue(thread.contains("\"mode\":\"thread\""))
+                assertTrue(thread.contains("\"query\":\"brass key\""))
+                story.back()
+                screen.settle()
+                ok("""{"reel":null}""")
+                screen.tap("story:quick-replay")
+                until { !story.busy }
+                val replay = request().body.readUtf8()
+                assertTrue(replay.contains("\"mode\":\"recent\""))
+                assertTrue(replay.contains("\"query\":null"))
+                assertFalse(playing)
+                assertEquals(0L, intent)
+            }
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h720dp-port-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun aPartialReadOffersCheckAgainAndDoesNotBlockBrowsing() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok(recent.replace("\"authored\":false", "\"authored\":false,\"earlier_unavailable\":true"))
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            story.show()
+            assertTrue(story.moment?.context?.earlierUnavailable == true)
+            ok("""{"phrases":["compass"]}""")
+            story.browseThreads()
+            until { !story.busy }
+            assertEquals(listOf("compass"), story.phrases)
+            story.back()
+            RenderedScreen(480, 720, television = false) { StoryPanel(story, tv = false, parent = parent) }.use { screen ->
+                assertTrue(screen.visible("Check again"))
+                ok(recent)
+                screen.tap("story:check")
+                until { story.moment?.context != null }
+                screen.settle()
+                assertNull(screen.says("story:check"))
+                assertEquals(4, server.requestCount)
+                assertEquals(0L, intent)
+            }
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h720dp-port-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun phoneCardShowsExactCueAndOpensOnlyTheRequestedReplay() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok(clue)
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            RenderedScreen(480, 720, television = false) { StoryPauseCard(story, tv = false) }.use { screen ->
+                assertTrue(screen.visible("Story · S1 E2 · 0:51"))
+                assertTrue(screen.visible("“Where is the compass?”"))
+                assertTrue(screen.visible("Show me why"))
+                assertEquals(2, server.requestCount)
+                ok("""{"reel":null,"reason":"no_match"}""")
+                screen.tap("story:seed")
+                until { !story.busy }
+                assertTrue(story.open)
+                assertNotNull(story.message)
+                assertFalse(playing)
+                request()
+                request()
+                assertTrue(request().body.readUtf8().contains("\"mode\":\"callback\""))
+            }
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun tvShowsReasonsAndKeepsTheMenuDuringAReplayRequestWithoutTimedDialogue() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok(recent)
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            story.show()
+            RenderedScreen(960, 540) { StoryPanel(story, tv = true, parent = parent) }.use { screen ->
+                assertEquals("Back to video", screen.focused())
+                assertEquals("Replay last 12 seconds", screen.says("story:recent"))
+                assertTrue(screen.says("story:callback-reason").orEmpty().contains("No embedded subtitles"))
+                val callback = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "story:callback" }
+                assertNotNull(callback.config.getOrNull(SemanticsProperties.Disabled))
+                screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertEquals("Replay last 12 seconds", screen.focused())
+                screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertTrue(screen.focused().orEmpty().contains("No embedded subtitles"))
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertEquals(2, server.requestCount)
+                assertFalse(story.busy)
+                screen.press(KeyEvent.KEYCODE_DPAD_UP)
+                assertEquals("Replay last 12 seconds", screen.focused())
+                ok("""{"reel":null,"reason":"no_coverage"}""")
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(story.busy)
+                assertEquals("Replay last 12 seconds", screen.says("story:recent"))
+                until { !story.busy }
+                screen.settle()
+                assertTrue(screen.visible(requireNotNull(story.message)))
+                assertEquals("Replay last 12 seconds", screen.says("story:recent"))
+                assertEquals(3, server.requestCount)
+                request()
+                request()
+                assertTrue(request().body.readUtf8().contains("\"mode\":\"recent\""))
+            }
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun tvEarlierEpisodesConfirmationDefaultsToKeepingTheCurrentScope() = runBlocking {
+        source(pause = true)
+        playing = false
+        ok(show)
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.card != null }
+            story.shortcut(requireNotNull(story.card), StoryShortcut.Earlier)
+            RenderedScreen(960, 540) { StoryPanel(story, tv = true, parent = parent) }.use { screen ->
+                assertEquals("Back to video", screen.focused())
+                assertTrue(screen.visible("Include earlier episodes?"))
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFalse(story.open)
+                assertNull(story.card)
+                assertFalse(story.includeEarlier)
+                assertEquals(2, server.requestCount)
+            }
         } finally { story.stop(); observation.cancelAndJoin() }
     }
 

@@ -67,8 +67,12 @@ final class LibraryGoldenTests: XCTestCase {
         XCTAssertEqual(DetailMapping.record(.series, wire, in: accessor), wireRecord)
         XCTAssertEqual(DetailMapping.record(.season, seasonOne.id, in: accessor),
                        .season(seasonOne, series: wireSeries, episodes: [target, detail]))
+        // The selected premiere can offer Story from the cached first
+        // season, while the sibling rail still contains season two only.
+        var premiere = ebbTide
+        premiere.hasEarlierSeasonForStory = true
         XCTAssertEqual(DetailMapping.record(.episode, ebbTide.id, in: accessor),
-                       .episode(ebbTide, series: wireSeries, siblings: [ebbTide]))
+                       .episode(premiere, series: wireSeries, siblings: [ebbTide]))
         XCTAssertEqual(DetailMapping.record(.series, shogun, in: accessor),
                        .series(DetailSeries(id: shogun, library: shows, title: "Shōgun", tmdbID: 126_308), seasons: [],
                                episodes: .unavailable(message: "Episodes unavailable for this series bundle. Retry episodes to refresh the current per-series cache root.")))

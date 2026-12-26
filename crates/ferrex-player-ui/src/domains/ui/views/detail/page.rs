@@ -32,8 +32,8 @@ use ferrex_presentation::detail_page::{
 };
 use ferrex_presentation::play_intent::{ProgressFact, Readiness, StartRequest};
 use ferrex_presentation::watch_bar::{
-    BarControl, BarIcon, BarRoom, BarScope, BarSlot, BarWidths, WatchBar,
-    watch_bar,
+    BarControl, BarIcon, BarPlace, BarRoom, BarScope, BarSlot, BarWidths,
+    WatchBar, watch_bar,
 };
 use ferrex_presentation::{
     Controller,
@@ -709,6 +709,8 @@ pub(crate) fn message(
 /// One row of actions: its ids, of which the primary keeps the page's historic
 /// one, and how it is drawn.
 pub(crate) struct ActionRow {
+    /// A paused start of the same target as the primary action.
+    pub(crate) catch_up: Option<DetailAction>,
     pub(crate) primary: &'static str,
     /// The menu, which is open by this name.
     pub(crate) more: &'static str,
@@ -717,6 +719,67 @@ pub(crate) struct ActionRow {
     pub(crate) scoped: bool,
     /// The width it has; none where nothing is drawn.
     pub(crate) room: Option<RowRoom>,
+}
+
+pub(super) const CATCH_UP_ID: &str = "catch-up";
+
+/// A controller-checked alternative to the displayed Play or Resume.
+/// There is only one per page, never a second one on a season selector.
+pub(crate) fn catch_up(
+    state: &State,
+    view: &DetailPageView,
+    targets: &Targets,
+    gate: Option<Gate>,
+) -> Option<DetailAction> {
+    let primary = view
+        .actions
+        .iter()
+        .find(|a| a.role == ActionRole::Primary)?;
+    let DetailEffect::Play { subject, start, .. } = primary.effect else {
+        return None;
+    };
+    let position_ms = match (primary.kind, start) {
+        (DetailActionKind::Resume, StartRequest::At { seconds }) => {
+            ferrex_presentation::play_intent::ms_from_seconds(seconds)?
+        }
+        (DetailActionKind::Play | DetailActionKind::PlayNext, _) => 0,
+        _ => return None,
+    };
+    let offer = ordinary::CatchUp::offer(
+        state,
+        targets.subject(subject)?,
+        position_ms,
+    )?;
+    let id = CATCH_UP_ID;
+    let label = "Catch me up";
+    let button = match (&primary.availability, offer) {
+        (Availability::Enabled, Ok(request)) => {
+            let press = gated(
+                gate,
+                primary.kind,
+                Some(PlaybackMessage::CatchUp(request).into()),
+            )?;
+            DetailAction::secondary(id, label, press)
+        }
+        (Availability::Disabled { reason }, _) => {
+            DetailAction::disabled(id, label).with_subtitle(reason.en.clone())
+        }
+        (_, Err(reason)) => {
+            DetailAction::disabled(id, label).with_subtitle(reason)
+        }
+    };
+    Some(button.with_icon(Icon::History))
+}
+
+/// Reserve one host-only place. The desktop and couch render their own
+/// History glyph and keep this control beside Play while both fit.
+pub(crate) fn catch_up_slot(index: usize) -> BarSlot {
+    BarSlot {
+        index: index as u32,
+        place: BarPlace::Other,
+        icon: BarIcon::Restart,
+        short: None,
+    }
 }
 
 /// The width a row has in the window, and the plan its controls are drawn by.
@@ -867,7 +930,7 @@ pub(crate) fn standard_actions(
     let press = |action: &detail_page::DetailAction| {
         gated(gate, action.kind, message(action.effect, targets, watch))
     };
-    let (controls, buttons): (Vec<_>, Vec<_>) = view
+    let (controls, mut buttons): (Vec<_>, Vec<_>) = view
         .actions
         .iter()
         .enumerate()
@@ -882,17 +945,41 @@ pub(crate) fn standard_actions(
         })
         .chain(extras)
         .unzip();
+    let mut bar = watch_bar(&controls, scope, BarRoom::Wide);
+    if let (Some(extra), Some(primary)) = (&row.catch_up, &bar.primary) {
+        let inline = row.room.is_none_or(|room| {
+            let width = |slot: &BarSlot| {
+                action_width(&buttons[slot.index as usize], &room.plan)
+            };
+            let gap = room.plan.action_cluster.gap;
+            let retries =
+                bar.retries.iter().map(|s| width(s) + gap).sum::<f32>();
+            width(primary)
+                + retries
+                + action_width(extra, &room.plan)
+                + menu_width(&room.plan)
+                + 2.0 * gap
+                <= room.width
+        });
+        let slot = catch_up_slot(buttons.len());
+        buttons.push(extra.clone());
+        if inline {
+            bar.inline.insert(0, slot);
+        } else {
+            bar.more.insert(0, slot);
+        }
+    }
     // In the row a control has its icon, and its short name if it has one.
     let drawn = |slot: &BarSlot| {
-        let mut button = buttons[slot.index as usize]
-            .clone()
-            .with_icon(bar_icon(slot.icon));
+        let mut button = buttons[slot.index as usize].clone();
+        if slot.place != BarPlace::Other {
+            button = button.with_icon(bar_icon(slot.icon));
+        }
         if let Some(short) = slot.short.as_ref().filter(|_| !row.scoped) {
             button.label = short.en.clone();
         }
         button
     };
-    let mut bar = watch_bar(&controls, scope, BarRoom::Wide);
     if let Some(room) = &row.room {
         bar = room.fit(bar, |slot| action_width(&drawn(slot), &room.plan));
     }
@@ -1095,6 +1182,7 @@ mod tests {
                 &targets,
                 Some(&watch),
                 &ActionRow {
+                    catch_up: None,
                     primary: "play",
                     more: "more",
                     scoped: false,

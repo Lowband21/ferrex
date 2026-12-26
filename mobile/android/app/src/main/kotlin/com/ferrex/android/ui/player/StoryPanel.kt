@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,7 +26,6 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,7 +50,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,6 +85,7 @@ import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.components.RemoteDialogFocus
 import com.ferrex.android.ui.components.STORY_ERASE_WARNING
 import com.ferrex.android.ui.components.STORY_OPT_IN
+import com.ferrex.android.ui.components.StoryCardPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -107,6 +104,8 @@ internal fun rememberStory(
     if (attachment == null || videoOnly) return null
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current.applicationContext
+    val display = remember(context) { StoryCardPreference(context) }
     val generation = host.nativeGeneration
     val controls = host.controlGeneration
     val story = remember(host, lifecycle, route, parent, attachment, generation, controls) {
@@ -121,6 +120,11 @@ internal fun rememberStory(
                 shared = { host.sharedPlayback() },
                 party = { host.storyRoom() },
                 sourcePin = host.storySourcePin,
+                initiallyHidden = display.hidden,
+                saveHidden = { display.hidden = it },
+                playerNotice = { message ->
+                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                },
             )
         }
     } ?: return null
@@ -195,6 +199,12 @@ internal fun StoryChoices(story: StorySession, tv: Boolean) {
     val writing = story.canManage && story.authoring && !story.unverified
     val review = story.review.takeIf { edits != null }
     val phrases = story.phrases.takeUnless { story.sharing || story.unverified }
+    if (story.enabled && !story.sharing && !story.unverified && !story.sourceChanged && !story.confirming &&
+        edits == null && !writing && phrases == null && story.document == null
+    ) {
+        StoryActions(story, tv)
+        return
+    }
     // Each page has its own safe action. Typing in a field or clearing a
     // notice on the same page must leave the remote where the viewer put it.
     val first = remember(story.busy, story.confirming, story.unverified, story.enabled, story.selected,
@@ -243,12 +253,16 @@ internal fun StoryChoices(story: StorySession, tv: Boolean) {
                 story.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
                 when {
                     story.unverified -> {
-                        Text("Recording is paused until this player can verify your Story setting.")
+                        Text(if (story.reportFailed) "Couldn’t save the last few seconds. Check your connection, verify Story and play a little more."
+                            else "Recording is paused until this player can verify your Story setting.")
                         Button({ story.settings(null) }, initial) { Text("Check Story status") }
                     }
                     !story.enabled && story.canManage -> {
                         Text(STORY_OPT_IN)
-                        Button({ story.settings(true) }, initial.testTag("story:enable")) { Text("Turn on Story") }
+                        if (tv) Button(story::back, initial) { Text("Not now") }
+                        Button({ story.settings(true) }, (if (tv) Modifier.fillMaxWidth().storyFocus(tv) else initial)
+                            .testTag("story:enable")) { Text("Turn on Story") }
+                        if (story.pauseSupported) StoryVisibility(story, tv)
                     }
                     !story.enabled -> Text("Story is off for this account.")
                     story.sharing -> {
@@ -278,41 +292,6 @@ internal fun StoryChoices(story: StorySession, tv: Boolean) {
                     writing -> StoryAuthoring(story, initial, tv)
                     review != null -> StoryReviewChoices(story, review, initial)
                     edits != null -> StoryEditChoices(story, initial, tv)
-                    else -> {
-                        Text("Revisit scenes from the parts you’ve watched with Story on.")
-                        if (story.canManage && story.draft.scenes.isNotEmpty()) {
-                            Text("Your draft is kept while this video is open.")
-                        }
-                        Button({ story.preview(StoryMode.Callback) }, initial.testTag("story:callback")) {
-                            Text("Show me why")
-                        }
-                        OutlinedButton({ story.preview(StoryMode.Recap) }, Modifier.fillMaxWidth().storyFocus(tv)) {
-                            Text("Catch me up")
-                        }
-                        OutlinedButton(story::browseThreads, Modifier.fillMaxWidth().storyFocus(tv).testTag("story:threads")) {
-                            Text("Browse story threads")
-                        }
-                        OutlinedTextField(
-                            value = story.query, onValueChange = story::changeQuery,
-                            modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("Name or phrase") },
-                            placeholder = { Text("Leave blank for the last few lines") },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { story.preview(StoryMode.Thread) }),
-                        )
-                        OutlinedButton({ story.preview(StoryMode.Thread) }, Modifier.fillMaxWidth().storyFocus(tv)) {
-                            Text("Follow this thread")
-                        }
-                        if (story.more != null) Button(
-                            { story.preview(StoryMode.Thread, next = true) }, Modifier.fillMaxWidth().storyFocus(tv),
-                        ) { Text("More from this thread") }
-                        if (story.canManage) {
-                            OutlinedButton(story::listEdits, Modifier.fillMaxWidth().storyFocus(tv).testTag("story:edits")) {
-                                Text("My story edits")
-                            }
-                            TextButton(story::confirmErase, Modifier.fillMaxWidth().storyFocus(tv)) { Text("Turn off Story…") }
-                        }
-                    }
                 }
                 if (edits == null && !writing && !story.sharing && phrases == null) TextButton(
                     story::back, Modifier.fillMaxWidth().storyFocus(tv),

@@ -47,6 +47,7 @@ pub(super) async fn together(
         corpus,
         viewer,
         device,
+        ..
     }: Access,
     Json(request): Json<Together>,
 ) -> AppResult<Json<ApiResponse<Shared>>> {

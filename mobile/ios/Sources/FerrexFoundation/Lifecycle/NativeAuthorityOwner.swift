@@ -2780,13 +2780,36 @@ public final class NativeAuthorityOwner {
         }
     }
 
+    private func storyPosition(file: UUID) -> UInt64? {
+        guard storyHold == nil, foreground, lifetime?.isCurrent == true, let request = currentRequest,
+              request.file == file, request.channelLaunchID == nil, currentMedia != nil, activeEngine != nil,
+              loading == nil, jump == nil, pendingStartUS == nil, !transport.replacingItem, let observation,
+              observation.durationUS.map({ observation.positionUS <= $0 }) ?? true else { return nil }
+        let position = observation.positionUS / 1_000
+        if !issuedPlay {
+            // An explicit paused start can ask for a recap only once the
+            // decoder confirms its start. Never promote the resume point to
+            // a sample, a play command, or a progress write.
+            guard request.storyStart, request.startPaused, !playIntent, !observation.playing,
+                  max(position, request.startMS) - min(position, request.startMS) <= 1_000 else { return nil }
+        }
+        return position
+    }
+
+    /// An ambient reading does not acquire a hold, change audio or pause
+    /// playback. The attempt also invalidates a late answer after replacement.
+    public func pausedStory(file: UUID) -> (attempt: UUID, positionMS: UInt64, captions: String?, audio: String?)? {
+        // A pause may stop periodic samples before a new rate arrives.
+        // The last observed clock is still the conservative upper bound.
+        guard !playIntent, let position = storyPosition(file: file) else { return nil }
+        let languages = selectedStoryLanguages()
+        return (mediaAttempt, position, languages.captions, languages.audio)
+    }
+
     /// Keep the original item, play intent, tracks and position in place.
     /// Opening the panel is not a watch-progress command.
     public func holdForStory(file: UUID) -> (token: UUID, positionMS: UInt64)? {
-        guard storyHold == nil, foreground, lifetime?.isCurrent == true,
-              currentRequest?.file == file, currentRequest?.channelLaunchID == nil,
-              currentMedia != nil, activeEngine != nil, loading == nil, issuedPlay,
-              jump == nil, pendingStartUS == nil, !transport.replacingItem, let observation else { return nil }
+        guard let position = storyPosition(file: file) else { return nil }
         let token = UUID()
         onStoryObservation?(file, nil)
         storyHold = (token, mediaAttempt, file, playIntent)
@@ -2794,7 +2817,7 @@ public final class NativeAuthorityOwner {
         media.cancelAutomaticResume()
         if activeEngine == .local { local.engine.pause() } else { transport.pause() }
         publishPlayback()
-        return (token, observation.positionUS / 1000)
+        return (token, position)
     }
 
     public func ownsStoryHold(_ token: UUID) -> Bool {
@@ -2808,6 +2831,10 @@ public final class NativeAuthorityOwner {
     /// language from another film need not be available on the current one.
     public func storyLanguages(_ token: UUID) -> (captions: String?, audio: String?) {
         guard ownsStoryHold(token) else { return (nil, nil) }
+        return selectedStoryLanguages()
+    }
+
+    private func selectedStoryLanguages() -> (captions: String?, audio: String?) {
         let sound = activeEngine == .local ? local.engine.audioTracks : audioTracks.audioTracks
         let own = activeEngine == .local ? local.engine.subtitleTracks : audioTracks.subtitleTracks
         let shown = (film?.menu(own) ?? own).first(where: \.selected)

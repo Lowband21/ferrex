@@ -24,10 +24,12 @@ struct StoryPanel: View {
                         Spacer()
                         back
                     }
+                    if let status {
+                        StoryStatus(message: status, waiting: story.busy || story.loadingContext)
+                    }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            if let notice = story.notice { Text(notice).font(.callout) }
-                            if story.busy {
+                            if story.busy && !keepControls {
                                 if story.participating {
                                     ProgressView().tint(.white)
                                     Text("Leaving now ends the replay for everyone.").font(.callout)
@@ -36,6 +38,13 @@ struct StoryPanel: View {
                                 }
                             } else if story.unverified {
                                 Button("Check Story status") { story.refresh() }
+                            } else if let prompt = story.confirmation {
+                                Text(prompt.title).font(.headline)
+                                Text(prompt.explanation)
+                                Button(prompt.action) { story.confirm(prompt) }
+                                    .buttonStyle(.borderedProminent)
+                                    .accessibilityIdentifier("story-confirm-scope")
+                                Button(prompt.recap ? "Back to video" : "Cancel", role: .cancel) { story.cancelConfirmation() }
                             } else if story.room != nil {
                                 Text("Choose the same replay on every screen within 45 seconds. You’ll see only scenes everyone has played. The party stays paused.")
                                     .font(.callout)
@@ -45,7 +54,7 @@ struct StoryPanel: View {
                                 Button("Back to Story") { story.closeThreads() }
                                     .keyboardShortcut(.cancelAction)
                                 if story.notice == nil {
-                                    Text("These names and phrases came up in scenes you’ve played. Choose one to follow it in order.")
+                                    Text("Choose a name or phrase to revisit earlier mentions in order.")
                                         .font(.callout)
                                 }
                                 ForEach(Array(story.threads.enumerated()), id: \.offset) { index, phrase in
@@ -60,9 +69,9 @@ struct StoryPanel: View {
                             } else if let edits = story.edits {
                                 editList(edits)
                             } else if story.source?.enabled == true {
-                                choices
+                                StoryOptions(story: story, confirmErase: $confirmErase)
                             } else {
-                                Text("Story replays scenes you've already played and returns you to this spot. Turning it on stores played time ranges for this account on your server.")
+                                Text("Story brings you back to this spot after a replay. Turning it on stores the time ranges you play on your server for this account.")
                                 Text(verbatim: StoryPreference.subtitleNote)
                                     .font(.callout)
                                 if story.canManage {
@@ -71,9 +80,11 @@ struct StoryPanel: View {
                                 } else {
                                     Text("Sign in with full access to turn on Story.")
                                 }
+                                StoryPauseToggle(story: story)
                             }
                         }
                         .buttonStyle(.bordered)
+                        .disabled(story.busy)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical)
                     }
@@ -86,7 +97,8 @@ struct StoryPanel: View {
         .foregroundStyle(.white)
         .privacySensitive()
         .accessibilityAction(.escape) {
-            if !story.busy, !story.threads.isEmpty { story.closeThreads() }
+            if story.confirmation != nil { story.cancelConfirmation() }
+            else if !story.busy, !story.threads.isEmpty { story.closeThreads() }
             else { story.leave() }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { [story, id = story.panelID] result in
@@ -234,32 +246,24 @@ struct StoryPanel: View {
         .accessibilityIdentifier("story-return")
     }
 
-    @ViewBuilder private var choices: some View {
-        Text("Replay only scenes you've played. Your place in the video will stay here.")
-            .font(.callout)
-        Button("Show me why") { story.preview(.callback) }
-        Button("Catch me up") { story.preview(.recap) }
-        Button("Browse story threads") { story.browseThreads() }
-        Divider()
-        TextField("Character or phrase (optional)", text: $story.query)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .padding(12)
-            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-            .accessibilityIdentifier("story-query")
-        if story.query.utf8.count > 512 {
-            Text("Try a shorter phrase.").font(.caption)
+    /// Keep actions in place through a short lookup, a replay miss, or a
+    /// retry. The status lives outside the scroller, above those actions.
+    private var keepControls: Bool {
+        story.room == nil && !story.unverified && story.edits == nil && !story.composing
+            && story.review == nil && story.scenePicker == nil && story.otherCut == nil
+    }
+
+    private var status: String? {
+        if let notice = story.notice { return notice }
+        guard keepControls, story.threads.isEmpty, story.confirmation == nil else { return nil }
+        if story.busy { return "Checking Story…" }
+        if story.loadingContext {
+            return story.includeEarlier ? "Checking earlier episodes…" : "Checking what you can replay here…"
         }
-        Button("Follow this thread") { story.preview(.thread) }
-            .disabled(story.query.utf8.count > 512)
-        if let offset = story.more {
-            Button("More from this thread") { story.preview(.thread, offset: offset) }
-        }
-        if story.canManage {
-            Divider()
-            Button("Saved edits") { story.listEdits() }
-            Button("Turn off Story…", role: .destructive) { confirmErase = true }
-        }
+        if story.reportFailed { return "Couldn’t save the last few seconds. Check your connection and play a little more." }
+        if story.contextFailed { return StoryContext.retry }
+        if let context = story.context { return context.guidance(includeEarlier: story.includeEarlier) }
+        return story.source?.enabled == true ? "Revisit scenes you’ve played, then return to this spot." : nil
     }
 
     @ViewBuilder private func editList(_ edits: [StorySavedEdit]) -> some View {

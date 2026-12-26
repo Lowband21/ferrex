@@ -202,6 +202,19 @@ impl StoryConnection {
         Ok(())
     }
 
+    pub async fn context(
+        &self,
+        request: &StoryPreview,
+    ) -> Result<StoryContext> {
+        let context: StoryContext = self
+            .json(Method::POST, route::CONTEXT, Some(encode(request)?))
+            .await?;
+        if !context.valid_for(request) {
+            return Err(invalid());
+        }
+        Ok(context)
+    }
+
     pub async fn threads(&self, request: &StoryPreview) -> Result<Vec<String>> {
         let choices: StoryThreads = self
             .json(Method::POST, route::THREADS, Some(encode(request)?))

@@ -59,6 +59,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     let owner: any PlaybackOwnerPort
     let story: StoryController
+    private(set) var catchingUp = false
+    private(set) var catchUpNotice: String?
+    @ObservationIgnored private var catchUpTask: Task<Void, Never>?
     @ObservationIgnored private weak var storyData: LiveClientData?
     let preferences: (any FerrexPreferenceStore)?
     private let records: (any DetailRecordSource)?
@@ -67,7 +70,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     private(set) var channel: ChannelPlayerSession?
     var playbackGeneration: Int { generation }
     var partySource: NativePlaybackRequest? {
-        channel == nil && (!story.showing || story.room != nil) ? launched : nil
+        guard channel == nil, !catchingUp, !story.showing || story.room != nil, var source = launched else { return nil }
+        source.storyStart = false
+        return source
     }
     @ObservationIgnored private var startPaused = false
     /// Bumped whenever a playback closes.
@@ -103,7 +108,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
          storyData: LiveClientData? = nil) {
         self.owner = owner
         let native = (owner as? LivePlaybackOwner)?.owner
-        let story = StoryController(owner: native)
+        let story = StoryController(owner: native, preferences: preferences)
         self.story = story
         self.storyData = storyData
         self.records = records
@@ -196,7 +201,21 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         return true
     }
 
+    var catchUpBlocker: String? {
+        if party?.room != nil || party?.checking == true || party?.showing == true {
+            return "Catch me up is available when you’re watching on your own."
+        }
+        if channel != nil || busy { return "Close the current player to catch up." }
+        if authority == nil { return "Sign in to use Story." }
+        return nil
+    }
+
     func play(_ request: DetailPlayRequest) {
+        if request.catchUp {
+            guard catchUpBlocker == nil, !request.mpv else { return }
+            activate(request, paused: true)
+            return
+        }
         if party?.offer(request) == true { return }
         party?.retire()
         activate(request, paused: false)
@@ -214,6 +233,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     func playInParty(_ request: DetailPlayRequest) {
+        guard !request.catchUp else { return }
         activate(request, paused: true)
     }
 
@@ -226,6 +246,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         episodes = queue
         self.tap = tap
         self.request = request
+        catchingUp = request.catchUp
         title = request.title
         presented = true
         status = .loading
@@ -242,6 +263,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// Starts the failed item again: from where it stopped, or its start.
     func retry() {
         guard canRetry, var again = request else { return }
+        again.catchUp = false
         if let seconds = lastSeconds, seconds > 0 { again.start = .at(seconds: seconds) }
         play(again)
     }
@@ -307,6 +329,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     func togglePlay() {
         guard !story.showing else { return }
+        cancelCatchUp()
         if let party, party.controlling { party.toggle(); return }
         if let channel {
             guard !channel.changing else { return }
@@ -336,6 +359,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     func seek(to seconds: Double) {
         guard !story.showing, seconds.isFinite, channel?.changing != true else { return }
+        cancelCatchUp()
         var target = max(0, seconds)
         if let duration = position?.duration, duration > 0 { target = min(target, duration) }
         if let party, party.controlling { party.seek(to: target); return }
@@ -436,6 +460,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                                colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false),
             intent: decision.intent)
         native.startPaused = startPaused
+        native.storyStart = request.catchUp && startPaused && channel == nil
         native.nextEpisode = episodes != nil
         if let channel {
             guard let id = channel.launch, let confirmed = channel.view, let item = confirmed.load,
@@ -461,9 +486,13 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                 guard let self, self.generation == current else { return }
                 self.awaitingAdmission = false
                 self.ownerChanged()
+                if self.generation == current, self.catchingUp, native.storyStart {
+                    self.openStory(for: native, generation: current)
+                }
                 // A channel can play an episode, but only its acknowledged programme
                 // supplies navigation. Never load the ordinary series queue for it.
-                if self.generation == current, self.channel == nil, self.episodes == nil, !self.startPaused, let records = self.records,
+                if self.generation == current, self.channel == nil, self.episodes == nil,
+                   !self.startPaused || native.storyStart, let records = self.records,
                    let queue = await PlayerEpisodeQueue.load(subject, records: records),
                    !Task.isCancelled, self.generation == current {
                     self.episodes = queue
@@ -530,6 +559,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         case .loading: if status != .loading { status = .loading }
         case .buffering: if status != .buffering { status = .buffering }
         case .playing:
+            if catchingUp { cancelCatchUp() }
             if status != .playing { status = .playing }
             channel?.observed(owner.channelPosition)
         case .paused: if status != .paused { status = .paused }
@@ -625,7 +655,42 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         changes.bump()
     }
 
+    /// Only the originally admitted, personal, still-paused installation can
+    /// consume a details shortcut. Failure leaves the film ready for Play.
+    private func openStory(for start: NativePlaybackRequest, generation: Int) {
+        catchUpTask = Task { @MainActor [weak self] in
+            for _ in 0..<100 {
+                guard !Task.isCancelled, let self, self.catchingUp, self.generation == generation else { return }
+                guard self.launched == start, self.party?.room == nil, self.party?.checking != true,
+                      self.party?.showing != true, self.channel == nil, !self.story.showing,
+                      self.status == .paused || self.status == .loading || self.status == .buffering else {
+                    self.cancelCatchUp()
+                    return
+                }
+                if self.status == .paused {
+                    if self.story.presentCatchUp(file: start.file, at: start.startMS) {
+                        self.cancelCatchUp()
+                        return
+                    }
+                    if self.story.sourceUnavailable || self.storyData?.featureSession == nil { break }
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            guard let self, !Task.isCancelled, self.generation == generation, self.catchingUp else { return }
+            self.cancelCatchUp()
+            self.catchUpNotice = "Story couldn’t open for this video. Tap Play to continue from here."
+        }
+    }
+
+    func cancelCatchUp() {
+        catchUpTask?.cancel()
+        catchUpTask = nil
+        catchingUp = false
+        catchUpNotice = nil
+    }
+
     private func stopFollowing() {
+        cancelCatchUp()
         story.retire()
         tap?.finish(.cancelled)
         tap = nil

@@ -16,7 +16,7 @@ extension AccountSettingsModel {
 @MainActor
 @Observable
 final class StoryPreference {
-    static let subtitleNote = "On request, Story can read embedded subtitles from the parts you’ve watched and include captions in temporary replays."
+    static let subtitleNote = "Story can use embedded subtitles from scenes you’ve played to show connections on pause and add captions to temporary replays."
 
     struct Choice: Equatable, Identifiable {
         let id = UUID()

@@ -73,6 +73,39 @@ data class DetailPageModel(
         (actions + recovery.actions).filter { it.kind == kind }
 }
 
+/** Reuse the exact decision and activation from the displayed Rust page.
+ * A new episode's primary Play and a series' Play next both start at zero,
+ * but only a dedicated episode page can offer an entirely cold start. */
+internal fun DetailPageModel.storyCatchUp(loaded: DetailLoadResult? = null): DetailPageAction? {
+    if (detailFacts == null || emptyState != null) return null
+    val returning = (kind == DetailPageKind.Series || kind == DetailPageKind.Season) &&
+        watchState?.state == DetailWatchStateKind.InProgress
+    val episode = (loaded as? DetailLoadResult.Episode)?.takeIf { kind == DetailPageKind.Episode && route == it.route }
+    return actions.firstOrNull { action ->
+        val target = action.playbackContract ?: return@firstOrNull false
+        when (action.source) {
+            com.ferrex.presentation.core.DetailActionKind.Resume -> !target.startOver &&
+                target.mediaType in setOf(BrowseMediaType.Movie, BrowseMediaType.Episode)
+            com.ferrex.presentation.core.DetailActionKind.PlayNext -> returning && target.mediaType == BrowseMediaType.Episode
+            com.ferrex.presentation.core.DetailActionKind.Play -> episode != null &&
+                target.mediaType == BrowseMediaType.Episode && target.logicalMediaId == episode.detail.id &&
+                target.targetMediaId == episode.detail.fileId && episode.hasEarlierEpisode()
+            else -> false
+        }
+    }
+}
+
+private fun DetailLoadResult.Episode.hasEarlierEpisode(): Boolean {
+    if (detail.seasonNumber <= 0 || detail.episodeNumber <= 0) return false
+    if (detail.seasonNumber > 1 && earlierSeasonAvailable) return true
+    return siblingEpisodes.any {
+        it.libraryId == detail.libraryId && it.seriesId == detail.seriesId && it.id != detail.id &&
+            !it.fileId.isNullOrBlank() && it.fileId != detail.fileId && it.seasonNumber > 0 && it.episodeNumber > 0 &&
+            (it.seasonNumber < detail.seasonNumber ||
+                it.seasonNumber == detail.seasonNumber && it.episodeNumber < detail.episodeNumber)
+    }
+}
+
 data class DetailSeasonSelector(
     val selectedSeasonId: String,
     val selectedEpisodeId: String?,

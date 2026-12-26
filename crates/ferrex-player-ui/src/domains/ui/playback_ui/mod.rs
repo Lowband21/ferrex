@@ -7,11 +7,13 @@ pub mod update;
 use crate::domains::ui::messages::UiMessage;
 use ferrex_core::player_prelude::{MediaID, SeriesID};
 
+pub(crate) use ordinary::take_catch_up;
 pub use update::update_playback_ui;
 
 #[derive(Clone)]
 pub enum PlaybackMessage {
     Ordinary(ordinary::Message),
+    CatchUp(Box<ordinary::CatchUp>),
     /// A play-intent effect finished; the controller decides whether it
     /// still applies (I2).
     Intent {
@@ -48,6 +50,7 @@ impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Ordinary(_) => "UI::IdentifiedOrdinary",
+            Self::CatchUp(_) => "UI::CatchUp",
             Self::Intent { .. } => "UI::PlayIntent",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
@@ -68,6 +71,7 @@ impl std::fmt::Debug for PlaybackMessage {
                 .field(value)
                 .finish(),
             Self::Intent { op, .. } => write!(f, "UI::PlayIntent({})", op.0),
+            Self::CatchUp(_) => f.write_str("UI::CatchUp"),
             Self::ContinueMedia { attempt, .. } => {
                 write!(f, "UI::ContinueMedia({attempt})")
             }

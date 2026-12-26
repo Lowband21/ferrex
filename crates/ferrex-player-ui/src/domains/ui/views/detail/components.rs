@@ -2569,7 +2569,7 @@ fn view_action_button(
         button = button.on_press(message.clone());
         if plan.composition != DetailComposition::TenFoot {
             let id = format!("detail-action-{}", action.id);
-            return media_action(
+            let target = media_action(
                 button,
                 message.clone(),
                 plan.scale,
@@ -2579,7 +2579,29 @@ fn view_action_button(
                     control::action_foreground(control::desktop_primary(sizes))
                 }),
             );
+            if action.id == super::page::CATCH_UP_ID {
+                return super::super::components::primitives::hint_tooltip(
+                    target,
+                    iced::widget::text(
+                        "Play a short recap, then stay paused at your place.",
+                    )
+                    .size(sizes.font.body),
+                    iced::widget::tooltip::Position::Bottom,
+                    plan.scale,
+                )
+                .into();
+            }
+            return target;
         }
+    }
+    if disabled && let Some(reason) = &action.subtitle {
+        return super::super::components::primitives::hint_tooltip(
+            button,
+            iced::widget::text(reason.clone()).size(sizes.font.body),
+            iced::widget::tooltip::Position::Bottom,
+            plan.scale,
+        )
+        .into();
     }
     button.into()
 }

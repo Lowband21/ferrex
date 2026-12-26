@@ -9,6 +9,7 @@ struct StorySource: Decodable, Equatable {
     let can_manage: Bool?
     // Remains stable across a change in enrollment on this exact file.
     var file_revision: String? = nil
+    var pause_context: Bool? = nil
 }
 
 struct StorySpan: Encodable, Equatable {
@@ -16,7 +17,10 @@ struct StorySpan: Encodable, Equatable {
     let end_ms: UInt64
 }
 
-enum StoryMode: String, Encodable { case callback, recap, thread }
+enum StoryMode: String, Encodable {
+    case callback, recap, thread, recent
+    case movieSoFar = "movie_so_far"
+}
 
 struct StoryMoment: Decodable, Equatable {
     let until_ms: UInt64
@@ -31,10 +35,13 @@ struct StoryMoment: Decodable, Equatable {
 
     var label: String {
         let prefix = if let season, let episode { "S\(season) E\(episode)" } else { "Earlier" }
-        let seconds = source_ms / 1_000
+        return "\(prefix) · \(Self.timestamp(source_ms))"
+    }
+
+    static func timestamp(_ milliseconds: UInt64) -> String {
+        let seconds = milliseconds / 1_000
         let minutes = String(format: "%02llu:%02llu", seconds / 60 % 60, seconds % 60)
-        let time = seconds < 3_600 ? minutes : "\(seconds / 3_600):\(minutes)"
-        return "\(prefix) · \(time)"
+        return seconds < 3_600 ? minutes : "\(seconds / 3_600):\(minutes)"
     }
 }
 
@@ -97,7 +104,8 @@ struct StoryConnection {
         let revision: String
         let spans: [StorySpan]
     }
-    private struct Preview: Encodable {
+    private struct Preview: Encodable, CustomDebugStringConvertible {
+        var debugDescription: String { "StoryPreview" }
         let file_id: UUID
         let revision: String
         let position_ms: UInt64
@@ -106,6 +114,7 @@ struct StoryConnection {
         let offset: UInt32
         let language: String?
         let audio_language: String?
+        var include_earlier: Bool? = nil
     }
     struct PreviewResult: Decodable {
         let reel: StoryReel?
@@ -137,7 +146,7 @@ struct StoryConnection {
             }
         }
     }
-    private struct Threads: Decodable, CustomDebugStringConvertible {
+    struct Threads: Decodable, CustomDebugStringConvertible {
         let phrases: [String]
         var debugDescription: String { "Threads(count: \(phrases.count))" }
 
@@ -224,12 +233,32 @@ struct StoryConnection {
         }
     }
 
+    private func permitted(_ source: StorySource, earlier: Bool) -> Bool {
+        source.enabled && (!earlier || (canManage && source.can_manage == true && source.pause_context == true))
+    }
+
+    func context(_ source: StorySource, at position: UInt64, language: String?, audioLanguage: String?,
+                 includeEarlier: Bool) async throws -> StoryContext {
+        guard source.pause_context == true, permitted(source, earlier: includeEarlier) else {
+            throw NativeRequestError.notReady
+        }
+        let request = Preview(file_id: source.file_id, revision: source.revision, position_ms: position,
+                              mode: .callback, query: nil, offset: 0, language: Self.languageCode(language),
+                              audio_language: Self.languageCode(audioLanguage), include_earlier: includeEarlier ? true : nil)
+        let result: StoryContext = try await json(.json(.post, path: "api/v1/story/context",
+                                                       body: request, evidence: .accessRefusal))
+        guard result.valid(at: position, earlier: includeEarlier),
+              (!result.can_include_earlier && result.can_recap_movie != true) || permitted(source, earlier: true)
+        else { throw NativeRequestError.undecodable }
+        return result
+    }
+
     func threads(_ source: StorySource, at position: UInt64, language: String?,
-                 audioLanguage: String?) async throws -> [String] {
-        guard source.enabled else { throw NativeRequestError.notReady }
+                 audioLanguage: String?, includeEarlier: Bool = false) async throws -> [String] {
+        guard permitted(source, earlier: includeEarlier) else { throw NativeRequestError.notReady }
         let request = Preview(file_id: source.file_id, revision: source.revision, position_ms: position,
                               mode: .thread, query: nil, offset: 0, language: Self.languageCode(language),
-                              audio_language: Self.languageCode(audioLanguage))
+                              audio_language: Self.languageCode(audioLanguage), include_earlier: includeEarlier ? true : nil)
         let answer: Threads = try await json(.json(.post, path: "api/v1/story/threads",
                                                   body: request, evidence: .accessRefusal))
         guard answer.valid else { throw NativeRequestError.undecodable }
@@ -237,17 +266,23 @@ struct StoryConnection {
     }
 
     func preview(_ source: StorySource, at position: UInt64, mode: StoryMode,
-                 query: String, offset: UInt32, language: String?, audioLanguage: String?) async throws -> PreviewResult {
+                 query: String, offset: UInt32, language: String?, audioLanguage: String?,
+                 includeEarlier: Bool = false) async throws -> PreviewResult {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard source.enabled, offset <= 16_000, text.utf8.count <= 512,
+        guard permitted(source, earlier: includeEarlier || mode == .movieSoFar),
+              (mode != .recent && mode != .movieSoFar) || (source.pause_context == true && !includeEarlier),
+              mode != .movieSoFar || position >= 1_000, offset <= 16_000, text.utf8.count <= 512,
               mode == .thread || offset == 0 else { throw NativeRequestError.invalidPath }
         let request = Preview(file_id: source.file_id, revision: source.revision, position_ms: position,
             mode: mode, query: mode == .thread && !text.isEmpty ? text : nil, offset: offset,
-            language: Self.languageCode(language), audio_language: Self.languageCode(audioLanguage))
+            language: Self.languageCode(language), audio_language: Self.languageCode(audioLanguage),
+            include_earlier: includeEarlier ? true : nil)
         let result: PreviewResult = try await json(.json(.post, path: "api/v1/story/preview",
                                                         body: request, evidence: .accessRefusal))
         if let reel = result.reel {
-            guard reel.valid, reel.next_offset.map({ $0 > offset }) ?? true else { throw NativeRequestError.undecodable }
+            guard reel.valid, reel.next_offset.map({ mode == .thread && $0 > offset }) ?? true else {
+                throw NativeRequestError.undecodable
+            }
         }
         return result
     }

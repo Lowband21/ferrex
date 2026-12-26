@@ -59,6 +59,7 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::catalog::OPEN
                 | v1::catalog::POSITION
                 | v1::story::COVERAGE
+                | v1::story::CONTEXT
                 | v1::story::PREVIEW
                 | v1::story::THREADS
                 | v1::story::TOGETHER

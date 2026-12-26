@@ -11,7 +11,7 @@ section! {
     }
     STORY: bool = "subtitles.story.embedded" {
         "Read dialogue for Story",
-        "When a viewer asks for a replay or a thread, Story can read embedded subtitles from watched intervals without building an index. Temporary replays can include captions.",
+        "With Story on, a pause or replay request can read text subtitles from eligible scenes without building an index. Temporary replays can include captions.",
         Kind::Switch,
         Fallback::Switch(true),
         applies: Applies::AtOnce,

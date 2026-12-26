@@ -7,8 +7,12 @@ mod console;
 mod cut;
 #[path = "story_navigation/dialogue.rs"]
 mod dialogue;
+#[path = "story_navigation/familiar.rs"]
+mod familiar;
 #[path = "story_navigation/party.rs"]
 mod party;
+#[path = "story_navigation/pause.rs"]
+mod pause;
 
 use anyhow::Result;
 use axum::http::StatusCode;
@@ -798,7 +802,12 @@ async fn a_portable_edit_and_its_links_live_apart_from_watch_progress(
         .await
         .assert_status_ok();
     assert!(preview(&c, &src, "callback", 20_000).await.reel.is_none());
+    let missing = pause::context(&c, &src, 20_000).await;
+    assert!(!missing.authored && missing.callback.is_some());
     record(&c, &src, &[(8000, 9500)]).await.assert_status_ok();
+    let ready = pause::context(&c, &src, 20_000).await;
+    assert!(ready.authored && ready.callback.is_none());
+    assert!(ready.earlier.is_none() && ready.suggestions.is_none());
     let callback = preview(&c, &src, "callback", 20_000)
         .await
         .reel

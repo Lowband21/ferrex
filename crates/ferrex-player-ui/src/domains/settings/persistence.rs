@@ -261,6 +261,22 @@ mod tests {
         assert!(saved.display.reduce_poster_motion);
     }
     #[test]
+    fn story_card_visibility_is_a_local_preference_with_no_dialogue_or_enrollment()
+     {
+        let mut settings =
+            decode(br#"{"playback":{"subtitles_enabled":true}}"#).unwrap();
+        assert!(!settings.playback.hide_story_on_pause);
+        let before = serde_json::to_value(&settings).unwrap();
+        settings.playback.hide_story_on_pause = true;
+        let mut saved =
+            decode(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(saved.playback.hide_story_on_pause);
+        assert!(saved.playback.subtitles_enabled);
+        saved.playback.hide_story_on_pause = false;
+        assert_eq!(serde_json::to_value(&saved).unwrap(), before);
+    }
+
+    #[test]
     fn a_later_successful_save_clears_only_the_save_failure_banner() {
         let mut error = None;
         record_save(&mut error, Err("disk full".into()), APPLIED_NOT_SAVED);

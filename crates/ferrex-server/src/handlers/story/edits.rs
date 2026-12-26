@@ -315,7 +315,11 @@ async fn from_replay(
     let cache = &state.playbacks().stories;
     let replay = cache
         .get(auth.viewer, id)
-        .filter(|r| r.clock.is_none() && !r.intervals.is_empty())
+        .filter(|r| {
+            r.clock.is_none()
+                && !r.intervals.is_empty()
+                && !r.evidence.has_familiar()
+        })
         .ok_or_else(|| error(StoryError::Missing))?;
     verify(&state, &auth.corpus, auth.device, &replay.evidence).await?;
     let mut sources = Vec::new();

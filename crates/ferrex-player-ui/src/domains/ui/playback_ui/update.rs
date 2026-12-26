@@ -62,7 +62,13 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
-    let (message, start_paused) = match message {
+    let (message, start_paused, catch_up) = match message {
+        PlaybackMessage::CatchUp(request) => {
+            let Some(start) = request.activation(state) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            (start, true, Some(request))
+        }
         PlaybackMessage::PlayMediaWithOptions {
             id,
             position,
@@ -70,8 +76,9 @@ pub fn update_playback_ui(
         } => (
             PlaybackMessage::PlayMediaWithIdAt(id, position),
             start_paused,
+            None,
         ),
-        message => (message, false),
+        message => (message, false, None),
     };
     if let PlaybackMessage::Ordinary(message) = message {
         return super::ordinary::update(state, message);
@@ -92,6 +99,7 @@ pub fn update_playback_ui(
                     attempt,
                     false,
                     Some(decision),
+                    None,
                 )
             }
             super::intent::Outcome::Pending(task) => {
@@ -146,6 +154,13 @@ pub fn update_playback_ui(
             ),
         );
     }
+    // A catch-up is local only. Retire the previous remote template after
+    // checking the captured detail target and the shared launch gate.
+    let local = if catch_up.is_some() {
+        crate::remote::local_start(state)
+    } else {
+        Task::none()
+    };
     let reconcile = if ordinary {
         super::super::channels::ordinary_transition::begin(state)
     } else {
@@ -197,18 +212,27 @@ pub fn update_playback_ui(
         }
         Some(Ok(decision)) => {
             let result = update_playback_ui_inner(state, message);
-            fence_prepared_start(state, result, attempt, replay, Some(decision))
+            fence_prepared_start(
+                state,
+                result,
+                attempt,
+                replay,
+                Some(decision),
+                catch_up,
+            )
         }
         None => {
             let result = update_playback_ui_inner(state, message);
             if ordinary {
-                fence_prepared_start(state, result, attempt, replay, None)
+                fence_prepared_start(
+                    state, result, attempt, replay, None, catch_up,
+                )
             } else {
                 result
             }
         }
     };
-    result.task = Task::batch([result.task, reconcile]);
+    result.task = Task::batch([result.task, reconcile, local]);
     result
 }
 
@@ -220,6 +244,7 @@ fn fence_prepared_start(
     attempt: u64,
     replay: bool,
     decision: Option<LaunchDecision>,
+    catch_up: Option<Box<super::ordinary::CatchUp>>,
 ) -> DomainUpdateResult {
     let watch = state.domains.media.state.user_watch_state.clone();
     let mut tasks = vec![result.task];
@@ -263,6 +288,7 @@ fn fence_prepared_start(
                             duration,
                             backend,
                             start_paused,
+                            catch_up: catch_up.clone(),
                         },
                     ))
                     .into(),
@@ -279,7 +305,8 @@ fn update_playback_ui_inner(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     match message {
-        PlaybackMessage::PlayMediaWithOptions { .. } => {
+        PlaybackMessage::PlayMediaWithOptions { .. }
+        | PlaybackMessage::CatchUp(_) => {
             unreachable!("options normalized before ordinary start")
         }
         PlaybackMessage::Ordinary(_) => {
@@ -308,7 +335,7 @@ fn update_playback_ui_inner(
                 state,
                 PlaybackMessage::PlayMediaWithId(media_id),
             );
-            fence_prepared_start(state, result, attempt, false, None)
+            fence_prepared_start(state, result, attempt, false, None, None)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
             use crate::domains::ui::shell_ui::navigation;

@@ -15,7 +15,7 @@ struct AppConnectionSettingsView: View {
     var body: some View {
         List {
             if model.isSignedIn { subtitlesSection }
-            if let story { StorySettingsSection(preference: story) }
+            if let story { StorySettingsSection(preference: story, preferences: model.preferences) }
             if model.playerOrientationEnabled {
                 playbackSection
                 mobileDataSection

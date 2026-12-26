@@ -99,6 +99,120 @@ class StoryConnectionTest {
         }
     }
 
+    @Test fun aSeedNamesOnlyTheSuppliedAlternativeOrAnEntirePhraseFromOneLine() {
+        fun snapshot(phrases: List<String>, suggestions: ThreadList? = null) = StoryContext(
+            dialogue = "available", authored = false, line = StoryQuote(28000, "Get the TRAIN at seven"),
+            earlier = if (suggestions == null) StoryQuote(21000, "Find the brass—Key!") else null,
+            callback = if (suggestions != null) "no_match" else null, canSearch = true, suggestions = suggestions,
+            threads = ThreadList(phrases), recent = 0, canIncludeEarlier = false, includesEarlier = false)
+        val unrelated = listOf("rain", "train ticket", "train seven", "seven find", "brass keys")
+        assertNull(snapshot(unrelated).phrase)
+        assertEquals("brass key", snapshot(unrelated + "brass key").phrase)
+        assertEquals("TRAIN at", snapshot(listOf("rain", "TRAIN at")).phrase)
+        val alternative = snapshot(listOf("train"), ThreadList(listOf("station clock")))
+        assertEquals("station clock", alternative.phrase)
+        assertEquals(listOf("train"), alternative.threads.phrases)
+    }
+
+    @Test fun knownMissExplainsOnlyTheAffectedActionAndTypedSearchStaysUseful() {
+        fun snapshot(dialogue: String, canSearch: Boolean = true) = StoryContext(
+            dialogue = dialogue, authored = false, callback = "no_recent_line", thread = "no_match",
+            canSearch = canSearch, threads = ThreadList(emptyList()), recent = 0,
+            canIncludeEarlier = false, includesEarlier = false)
+        val here = snapshot("available")
+        assertNotNull(here.reason(StoryMode.Callback))
+        assertNotNull(here.reason(StoryMode.Recent))
+        assertNull(here.reason(StoryMode.Recap))
+        assertNotNull(here.reason(StoryMode.Thread))
+        assertNull(here.reason(StoryMode.Thread, "compass"))
+        assertNotNull(here.browseReason)
+        assertNotNull(snapshot("no_track", false).reason(StoryMode.Thread, "compass"))
+        assertNull(snapshot("future_status", false).searchReason)
+        for (dialogue in listOf("no_track", "unsupported", "restricted", "disabled")) {
+            val earlier = snapshot(dialogue)
+            assertNull(earlier.searchReason)
+            assertNull(earlier.reason(StoryMode.Thread, "compass"))
+            assertTrue(earlier.guidance(false).contains("Type a name"))
+            assertTrue(earlier.reason(StoryMode.Callback).orEmpty().contains("earlier scenes"))
+        }
+        val uncertain = snapshot("unavailable", false)
+        assertNotNull(uncertain.reason(StoryMode.Recent))
+        for (mode in StoryMode.entries.filter { it != StoryMode.Recent }) assertNull(uncertain.reason(mode))
+    }
+
+    @Test fun partialHistoryAllowsRetryWithoutPretendingThisFrameContainsDialogue() {
+        fun partial(reason: String) = StoryContext(dialogue = "no_track", authored = false,
+            callback = reason, thread = reason, canSearch = false, threads = ThreadList(emptyList()),
+            recent = 0, canIncludeEarlier = false, includesEarlier = false, earlierUnavailable = true)
+        for (missing in listOf("no_recent_line", "no_dialogue")) {
+            val timed = partial(missing)
+            assertTrue(timed.retry)
+            assertNotNull(timed.reason(StoryMode.Recent))
+            assertNotNull(timed.reason(StoryMode.Callback))
+            assertNotNull(timed.reason(StoryMode.Thread))
+            assertNull(timed.reason(StoryMode.Thread, "a name"))
+            assertNull(timed.searchReason)
+            assertNull(timed.browseReason)
+            assertTrue(timed.guidance(false).contains("check again"))
+        }
+        val uncertain = partial("no_match")
+        assertNull(uncertain.reason(StoryMode.Thread))
+        assertNull(uncertain.reason(StoryMode.Callback))
+    }
+
+    @Test fun pauseContextIsBoundedReadOnlyAndTemporaryHistoryIsExplicit() = runBlocking {
+        ok("""{"file_id":"$file","enabled":true,"revision":"cut","can_manage":true,"pause_context":true}""")
+        val active = api.source()
+        take()
+        val data = """{"season":1,"episode":2,"dialogue":"available","authored":false,
+            "line":{"season":1,"episode":2,"source_ms":4500,"text":"Look at the sky"},
+            "earlier":{"season":1,"episode":1,"source_ms":55000,"text":"See the sky"},
+            "can_search":true,"threads":{"phrases":["the sky"]},"recent_ms":5000,
+            "can_include_earlier":true,"includes_earlier":false}"""
+        ok(data)
+        val result = api.context(active, 5000, "ja", "fr", false)
+        assertEquals("See the sky", result.earlier?.text)
+        assertFalse(result.earlierUnavailable)
+        assertEquals("Replay last 5 seconds", result.replayLabel)
+        assertFalse(result.toString().contains("sky"))
+        assertFalse(result.earlier.toString().contains("sky"))
+        val read = take()
+        assertEquals("POST", read.method)
+        assertEquals("/home/api/v1/story/context", read.path)
+        val body = Json.parseToJsonElement(read.body.readUtf8()).jsonObject
+        assertEquals("callback", body.getValue("mode").jsonPrimitive.content)
+        assertEquals("0", body.getValue("offset").jsonPrimitive.content)
+        assertEquals("null", body.getValue("query").toString())
+        assertFalse(body.containsKey("include_earlier"))
+        assertEquals("ja", body.getValue("language").jsonPrimitive.content)
+        assertEquals("fr", body.getValue("audio_language").jsonPrimitive.content)
+        for (unsafe in listOf(data.replace("4500", "5000"), data.replace("episode\":1", "episode\":3"),
+            data.replace("Look at", "Look\\u202e at"), data.replace("the sky", "x".repeat(121)),
+            data.replace("earlier\":false", "earlier\":true"), data.replace("5000,", "6000,"))) {
+            ok(unsafe)
+            assertTrue(runCatching { api.context(active, 5000, null, null, false) }.isFailure)
+            take()
+        }
+        ok(data.replace("earlier\":false", "earlier\":true"))
+        assertTrue(api.context(active, 5000, null, null, true).includesEarlier)
+        assertTrue(take().body.readUtf8().contains("\"include_earlier\":true"))
+        for (mode in listOf(StoryMode.Recent, StoryMode.MovieSoFar)) {
+            ok("""{"reel":null}""")
+            val empty = api.preview(active, 5000, mode, null, 0, null)
+            assertTrue(empty.emptyMessage(mode).isNotBlank())
+            assertTrue(take().body.readUtf8().contains("\"mode\":\"${mode.wire}\""))
+            assertTrue(runCatching { api.preview(active, 5000, mode, null, 0, null, includeEarlier = true) }.isFailure)
+        }
+        ok("""{"file_id":"$file","enabled":true,"revision":"cut","can_manage":false,"pause_context":true}""")
+        val pin = api.source()
+        take()
+        val count = server.requestCount
+        assertTrue(runCatching { api.context(pin, 5000, null, null, true) }.isFailure)
+        assertTrue(runCatching { api.preview(pin, 5000, StoryMode.MovieSoFar, null, 0, null) }.isFailure)
+        assertTrue(runCatching { api.preview(pin, 5000, StoryMode.Recap, null, 0, null, includeEarlier = true) }.isFailure)
+        assertEquals(count, server.requestCount)
+    }
+
     @Test fun emptyPersonalPreviewsUseOnlyLocalAdviceAndSupportOlderServers() = runBlocking {
         val local = StorySource(file, "cut", true)
         suspend fun message(body: String, mode: StoryMode = StoryMode.Callback): String {
@@ -110,7 +224,7 @@ class StoryConnectionTest {
         assertTrue(message("""{"reel":null,"reason":"no_coverage"}""").contains("with Story on"))
         assertTrue(message("""{"reel":null,"reason":"no_dialogue"}""").contains("Catch me up"))
         assertTrue(message("""{"reel":null,"reason":"no_recent_line"}""").contains("15 seconds"))
-        for (mode in StoryMode.entries) {
+        for (mode in listOf(StoryMode.Callback, StoryMode.Recap, StoryMode.Thread)) {
             val fallback = message("""{"reel":null}""", mode)
             assertTrue(fallback.isNotBlank())
             assertEquals(fallback, message("{}", mode))

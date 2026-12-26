@@ -9,6 +9,90 @@ final class DetailPageModelTests: XCTestCase {
     private typealias F = DetailFixtures
 
     @MainActor
+    func testStoryUsesTheCurrentResumeAndNeverChangesOrdinaryPlayOrWatchState() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let shortcut = try XCTUnwrap(model.catchUp)
+        XCTAssertNil(shortcut.blocker)
+        harness.playback.catchUpBlocker = "Watching together"
+        await model.openStory(in: shortcut.shown)
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+        harness.playback.catchUpBlocker = nil
+        await model.openStory(in: shortcut.shown)
+        let ordinary = try XCTUnwrap(shortcut.shown.layout.primary)
+        await model.activate(ordinary, in: shortcut.shown)
+        var first = try XCTUnwrap(harness.playback.requests.first)
+        XCTAssertEqual(first.start, .at(seconds: 754))
+        XCTAssertTrue(first.catchUp)
+        first.catchUp = false
+        XCTAssertEqual(first, harness.playback.requests.last)
+        XCTAssertTrue(harness.watch.performed.isEmpty)
+        harness.readiness.readiness = Readiness(networkActions: false, networkMessage: nil, substrate: true)
+        model.refresh()
+        await model.openStory(in: shortcut.shown)
+        XCTAssertEqual(harness.playback.requests.count, 2)
+    }
+
+    @MainActor
+    func testExplicitEpisodeCanOfferAPrivateRecapBeforeAnyHistoryExists() async throws {
+        let current = F.episode(1, 3)
+        let item = ItemKey(kind: .episode, media: current.id, series: F.seriesKey, library: nil)
+        let harness = DetailHarness([.loaded(.episode(current, series: F.series(), siblings: F.seasonOneEpisodes),
+                                             freshness: .fresh)], watch: DetailWatchSnapshot(availability: .ready))
+        let model = harness.model(item)
+        await model.load()
+        let choice = try XCTUnwrap(model.catchUp)
+        await model.openStory(in: choice.shown)
+        let start = try XCTUnwrap(harness.playback.requests.first)
+        XCTAssertTrue(start.catchUp)
+        XCTAssertEqual(start.subject.media, current.id)
+        XCTAssertTrue(harness.watch.performed.isEmpty)
+
+        let unavailable = [F.episode(1, 1, playable: false), F.episode(0, 1), current, F.episode(1, 4)]
+        let empty = DetailHarness([.loaded(.episode(current, series: F.series(), siblings: unavailable),
+                                           freshness: .fresh)], watch: DetailWatchSnapshot(availability: .ready)).model(item)
+        await empty.load()
+        XCTAssertNil(empty.catchUp)
+
+        var premiere = F.episode(2, 1)
+        premiere.hasEarlierSeasonForStory = true
+        let next = DetailHarness([.loaded(.episode(premiere, series: F.series(), siblings: [premiere]),
+                                          freshness: .fresh)], watch: DetailWatchSnapshot(availability: .ready))
+        let page = next.model(ItemKey(kind: .episode, media: premiere.id, series: F.seriesKey, library: nil))
+        await page.load()
+        XCTAssertNotNil(page.catchUp)
+    }
+
+    @MainActor
+    func testStoryOffersTheReturningSeriesEpisodeAndSkipsAFirstPlay() async throws {
+        var returning = F.seriesWatch
+        returning.progress = [:]
+        returning.series?.episodes[F.episodeKey(1, 3)] = .unwatched
+        returning.series?.nextUp?.resumes = false
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: returning)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        let shortcut = try XCTUnwrap(model.catchUp)
+        XCTAssertTrue(shortcut.hint.contains("S1 E3"))
+        await model.openStory(in: shortcut.shown)
+        let request = try XCTUnwrap(harness.playback.requests.first)
+        XCTAssertEqual(request.subject.media, F.episodeKey(1, 3))
+        XCTAssertEqual(request.start, .saved)
+        XCTAssertTrue(request.catchUp)
+        XCTAssertTrue(harness.watch.performed.isEmpty)
+
+        let fresh = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)],
+                                  watch: DetailWatchSnapshot(availability: .ready)).model(F.seriesItem)
+        await fresh.load()
+        XCTAssertNil(fresh.catchUp)
+        let firstMovie = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)],
+                                       watch: DetailWatchSnapshot(availability: .ready)).model(F.movieItem)
+        await firstMovie.load()
+        XCTAssertNil(firstMovie.catchUp)
+    }
+
+    @MainActor
     func testLoadedMovieRendersRustActionsAndResumeStartsTheTypedRequest() async throws {
         let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress, offersSave: true)
         let model = harness.model(F.movieItem)

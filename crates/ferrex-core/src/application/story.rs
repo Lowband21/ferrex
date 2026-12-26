@@ -22,11 +22,13 @@ use uuid::Uuid;
 pub mod edit;
 #[cfg(test)]
 mod evaluation;
+mod pause;
 mod selection;
 #[cfg(test)]
 mod tests;
 mod text;
 mod topics;
+pub use pause::{Pause, Quote, pause, recent};
 pub use topics::threads;
 
 /// Maximum number of distinct files with playback evidence.
@@ -155,6 +157,12 @@ pub fn personal_preview(
         reason: StoryMiss::NoMatch,
         suggestions: None,
     })?;
+    if mode == Mode::Recap {
+        return page(selection::personal_recap(&seen), 0).ok_or(Unmatched {
+            reason: StoryMiss::NoCoverage,
+            suggestions: None,
+        });
+    }
     select_played(&seen, current, position_ms, mode).map_err(|reason| {
         let suggestions =
             if mode == Mode::Callback && reason == StoryMiss::NoMatch {
@@ -188,12 +196,24 @@ fn select_played(
             (selection::thread(seen, current, position_ms, query), offset)
         }
     };
+    page(clips, offset).ok_or_else(|| {
+        if offset != 0 || mode == Mode::Recap {
+            return StoryMiss::NoMatch;
+        }
+        let automatic =
+            !matches!(mode,Mode::Thread{query,..} if !query.trim().is_empty());
+        miss(seen, current, position_ms, automatic)
+    })
+}
+
+fn playable(clip: &Clip) -> bool {
+    clip.end_ms.saturating_sub(clip.start_ms) >= render::MIN_CLIP_MS
+}
+
+fn page(clips: Vec<Clip>, offset: usize) -> Option<Reel> {
     let mut reel = Reel::default();
     let mut left = MAX_REEL_MS;
-    let playable = clips.into_iter().filter(|clip| {
-        clip.end_ms.saturating_sub(clip.start_ms) >= render::MIN_CLIP_MS
-    });
-    for clip in playable.skip(offset) {
+    for clip in clips.into_iter().filter(playable).skip(offset) {
         let length = clip.end_ms - clip.start_ms;
         if reel.clips.len() == MAX_CLIPS || length > left {
             reel.next_offset = Some(offset + reel.clips.len());
@@ -202,20 +222,21 @@ fn select_played(
         left -= length;
         reel.clips.push(clip);
     }
-    if !reel.clips.is_empty() {
-        return Ok(reel);
-    }
-    if offset != 0 || mode == Mode::Recap {
-        return Err(StoryMiss::NoMatch);
-    }
-    let automatic =
-        !matches!(mode,Mode::Thread{query,..} if !query.trim().is_empty());
+    (!reel.clips.is_empty()).then_some(reel)
+}
+
+fn miss(
+    seen: &[Played],
+    current: Uuid,
+    position_ms: u64,
+    automatic: bool,
+) -> StoryMiss {
     if !seen
         .iter()
         .flat_map(|part| &part.lines)
         .any(|line| !automatic || line.dialogue)
     {
-        return Err(StoryMiss::NoDialogue);
+        return StoryMiss::NoDialogue;
     }
     if automatic
         && !seen.last().is_some_and(|part| {
@@ -223,9 +244,9 @@ fn select_played(
                 && selection::recent(&part.lines, position_ms).next().is_some()
         })
     {
-        return Err(StoryMiss::NoRecentLine);
+        return StoryMiss::NoRecentLine;
     }
-    Err(StoryMiss::NoMatch)
+    StoryMiss::NoMatch
 }
 
 struct Played {
@@ -245,12 +266,45 @@ struct Line {
     ends_sentence: bool,
 }
 
+impl Line {
+    fn from_cue(cue: &Cue) -> Option<Self> {
+        let (normalized, capitalized, addressed) =
+            text::dialogue_words(&cue.text);
+        (!normalized.is_empty()).then(|| Self {
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            text: normalized,
+            capitalized,
+            addressed,
+            dialogue: text::dialogue(&cue.text),
+            question: cue.text.contains(['?', '¿', '？', '؟']),
+            // A caption split can interrupt a phrase. A full stop
+            // before the break suggests two independent turns.
+            ends_sentence: cue
+                .text
+                .trim_end_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '”' | '»' | '’')
+                })
+                .ends_with(['.', '!', '?', '。', '！', '？', '؟']),
+        })
+    }
+}
+
 // Never score, expand, count words in, or use the boundaries of a line that
 // crosses a gap or the current playhead. A later rewatch may have exposed it.
 fn played(
     spans: &[Span],
     current: Uuid,
     position_ms: u64,
+) -> Option<Vec<Played>> {
+    prepare(spans, current, position_ms, true)
+}
+
+fn prepare(
+    spans: &[Span],
+    current: Uuid,
+    position_ms: u64,
+    with_lines: bool,
 ) -> Option<Vec<Played>> {
     if current.is_nil() {
         return None;
@@ -299,27 +353,8 @@ fn played(
             }
             cues_left = cues_left.checked_sub(1)?;
             bytes_left = bytes_left.checked_sub(cue.text.len())?;
-            let (normalized, capitalized, addressed) =
-                text::dialogue_words(&cue.text);
-            if !normalized.is_empty() {
-                lines.push(Line {
-                    start_ms: cue.start_ms,
-                    end_ms: cue.end_ms,
-                    text: normalized,
-                    capitalized,
-                    addressed,
-                    dialogue: text::dialogue(&cue.text),
-                    question: cue.text.contains(['?', '¿', '？', '؟']),
-                    // A caption split can interrupt a phrase. A full stop
-                    // before the break suggests two independent turns.
-                    ends_sentence: cue
-                        .text
-                        .trim_end_matches(|c: char| {
-                            c.is_whitespace()
-                                || matches!(c, '"' | '”' | '»' | '’')
-                        })
-                        .ends_with(['.', '!', '?', '。', '！', '？', '؟']),
-                });
+            if with_lines && let Some(line) = Line::from_cue(cue) {
+                lines.push(line);
             }
         }
         lines.sort_unstable();

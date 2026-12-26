@@ -2,6 +2,12 @@ import Observation
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
+struct DetailCatchUp {
+    let shown: DetailShownActions
+    let hint: String
+    let blocker: String?
+}
+
 /// One detail page visit: reads the record and its watch state, projects them
 /// through `DetailPagePlanner` into Rust's `DetailPageHandle`, and carries out
 /// the effects Rust returns for taps (D10-D13, D17).
@@ -155,6 +161,62 @@ final class DetailPageModel {
         content = plan.content
     }
 
+    /// Story is an alternate presentation of the very same primary Play.
+    /// A returning series may start at zero in the next regular episode.
+    /// These facts only decide whether to offer the shortcut. They never
+    /// authorize a single frame of a replay.
+    var catchUp: DetailCatchUp? {
+        guard freshness == .fresh, watch.availability == .ready, !watch.pending,
+              let primary = actions.layout.primary, case .play(let subject, _, false) = primary.effect,
+              let target = actions.targets[subject], DetailKey.canonical(target.subject.file.id) != nil else { return nil }
+        let hint: String
+        switch primary.kind {
+        case .resume:
+            guard item.kind == .movie || item.kind == .series || item.kind == .episode,
+                  case .recorded(let row) = target.progress, row.positionMs >= 1_000, !row.pendingMutation else { return nil }
+            hint = "Open Story at your resume point. The video starts paused."
+        case .playNext, .play:
+            guard let place = target.coordinates, place.season > 0, place.episode > 0,
+                  let series = target.subject.series, let key = DetailKey.canonical(series) else { return nil }
+            let previous: [DetailEpisode]
+            let earlierSeason: Bool
+            switch record {
+            case .series(_, _, .available(let episodes)):
+                previous = episodes
+                earlierSeason = false
+            case .episode(let episode, _, let siblings):
+                guard DetailKey.canonical(episode.id) == target.subject.media else { return nil }
+                previous = siblings
+                earlierSeason = place.season > 1 && episode.hasEarlierSeasonForStory
+            default: return nil
+            }
+            guard earlierSeason || previous.contains(where: { episode in
+                guard episode.seasonNumber > 0, episode.episodeNumber > 0,
+                      (episode.seasonNumber, episode.episodeNumber) < (place.season, place.episode),
+                      DetailKey.canonical(episode.series) == key, let id = DetailKey.canonical(episode.id) else { return false }
+                if item.kind == .episode {
+                    // A deliberate episode choice can start a new profile.
+                    // Only the later confirmation can include earlier scenes.
+                    guard let file = episode.file, let fileID = DetailKey.canonical(file.id) else { return false }
+                    return id != target.subject.media && fileID != target.subject.file.id
+                }
+                return DetailPagePlanner.episodeState(id, watch) != .unwatched
+            }) else { return nil }
+            hint = "Open Story before S\(place.season) E\(place.episode) starts."
+        default: return nil
+        }
+        return DetailCatchUp(shown: actions, hint: hint, blocker: primary.disabledReason ?? services.playback.catchUpBlocker)
+    }
+
+    func openStory(in shown: DetailShownActions) async {
+        guard let current = catchUp, current.shown == shown, current.blocker == nil,
+              let primary = shown.layout.primary, primary.isEnabled else { return }
+        for effect in page.activate(primary.kind, shownAt: shown.revision) {
+            guard case .play = effect, effect == primary.effect else { continue }
+            await perform(effect, shown: shown, catchUp: true)
+        }
+    }
+
     // MARK: Taps
 
     /// A tap on one of the page's actions as they were rendered (`shown`):
@@ -247,12 +309,12 @@ final class DetailPageModel {
 
     // MARK: Effects
 
-    private func perform(_ effect: DetailEffect, shown: DetailShownActions) async {
+    private func perform(_ effect: DetailEffect, shown: DetailShownActions, catchUp: Bool = false) async {
         switch effect {
         case .play(let subject, let start, let mpv):
             guard let playable = shown.targets[subject] else { return }
             services.playback.play(DetailPlayRequest(target: playable.target, subject: playable.subject, start: start,
-                                                     mpv: mpv, caller: token, title: playable.title))
+                                                     mpv: mpv, caller: token, title: playable.title, catchUp: catchUp))
         case .openSave:
             services.saving?.openSave(for: item, title: content?.title ?? "")
         case .watch(let command):

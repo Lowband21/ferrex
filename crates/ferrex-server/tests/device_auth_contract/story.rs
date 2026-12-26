@@ -86,6 +86,38 @@ async fn story_pin_can_view_but_cannot_consent_erase_or_manage_edits(
     let reply = theirs.json::<Value>();
     assert_eq!(reply["data"]["enabled"], true);
     assert_eq!(reply["data"]["can_manage"], false);
+    // PIN viewers can ask for a normal pause. An explicit earlier-episode
+    // override needs a full login, even when it would produce no results.
+    for endpoint in [v1::story::CONTEXT, v1::story::PREVIEW, v1::story::THREADS]
+    {
+        let mode = if endpoint == v1::story::THREADS {
+            "thread"
+        } else {
+            "callback"
+        };
+        server
+            .post(endpoint)
+            .add_header("authorization", bearer(limited))
+            .json(&json!({"file_id":id,"revision":reply["data"]["revision"],
+                  "position_ms":0,"mode":mode,"include_earlier":true}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    server
+        .post(v1::story::PREVIEW)
+        .add_header("authorization", bearer(limited))
+        .json(&json!({"file_id":id,"revision":reply["data"]["revision"],
+              "position_ms":30_000,"mode":"movie_so_far"}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    // A malformed selection reaches normal request validation.
+    server
+        .post(v1::story::CONTEXT)
+        .add_header("authorization", bearer(limited))
+        .json(&json!({"file_id":id,"revision":reply["data"]["revision"],
+              "position_ms":0,"mode":"thread"}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
     for request in [
         server.get(v1::story::SETTINGS),
         server.get(&format!("/api/v1/story/edits/from-replay/{id}")),

@@ -343,6 +343,7 @@ fn movie_actions(
         &targets,
         watch.as_ref(),
         &ActionRow {
+            catch_up: page::catch_up(state, &view, &targets, Some(gate)),
             primary: "play",
             more: "more",
             scoped: false,
@@ -653,6 +654,64 @@ mod tests {
             },
             _ => None,
         }
+    }
+
+    #[tokio::test]
+    async fn movie_catch_up_stays_with_resume_and_moves_into_more_if_needed() {
+        let (mut state, movie_id) =
+            crate::domains::ui::views::tenfoot::detail::tests::story_movie_details().await;
+        let media = MediaID::Movie(movie_id);
+        let mut watch = UserWatchState::new();
+        state.domains.media.state.user_watch_state = Some(watch.clone());
+        assert!(
+            movie_actions(&state, media)
+                .iter()
+                .all(|a| a.id != "catch-up")
+        );
+        watch.in_progress.insert(
+            movie_id.0,
+            InProgressItem {
+                media_id: movie_id.0,
+                position: 253.5,
+                duration: 3_600.0,
+                last_watched: 1,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        let actions = movie_actions(&state, media);
+        assert!(actions[0].label.starts_with("Resume"));
+        assert_eq!(actions[1].label, "Catch me up");
+        assert!(actions.iter().any(|a| a.label == "Start over"));
+        assert!(matches!(
+            playback(&actions[1]),
+            Some(PlaybackMessage::CatchUp(request))
+                if matches!(request.activation(&state),
+                    Some(PlaybackMessage::PlayMediaWithIdAt(id, 253.5)) if id == media)
+        ));
+        // The same revision fence that protects Resume protects this press.
+        let stale = press(&actions[1]);
+        state.window_size = iced::Size::new(360., 720.);
+        let small = movie_actions(&state, media);
+        let in_more = small
+            .iter()
+            .flat_map(|a| &a.menu_items)
+            .filter(|item| {
+                item.label == "Catch me up" && item.on_press.is_some()
+            })
+            .count();
+        assert_eq!(in_more, 1);
+        assert!(small.iter().all(|a| a.id != "catch-up"));
+        state.domains.media.state.user_watch_state =
+            Some(UserWatchState::new());
+        drop(movie_actions(&state, media));
+        assert_eq!(
+            crate::domains::ui::views::detail::page::activate(
+                &mut state, stale
+            )
+            .task
+            .units(),
+            0
+        );
     }
 
     fn press(

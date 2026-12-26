@@ -98,6 +98,7 @@ class PlaybackRuntimeControlTest {
     @After fun cleanup() { host.close(); Dispatchers.resetMain() }
 
     private fun launch(startState: PlaybackStartState? = null, context: PlaybackContext = this.context,
+        story: Boolean = false,
         replay: ((() -> Boolean, (String?) -> Unit) -> Boolean)? = null) {
         assertTrue(host.launchExecution(PlaybackExecution(context, route, BoundPlaybackSession(
             null, null, null,
@@ -108,11 +109,43 @@ class PlaybackRuntimeControlTest {
             }, { current }, {}, {}, { _, _ -> exits++ },
             preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 12000, 60)) },
             ended = { _, _ -> ends++ }, replay = replay,
+            onInstalled = { if (story) host.armStoryEntry(route) },
         ), changes, startState)))
     }
 
     private fun runtimeTest(block: suspend TestScope.() -> Unit) = runTest(dispatcher) {
         try { block() } finally { host.close() }
+    }
+
+    @Test fun detailsStoryEntryTravelsOnlyToTheFirstMatchingPausedSoloPreparation() = runtimeTest {
+        val ordinary = object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }
+        val paused = PlaybackStartState(false, PlaybackTrackPreferences())
+        launch(paused, ordinary, story = true)
+        val waiting = host.storySourcePin
+        assertNull(waiting.entry)
+        runCurrent()
+        assertFalse(play)
+        assertNotSame(waiting, host.storySourcePin)
+        val entry = requireNotNull(host.storySourcePin.entry)
+        assertEquals(route.initialStartPositionMs, entry.at)
+        assertEquals(host.localMutationSequence, entry.intent)
+        assertEquals(0, reports)
+
+        launch(paused, ordinary, story = true)
+        host.beforeLocalMutation()
+        runCurrent()
+        assertNull(host.storySourcePin.entry)
+        launch(paused, ordinary, story = true)
+        host.sharedPlayback = { true }
+        runCurrent()
+        assertNull(host.storySourcePin.entry)
+        host.sharedPlayback = { false }
+        launch(context = ordinary, story = true)
+        runCurrent()
+        assertNull(host.storySourcePin.entry)
+        launch(paused, story = true)
+        runCurrent()
+        assertNull(host.storySourcePin.entry)
     }
 
     @Test fun storyRequiresOneAttachedLocalOrdinaryParent() = runtimeTest {

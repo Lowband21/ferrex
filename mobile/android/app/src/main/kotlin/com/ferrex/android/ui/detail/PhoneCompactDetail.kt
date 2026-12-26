@@ -56,6 +56,8 @@ class PhoneDetailComposition(
     val actionNotice: PhoneDetailRecovery? = null,
     val listState: androidx.compose.foundation.lazy.LazyListState? = null,
     val onConnections: (() -> Unit)? = null,
+    val onCatchUp: (() -> Unit)? = null,
+    val catchUpReason: String? = null,
 )
 /** A control beside the page's Rust actions; [control] says which, so the bar places it. */
 class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
@@ -163,6 +165,15 @@ internal fun PhoneCompactDetail(
                         }
                     }
                     PhoneWatchBar(bar, "phone-detail", prominent = true, itemTag) { it.select(callbacks.onAction) }
+                    composition.onCatchUp?.let { open ->
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(open, Modifier.heightIn(min = 48.dp).testTag("phone-detail-catch-up"),
+                                enabled = composition.catchUpReason == null) { Text("Catch me up") }
+                            Text(composition.catchUpReason ?: "Revisit earlier scenes before you continue.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
                     bar.primary?.takeIf { !it.enabled }?.let { Text(it.reason ?: "Playback unavailable", style = MaterialTheme.typography.bodySmall) }
                 }

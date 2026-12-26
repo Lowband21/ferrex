@@ -613,26 +613,46 @@ pub(super) fn thread(
         .is_empty()
         .then(|| infer(seen, current, position))
         .flatten();
-    mentions(seen, current, position, phrase, topic)
+    mentions(seen, current, position, phrase, topic).clips
 }
 
-fn mentions(
-    seen: &[Played],
+/// Keep the actual matching words separate from the lead-in and tail of
+/// the replay. Only the personal pause display needs their provenance.
+#[derive(Default)]
+pub(super) struct Moments<'a> {
+    pub(super) clips: Vec<Clip>,
+    pub(super) source: Option<(&'a Played, &'a [Line])>,
+}
+
+impl<'a> Moments<'a> {
+    fn one(clip: Clip, part: &'a Played, first: usize, last: usize) -> Self {
+        Self {
+            clips: vec![clip],
+            source: Some((part, &part.lines[first..=last])),
+        }
+    }
+}
+
+fn mentions<'a>(
+    seen: &'a [Played],
     current: Uuid,
     position: u64,
     phrase: Option<Phrase<'_>>,
     topic: Option<Topic<'_>>,
-) -> Vec<Clip> {
+) -> Moments<'a> {
+    let mut found = Moments::default();
     if phrase.is_none() && topic.is_none() {
-        return Vec::new();
+        return found;
     }
 
-    let mut clips = Vec::new();
     for part in seen {
         let lines = &part.lines;
         let mut add = |i, last| {
             if let Some(clip) = excerpt(part, i, last, MOMENT_MS) {
-                append(&mut clips, clip);
+                if found.source.is_none() && topic.is_some() {
+                    found.source = Some((part, &lines[i..=last]));
+                }
+                append(&mut found.clips, clip);
             }
         };
         if let Some(phrase) = &phrase {
@@ -660,7 +680,7 @@ fn mentions(
             }
         }
     }
-    clips
+    found
 }
 
 pub(super) fn callback(
@@ -669,24 +689,54 @@ pub(super) fn callback(
     position: u64,
 ) -> Vec<Clip> {
     if let Some(answer) = people::answer(seen, current, position) {
-        return answer;
+        return answer.clips;
     }
     let topic = infer(seen, current, position);
+    by_topic(seen, current, position, topic, || {
+        mentions(seen, current, position, None, topic)
+    })
+    .clips
+}
+
+/// A blank thread and an inferred callback use the same topic and earlier
+/// mentions. Test the first page before narrowing it to the callback.
+pub(super) fn on_pause(
+    seen: &[Played],
+    current: Uuid,
+    position: u64,
+) -> (Moments<'_>, bool) {
+    let topic = infer(seen, current, position);
+    let all = mentions(seen, current, position, None, topic);
+    // Every merged mention is at most two moments, well within one page.
+    let can_follow = all.clips.iter().any(super::playable);
+    let callback = people::answer(seen, current, position)
+        .unwrap_or_else(|| by_topic(seen, current, position, topic, || all));
+    (callback, can_follow)
+}
+
+fn by_topic<'a>(
+    seen: &'a [Played],
+    current: Uuid,
+    position: u64,
+    topic: Option<Topic<'_>>,
+    mentions: impl FnOnce() -> Moments<'a>,
+) -> Moments<'a> {
     if topic.is_none_or(|clue| !clue.phrase())
         && let Some(setup) = exchange::setup(seen, current, position)
     {
-        return vec![setup];
+        return setup;
     }
     let Some(topic) = topic else {
-        return vec![];
+        return Moments::default();
     };
-    let mut clips = mentions(seen, current, position, None, Some(topic));
+    let mut result = mentions();
+    let clips = &mut result.clips;
     // Two unrelated mentions in one film are as ambiguous as a name
     // heard in different episodes. Literal searches still return both.
     if matches!(topic, Topic::Word(word) if !identifier(word))
         && clips.len() > 1
     {
-        return Vec::new();
+        return Moments::default();
     }
     if let [direct] = clips.as_slice()
         && let Some(prior) = aliases::introduction(seen, *direct, topic)
@@ -696,7 +746,44 @@ pub(super) fn callback(
     if clips.len() > 2 {
         clips.drain(1..clips.len() - 1);
     }
+    result
+}
+
+// The renderer can play individual 100 ms cuts in deliberate edits. A
+// seek sample that short on its own would look like a failed reminder.
+const MIN_REMINDER_MS: u64 = 1_000;
+
+pub(super) fn personal_recap(seen: &[Played]) -> Vec<Clip> {
+    let mut clips = recap(seen);
+    clips.retain(|c| c.end_ms.saturating_sub(c.start_ms) >= MIN_REMINDER_MS);
     clips
+}
+
+/// The last file always contributes its tail. Test that inexpensive
+/// guarantee before tracing all the earlier connections. Fall back to
+/// full selection for pathological cues, including sub-frame dialogue
+/// surrounded by overlapping captions.
+pub(super) fn can_recap(seen: &[Played]) -> bool {
+    let Some(last) = seen.last() else {
+        return false;
+    };
+    let min_budget = (MAX_REEL_MS / MAX_CLIPS as u64).min(MOMENT_MS);
+    let latest = seen
+        .iter()
+        .rev()
+        .take_while(|part| part.clip.file == last.clip.file)
+        .flat_map(|part| part.lines.iter().rev())
+        .find(|line| line.dialogue);
+    let min = MIN_REMINDER_MS;
+    if min_budget >= min
+        && latest.map_or_else(
+            || last.clip.end_ms - last.clip.start_ms >= min,
+            |line| (min..=min_budget).contains(&(line.end_ms - line.start_ms)),
+        )
+    {
+        return true;
+    }
+    !personal_recap(seen).is_empty()
 }
 
 /// Trace recurring dialogue back from the last lines of each recent file.

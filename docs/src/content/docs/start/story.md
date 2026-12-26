@@ -9,10 +9,20 @@ sidebar:
 You’re halfway through a new episode. A character mentions a blue envelope.
 You remember seeing it, but can’t place the scene.
 
-Open **Story** in the player while the line is still fresh. Choose **Show
-me why**. If Ferrex finds an earlier exchange, it plays the original
-footage and returns to the moment you left. You can also choose **Return
-to video** or go back at any time. If you were paused, you stay paused.
+With **Story** on, pause just after the line finishes. You might see
+an earlier quote and the episode and time it came from. Choose
+**Replay connection** to see the exchange, follow a suggested phrase,
+or just keep watching. Nothing plays until you ask.
+
+During a quiet scene, **In scenes you’ve seen** might remind you that
+the words “blue envelope” came up more than once. Choose **Follow this
+thread** to revisit those scenes. This suggestion comes from your
+viewing history. It doesn’t mean the envelope is in the current shot.
+
+You can also open **Story** in the player and choose **Show me why**.
+The replay uses the original footage and returns you to the moment
+you left. Choose **Return to video** or go back to end it early.
+If you paused first, you stay paused.
 
 During a personal replay, **S1 E2 · 02:03** means this scene began
 two minutes and three seconds into the second episode of season one.
@@ -48,19 +58,86 @@ You can also manage Story before you play a video. On desktop, open
 viewing settings** and choose **Check Story status**. On a phone,
 open **Account → App & connection**. On Android TV, open **Account**.
 
-Start watching with Story on before trying a replay. A resume point, a
-manual watched flag and the parts you skipped don’t count. Even on a
-rewatch, a protected replay stops at the current playhead and excludes
-later episodes. Another cut of a film has its own history.
+On pause, Story can use the server’s subtitle index or read text embedded
+in the video for the parts you watched. Replays can include those
+captions. The temporary read doesn’t add anything to the index or send
+your dialogue to an external service.
 
-When you ask for a replay or a thread, Story can use the server’s
-subtitle index. For videos without an index it can read embedded text
-for the parts you watched. It can include those captions in the temporary
-replay. It doesn’t add those lines to the index or send them to an
-external service.
+## Try it on your first pause
+
+Play a few seconds without seeking and pause. If there’s no connection
+to an earlier scene, you can still see the last completed line or
+replay up to the last 12 seconds. This works from the first stretch of
+continuous playback. It doesn’t require a whole episode of history.
+If you just skipped ahead, play a little at the new spot first.
+
+- On desktop, **×** dismisses that suggestion. The eye control hides
+  suggestions on this device. Choose **Story → Show Story on pause** to
+  bring them back. You can still use **R** with suggestions hidden.
+- With a couch remote, move from the playback controls to the suggestion.
+  **Back** while it has focus dismisses it. **Play** stays the default.
+- On iOS, open the suggestion’s menu for **Dismiss for now** or
+  **Hide on this device**. On Android, use **×** to dismiss it or
+  change the pause setting in Story.
+
+**Turn off Story** is separate and asks before deleting data.
+
+## Picking up where you left off
+
+On a movie, series or episode page, look for **Catch me up** beside
+**Resume** or in the other playback actions. For a returning series,
+the next episode can offer it even at the beginning. If you’ve seen
+the show elsewhere, open the episode you want to start. You can catch
+up from earlier episodes in your library even on a new account.
+Ferrex opens the same video paused at your place. If Story is off, you’ll see the
+choice to turn it on first. Decline and the invitation stays out of your
+way for this visit. You can still open **Story** yourself.
+
+If a reminder asks about scenes Ferrex hasn’t recorded, **Back to video**
+leaves the picture paused. After a recap, press Play when you’re ready.
+
+A resume point or a watched flag alone never tells Story which scenes
+you saw. By default, Story leaves out skipped parts, other copies and
+later episodes, even on a rewatch. With a full login, you can fill in
+a missing start without changing your watch history.
+
+- **I’ve seen earlier episodes…** lets Story use up to six previous
+  regular episodes for this visit. Confirm only if you’ve seen them.
+  They can include spoilers from parts you skipped. Gaps in the current
+  episode stay protected. Choose **Use only what I watched here** to
+  switch back, or leave the video.
+- **I’ve seen the movie up to here…** lets you confirm the displayed
+  time for one recap. That recap can use any scene from the beginning
+  up to this point, including gaps. The confirmation ends with the recap.
+
+These choices stay out of saved edits and watch parties.
+
+## When a control is grey
+
+On desktop, hover over it to see what’s missing. With a remote, move
+focus to it. On a phone, check the explanation in the Story panel.
+
+- **No subtitles** means more viewing alone won’t help. Use **Replay**
+  or **Catch me up** for the original picture and sound. Dialogue tools
+  need timed text. Separate subtitle files need to be in the server’s
+  subtitle index. Picture subtitles alone can’t supply searchable lines.
+  If earlier episodes have dialogue, type a name to search those scenes.
+- **No recent line** means you can try pausing within 15 seconds after a
+  spoken line ends. You can also type a name if Story has earlier dialogue.
+- **No earlier match** means that line hasn’t led to a clear earlier
+  scene. Try the next recurring name or choose a suggested word.
+- **Checking** means the server is still looking. If that check fails,
+  try the action directly or choose **Check again**.
+- **Some earlier scenes didn’t load** means an older episode might
+  still be useful. Choose **Check again**, search by name, or browse
+  existing threads. A missing subtitle track here can still rule out
+  **Show me why** for the current line.
+
+## Explore further
 
 | Choose | What you’ll see |
 | --- | --- |
+| **Replay last few seconds** | The end of the most recent stretch you played here. It stops at gaps and works without subtitles. |
 | **Show me why** | An earlier scene connected to the last few lines or a callback you saved. |
 | **Catch me up** | A short reminder from the parts you’ve seen, including recent episodes in the same series. |
 | **Follow this thread** | Mentions of a name or phrase in order. Enter words such as `blue envelope`, or leave the field empty to use the latest dialogue. |
@@ -127,9 +204,10 @@ and save it as a callback. You don’t need to hunt for the earlier
 episode or mark its times again.
 
 This works for the most recent personal replay on the same video while
-it’s still available, for up to ten minutes. A replay from a party, a
-full edit or a replay with a clip shorter than half a second can't be
-copied this way.
+it’s still available, for up to ten minutes. A replay from a party,
+a one-time movie recap, a replay using confirmed earlier episodes,
+a full edit or a replay with a clip shorter than half a second can’t
+be copied this way.
 
 1. Open **Story → My story edits → Create a cut or callback**.
    On iOS the list is called **Saved edits**. On Android choose
@@ -205,7 +283,8 @@ You can cancel. Coverage never transfers from one cut to another.
 ## Why a replay may be unavailable
 
 - Automatic callbacks and phrase searches need timed dialogue. By
-  default, Story can check embedded text in recent videos on request.
+  default, Story can check embedded text in recent videos when you
+  pause or ask for a replay.
   Server owners can turn off **Read dialogue for Story** in **Subtitle
   search**. To include separate subtitle files and search farther back,
   enable [subtitle search](/operator/settings/#subtitlessearchenabled)
@@ -228,8 +307,9 @@ You can cancel. Coverage never transfers from one cut to another.
 **Turn off Story** asks for confirmation. It deletes the account’s played
 ranges, saved edits and edit resume points from this server across devices.
 Export any instructions you want to keep first. Ordinary watch history,
-the original files and copies you exported stay intact. Turning off Story
-doesn’t change the administrator’s subtitle search setting.
+the original files and copies you exported stay intact. In the player,
+a successful deletion closes the panel and shows a confirmation.
+Turning off Story doesn’t change the administrator’s subtitle search setting.
 You can still do this from account settings after losing access to a
 library.
 

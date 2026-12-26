@@ -25,7 +25,7 @@ Check the status again before offering another change.
 
 1. Call `GET /source/{file_id}` for the exact file playing. Hide Story on
    older servers that lack this route. The reply includes `enabled`,
-   `can_manage` and an opaque `revision`. Do not reuse a revision across
+   `can_manage`, `pause_context` and an opaque `revision`. Do not reuse a revision across
    users, servers or enrollments.
    Compare the opaque `file_revision` across enrollment changes. The
    account revision may rotate on a confirmed toggle only if both file
@@ -48,14 +48,15 @@ Check the status again before offering another change.
 4. Pause the original, keep its exact file, position, track preferences,
    rate and prior pause state, and finish the last report. Send
    `POST /preview` with the file, revision, `position_ms` and a mode
-   of `callback`, `recap` or `thread`. A thread can take an optional
+   of `callback`, `recap`, `thread` or `recent`. A thread can take an optional
    `query` and the previous page's `next_offset`. Keep the playhead and
    query fixed across pages. `language` prefers a dialogue track and
    `audio_language` prefers a soundtrack. An empty result is normal.
    With a null `reel`, the server may supply a `reason`. For
    `no_coverage`, suggest watching with Story on. For `no_dialogue`,
-   offer a recap. For `no_recent_line`, suggest playing through a line
-   and retrying within 15 seconds. A personal `callback` with `no_match`
+   offer a recap. For `no_recent_line` with usable dialogue, suggest
+   playing through a line and retrying within 15 seconds. Check the
+   current track before suggesting this. A personal `callback` with `no_match`
    may include `suggestions` as described below. Otherwise keep the
    player in place. None of these distinguishes skipped material from
    a scene that does not exist.
@@ -83,6 +84,101 @@ An unavailable or changed source, a revoked grant, an administrative
 stop or expired media should end the replay. After a server restart,
 resolve a new source and request a new reel. Never retry a failed reel
 read against the full source URL.
+
+## Pause suggestions
+
+Use `pause_context` on the **source** as a capability flag. If it’s
+absent, keep the existing manual controls and skip the new requests.
+A suggestion while Story is off can invite the user to opt in. It must
+never enroll them, collect intervals or read dialogue.
+
+For a settled solo pause with Story on, flush the last played interval
+and send `POST /context` with the same body as a personal `callback`
+preview. Omit `query`, keep `offset` zero and use the actual playhead
+and track preferences. Debounce brief pauses. Keep the result private
+and short-lived. Discard it when the location, language, consent, grant
+or file changes. Keep the preference for hiding these cards on the
+device. Opening Story explicitly can still ask for context.
+
+The response describes this particular pause. It contains no URL,
+replay ID or durable authorization. This read has its own bounded
+reservations and never starts a conversion. A manual preview checks
+the viewer, file, eligible material and current position again.
+
+- `line` is the last complete spoken line near this position. `earlier`
+  is a quote from the actual matching setup. Show its original
+  `source_ms`, and `season` and `episode` when present. No quote exceeds
+  120 characters or 384 UTF-8 bytes. An authored link can be ready
+  without text. Keep phrases, queries and quotes out of diagnostics.
+- `callback`, `recap` and `thread` carry a miss reason or null if a
+  candidate exists. `thread` describes inference with an empty query.
+  A typed query can still work when `can_search` is true. Use
+  `suggestions` for ambiguous callbacks and `threads` to browse.
+  Alongside a quote, use only a suggestion for the current moment or
+  words that appear together in a quoted line. When there’s no line,
+  suggestion or callback, an entry in `threads` can instead be shown
+  on its own as a phrase from separate scenes. Give it no implied
+  connection to the current shot.
+- `dialogue` describes the current file only. Distinguish
+  `no_coverage`, `no_track`, `unsupported`, `disabled`, `restricted`
+  and `no_lines` when explaining an empty action. Leave manual actions
+  available on a timeout, `unavailable` or an unrecognized response.
+- `earlier_unavailable` means an earlier lookup was incomplete. Offer
+  a retry. Keep search, browsing and previously inconclusive matches
+  available. A verified current-file gap or missing track still
+  explains why a replay or current-line action cannot work.
+- `recent_ms` is zero when a repeat would be unsafe. Otherwise send
+  `mode: "recent"` in a preview. This uses one to twelve seconds at
+  the end of continuous playback of the current file. A report can
+  lag by at most 1.5 seconds. It resolves only the current file and
+  skips subtitle reads. Personal recaps also omit subsecond cuts.
+
+### A viewer can confirm earlier viewing
+
+A full login on an enrolled account can give a limited confirmation.
+Start unconfirmed on every new visit. Never turn an ordinary resume
+point or a watched flag into reported playback.
+
+- When `can_include_earlier` is true, ask before adding
+  `include_earlier: true` to a context, callback, recap or thread
+  request. After confirmation the server may include up to six earlier
+  regular episodes of the same series and library, ordered by season
+  and episode number. Ambiguous copies and shared files are excluded.
+  The server resolves authorized files and durations. The current
+  episode still requires recorded playback, including for recent replay.
+  `includes_earlier` indicates whether extra material was usable.
+  Fully covered episodes need no confirmation. For long, complete
+  episodes without text, a recap can sample a late scene instead of
+  the final seconds, which often contain credits. This heuristic
+  leaves 10% of the duration or three minutes, whichever is shorter.
+  It never moves a direct repeat or an in-progress movie recap.
+  Clear that choice and any associated suggestions and pagination on
+  withdrawal or when leaving the video.
+- When `can_recap_movie` is true, present the actual paused time and
+  ask whether the viewer has seen the film through it. Only a separate
+  confirmation can submit a single `movie_so_far` preview, with no
+  query, offset or episode option. Any scene before that position may
+  appear, including previously skipped scenes.
+
+Neither path writes coverage or ordinary progress. Both use the
+original cut, a private replay and the same revocation checks.
+They cannot seed an edit or expand a shared replay. The caller must
+reconfirm for a different visit. A PIN session cannot opt into either.
+
+### Entry from a title page
+
+Bind an explicit **Catch me up** action to its local solo title,
+account, grant and ordinary playback attempt. Use the existing Resume
+selection or the next episode at the beginning. An explicit later
+episode may offer a recap if earlier regular episodes exist, even with
+no play history. An automatic series target requires prior progress.
+Neither choice grants access to skipped scenes. Start that video
+paused. Wait for the installed decoder to confirm the intended
+position before requesting an ordinary personal recap. A different
+selection, a user seek or a replaced login cancels that intent. No
+Story lookup is needed to draw the title page. Empty coverage and
+missing consent leave the player paused for a choice. Enrollment and
+the temporary inclusion of unrecorded scenes need separate decisions.
 
 ## How scene selection works
 
@@ -142,9 +238,10 @@ transcript record, `subtitles.story.embedded` and
 `subtitles.search.embedded` allow an on-demand read of embedded text.
 This covers up to eight recent files within six seconds. The language
 allow-list, line limits and redaction rules apply. It writes no index
-and skips files with invalidated or purged tracks. A settings change
-expires replays using this temporary text. Full edits only use indexed
-captions.
+and skips files with invalidated or purged tracks. Before showing a
+line on pause, the server applies current redaction rules to indexed
+text too. A settings change expires replays using temporary text or the
+corresponding filtered index results. Full edits only use indexed captions.
 
 The selector considers up to 64 files, 256 spans, 16,000 cues
 and 4 MiB of dialogue. It looks for repeated names, phrases and pairs

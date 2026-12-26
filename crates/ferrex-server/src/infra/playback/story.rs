@@ -56,6 +56,7 @@ impl fmt::Debug for Replay {
 struct Store {
     active: HashMap<Uuid, Arc<Replay>>,
     preparing: HashMap<Uuid, CancellationToken>,
+    contexts: HashMap<Uuid, CancellationToken>,
     digests: HashMap<(Uuid, String), String>,
     meetings: HashMap<Uuid, group::Meeting>,
     readers: Option<Arc<tokio::sync::Semaphore>>,
@@ -78,7 +79,37 @@ impl Drop for Preparation {
     }
 }
 
+/// Metadata on pause cannot consume or hold the user's conversion slot.
+/// The last handle (including a running blocking planner) releases the slot.
+pub(crate) struct ContextRead {
+    store: Arc<Mutex<Store>>,
+    account: Uuid,
+    pub stop: CancellationToken,
+}
+
+impl Drop for ContextRead {
+    fn drop(&mut self) {
+        self.store.lock().contexts.remove(&self.account);
+    }
+}
+
 impl Reels {
+    pub fn context(&self, viewer: Viewer) -> Option<Arc<ContextRead>> {
+        let mut store = self.0.lock();
+        if store.contexts.len() >= MAX_PREPARING
+            || store.contexts.contains_key(&viewer.account)
+        {
+            return None;
+        }
+        let stop = CancellationToken::new();
+        store.contexts.insert(viewer.account, stop.clone());
+        Some(Arc::new(ContextRead {
+            store: self.0.clone(),
+            account: viewer.account,
+            stop,
+        }))
+    }
+
     /// Keep the permit on the blocking thread even when a user cancels.
     pub async fn reader(
         &self,
@@ -126,6 +157,9 @@ impl Reels {
 
     pub fn forget(&self, account: Uuid) {
         let mut store = self.0.lock();
+        if let Some(job) = store.contexts.get(&account) {
+            job.cancel();
+        }
         if let Some(job) = store.preparing.get(&account) {
             job.cancel();
         }
@@ -144,7 +178,7 @@ impl Reels {
 
     pub fn clear(&self) {
         let mut store = self.0.lock();
-        for job in store.preparing.values() {
+        for job in store.preparing.values().chain(store.contexts.values()) {
             job.cancel();
         }
         store.active.clear();
@@ -279,6 +313,29 @@ mod tests {
             account: Uuid::now_v7(),
             login: Uuid::now_v7(),
         }
+    }
+
+    #[test]
+    fn context_reads_are_bounded_revocable_and_independent_of_clicks() {
+        let reels = Reels::default();
+        let me = viewer();
+        let guard = reels.context(me).unwrap();
+        let worker = guard.clone();
+        drop(guard);
+        assert!(reels.context(me).is_none());
+        let preparation = reels.begin(me).unwrap();
+        let others: Vec<_> = (1..MAX_PREPARING)
+            .map(|_| reels.context(viewer()).unwrap())
+            .collect();
+        assert!(reels.context(viewer()).is_none());
+        reels.forget(me.account);
+        assert!(worker.stop.is_cancelled() && preparation.stop.is_cancelled());
+        assert!(others.iter().all(|job| !job.stop.is_cancelled()));
+        drop(worker);
+        assert!(reels.context(me).is_some());
+        reels.clear();
+        assert!(others.iter().all(|job| job.stop.is_cancelled()));
+        assert!(reels.0.lock().active.is_empty());
     }
 
     fn make(reels: &Reels, me: Viewer) -> Uuid {

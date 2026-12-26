@@ -13,9 +13,9 @@ use crate::{
             ControllerButton, ControllerEvent, ControllerInputMapper,
         },
         focus::{
-            FocusLayoutRect, FocusMargins, SpatialAction, SpatialDirection,
-            SpatialFocusBuilder, SpatialFocusId, SpatialFocusState,
-            SpatialFocusable,
+            FocusLayoutRect, FocusMargins, FocusRect, SpatialAction,
+            SpatialDirection, SpatialFocusBuilder, SpatialFocusId,
+            SpatialFocusState, SpatialFocusable,
         },
         messages::{DomainMessage, DomainUpdateResult},
         ui_utils::lucide_font,
@@ -64,6 +64,8 @@ const EXIT_ID: &str = "10ft.player.exit";
 const QUEUE_ID: &str = "10ft.player.queue";
 const OUTPUTS_ID: &str = "10ft.player.outputs";
 const STORY_ID: &str = "10ft.player.story";
+const PAUSE_ACTIONS: [&str; 2] =
+    ["10ft.player.pause-story", "10ft.player.pause-follow"];
 const COMMAND_IDS: [&str; 9] = [
     STORY_ID,
     SUBTITLE_ID,
@@ -589,6 +591,8 @@ struct TenFootPlayerInputSnapshot {
     has_qualities: bool,
     has_details: bool,
     has_story: bool,
+    disabled_story: Vec<StoryAction>,
+    pause_actions: [Option<StoryAction>; 2],
 }
 
 impl TenFootPlayerInputSnapshot {
@@ -609,6 +613,30 @@ impl TenFootPlayerInputSnapshot {
             has_qualities: player.quality_scale().is_some(),
             has_details: player.has_film_details(),
             has_story: player.story.available,
+            pause_actions: if menu.is_none()
+                && overlay_visible
+                && player.track_notification.is_none()
+            {
+                player.couch_pause_actions(
+                    viewport,
+                    state.domains.ui.state.size_provider.scale,
+                )
+            } else {
+                [None, None]
+            },
+            disabled_story: if menu == Some(PlayerMenu::Story) {
+                player
+                    .story
+                    .choices()
+                    .into_iter()
+                    .map(|(action, _)| action)
+                    .filter(|action| {
+                        player.story.disabled_reason(action).is_some()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
             viewport_height_bits: viewport.height.to_bits(),
@@ -663,6 +691,25 @@ impl TenFootPlayerInputSnapshot {
             }
             if control.id.as_str() == STORY_ID {
                 control.enabled &= self.has_story;
+            }
+        }
+        // Append after the transport so that the first Select always
+        // belongs to Play. A suggestion never steals focus on arrival.
+        let s = f32::from_bits(self.scale_bits) * 1.28;
+        for (i, id) in PAUSE_ACTIONS.iter().enumerate() {
+            if self.pause_actions[i].is_some()
+                && self.has_internal_video
+                && self.overlay_visible
+            {
+                controls.push(SpatialFocusable::new(
+                    *id,
+                    FocusRect::new(
+                        (39. + 184. * i as f32) * s,
+                        150. * s,
+                        166. * s,
+                        36. * s,
+                    ),
+                ));
             }
         }
         controls
@@ -743,6 +790,11 @@ impl TenFootPlayerInputSnapshot {
                 SpatialAction::Activate => self.choices.get(index).map_or(
                     DomainMessage::NoOp,
                     |choice| {
+                        if let TrackChoice::Story(action, _) = choice
+                            && self.disabled_story.contains(action)
+                        {
+                            return DomainMessage::NoOp;
+                        }
                         if matches!(
                             choice,
                             TrackChoice::Close(_)
@@ -816,9 +868,32 @@ impl TenFootPlayerInputSnapshot {
                 }
 
                 let focused = focused_id_for_focusables(&focusables);
+                if let Some(index) =
+                    PAUSE_ACTIONS.iter().position(|id| *id == focused.as_str())
+                    && let Some(action) = &self.pause_actions[index]
+                {
+                    return player_message(PlayerMessage::Story(
+                        action.clone(),
+                    ));
+                }
                 player_message(player_message_for_focus(focused.as_str()))
             }
             SpatialAction::Back => {
+                if self.overlay_visible
+                    && let Some(StoryAction::OnPause(token, _)) =
+                        &self.pause_actions[0]
+                    && PAUSE_ACTIONS.contains(
+                        &focused_id_for_focusables(&focusables).as_str(),
+                    )
+                {
+                    focus_id(PLAY_ID, &focusables);
+                    return player_message(PlayerMessage::Story(
+                        StoryAction::OnPause(
+                            *token,
+                            ferrex_player_playback::story::OnPause::Dismiss,
+                        ),
+                    ));
+                }
                 if self.overlay_visible {
                     player_message(PlayerMessage::HideControls)
                 } else {
@@ -965,6 +1040,28 @@ pub fn view_player(
                     .into(),
             );
         }
+        if active_menu(player).is_none()
+            && player.track_notification.is_none()
+            && player.story.pause.visible(controls_visible)
+        {
+            let focus = controls_visible
+                .then(|| {
+                    let focused = focused_id_for_focusables(
+                        &TenFootPlayerInputSnapshot::from_state(state)
+                            .focusables(),
+                    );
+                    PAUSE_ACTIONS.iter().position(|id| *id == focused.as_str())
+                })
+                .flatten();
+            if let Some(card) = player.pause_card(
+                player_viewport_size(state),
+                state.domains.ui.state.size_provider.scale,
+                true,
+                focus,
+            ) {
+                layers.push(card);
+            }
+        }
         match active_menu(player) {
             Some(PlayerMenu::Quality) => layers.push(quality_menu(state)),
             Some(menu) => layers.push(track_menu(state, menu)),
@@ -1025,15 +1122,11 @@ fn overlay(
     let width = viewport.width / scale;
     let height = viewport.height / scale;
     let stacked = PlayerOverlayLayout::stacked(width);
-    let focused_id =
-        focused_id_for_focusables(&scaled_focusables_for_viewport(
-            viewport.width,
-            viewport.height,
-            scale,
-            true,
-        ))
-        .as_str()
-        .to_string();
+    let focused_id = focused_id_for_focusables(
+        &TenFootPlayerInputSnapshot::from_state(state).focusables(),
+    )
+    .as_str()
+    .to_owned();
     let title = player.display_title().unwrap_or("Now playing");
 
     let status = player_status_label(player);
@@ -1351,7 +1444,12 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     let index = menu_focus(menu, &snapshot.choices, snapshot.selected.as_ref());
     let viewport = player_viewport_size(state);
     let scale = state.domains.ui.state.size_provider.scale;
-    let count = ((viewport.height - 180.0 * scale).max(68.0 * scale)
+    let header = if menu == PlayerMenu::Story {
+        224.0
+    } else {
+        180.0
+    };
+    let count = ((viewport.height - header * scale).max(68.0 * scale)
         / (68.0 * scale))
         .floor()
         .max(1.0) as usize;
@@ -1404,11 +1502,33 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         body.push(film_details(player.film_details(), 1.6 * scale))
     } else if menu == PlayerMenu::Story {
         let edits = &player.story.edits;
+        let reason =
+            snapshot.choices.get(index).and_then(|choice| match choice {
+                TrackChoice::Story(action, _) => {
+                    player.story.couch_disabled_reason(action)
+                }
+                _ => None,
+            });
         let description = player
             .story
             .status
-            .unwrap_or_else(|| player.story.description());
-        let body = body.push(text(description).size(19.0 * scale));
+            .or(reason)
+            .unwrap_or_else(|| player.story.couch_description());
+        let color = if player.story.status.is_some() || reason.is_some() {
+            Color::from_rgb8(144, 219, 228)
+        } else {
+            Color::WHITE
+        };
+        let mut body =
+            body.push(text(description).color(color).size(19.0 * scale));
+        // Keep a failed request visible even when focus is on a disabled
+        // action. A remote user also needs the equivalent of its tooltip.
+        if !player.story.busy
+            && let Some(why) = reason
+            && why != description
+        {
+            body = body.push(text(why).size(17.0 * scale).color(Color::WHITE));
+        }
         if let Some(pair) = edits.adjustments.get(edits.review_index) {
             body.push(text(pair.as_str()).size(19.0 * scale))
         } else {
@@ -1452,6 +1572,9 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Close(_) => "Back".to_owned(),
         };
         let actionable = match choice {
+            TrackChoice::Story(action, _) => {
+                player.story.disabled_reason(action).is_none()
+            }
             TrackChoice::Queue(key, _) => player
                 .queue
                 .as_ref()
@@ -1489,7 +1612,11 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             .width(Length::Fill)
             .height(60.0 * scale)
             .style(move |_, _| button::Style {
-                text_color: Color::WHITE,
+                text_color: if actionable {
+                    Color::WHITE
+                } else {
+                    Color::from_rgb8(146, 159, 164)
+                },
                 background: Some(
                     if selected {
                         Color::from_rgb8(38, 48, 58)
@@ -1586,6 +1713,9 @@ fn action_label(state: &State, focused_id: &str) -> String {
         QUALITY_ID => "Choose the quality",
         DETAILS_ID => "About this playback",
         STORY_ID => "Story replay",
+        id if PAUSE_ACTIONS.contains(&id) => {
+            "Story suggestion  ·  Back to dismiss"
+        }
         FULLSCREEN_ID if state.windows.native_display_fit() => "Fit screen",
         FULLSCREEN_ID => "Toggle fullscreen",
         EXIT_ID => "Exit player",
@@ -2620,7 +2750,62 @@ mod tests {
             has_qualities: true,
             has_details: true,
             has_story: true,
+            disabled_story: vec![],
+            pause_actions: [None, None],
         }
+    }
+
+    #[test]
+    fn story_suggestions_are_reachable_without_stealing_play_and_back_dismisses_only_the_card()
+     {
+        use ferrex_player_playback::story::OnPause;
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        *overlay_runtime() = OverlayRuntime::default();
+        let mut input = completion_snapshot(None, vec![]);
+        let token = uuid::Uuid::new_v4();
+        input.pause_actions = [
+            Some(StoryAction::OnPause(token, OnPause::Callback)),
+            Some(StoryAction::OnPause(token, OnPause::Follow)),
+        ];
+        let controls = input.focusables();
+        assert_eq!(focused_id_for_focusables(&controls).as_str(), PLAY_ID);
+        let mut visited = std::collections::BTreeSet::new();
+        let mut pending = vec![PLAY_ID.to_owned()];
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            for direction in [
+                SpatialDirection::Up,
+                SpatialDirection::Down,
+                SpatialDirection::Left,
+                SpatialDirection::Right,
+            ] {
+                let mut navigation = SpatialFocusState::default();
+                navigation.set_focusables(controls.clone());
+                assert!(navigation.focus(SpatialFocusId::from(id.as_str())));
+                if let Some(next) = navigation.move_focus(direction) {
+                    pending.push(next.as_str().to_owned());
+                }
+            }
+        }
+        for (i, key) in PAUSE_ACTIONS.iter().enumerate() {
+            assert!(visited.contains(*key));
+            focus_id(key, &controls);
+            assert!(matches!(input.handle_action(SpatialAction::Activate),
+                DomainMessage::Player(PlayerMessage::Story(ref a)) if Some(a) == input.pause_actions[i].as_ref()));
+        }
+        assert!(matches!(input.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::Story(StoryAction::OnPause(t, OnPause::Dismiss))) if t == token));
+        assert_eq!(focused_id_for_focusables(&controls).as_str(), PLAY_ID);
+        input.menu = Some(PlayerMenu::Story);
+        input.choices =
+            vec![TrackChoice::Story(StoryAction::Callback, "Show me why")];
+        input.disabled_story = vec![StoryAction::Callback];
+        assert!(matches!(
+            input.handle_action(SpatialAction::Activate),
+            DomainMessage::NoOp
+        ));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.detail
 
+import com.ferrex.android.core.detail.storyCatchUp
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -97,6 +99,7 @@ internal fun PhoneDetailScreen(
     onOpenNowPlaying: (() -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState? = null,
     onPlayOn: ((PlaybackRouteContract) -> Boolean)? = null,
+    onCatchUp: ((PlaybackRouteContract) -> Unit)? = null,
 ) {
     val bulkActions = com.ferrex.android.ui.watch.LocalBulkWatchActions.current
     val surfacedFreshness = remember(libraryFreshness) {
@@ -230,7 +233,12 @@ internal fun PhoneDetailScreen(
 
                 // One mobile composition retains expanded sections and scroll through window reflow.
                 val compactPhone = page.kind in setOf(DetailPageKind.Movie, DetailPageKind.Series, DetailPageKind.Season, DetailPageKind.Episode)
+                val recap = page.storyCatchUp(detailResult)
                 val phoneComposition = if (compactPhone) PhoneDetailComposition(
+                    onCatchUp = if (recap != null && onCatchUp != null && pageRevision != null) ({
+                        if (pageSession.activate(pageRevision, recap)) recap.playbackContract?.let(onCatchUp)
+                    }) else null,
+                    catchUpReason = recap?.disabledReason,
                     listState = listState,
                     onConnections = onConnections,
                     callerLabel = callerLabel,

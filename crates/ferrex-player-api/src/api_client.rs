@@ -3232,7 +3232,7 @@ mod tests {
         let reel = Uuid::from_u128(2);
         let old_server = Uuid::from_u128(3);
         let (origin, worker) = fake_server_with_headers(
-            6,
+            8,
             "Content-Range: bytes 3-6/10\r\n",
             move |request| {
                 let lower = request.to_ascii_lowercase();
@@ -3261,6 +3261,13 @@ mod tests {
                     assert_eq!(saved.file_id, file);
                     assert_eq!(saved.spans[0].start_ms, 22_000);
                     source
+                } else if request.starts_with("POST /api/v1/story/context ") {
+                    let pause: StoryPreview =
+                        serde_json::from_str(body).unwrap();
+                    assert_eq!(pause.mode, StoryMode::Callback);
+                    assert!(!pause.include_earlier && pause.query.is_none());
+                    assert_eq!(pause.language.as_deref(), Some("fr"));
+                    r#"{"status":"success","data":{"dialogue":"available","line":{"text":"The map!","source_ms":29000},"authored":false,"callback":"no_match","thread":"no_match","can_search":true,"threads":{"phrases":[]},"recent_ms":3000,"includes_earlier":false,"can_include_earlier":false}}"#
                 } else if request.starts_with("POST /api/v1/story/preview ") {
                     let preview: StoryPreview =
                         serde_json::from_str(body).unwrap();
@@ -3295,6 +3302,10 @@ mod tests {
         story.set_enabled(true).await.unwrap();
         let source = story.source(file).await.unwrap();
         assert!(source.can_manage);
+        assert!(
+            !source.pause_context,
+            "old servers don't opt into new requests"
+        );
         story
             .coverage(&StoryCoverage {
                 file_id: file,
@@ -3306,12 +3317,30 @@ mod tests {
             })
             .await
             .unwrap();
+        let mut pause = StoryPreview {
+            file_id: file,
+            revision: source.revision.clone(),
+            position_ms: 30_000,
+            mode: StoryMode::Callback,
+            query: None,
+            offset: 0,
+            language: Some("fr".into()),
+            audio_language: None,
+            include_earlier: false,
+        };
+        assert_eq!(story.context(&pause).await.unwrap().recent_ms, 3000);
+        pause.position_ms = 28_000;
+        assert_eq!(
+            story.context(&pause).await.unwrap_err().failure,
+            HistoryFailure::Protocol
+        );
         let replay = story
             .preview(&StoryPreview {
                 file_id: file,
                 revision: source.revision,
                 position_ms: 40_000,
                 mode: StoryMode::Thread,
+                include_earlier: false,
                 query: Some("the map".to_owned()),
                 offset: 0,
                 language: Some("fr".into()),

@@ -234,9 +234,14 @@ impl Active {
         })
     }
 
+    pub(super) fn confirmed_only(&self) -> bool {
+        matches!(&self.prepared.kind, Kind::Replay(req) if req.include_earlier || req.mode == StoryMode::MovieSoFar)
+    }
+
     pub(super) fn personal_replay(&self) -> Option<(Uuid, Instant)> {
-        matches!(self.prepared.kind, Kind::Replay(_))
-            .then_some((self.prepared.reel.id, self.prepared.verified))
+        (matches!(self.prepared.kind, Kind::Replay(_))
+            && !self.confirmed_only())
+        .then_some((self.prepared.reel.id, self.prepared.verified))
     }
 
     pub(super) fn change_scene(
@@ -595,6 +600,7 @@ async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
                 revision: source.revision.clone(),
                 position_ms: point.position_ms(),
                 mode: StoryMode::Callback,
+                include_earlier: false,
                 query: None,
                 offset: 0,
                 language: None,

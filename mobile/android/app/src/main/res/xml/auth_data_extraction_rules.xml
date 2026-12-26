@@ -4,12 +4,14 @@
         <exclude domain="sharedpref" path="ferrex_secure_auth.xml" />
         <exclude domain="sharedpref" path="phone-playback-orientation-v1.xml" />
         <exclude domain="sharedpref" path="mobile-data-limit-v1.xml" />
+        <exclude domain="sharedpref" path="story-display-v1.xml" />
         <exclude domain="sharedpref" path="ferrex_secure_tv_proof.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="ferrex_secure_auth.xml" />
         <exclude domain="sharedpref" path="phone-playback-orientation-v1.xml" />
         <exclude domain="sharedpref" path="mobile-data-limit-v1.xml" />
+        <exclude domain="sharedpref" path="story-display-v1.xml" />
         <exclude domain="sharedpref" path="ferrex_secure_tv_proof.xml" />
     </device-transfer>
 </data-extraction-rules>

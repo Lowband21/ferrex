@@ -43,7 +43,9 @@ use uuid::Uuid;
 
 mod dialogue;
 mod edits;
+mod familiar;
 mod party;
+mod pause;
 
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
@@ -55,6 +57,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
                 .get(enrollment),
         )
         .route(route::COVERAGE, post(coverage))
+        .route(route::CONTEXT, post(pause::context))
         .route(route::PREVIEW, post(preview))
         .route(route::THREADS, post(threads))
         .route(route::TOGETHER, post(party::together))
@@ -107,6 +110,7 @@ struct Access {
     corpus: AuthorizedCorpus,
     viewer: Viewer,
     device: Option<Uuid>,
+    full: bool,
 }
 
 impl axum::extract::FromRequestParts<AppState> for Access {
@@ -136,6 +140,7 @@ impl axum::extract::FromRequestParts<AppState> for Access {
             corpus,
             viewer,
             device,
+            full: extensions.get::<SessionScope>() == Some(&SessionScope::Full),
         })
     }
 }
@@ -162,12 +167,13 @@ async fn duration(state: &AppState, cut: &Cut) -> AppResult<u64> {
         .facts(cut.file(), cut.path())
         .await
         .map_err(|_| error(StoryError::Missing))?;
-    let seconds = facts
-        .facts
-        .duration
+    duration_ms(facts.facts.duration).ok_or_else(|| error(StoryError::Missing))
+}
+
+fn duration_ms(seconds: Option<f64>) -> Option<u64> {
+    seconds
         .filter(|s| s.is_finite() && *s > 0.0 && *s <= 7.0 * 86400.0)
-        .ok_or_else(|| error(StoryError::Missing))?;
-    Ok((seconds * 1000.0).ceil() as u64)
+        .map(|s| (s * 1000.0).ceil() as u64)
 }
 
 async fn source(
@@ -249,7 +255,7 @@ fn languages(sound: Option<&str>, text: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
-fn mode(request: &StoryPreview) -> AppResult<Mode<'_>> {
+fn mode(request: &StoryPreview) -> AppResult<Option<Mode<'_>>> {
     let query = request.query.as_deref().unwrap_or_default();
     if query.len() > MAX_QUERY_BYTES
         || request.offset as usize > story::MAX_CUES
@@ -258,14 +264,15 @@ fn mode(request: &StoryPreview) -> AppResult<Mode<'_>> {
     {
         return Err(AppError::bad_request("Invalid story selection."));
     }
-    Ok(match request.mode {
+    Ok(Some(match request.mode {
+        StoryMode::Recent => return Ok(None),
         StoryMode::Callback => Mode::Callback,
-        StoryMode::Recap => Mode::Recap,
+        StoryMode::Recap | StoryMode::MovieSoFar => Mode::Recap,
         StoryMode::Thread => Mode::Thread {
             query,
             offset: request.offset as usize,
         },
-    })
+    }))
 }
 
 async fn verify(
@@ -379,7 +386,14 @@ async fn playhead(
     state: &AppState,
     auth: &Access,
     request: &StoryPreview,
-) -> AppResult<Played> {
+) -> AppResult<(Played, dialogue::Report)> {
+    if (request.include_earlier || request.mode == StoryMode::MovieSoFar)
+        && !auth.full
+    {
+        return Err(AppError::forbidden(
+            "Sign in with full access to include unrecorded scenes.",
+        ));
+    }
     languages(
         request.audio_language.as_deref(),
         request.language.as_deref(),
@@ -396,19 +410,61 @@ async fn playhead(
         return Err(error(StoryError::Invalid));
     }
     let revision = state.settings_store().revision();
-    let mut played = store
-        .played(
-            &auth.corpus,
-            &cut,
-            request.position_ms,
+    let recent = request.mode == StoryMode::Recent;
+    let mut played = if request.mode == StoryMode::MovieSoFar {
+        if request.include_earlier || request.position_ms == 0 {
+            return Err(error(StoryError::Invalid));
+        }
+        store
+            .movie_so_far(
+                &auth.corpus,
+                &cut,
+                request.position_ms,
+                request.language.as_deref(),
+                state.settings().get(&subtitles::INDEX),
+            )
+            .await
+            .map_err(error)?
+    } else if request.include_earlier {
+        if recent || !matches!(cut.episode_numbers(), Some((s,e)) if s>0 && e>0)
+        {
+            return Err(error(StoryError::Invalid));
+        }
+        familiar::played(state, auth, &cut, request).await?
+    } else if recent {
+        store
+            .played_current(&auth.corpus, &cut, request.position_ms)
+            .await
+            .map_err(error)?
+    } else {
+        store
+            .played(
+                &auth.corpus,
+                &cut,
+                request.position_ms,
+                request.language.as_deref(),
+                state.settings().get(&subtitles::INDEX),
+            )
+            .await
+            .map_err(error)?
+    };
+    // An immediate repeat must work even without a readable subtitle track.
+    let dialogue = if recent {
+        dialogue::Report::new(StoryDialogue::Unknown)
+    } else {
+        dialogue::supply_for(
+            state,
+            &mut played,
             request.language.as_deref(),
-            state.settings().get(&subtitles::INDEX),
+            revision,
+            cut.file(),
         )
-        .await
-        .map_err(error)?;
-    dialogue::supply(state, &mut played, request.language.as_deref(), revision)
-        .await?;
-    Ok(played)
+        .await?
+    };
+    if request.mode == StoryMode::Recap {
+        familiar::prefer_late_scenes(state, &mut played, cut.file()).await;
+    }
+    Ok((played, dialogue))
 }
 
 async fn threads(
@@ -429,7 +485,7 @@ async fn threads(
         .stories
         .begin(auth.viewer)
         .ok_or_else(busy)?;
-    let played = playhead(&state, &auth, &request).await?;
+    let (played, _) = playhead(&state, &auth, &request).await?;
     let phrases = tokio::task::spawn_blocking(move || {
         story::threads(&played.spans, request.file_id, request.position_ms)
     })
@@ -452,31 +508,39 @@ async fn preview(
         .stories
         .begin(auth.viewer)
         .ok_or_else(busy)?;
-    let mut played = playhead(&state, &auth, &request).await?;
+    let (mut played, _) = playhead(&state, &auth, &request).await?;
     let audio_language = request.audio_language.clone();
     let current = request.file_id;
-    let linked = if request.mode == StoryMode::Callback {
-        repository(&state)
-            .authored_callback(
-                &auth.corpus,
-                current,
-                request.position_ms,
-                &mut played,
-            )
-            .await
-            .map_err(error)?
-    } else {
-        None
-    };
+    let linked =
+        if request.mode == StoryMode::Callback && !request.include_earlier {
+            repository(&state)
+                .authored_callback(
+                    &auth.corpus,
+                    current,
+                    request.position_ms,
+                    &mut played,
+                )
+                .await
+                .map_err(error)?
+        } else {
+            None
+        };
     let (mut played, plan) = tokio::task::spawn_blocking(move || {
-        let plan = match linked {
-            Some(plan) => Ok(plan),
-            None => story::personal_preview(
+        let plan = match (linked, mode(&request)?) {
+            (Some(plan), _) => Ok(plan),
+            (None, Some(mode)) => story::personal_preview(
                 &played.spans,
                 current,
                 request.position_ms,
-                mode(&request)?,
+                mode,
             ),
+            (None, None) => {
+                story::recent(&played.spans, current, request.position_ms)
+                    .map_err(|reason| story::Unmatched {
+                        reason,
+                        suggestions: None,
+                    })
+            }
         };
         Ok::<_, AppError>((played, plan))
     })
@@ -622,6 +686,8 @@ async fn reel(
         corpus,
         viewer,
         device,
+        full,
+        ..
     }: Access,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -637,6 +703,11 @@ async fn reel(
     };
     let cache = &state.playbacks().stories;
     let data = if let Some(replay) = cache.get(viewer, id) {
+        if !full && replay.evidence.has_familiar() {
+            return Err(AppError::forbidden(
+                "Sign in with full access to include unrecorded scenes.",
+            ));
+        }
         verify(&state, &corpus, device, &replay.evidence).await?;
         cache
             .get(viewer, id)

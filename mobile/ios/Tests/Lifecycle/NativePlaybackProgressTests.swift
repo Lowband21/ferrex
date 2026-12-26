@@ -32,6 +32,7 @@ final class NativePlaybackProgressTests: XCTestCase {
         let writes = fixture.progressWrites.count
         let begins = fixture.begins.count
         let item = try XCTUnwrap(owner.player.currentItem)
+        XCTAssertNil(owner.pausedStory(file: request.file))
         XCTAssertNil(owner.holdForStory(file: UUID()))
         let hold = try XCTUnwrap(owner.holdForStory(file: request.file))
         XCTAssertGreaterThanOrEqual(hold.positionMS, 39_500)
@@ -51,7 +52,11 @@ final class NativePlaybackProgressTests: XCTestCase {
         try await eventually { intervals.count > samples }
         XCTAssertTrue(item === owner.player.currentItem)
         owner.pause()
+        XCTAssertNil(owner.pausedStory(file: UUID()))
+        let ambient = try XCTUnwrap(owner.pausedStory(file: request.file))
         let paused = try XCTUnwrap(owner.holdForStory(file: request.file))
+        XCTAssertEqual(ambient.positionMS, paused.positionMS)
+        XCTAssertNil(owner.pausedStory(file: request.file))
         owner.endStoryHold(paused.token, resume: true)
         XCTAssertEqual(owner.playback.phase, .paused)
         let superseded = try XCTUnwrap(owner.holdForStory(file: request.file))
@@ -68,6 +73,42 @@ final class NativePlaybackProgressTests: XCTestCase {
         owner.endStoryHold(original.token, resume: true)
         XCTAssertNil(owner.player.currentItem)
         XCTAssertEqual(owner.playback.phase, .idle)
+    }
+
+    func testExplicitPausedStoryStartUsesTheRealClockWithoutRecordingAViewing() async throws {
+        try await checkStoryStart("mp4")
+        try await checkStoryStart("mkv")
+    }
+
+    private func checkStoryStart(_ name: String) async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        var host: UIWindow?
+        if name == "mkv" { host = try window(containing: owner.localSurface) }
+        defer { host?.isHidden = true }
+        var request = productRequest(file: origin.mediaID, kind: .movie, authority: identity.authority,
+                                     startMS: 40_000, extension: name)
+        request.startPaused = true
+        request.storyStart = true
+        var samples = 0
+        owner.onStoryObservation = { _, value in if value != nil { samples += 1 } }
+        try await owner.play(request)
+        XCTAssertEqual(owner.playback.engine, name == "mkv" ? .local : .primary)
+        try await eventually(seconds: 10) { owner.pausedStory(file: request.file) != nil }
+        let point = try XCTUnwrap(owner.pausedStory(file: request.file))
+        XCTAssertEqual(Double(point.positionMS), 40_000, accuracy: 1_000)
+        let hold = try XCTUnwrap(owner.holdForStory(file: request.file))
+        XCTAssertEqual(hold.positionMS, point.positionMS)
+        owner.endStoryHold(hold.token, resume: true)
+        XCTAssertEqual(owner.playback.phase, .paused)
+        owner.stopPlayback()
+        await owner.progressWritten()
+        XCTAssertEqual(samples, 0)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+        XCTAssertTrue(fixture.begins.isEmpty)
     }
 
     func testThePlayerWritesWhilePlayingOnPauseAndOnCloseWithTheRequestsIdentity() async throws {

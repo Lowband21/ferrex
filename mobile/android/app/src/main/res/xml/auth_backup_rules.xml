@@ -3,5 +3,6 @@
     <exclude domain="sharedpref" path="ferrex_secure_auth.xml" />
     <exclude domain="sharedpref" path="phone-playback-orientation-v1.xml" />
     <exclude domain="sharedpref" path="mobile-data-limit-v1.xml" />
+    <exclude domain="sharedpref" path="story-display-v1.xml" />
     <exclude domain="sharedpref" path="ferrex_secure_tv_proof.xml" />
 </full-backup-content>
