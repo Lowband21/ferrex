@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id,\n                device_session_id,\n                scope,\n                created_at,\n                expires_at,\n                last_activity,\n                host(ip_address) AS ip_address,\n                user_agent,\n                metadata,\n                revoked,\n                (last_activity < (NOW() - make_interval(secs => $2)))\n                    AS \"needs_touch!\"\n            FROM auth_sessions\n            WHERE session_token_hash = $1\n            LIMIT 1\n            ",
+  "query": "\n            SELECT\n                id,\n                user_id,\n                device_session_id,\n                scope,\n                created_at,\n                expires_at,\n                last_activity,\n                host(ip_address) AS ip_address,\n                user_agent,\n                metadata,\n                revoked,\n                (last_activity < (NOW() - make_interval(secs => $2))\n                    OR metadata->'ferrex_unused_v1' IS NOT NULL)\n                    AS \"needs_touch!\"\n            FROM auth_sessions\n            WHERE session_token_hash = $1\n            LIMIT 1\n            ",
   "describe": {
     "columns": [
       {
@@ -85,5 +85,5 @@
       null
     ]
   },
-  "hash": "177096d98802850f285f621e4e8a06d7e47e61f5af7b8b8b4b1f5214800861d3"
+  "hash": "454b933493f0a75ab0bc21b857ce3890ceb4388e904343761212f98947871550"
 }

@@ -178,6 +178,21 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         Ok(())
     }
 
+    async fn mark_unused(&self, session_id: Uuid) -> Result<()> {
+        sqlx::query!(
+            r#"
+            UPDATE auth_sessions
+            SET metadata = jsonb_set(metadata, '{ferrex_unused_v1}', 'true'::jsonb)
+            WHERE id = $1
+            "#,
+            session_id
+        )
+        .execute(&mut *self.pool.acquire().await?)
+        .await?;
+
+        Ok(())
+    }
+
     async fn find_by_id(
         &self,
         session_id: Uuid,
@@ -291,7 +306,8 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                 user_agent,
                 metadata,
                 revoked,
-                (last_activity < (NOW() - make_interval(secs => $2)))
+                (last_activity < (NOW() - make_interval(secs => $2))
+                    OR metadata->'ferrex_unused_v1' IS NOT NULL)
                     AS "needs_touch!"
             FROM auth_sessions
             WHERE session_token_hash = $1
@@ -329,9 +345,11 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         sqlx::query!(
             r#"
             UPDATE auth_sessions
-            SET last_activity = NOW()
+            SET last_activity = NOW(),
+                metadata = metadata - 'ferrex_unused_v1'
             WHERE id = $1
-              AND last_activity < (NOW() - make_interval(secs => $2))
+              AND (last_activity < (NOW() - make_interval(secs => $2))
+                   OR metadata->'ferrex_unused_v1' IS NOT NULL)
             "#,
             session_id,
             AUTH_SESSION_TOUCH_MIN_INTERVAL_SECS as f64

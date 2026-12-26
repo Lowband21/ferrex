@@ -192,6 +192,34 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         Ok(())
     }
 
+    async fn unused_session_after(
+        &self,
+        used_up: &RefreshToken,
+    ) -> Result<Option<Uuid>> {
+        let next = i32::try_from(used_up.generation())? + 1;
+        // Locked, so that the first use of this session either shows by now or
+        // waits until this renewal has ended the session.
+        let session = sqlx::query_scalar!(
+            r#"
+            SELECT s.id
+            FROM auth_refresh_tokens t
+            JOIN auth_sessions s ON s.id = t.session_id
+            WHERE t.family_id = $1
+              AND t.generation = $2
+              AND t.revoked = FALSE
+              AND s.revoked = FALSE
+              AND s.metadata->'ferrex_unused_v1' IS NOT NULL
+            FOR NO KEY UPDATE OF s
+            "#,
+            used_up.family_id(),
+            next
+        )
+        .fetch_optional(&mut *self.pool.acquire().await?)
+        .await?;
+
+        Ok(session)
+    }
+
     async fn revoke_family(
         &self,
         family_id: Uuid,

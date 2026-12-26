@@ -95,12 +95,7 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .route(v1::auth::LOGIN, post(auth::handlers::login))
         .route(v1::auth::REFRESH, post(auth::handlers::refresh))
         .route(browser::LOGIN, post(auth::browser::login))
-        // A renewal works only once. So what comes of it is kept for the
-        // browser even if that went away meanwhile.
-        .route(
-            browser::GO_ON,
-            post(auth::browser::renew).layer(middleware::from_fn(to_the_end)),
-        )
+        .route(browser::GO_ON, post(auth::browser::renew))
         // Device authentication endpoints
         .route(
             v1::auth::device::LOGIN,

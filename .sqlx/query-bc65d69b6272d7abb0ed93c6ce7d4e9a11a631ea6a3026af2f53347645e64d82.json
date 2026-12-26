@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE auth_sessions\n            SET metadata = jsonb_set(metadata, '{ferrex_unused_v1}', 'true'::jsonb)\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc65d69b6272d7abb0ed93c6ce7d4e9a11a631ea6a3026af2f53347645e64d82"
+}

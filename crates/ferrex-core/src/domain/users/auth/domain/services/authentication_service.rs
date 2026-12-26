@@ -936,45 +936,25 @@ impl AuthenticationService {
                 .user_id;
             let (service, transaction) =
                 self.begin_user_transaction(user_id).await?;
-            // Only deliberate replay detection commits an error outcome. A later
-            // expiry/eligibility failure must not commit token consumption.
-            let replay = service
-                .refresh_repo
-                .get_active_refresh_token(
-                    &self.crypto.hash_token(refresh_token),
-                )
-                .await?
-                .is_some_and(|record| {
-                    record.revoked
-                        && record.used_count > 0
-                        && record.revoked_reason.as_deref()
-                            == Some(RevocationReason::Rotation.as_str())
-                });
-            let result = service
+            // A failure, such as an expired device, must not commit token
+            // consumption.
+            let tokens = service
                 .refresh_session_with_policy_inner(
                     refresh_token,
                     max_attempts,
                     _lockout_duration,
                     trust_duration,
                 )
-                .await;
-            if result.is_ok()
-                || (replay
-                    && matches!(
-                        &result,
-                        Err(AuthenticationError::SessionExpired)
-                    ))
-            {
-                transaction
-                    .lock()
-                    .await
-                    .take()
-                    .expect("active auth transaction")
-                    .commit()
-                    .await
-                    .map_err(anyhow::Error::from)?;
-            }
-            return result;
+                .await?;
+            transaction
+                .lock()
+                .await
+                .take()
+                .expect("active auth transaction")
+                .commit()
+                .await
+                .map_err(anyhow::Error::from)?;
+            return tokens.ok_or(AuthenticationError::SessionExpired);
         }
         self.refresh_session_with_policy_inner(
             refresh_token,
@@ -982,16 +962,19 @@ impl AuthenticationService {
             _lockout_duration,
             trust_duration,
         )
-        .await
+        .await?
+        .ok_or(AuthenticationError::SessionExpired)
     }
 
+    /// The next pair of tokens, or none if this renewal has been stolen. Then
+    /// the whole login has been ended.
     async fn refresh_session_with_policy_inner(
         &self,
         refresh_token: &str,
         max_attempts: u8,
         _lockout_duration: Duration,
         trust_duration: Duration,
-    ) -> Result<TokenBundle, AuthenticationError> {
+    ) -> Result<Option<TokenBundle>, AuthenticationError> {
         let token_hash = self.crypto.hash_token(refresh_token);
 
         let record = self
@@ -1000,37 +983,51 @@ impl AuthenticationService {
             .await?
             .ok_or(AuthenticationError::SessionExpired)?;
 
+        // A renewal works once. If it comes again and nobody has used what it
+        // brought, the answer got lost on its way, and it brings another pair
+        // in place of that one. Otherwise two know it, and one of them is a
+        // thief. Nobody can know the pair of an answer that got lost, either.
+        let mut session_id = record.session_id;
         if record.revoked {
-            let reused_after_rotation = record.used_count > 0
-                && matches!(
-                    record.revoked_reason.as_deref(),
-                    Some(reason) if reason == RevocationReason::Rotation.as_str()
-                );
+            let was = |reason: RevocationReason| {
+                record.revoked_reason.as_deref() == Some(reason.as_str())
+            };
+            let reused_after_rotation =
+                record.used_count > 0 && was(RevocationReason::Rotation);
+            let unused = if reused_after_rotation {
+                self.refresh_repo
+                    .unused_session_after(&record.token)
+                    .await?
+            } else {
+                None
+            };
 
-            if reused_after_rotation {
+            if unused.is_some() {
+                session_id = unused;
+            } else if reused_after_rotation || was(RevocationReason::AnswerLost)
+            {
                 let family = record.token.family_id();
                 let reason = RevocationReason::ReuseDetected;
                 self.refresh_repo.revoke_family(family, reason).await?;
-                // A device ends its old sessions when it signs in again. No
-                // list would name those of a browser any more, so that they
-                // would go on until they run out.
+                // Neither of the two goes on with what they have by now. The
+                // tickets of a device stay: somebody may have signed in there
+                // again since.
+                let sessions = self
+                    .refresh_repo
+                    .session_ids_for_family(record.user_id, family)
+                    .await?;
+                for session in sessions {
+                    self.session_store.revoke_by_id(session, reason).await?;
+                }
                 if record.device_session_id.is_none() {
-                    let sessions = self
-                        .refresh_repo
-                        .session_ids_for_family(record.user_id, family)
-                        .await?;
-                    for session in sessions {
-                        self.session_store
-                            .revoke_by_id(session, reason)
-                            .await?;
-                    }
                     self.session_store
                         .revoke_tickets(record.user_id, reason)
                         .await?;
                 }
+                return Ok(None);
+            } else {
+                return Err(AuthenticationError::SessionExpired);
             }
-
-            return Err(AuthenticationError::SessionExpired);
         }
 
         if record.token.is_expired() {
@@ -1038,7 +1035,7 @@ impl AuthenticationService {
         }
 
         let mut pin_authenticated = false;
-        if let Some(session_id) = record.session_id {
+        if let Some(session_id) = session_id {
             let session = self
                 .session_store
                 .find_by_id(session_id)
@@ -1058,9 +1055,15 @@ impl AuthenticationService {
             }
         }
 
-        self.refresh_repo
-            .mark_used(record.id, RevocationReason::Rotation)
-            .await?;
+        if !record.revoked {
+            self.refresh_repo
+                .mark_used(record.id, RevocationReason::Rotation)
+                .await?;
+        } else if let Some(session_id) = session_id {
+            self.refresh_repo
+                .revoke_for_session(session_id, RevocationReason::AnswerLost)
+                .await?;
+        }
 
         if record.origin_scope == SessionScope::Playback
             && record.device_session_id.is_none()
@@ -1069,7 +1072,7 @@ impl AuthenticationService {
             return Err(AuthenticationError::InvalidCredentials);
         }
 
-        if let Some(device_session_id) = record.device_session_id {
+        let tokens = if let Some(device_session_id) = record.device_session_id {
             let mut session = self
                 .session_repo
                 .find_by_id(device_session_id)
@@ -1175,7 +1178,7 @@ impl AuthenticationService {
                     )
                     .await?;
 
-                Ok(TokenBundle {
+                TokenBundle {
                     session_token,
                     refresh_token,
                     session_record_id,
@@ -1183,7 +1186,7 @@ impl AuthenticationService {
                     device_session_id: Some(device_session_id),
                     user_id: record.user_id,
                     scope: SessionScope::Playback,
-                })
+                }
             } else {
                 session.update_activity_with_trust_duration(trust_duration);
                 self.session_repo.save(&session).await?;
@@ -1249,7 +1252,7 @@ impl AuthenticationService {
                     )
                     .await?;
 
-                Ok(TokenBundle {
+                TokenBundle {
                     session_token,
                     refresh_token,
                     session_record_id,
@@ -1257,10 +1260,10 @@ impl AuthenticationService {
                     device_session_id: Some(device_session_id),
                     user_id: record.user_id,
                     scope: SessionScope::Full,
-                })
+                }
             }
         } else {
-            if let Some(session_id) = record.session_id {
+            if let Some(session_id) = session_id {
                 self.session_store
                     .revoke_by_id(session_id, RevocationReason::Rotation)
                     .await?;
@@ -1315,7 +1318,7 @@ impl AuthenticationService {
                 )
                 .await?;
 
-            Ok(TokenBundle {
+            TokenBundle {
                 session_token,
                 refresh_token,
                 session_record_id,
@@ -1323,8 +1326,12 @@ impl AuthenticationService {
                 device_session_id: None,
                 user_id: record.user_id,
                 scope: SessionScope::Full,
-            })
-        }
+            }
+        };
+        self.session_store
+            .mark_unused(tokens.session_record_id)
+            .await?;
+        Ok(Some(tokens))
     }
 
     /// Authenticate using a client-derived PIN proof against a device session id

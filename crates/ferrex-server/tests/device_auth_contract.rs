@@ -688,12 +688,11 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
         .await;
     consumed_reuse.assert_status(StatusCode::UNAUTHORIZED);
 
-    let pin_refresh = server
-        .post(v1::auth::REFRESH)
-        .json(&json!({
-            "refresh_token": pin_body["data"]["refresh_token"],
-        }))
-        .await;
+    let renewal = json!({"refresh_token": pin_body["data"]["refresh_token"]});
+    let renew = || server.post(v1::auth::REFRESH).json(&renewal);
+    // The first answer gets lost on its way.
+    renew().await.assert_status_ok();
+    let pin_refresh = renew().await;
     pin_refresh.assert_status_ok();
     let pin_refresh_body: Value = pin_refresh.json();
     assert_eq!(

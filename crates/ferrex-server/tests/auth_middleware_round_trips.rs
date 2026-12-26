@@ -105,10 +105,7 @@ const MIDDLEWARE_STATEMENTS: [(&str, &str); 5] = [
         "FROM auth_sessions WHERE session_token_hash = $1",
     ),
     // AuthSessionRepository::touch
-    (
-        "touch",
-        "UPDATE auth_sessions SET last_activity = NOW() WHERE id = $1",
-    ),
+    ("touch", "UPDATE auth_sessions SET last_activity = NOW()"),
     // UsersRepository::get_user_by_id
     (
         "user",

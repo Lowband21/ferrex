@@ -167,6 +167,10 @@ async fn a_lost_answer_does_not_end_a_sign_in(pool: PgPool) -> Result<()> {
     next.assert_status_ok();
     let second = cookies(&next);
     who(&second).await.assert_status_ok();
+    let lost = "SELECT count(*) FROM auth_refresh_tokens \
+                WHERE revoked_reason = 'answer_lost'";
+    let lost: i64 = sqlx::query_scalar(lost).fetch_one(&pool).await?;
+    assert_eq!(lost, 1, "it was used up, and nobody had what came of it");
 
     // The answer fails, but the renewal is used up all the same.
     let lose = "ALTER TABLE user_permissions RENAME TO lost";

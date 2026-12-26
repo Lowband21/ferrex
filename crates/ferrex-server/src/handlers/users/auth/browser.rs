@@ -85,13 +85,14 @@ struct Renewed {
 
 /// Sign-ins that were just renewed, by the renewal that was used up.
 ///
-/// It works only once, and using it again looks like a theft. But several
-/// pages of a browser notice at the same moment that their sign-in has run
-/// out, and an answer can get lost on its way. So whoever comes again with
-/// the same renewal soon gets what the first one got.
+/// It works only once, and once the new sign-in is in use, using it again
+/// looks like a theft. But several pages of a browser notice at the same
+/// moment that their sign-in has run out. So whoever comes again with the same
+/// renewal soon gets what the first one got. Not for long: a thief could keep
+/// up with a sign-in this way, and nobody would notice.
 static RENEWED: LazyLock<Mutex<HashMap<String, Renewed>>> =
     LazyLock::new(Mutex::default);
-const SOON: Duration = Duration::from_secs(5 * 60);
+const SOON: Duration = Duration::from_secs(60);
 
 /// What came of this renewal, unless that is too long ago.
 fn again(
@@ -282,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn a_used_up_renewal_is_forgotten_and_counts_as_a_theft_again() {
+    fn what_came_of_a_renewal_is_forgotten_soon() {
         let at = Instant::now();
         let one = Renewed {
             at,

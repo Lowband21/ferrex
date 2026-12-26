@@ -107,6 +107,15 @@ pub trait RefreshTokenRepository: Send + Sync {
         reason: RevocationReason,
     ) -> Result<()>;
 
+    /// The session that a used-up renewal brought, if nobody has used it or
+    /// renewed it yet. Nobody can until the transaction is over.
+    async fn unused_session_after(
+        &self,
+        _used_up: &RefreshToken,
+    ) -> Result<Option<Uuid>> {
+        Ok(None)
+    }
+
     async fn revoke_family(
         &self,
         family_id: Uuid,
@@ -157,6 +166,14 @@ pub trait AuthSessionRepository: Send + Sync {
         _device_session_id: Uuid,
     ) -> Result<()> {
         anyhow::bail!("PIN session provenance is not supported")
+    }
+
+    /// Notes that nobody has used a session yet. The first [`touch`] takes the
+    /// note away, and until then the session needs one.
+    ///
+    /// [`touch`]: AuthSessionRepository::touch
+    async fn mark_unused(&self, _session_id: Uuid) -> Result<()> {
+        Ok(())
     }
 
     async fn revoke_by_hash(

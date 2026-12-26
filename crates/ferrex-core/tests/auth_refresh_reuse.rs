@@ -7,10 +7,10 @@ use ferrex_core::domain::users::auth::{
     AuthCrypto,
     domain::{
         services::{
-            AuthenticationError, AuthenticationService,
+            AuthenticationError, AuthenticationService, TokenBundle,
             create_authentication_service,
         },
-        value_objects::SessionToken,
+        value_objects::{DeviceFingerprint, RevocationReason, SessionToken},
     },
 };
 use sqlx::PgPool;
@@ -134,9 +134,7 @@ async fn refresh_reuse_revokes_family(pool: PgPool) -> Result<()> {
 
 /// Separate service instances exercise database serialization, not an in-memory mutex.
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn simultaneous_refresh_has_one_winner_and_rejects_replay(
-    pool: PgPool,
-) -> Result<()> {
+async fn simultaneous_refresh_leaves_one_login(pool: PgPool) -> Result<()> {
     let (service, crypto) = build_service(pool.clone())?;
     seed_user(&pool, &crypto).await?;
     let initial = service
@@ -154,35 +152,107 @@ async fn simultaneous_refresh_has_one_winner_and_rejects_replay(
             service.refresh_session(&token).await
         });
     }
-    let mut winners = Vec::new();
+    let mut renewed = Vec::new();
     while let Some(result) = tasks.join_next().await {
-        match result? {
-            Ok(bundle) => winners.push(bundle),
-            Err(AuthenticationError::SessionExpired) => {}
-            Err(error) => return Err(error.into()),
+        renewed.push(result??.session_token);
+    }
+    // Nobody had used any of them, so each took the one before for lost.
+    let mut works = 0;
+    for session in &renewed {
+        let session = service.validate_session_token(session.as_str()).await;
+        works += usize::from(session.is_ok());
+    }
+    assert_eq!((renewed.len(), works), (8, 1));
+    let live = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM auth_refresh_tokens
+             WHERE family_id = $1 AND revoked = FALSE",
+        )
+        .bind(initial.refresh_token.family_id())
+        .fetch_one(&pool)
+    };
+    assert_eq!(live().await?, 1);
+    // Now that one is in use, it is a theft.
+    assert!(matches!(
+        service.refresh_session(&token).await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    assert_eq!(live().await?, 0);
+    Ok(())
+}
+
+/// The answer to a renewal can get lost on its way. So the same one works
+/// again, until somebody has used what it brought.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_renewal_whose_answer_got_lost_works_again(
+    pool: PgPool,
+) -> Result<()> {
+    let harness = support::auth::TestAuthHarness::new(pool)?;
+    let service = harness.auth();
+    let user = harness.create_user(TEST_USERNAME, TEST_PASSWORD).await?;
+    let screen = DeviceFingerprint::from_hash("e".repeat(64))?;
+    let device = harness
+        .register_device_with_pin(user, screen.clone(), "fixture", "4821")
+        .await?;
+    let renew = async |tokens: &TokenBundle| {
+        service.refresh_session(tokens.refresh_token.as_str()).await
+    };
+    let is_in = async |tokens: &TokenBundle| {
+        let token = tokens.session_token.as_str();
+        service.validate_session_token(token).await.is_ok()
+    };
+    for login in ["browser", "device", "PIN"] {
+        for then in ["used", "renewed", "known", "left"] {
+            let first = match login {
+                "browser" => {
+                    service
+                        .authenticate_with_password(
+                            TEST_USERNAME,
+                            TEST_PASSWORD,
+                        )
+                        .await?
+                }
+                "device" => {
+                    service.issue_device_password_session(user, device).await?.0
+                }
+                _ => {
+                    service
+                        .authenticate_device_with_pin(user, &screen, "4821")
+                        .await?
+                }
+            };
+            let lost = renew(&first).await?;
+            let again = renew(&first).await?;
+            let last = renew(&first).await?;
+            for ended in [&first, &lost, &again] {
+                assert!(!is_in(ended).await, "{login} {then}");
+            }
+            let (stolen, last) = match then {
+                "used" => {
+                    assert!(is_in(&last).await, "{login}");
+                    (&first, last)
+                }
+                "renewed" => (&first, renew(&last).await?),
+                "left" => {
+                    let left = RevocationReason::UserLogout;
+                    service.revoke_all_sessions_for_user(user, left).await?;
+                    (&first, last)
+                }
+                // Somebody has got one of the lost answers after all.
+                _ => (&again, last),
+            };
+            for tokens in [stolen, &last] {
+                assert!(
+                    matches!(
+                        renew(tokens).await,
+                        Err(AuthenticationError::SessionExpired)
+                    ),
+                    "{login} {then}"
+                );
+            }
+            assert!(!is_in(&last).await, "{login} {then}: out at once");
         }
     }
-    assert_eq!(
-        winners.len(),
-        1,
-        "only one request can consume a generation"
-    );
-    assert!(
-        matches!(
-            service
-                .refresh_session(winners[0].refresh_token.as_str())
-                .await,
-            Err(AuthenticationError::SessionExpired)
-        ),
-        "a concurrent replay still revokes the family"
-    );
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM auth_refresh_tokens WHERE family_id = $1",
-    )
-    .bind(initial.refresh_token.family_id())
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(count, 2, "no duplicate children may be issued");
     Ok(())
 }
 

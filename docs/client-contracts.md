@@ -16,7 +16,7 @@ Native adapters own authenticated transport, credential storage, suspend-inclusi
 | --- | --- | --- |
 | `GET /api/v1/setup/status` | Setup status, auth FlatBuffers table where negotiated | Public setup only; never grants content access |
 | `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>`; native password sign-in | Password and the client's stable device identity; see device-bound sessions below |
-| `POST /api/v1/auth/refresh` | Rotating session refresh, JSON (FlatBuffers `AuthToken` where negotiated) | Original refresh credential; keeps the login's device session; lifecycle owns single flight and durable publication |
+| `POST /api/v1/auth/refresh` | Rotating session refresh, JSON (FlatBuffers `AuthToken` where negotiated) | Original refresh credential; keeps the login's device session; lifecycle owns single flight and durable publication. If the answer gets lost, send the same credential again. Once the new session or refresh credential has been used, the old one ends the login |
 | `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>`; its Home part is decoded by `ferrex-client-core` (client data layer) | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
 | `POST /api/v1/users/me/content-access/verify` | JSON snapshot request; JSON `ApiResponse<bool>` | Current authenticated account |

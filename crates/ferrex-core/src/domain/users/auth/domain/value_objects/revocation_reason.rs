@@ -14,6 +14,9 @@ pub enum RevocationReason {
     Rotation,
     /// Refresh reuse was detected after issuing a new token.
     ReuseDetected,
+    /// Nobody ever used it, and the renewal that brought it came again and
+    /// brought another one.
+    AnswerLost,
     /// Device trust was explicitly revoked.
     DeviceRevoked,
     /// A superseding session replaced the previous token.
@@ -33,6 +36,7 @@ impl RevocationReason {
             Self::TvDeliveryAbandoned => "tv_delivery_abandoned",
             Self::Rotation => "rotation",
             Self::ReuseDetected => "reuse_detected",
+            Self::AnswerLost => "answer_lost",
             Self::DeviceRevoked => "device_revoked",
             Self::SessionReplaced => "replaced_by_new_token",
             Self::PasswordChange => "password_change",
