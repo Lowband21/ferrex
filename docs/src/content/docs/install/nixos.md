@@ -5,7 +5,7 @@ sidebar:
   order: 6
 ---
 
-Add Ferrex to the flake of the machine, which is called `server` here:
+Add Ferrex to your system flake. This example names the host `server`. Replace it in the configuration and commands with your host name.
 
 ```nix
 {
@@ -33,39 +33,39 @@ Add Ferrex to the flake of the machine, which is called `server` here:
 }
 ```
 
-This starts the server and a database for it. The machine builds Ferrex from its source, which can take more than an hour the first time:
+Grant the `ferrex` user read access to `mediaRoot`. Apply the configuration to start Ferrex and PostgreSQL. The first build from source can take over an hour. The last line in the terminal shows what's building.
 
 ```bash
-sudo nixos-rebuild switch
+sudo nixos-rebuild switch --flake /etc/nixos#server
 ```
 
-The last line in the terminal says what it is building at the moment.
-
-The user `ferrex` has to be allowed to read `mediaRoot`.
-
-Open `http://ADDRESS:3000`. NixOS makes up a setup token for the first account:
+By default, NixOS generates a setup token for the first account. Read it on the server and keep it private.
 
 ```bash
 sudo grep FERREX_SETUP_TOKEN /var/lib/ferrex/secrets.env
 ```
 
-[Settings](/operator/settings/) can be in the configuration as well, under `services.ferrex.settings`.
+Open `http://ADDRESS:3000`. Replace `ADDRESS` with the server's LAN address. Use the token to [create the administrator](/install/#the-first-account).
 
 ## Update
 
+[Check your backup](/operator/backups/) first. Then update the Ferrex input and rebuild.
+
 ```bash
 sudo nix flake update ferrex --flake /etc/nixos
-sudo nixos-rebuild switch
+sudo nixos-rebuild switch --flake /etc/nixos#server
 ```
 
 ## Back up
 
-Back up `/var/lib/ferrex`. Its folder `backups` holds the database as well.
+Back up `/var/lib/ferrex`. Its `backups` folder contains database archives. Preserve `secrets.env` or your configured `secretsFile` separately. See [what the archives include](/operator/backups/#keep-them-safe).
 
-If Ferrex should put its backups on another disk, name the folder in the configuration, because the service may write nowhere else:
+### Storage on another disk
+
+Declare external cache, artwork, conversion and backup directories under [`services.ferrex.settings`](/operator/configuration/#nixos) so the service can write there. For example, set the backup destination in your NixOS configuration.
 
 ```nix
 services.ferrex.settings.backup.folder = "/mnt/backup/ferrex";
 ```
 
-Make the folder yourself and give it to the user `ferrex`.
+Create the backup directory and give the `ferrex` user write access. Verify that the intended disk is mounted before switching.

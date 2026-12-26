@@ -1,6 +1,8 @@
-# Channels
+# Channels API
 
-Channels are optional. Reading, previewing and saving do not start playback or write watch progress. Ordinary collection and browse/play APIs are unchanged. Channel playback starts only after an explicit acknowledged start/resume command.
+For viewing and editing, see [Channels](https://docs.ferrexmedia.org/start/channels/). For integration, start with [authoring](#authoring), [playback](#playback) or [client recovery](#client-recovery-and-device-local-handoff). See the [router](../crates/ferrex-server/src/routes/v1.rs) for the registered endpoints.
+
+Reading, previewing and saving leave playback and watch progress unchanged. Channel playback starts after an acknowledged start or resume command.
 
 ## Visibility and playback
 
@@ -217,7 +219,7 @@ Playing checkpoints are throttled to ten seconds, with an additional confirmed s
 A remote Move of a channel carries `Session.channel {channel_id,kind,title}`. The source executes Exit with its last captured observation, then the destination executes its own local channel Resume, preserving paused/playing intent and obtaining a fresh ticket. The remote wire never carries a ticket or turns the current item into ordinary playback. Cancellation suppresses the exact remote command's late native install; any committed cancelled channel is released without stopping a newer unrelated local player. Ordinary playback remains independent of channel ownership.
 
 
-## Confirmed bulk watch marks (usability pass 2026-11-11)
+## Confirmed bulk watch marks
 
 The personal capability advertises `bulk_watch_commands: true` beside
 `manual_watch_commands`. `POST /api/v1/watch/bulk/preview` resolves

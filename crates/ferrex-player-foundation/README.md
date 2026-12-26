@@ -1,15 +1,5 @@
 # ferrex-player-foundation
 
-Dependency-light player foundation primitives shared by current and planned Ferrex
-clients.
+Shared desktop primitives include repository errors and results, display units, authentication and PIN policy, host clocks and generic update and event types. See [the public modules](src/lib.rs).
 
-This crate intentionally contains only non-UI contracts and helpers:
-
-- repository result/error types,
-- byte/unit helpers,
-- authentication policy/setup-status DTOs and PIN policy validation helpers,
-- generic domain update/event helper containers.
-
-It must not depend on `ferrex-player`, Iced, libmpv, or Ferrex domain crates. See
-the [Player dependency boundaries](https://ferrexmedia.org/developer/player-dependency-boundaries/)
-for the dependency direction policy.
+Keep these types independent of UI toolkits, playback backends and other Ferrex crates. The [player dependency guide](https://docs.ferrexmedia.org/developer/player-dependency-boundaries/) explains which layer should own a new type.

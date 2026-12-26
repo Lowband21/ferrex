@@ -1,5 +1,5 @@
 # ferrex-console
 
-What the server's console is made of, apart from drawing it. The desktop app draws it with Iced and the browser with Dioxus. Both use this crate for what they ask the server, what the answers mean and how to say it, so that they cannot drift apart.
+The [server console](https://docs.ferrexmedia.org/operator/console/) shares page state, permissions, request types and actions between the [browser](../ferrex-web/) and [desktop](../ferrex-player-console/) implementations.
 
-It has no window, network or clock of its own and also compiles to WebAssembly.
+Keep shared behavior here. Each host supplies rendering, network access and time. The crate builds for both native targets and WebAssembly. See [the API map](https://docs.ferrexmedia.org/reference/api/#administration).

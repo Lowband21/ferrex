@@ -53,7 +53,7 @@ LINE = index.block("The first account").strip()
 EXAMPLE = re.search(r"\w{4}(-\w{4})+", LINE)[0]
 CODE = re.escape(LINE).replace(re.escape(EXAMPLE), r"([\w-]+)")
 LEFT_OUT = re.search(
-    r"leave out two folders in it: `(\w+)` .*? and `(\w+)` ", index.words
+    r"skip `(\w+)` .*? and `(\w+)` ", index.words
 )
 
 

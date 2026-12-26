@@ -1,20 +1,12 @@
-# Orchestrator runtime overview
+# Scanner runtime
 
-This runtime supervises single-process workers that consume jobs from a `QueueService` and publish lifecycle events on an `EventBus`.
+The [supervisor](supervisor.rs) runs workers in the server process. They lease work from `QueueService` and report lifecycle events on the [event bus](event_bus.rs). The [job definitions](../job.rs) cover folder scans, series and episode matching, media analysis, metadata, indexing, images and transcript extraction.
 
-Key points:
-- Worker pools per JobKind (FolderScan, MediaAnalyze, MetadataEnrich, IndexUpsert)
-- Leases: jobs are leased with a TTL and renewed before expiry.
-- Renewals: default TTL is 30s; renew when half elapsed or when <2s remain (renew_min_margin_ms).
-- Execution deadline: each dispatcher attempt is bounded to 30 minutes by default (dispatch_timeout_ms); a timeout stops renewal and becomes a retryable failure.
-- Housekeeping periodically rescans for expired leases and resurrects eligible jobs.
-- Actors (library, folder, etc.) are kept resident to accept commands; they are not removed after Start.
+## Processing a job
 
-Queue invariants:
-- Eligibility is controlled by `state = 'ready'` and `available_at <= NOW()`.
-- Deduplication uses a partial unique index on `dedupe_key` for states (ready, deferred, leased).
-- Exponential backoff for retryable failures updates only `available_at`.
+1. A ready job becomes eligible at `available_at`. Its deduplication key prevents a second active row while the work is ready, deferred or leased.
+2. The [task graph](task_graph.rs) renews the lease during dispatch. A dispatch deadline bounds each attempt. A timeout ends renewal and is retryable.
+3. The worker reports the result. Retryable failures use backoff. Housekeeping checks for expired leases so interrupted work can resume.
+4. A library scan tracks downstream work before reporting completion. The folder cursor lets a later scan recognize unchanged listings.
 
-Notes:
-- For fairness across libraries, consider a dequeue path using the `(library_id, priority, available_at, created_at)` index when hotspots emerge.
-- Background image variant generation is disabled for now; callers should use get_or_download_variant or handle None from ensure_variant_async.
+See [scanner contracts and tests](../BOUNDARY_CONTRACTS.md) for queue accounting, dependency ordering and completion. Run the [core test kit](../../../../../tests/README.md) or [server regressions](../../../../../../ferrex-server/tests/README.md) after a change.

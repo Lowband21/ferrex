@@ -1,68 +1,40 @@
 ---
-title: Documentation map
-description: How Ferrex documentation is organized across operator, developer, reference, and release material.
+title: Connect to a server
+description: Choose a Ferrex player, enter the server address and sign in on desktop, Android, Android TV or iPhone.
 sidebar:
   order: 1
-  label: Map
+  label: Connect a player
 ---
 
-Ferrex documentation is organized by the job a reader is trying to complete. Use the role lanes below instead of browsing the old flat Markdown directory.
+You'll need a server address or a Ferrex connection link, plus an account on that server. Ask the person running it for both. If you have your own media and no server yet, [install Ferrex](/install/) first.
 
-## Reader lanes
+## Choose a player
 
-### Viewers
+Use the [player guide](/start/players/) to check your device and find the right build. Opening the server in a browser takes you to the [server console](/operator/console/). To watch, open the Ferrex app.
 
-[Watch and make channels](/start/channels/) covers following series, planning a lineup, changing the play order and resuming on another device.
+## Sign in
 
-### Operators
+In the app's server chooser, use whichever address the administrator gave you.
 
-Operators need safe setup, configuration, security, playback behavior, and recovery guidance. Start with:
+- **Server address** — Include the scheme and port, for example `http://nas:3000` on a trusted home network. Replace `nas` with the server's name or LAN address. `localhost` only works on the server itself.
+- **Connection link** — Paste the whole `ferrex://` or HTTPS code link. On a phone you can also scan the connection QR code. Check the server before connecting.
 
-- [Install Ferrex](/install/)
-- [The console](/operator/console/)
-- [Settings](/operator/settings/)
-- [Backups](/operator/backups/)
-- [Other programs](/operator/connections/)
-- [Direct remote access](/operator/direct-remote-access/)
-- [Authentication security model](/operator/auth-security/)
-- [Converting films](/operator/conversion/)
-- [Demo mode](/operator/demo-mode/)
-- [FAQ](/operator/faq/)
+Sign in with your username and password. Only remember a device you trust. If the app offers a PIN, use it for viewing. Keep your password for account changes and TV approvals.
 
-### Developers
+Open **Home** or a library and [play a title](/start/playback/). If the library is empty, check the selected server and account, then ask the administrator to check the scan and your library access.
 
-Developers need repository setup, architecture boundaries, validation commands, generated contracts, and client-specific workflows. Start with:
+## Set up Android TV
 
-- [Configuration](/operator/configuration/)
-- [Architecture](/developer/architecture/)
-- [Player dependency boundaries](/developer/player-dependency-boundaries/)
-- [UI testing workflow](/developer/ui-testing-workflow/)
-- [SQLx dynamic query policy and allowlist](/developer/sqlx-dynamic-query-allowlist/)
-- [Disposable SQLx PostgreSQL workflow](/developer/sqlx-postgres-workflow/)
+With a phone already signed in to Ferrex on the same local network, scan the QR code in the TV's server chooser. Confirm **Set up TV** on Android or **Send connection to TV** on iPhone. This sends the server address. Review the separate sign-in request before approving it.
 
-### Reference readers
+If the TV already knows the server, choose **Sign in with your phone → Get a code**. On the phone, open **Account → Sign in to a TV** and check the TV and code. Approve only a TV you control. You can also choose **Use username and password** on the TV.
 
-Reference material is stable, searchable, and specific: contracts, policies, workflow inventories, path maps, and compatibility notes. Start with:
+## When a connection fails
 
-- [Mobile contracts](/reference/mobile/)
-- [Project policies](/reference/project-policies/)
-- [Crate README inventory](/reference/crate-readmes/)
-- [Legacy Markdown pointers](/reference/existing-docs/)
+- On guest Wi-Fi, devices may be unable to reach one another. Enter the address on the TV directly.
+- A short-lived code link can expire. Ask for a fresh link. If Ferrex reports a different server identity, confirm the change with the administrator before reconnecting.
+- Away from home, a LAN address usually won't work. Ask for a [remote connection link](/operator/direct-remote-access/) or the server's HTTPS address.
 
-### Release maintainers
+## Running your own server?
 
-Release documentation covers packaging targets, preflight checks, changelog expectations, and promotion from development integration to stable release channels. Start with [Release and packaging](/release/) and [Flathub submission guide](/release/flathub-submission/).
-
-## Adding a page
-
-1. Choose the reader lane before choosing a filename.
-2. Add the page under `src/content/docs/<lane>/` with a concise `title`, `description`, and `sidebar.order`.
-3. Link to Starlight pages for migrated docs; link to canonical repository files only when GitHub or package tooling expects those files to remain authoritative.
-4. Include verification commands or recovery steps on pages that change how a user operates Ferrex.
-5. Run the documented local checks from the repository root:
-
-```bash
-pnpm --dir docs install --frozen-lockfile
-pnpm --dir docs run check
-pnpm --dir docs run build
-```
+From the [console](/operator/console/), you can [configure the server](/operator/configuration/), [look up settings](/operator/settings/), [check backups](/operator/backups/) and [connect other programs](/operator/connections/).

@@ -1,8 +1,3 @@
-# Moved: Unraid
+# Unraid
 
-This legacy Markdown path has moved into the Starlight documentation tree. Do not add new content here; update the Starlight page so the public site and repository source stay in sync.
-
-- Public docs: <https://ferrexmedia.org/install/unraid/>
-- Source page: `docs/src/content/docs/install/unraid.md`
-
-Existing inbound repository links can keep using this pointer during the migration, but new links should target the public docs page or the Starlight source page.
+[Read the guide](https://docs.ferrexmedia.org/install/unraid/) · [Edit the source](src/content/docs/install/unraid.md)

@@ -1,10 +1,5 @@
 # ferrex-web
 
-The server console in a browser.
+The browser [server console](https://docs.ferrexmedia.org/operator/console/) renders [shared console state and actions](../ferrex-console/) with Dioxus, HTML and CSS.
 
-What to ask the server, what its answers mean and what follows from a press is
-decided in `ferrex-console`, which the desktop uses too. This crate draws it
-with HTML and CSS and does what only a browser can do.
-
-`nix/web.nix` compiles it to WebAssembly and writes the folder that a server
-shows at its own address. `FERREX_WEB_DIR` names that folder.
+From the repository root, `nix build .#ferrex-web` uses [nix/web.nix](../../nix/web.nix) to build the WebAssembly app. Set `FERREX_WEB_DIR` to the output directory when running a server from source. See [local setup](https://docs.ferrexmedia.org/developer/#run-the-server).

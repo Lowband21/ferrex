@@ -1,164 +1,46 @@
-<div align="center">
-
 # Ferrex
 
-<p><em>Native media server and desktop player with embedded mpv and low-latency browsing.</em></p>
-</div>
+Ferrex is a self-hosted media server with native players for desktop, Android, Android TV and iPhone. Keep films and series on your own storage, browse them from the couch and resume on another screen.
 
-![player grid](https://media.lowband.me/images/grid_fallback.png)
+[Documentation](https://docs.ferrexmedia.org/) · [Install the server](https://docs.ferrexmedia.org/install/) · [Choose a player](https://docs.ferrexmedia.org/start/players/) · [Changelog](https://docs.ferrexmedia.org/release/changelog/) · [Contribute](.github/CONTRIBUTING.md)
 
-<p align="center">
-  <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.90%2B-orange?logo=rust&logoColor=white&style=flat" />
-  <img alt="Rust edition" src="https://img.shields.io/badge/edition-2024-orange?logo=rust&logoColor=white&style=flat" />
-  <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-informational?style=flat" /></a>
-  <a href="https://ferrexmedia.org/"><img alt="Docs" src="https://img.shields.io/badge/docs-ferrexmedia.org-0078D4?style=flat" /></a>
-  <a href="https://github.com/Lowband21/ferrex/actions/workflows/ci.yml">
-    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Lowband21/ferrex/ci.yml?branch=main&label=CI&logo=githubactions&style=flat" />
-  </a>
-  <a href="https://github.com/Lowband21/ferrex/graphs/commit-activity">
-    <img alt="Commit activity" src="https://img.shields.io/github/commit-activity/m/Lowband21/ferrex?style=flat" />
-  </a>
-</p>
+## Watch your library
 
-## What is Ferrex?
-Ferrex pairs a self-hosted Rust media server with a native desktop player. Browse your library, play a title and resume it on another device.
+- [Search for titles and people](https://docs.ferrexmedia.org/start/playback/), pick audio and subtitles, and [move playback between screens](https://docs.ferrexmedia.org/start/devices/).
+- [Explore shared credits](https://docs.ferrexmedia.org/start/connections/) or find a film that fits two people’s picks.
+- [Build collections](https://docs.ferrexmedia.org/start/collections/) from individual picks, filters or a description when the server has discovery enabled.
+- [Make a channel](https://docs.ferrexmedia.org/start/channels/) that alternates between series, or plan a fixed movie night.
+- [Host a watch party](https://docs.ferrexmedia.org/start/watch-parties/) with a shared queue and separate viewing histories.
 
-- Feels local, because it is: batched rendering of custom UI primitives keeps latency spikes in check as you fling through high‑DPI posters.
-- Embedded mpv renders video in the Ferrex window. The controls, subtitles and watch progress stay with the current session.
+Ferrex is in active development. Check [platform requirements](https://docs.ferrexmedia.org/start/players/) and the assets on [GitHub Releases](https://github.com/Lowband21/ferrex/releases) for your build. Use the [server console](https://docs.ferrexmedia.org/operator/console/) in a browser or on desktop to monitor streams and correct library matches. Watch in a native player.
 
-Status: pre-alpha (0.1.0-alpha). Expect rapid changes while core surfaces continue to stabilize.
+## Start a server with Docker Compose
 
-## Why it exists
+On an x86-64 host, download the Compose file into an empty folder.
 
-Existing home media tools are flexible but often not fast in the ways that feel satisfying and enjoyable to use. Ferrex is an experiment in interactive performance as a first class feature.
-
-## Who it’s for
-
-Ferrex is for people who host their own libraries and want responsive browsing and playback in one desktop app.
-
-## Highlights
-
-- [Personal channels and lineups](https://ferrexmedia.org/start/channels/) for following shows, mixing series and planning movie nights.
-- Responsive UI across sorting, filtering, and searching large libraries.
-- Animated poster grids that stream in as fast as your GPU can swallow textures.
-- Keyboard driven and animated UI navigation/scrolling.
-- Vulkan playback on Linux with AMD RADV under Wayland or X11, and on Apple silicon via MoltenVK.
-- Watch progress and resume positions synchronized with your server.
-- A [server console](https://ferrexmedia.org/operator/console/) in the desktop app and in any browser: who is watching, scans, doubtful titles, people, backups and every setting.
-- Settings, libraries and accounts kept in files, so a lost database comes back by itself.
-
-## Quickstart
-
-### Install the server
-
-The server runs in one container and brings its own database. In an empty folder:
-
-```bash
+```sh
 curl -fLO https://raw.githubusercontent.com/Lowband21/ferrex/main/docker-compose.yml
+```
+
+In `docker-compose.yml`, replace `./media` with your media folder. Keep `:/media:ro` so the mount stays read-only. Set `PUID` and `PGID` to a user and group that can read those files. The container includes PostgreSQL and FFmpeg. Keep `./config` on local storage.
+
+```sh
 docker compose up -d
 docker compose logs -f ferrex
 ```
 
-The first time, Docker gets about 1 GB and unpacks it, which takes a few minutes. The log then shows a setup code, and Ctrl+C leaves it. Open `http://localhost:3000` and create your account with it. Films and series belong into the folder `media`, or you name yours in the file.
+The first download is about 1 GB and can take a few minutes to unpack. Copy the setup code and press Ctrl+C to leave the log. Open [the console](http://localhost:3000) on the host or use the server's LAN address. Create the first administrator, [add a library](https://docs.ferrexmedia.org/operator/libraries/) and [connect a player](https://docs.ferrexmedia.org/start/).
 
-There is a short guide for [Unraid](https://ferrexmedia.org/install/unraid/), [TrueNAS](https://ferrexmedia.org/install/truenas/), [Synology](https://ferrexmedia.org/install/synology/), [Docker Compose](https://ferrexmedia.org/install/compose/) and [NixOS](https://ferrexmedia.org/install/nixos/). They also say how to update, what to back up, and how to use a PostgreSQL of your own.
+You can [configure the server](https://docs.ferrexmedia.org/operator/configuration/) in the console or a file. The [settings reference](https://docs.ferrexmedia.org/operator/settings/) lists defaults and environment variables. Ferrex keeps [accounts and libraries on disk](https://docs.ferrexmedia.org/operator/server-folder/) to help recover from a lost database.
 
-The server converts films that a device cannot play. To let it use Intel, AMD or NVIDIA graphics, see [Converting films](https://ferrexmedia.org/operator/conversion/).
+See [installation guides](https://docs.ferrexmedia.org/install/) for NAS systems, NixOS and other database options. Before opening remote access, review [server access](https://docs.ferrexmedia.org/operator/auth-security/), [backups](https://docs.ferrexmedia.org/operator/backups/) and [direct connections](https://docs.ferrexmedia.org/operator/direct-remote-access/).
 
-### Development (build from source)
+## Develop
 
-Run `just test-playback` for fast session and input tests without a GPU or native player libraries. Use `cargo check --locked -p ferrex-player` to include the desktop UI. In the Linux development shell, `just check-player-native` also checks the embedded renderer. See the [player build notes](crates/ferrex-player/README.md#build-prerequisites).
-
-For Linux development, `nix develop` and `nix develop .#ferrex-player` provide the same shell. Use `nix develop .#server` for server and core work. Without Nix, see the [CI package list](.github/workflows/ci.yml) for Rust validation dependencies.
-
-In either shell, `cargo run -p ferrex-server` brings its own database and needs nothing else. To run the server and a PostgreSQL in containers instead, use `just` or `ferrexctl`.
-
-```bash
-just start
-# equivalent: ferrexctl stack up
-```
-
-### Start the player
-
-The Linux and Apple silicon packages supply the patched Iced compositor and matching LGPL libmpv. To run local edits in the Linux development shell, use `just run-player`.
-
-```bash
-nix run .#ferrex-player
-```
-
-More options (profiles, logging, tailscale, host vs docker server): see [Configuration](https://ferrexmedia.org/operator/configuration/) and the [Contributing Guide](.github/CONTRIBUTING.md).
-
-## Packaging and Release
-
-Ferrex provides `ferrexctl` commands for packaging and release automation:
-
-```bash
-# Run preflight checks (fmt, clippy, tests, deny, audit)
-ferrexctl package preflight --scope=workspace
-
-# Create a release (builds binary, docker image, GitHub release)
-ferrexctl package release-init 0.1.0-alpha --dry-run
-
-# Inspect Windows development packaging in the windows-cross shell
-ferrexctl package windows --dry-run
-
-# Build Flatpak bundle
-ferrexctl package flatpak
-```
-
-See `ferrexctl --help` for all packaging options.
-
-## Platform Support
-
-**Play** and **Resume** use embedded mpv. Ferrex reports a playback error in the app if the renderer cannot start. No separate player installation is required.
-
-| Desktop | Embedded mpv support |
-|---|---|
-| Linux | Playback on Wayland or X11 requires an AMD GPU using Mesa’s RADV Vulkan driver. X11 output is SDR. |
-| macOS on Apple silicon | The app includes MoltenVK and uses the active screen’s extended range when available. See [Mac playback](crates/ferrex-player/README.md#macos-playback). |
-| Windows | Vulkan integration is in progress. Cross-builds from Linux (`nix/windows`) are for development. |
-
-## Security notes
-
-Ferrex is under active development.
-
-- Prefer running on an internal network, behind a reverse proxy, or via the Tailscale sidecar.
-- Avoid exposing the server directly to the public Internet for now.
-
-See [Security Policy](.github/SECURITY.md) for details.
-
-## Architecture
-
-See [Architecture](https://ferrexmedia.org/developer/architecture/) for the diagram and component responsibilities (server, player, core, embedded mpv, and UI stack).
-
-## Configuration
-
-An installed server is configured in its [console](https://ferrexmedia.org/operator/console/) or in one file. [Settings](https://ferrexmedia.org/operator/settings/) lists every setting, with the environment variable that sets it. To run a server from source, see [Configuration](https://ferrexmedia.org/operator/configuration/) and [`.env.example`](.env.example).
-
-## FAQ
-
-See the [FAQ](https://ferrexmedia.org/operator/faq/). Public documentation is built from the Starlight source under [`docs/src/content/docs/`](docs/src/content/docs/).
-
-## Development
-
-See the [Contributing Guide](.github/CONTRIBUTING.md) for local setup, commands, and contribution guidelines.
-
-Dependency updates are handled by Dependabot weekly (Mon 04:00 UTC) across the Cargo workspace, GitHub Actions, and Dockerfiles in `docker/`. Updates are grouped to keep PR noise low—details in the Contributing Guide.
-
-## Roadmap
-
-See the [Changelog](CHANGELOG.md) for highlights and open issues/discussions for upcoming work.
-
-## Contributing
-
-Please read the [Contributing Guide](.github/CONTRIBUTING.md) and [Code of Conduct](.github/CODE_OF_CONDUCT.md) before opening PRs.
+Start with the [developer guide](https://docs.ferrexmedia.org/developer/), [architecture](https://docs.ferrexmedia.org/developer/architecture/) or [documentation source](docs/README.md). Read the [contribution guide](.github/CONTRIBUTING.md) and [code of conduct](.github/CODE_OF_CONDUCT.md). [Report security issues privately](.github/SECURITY.md).
 
 ## License
 
-Licensed under MIT OR Apache‑2.0.
+Ferrex is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
-## Acknowledgements
-
-Thanks to the Iced, mpv and Vulkan communities for the UI and video tools behind Ferrex.
-
-Attribution: This product uses the TMDB API but is not endorsed or certified by TMDB. See [Trademarks](.github/TRADEMARKS.md).
+This product uses the TMDB API but is not endorsed or certified by TMDB. See [Trademarks](.github/TRADEMARKS.md).

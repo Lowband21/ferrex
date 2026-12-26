@@ -1,27 +1,14 @@
 # ferrex-model
 
-Shared data models for the Ferrex media platform.
+Shared Rust types for media IDs, libraries, metadata, watch state, scan progress and playback plans. Start with the [crate exports](src/lib.rs) or see [ferrex-contracts](../ferrex-contracts/README.md) for traits over these values.
 
-This crate provides the core domain types used across the Ferrex ecosystem:
-- Media item representations (movies, shows, episodes)
-- Library and collection structures
-- User and authentication types
-- Metadata types (TMDB integration)
-
-## Features
-
-- `serde` - Enable serde serialization/deserialization
-- `rkyv` - Enable zero-copy deserialization with rkyv
-- `chrono` - Enable chrono datetime types
-- `sqlx` - Enable SQLx database integration
-
-## Usage
+For another crate in the Ferrex workspace, enable only the [features](Cargo.toml) you need. For example, use `serde` for serialization.
 
 ```toml
 [dependencies]
-ferrex-model = { version = "0.1.0-alpha", features = ["serde"] }
+ferrex-model = { workspace = true, features = ["serde"] }
 ```
 
-## License
+Other features include `rkyv` for archived data, `chrono` for dates, `sqlx` for database integration and `connect` for direct connection types.
 
-Licensed under MIT OR Apache-2.0.
+[Workspace guide](https://docs.ferrexmedia.org/reference/rust-api/) · MIT OR Apache-2.0

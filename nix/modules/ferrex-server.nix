@@ -137,16 +137,15 @@ in
         }
       '';
       description = ''
-        Settings of the server, by the names listed at
-        <https://ferrexmedia.org/operator/settings/>. They are the base: what
-        someone changes in the console goes before them and survives a
-        rebuild. The console shows where the two differ and copies its value
-        out as Nix. They go before the older options of this module.
+        Base values for the [server settings](https://docs.ferrexmedia.org/operator/settings/).
+        These take precedence over the older module options. Changes made in
+        the console override unlocked values and survive rebuilds. The console
+        shows differences and lets you copy the current value as Nix.
 
-        The server may write to the folders that `folders` and `backup` name
-        here. It makes missing ones, except for `backup.folder`: that one has
-        to exist and to belong to the server's user, so that no backup ends up
-        on the wrong disk while the right one is missing.
+        The service may write to directories specified under `folders` and
+        `backup`. It creates missing directories except for `backup.folder`.
+        Create that directory on the backup disk and give the service user
+        write access so backups cannot land on another disk by mistake.
       '';
     };
 

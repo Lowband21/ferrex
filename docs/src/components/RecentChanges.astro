@@ -1,0 +1,34 @@
+---
+import { changelog } from '../../scripts/changelog.mjs';
+
+type Entry = { label: string; subject: string };
+const days: { date: string; entries: Entry[] }[] = [];
+let remaining = 20;
+for (const section of changelog().split(/^## /m).slice(1)) {
+  const entries: Entry[] = [];
+  for (const [, label, text] of section.matchAll(/^- \*\*([^*]+)\*\* (.+)$/gm)) {
+    entries.push({ label, subject: text.replace(/\\([<>\[\]\\])/g, '$1') });
+    if (--remaining === 0) break;
+  }
+  if (entries.length) days.push({ date: section.slice(0, 10), entries });
+  if (!remaining) break;
+}
+---
+
+<div data-pagefind-ignore>
+  {days.map(({ date, entries }) => (
+    <section>
+      <h3><time datetime={date}>{date}</time></h3>
+      <ul>
+        {entries.map(({ label, subject }) => (
+          <li>
+            {/^[0-9a-f]{12}$/.test(label)
+              ? <a href={'https://github.com/Lowband21/ferrex/commit/' + label}><code>{label}</code></a>
+              : <strong>{label}</strong>}
+            {' '}{subject}
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))}
+</div>

@@ -37,20 +37,8 @@
   letter-spacing: -0.025em;
 }
 
-.hero {
-  background:
-    radial-gradient(circle at 20% 20%, rgba(249, 115, 22, 0.22), transparent 34rem),
-    radial-gradient(circle at 80% 15%, rgba(14, 165, 233, 0.18), transparent 28rem);
-  border-radius: 1.5rem;
-}
-
 .sl-markdown-content a:not(:where(.not-content *)) {
   text-underline-offset: 0.22em;
-}
-
-.sl-markdown-content table:not(:where(.not-content *)) td:first-child,
-.sl-markdown-content table:not(:where(.not-content *)) th:first-child {
-  white-space: nowrap;
 }
 
 .sl-markdown-content code:not(:where(pre *, .not-content *)) {

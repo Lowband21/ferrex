@@ -8,17 +8,17 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Lowband21/ferrex/issues</Support>
   <Project>https://ferrexmedia.org/</Project>
-  <ReadMe>https://ferrexmedia.org/install/unraid/</ReadMe>
-  <Overview>Ferrex plays your own films and series on computers, phones and televisions. This is its server. It brings its own database, so there is nothing else to install and no password to invent. Map the folder with your media, start the container, open its page, and create your account with the setup code from the container's log. To convert films on Intel or AMD graphics, add a Device with the value /dev/dri. For NVIDIA see https://ferrexmedia.org/operator/conversion/</Overview>
+  <ReadMe>https://docs.ferrexmedia.org/install/unraid/</ReadMe>
+  <Overview>Stream your films and series to native Ferrex players. The server includes PostgreSQL and FFmpeg. Map your media read-only, start the container and open the WebUI. Use the setup code in the container log to create your administrator account. For hardware conversion see https://docs.ferrexmedia.org/operator/conversion/#unraid</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:3000]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Lowband21/ferrex/main/unraid/ferrex.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/Lowband21/ferrex/main/flatpak/icons/128x128/apps/io.github.lowband21.FerrexPlayer.png</Icon>
   <Config Name="Port" Target="3000" Default="3000" Mode="tcp" Description="Browsers and the apps reach the server here." Type="Port" Display="always" Required="true" Mask="false"/>
-  <Config Name="Ferrex's folder" Target="/config" Default="/mnt/user/appdata/ferrex" Mode="rw" Description="Everything that Ferrex keeps: accounts, history, settings, artwork and backups. This is the folder to back up." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Ferrex's folder" Target="/config" Default="/mnt/user/appdata/ferrex" Mode="rw" Description="Local storage for the database, accounts, settings, artwork and backups. Keep a separate copy of your backups." Type="Path" Display="always" Required="true" Mask="false"/>
   <Config Name="Media" Target="/media" Default="" Mode="ro" Description="The share with your films and series, such as /mnt/user/media. Ferrex only reads it." Type="Path" Display="always" Required="true" Mask="false"/>
   <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="The user who owns the files in Ferrex's folder. 99 is nobody." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="The group of those files. 100 is users." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="UMASK" Target="UMASK" Default="022" Mode="" Description="What others may not do with new files." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="Your own PostgreSQL" Target="DATABASE_URL" Default="" Mode="" Description="Leave this empty: Ferrex brings its own database. To use one of yours, from version 15 on, enter its address, such as postgresql://ferrex:PASSWORD@192.168.1.5:5432/ferrex. The user has to own the database." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="UMASK" Target="UMASK" Default="022" Mode="" Description="Permission mask for new files and folders." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Your own PostgreSQL" Target="DATABASE_URL" Default="" Mode="" Description="Leave empty for bundled PostgreSQL. For PostgreSQL 15 or later on another host, enter a URL such as postgresql://ferrex:PASSWORD@192.168.1.5:5432/ferrex. Use a role that owns the database." Type="Variable" Display="advanced" Required="false" Mask="true"/>
 </Container>

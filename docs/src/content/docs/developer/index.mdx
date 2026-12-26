@@ -1,26 +1,59 @@
 ---
-title: "Developer guide"
-description: "Architecture, player boundaries, UI testing, SQLx workflows, and contribution references for changing Ferrex."
+title: Develop Ferrex
+description: Run a local server and player, pick a development shell and find checks for your change.
 sidebar:
   order: 1
-  label: "Overview"
+  label: Overview
 ---
 
-The developer guide explains how to change Ferrex with confidence. It connects architecture decisions to the commands and files that keep the Rust server, desktop player, Android clients, and generated contracts consistent.
+Start in a checkout of [Ferrex](https://github.com/Lowband21/ferrex). The commands below use Linux and Nix with flakes. The [workspace](https://github.com/Lowband21/ferrex/blob/main/Cargo.toml) uses Rust 2024. The Nix shells include a pinned Rust toolchain, native dependencies and `just`.
 
-## Core developer pages
+## Run the server
 
-| Page | Use it for |
+For an isolated local server with the browser console, start in a clean shell with no database variables set. `FERREX_ENV_FILE=/dev/null` skips any local `.env`. Keep the folder path printed below to reopen this instance.
+
+```sh
+nix develop .#server
+export SQLX_OFFLINE=true FERREX_ENV_FILE=/dev/null
+export FERREX_CONFIG_DIR="$(mktemp -d)"
+echo "$FERREX_CONFIG_DIR"
+export FERREX__NETWORK__LISTEN=127.0.0.1
+nix build .#ferrex-web
+FERREX_WEB_DIR="$PWD/result" cargo run --locked -p ferrex-server
+```
+
+Copy the setup code from the log and open [the console](http://127.0.0.1:3000). [Add a library](/operator/libraries/) of test media. Stop with **Ctrl+C**. Reuse the same `FERREX_CONFIG_DIR` for subsequent runs. The temporary directory may be cleared on reboot.
+
+- The shell sets `FERREX_POSTGRES_BIN` so the server can start its own PostgreSQL. A `DATABASE_URL` selects an external database instead. The server applies migrations on startup.
+- `SQLX_OFFLINE=true` uses the checked-in query metadata during compilation. To change queries, use the [SQLx development database](/developer/sqlx-postgres-workflow/).
+- The web console is a separate WebAssembly build. Rebuild it after web changes. Without `FERREX_WEB_DIR`, use the desktop console. For the packaged server with the console, use `nix run .#ferrex-server`.
+
+## Run the desktop player
+
+In another terminal at the repository root, enter the player shell. It includes the media libraries needed for [native playback](/start/players/).
+
+```sh
+nix develop .#ferrex-player
+just check-player-native
+just run-player
+```
+
+[Connect the player](/start/) to `http://127.0.0.1:3000`. For other devices, use a test server reachable from their network. See [mobile builds](/reference/mobile/) for Android, TV and iPhone.
+
+## Development stack
+
+For Docker-based development, run `just config` to create `.env`, then `just start`. This builds the local server and publishes ports `3000` and `5432` for the server and PostgreSQL through [docker-compose.dev.yml](https://github.com/Lowband21/ferrex/blob/main/docker-compose.dev.yml). Use an isolated development machine and keep credentials out of version control. Use `ferrexctl stack down` to stop. The `just down` shortcut includes `--clean`.
+
+To install an ordinary server, use the [single-service Compose guide](/install/compose/).
+
+## Change a component
+
+| Change | Start here |
 | --- | --- |
-| [Architecture](/developer/architecture/) | Workspace layout, server/player/core responsibilities, data flow, and security/deployment notes. |
-| [Phase 1 intelligence foundation](/developer/intelligence-foundation/) | Backend-only intelligence read models, bounded DTO contracts, and audit storage for future LLM features. |
-| [Player dependency boundaries](/developer/player-dependency-boundaries/) | Crate layering rules, compatibility shims, and the player boundary guard. |
-| [UI testing workflow](/developer/ui-testing-workflow/) | Deterministic screenshots, `.ice` replay, visual QA matrices, and renderer troubleshooting. |
-| [SQLx dynamic query policy and allowlist](/developer/sqlx-dynamic-query-allowlist/) | Compile-checked SQLx policy, reviewed dynamic-query exceptions, and guard commands. |
-| [Disposable SQLx PostgreSQL workflow](/developer/sqlx-postgres-workflow/) | Per-worktree PostgreSQL setup for migrations and SQLx offline metadata updates. |
+| Server, console or streaming | [Architecture](/developer/architecture/), [API map](/reference/api/) and [server tests](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-server/tests/README.md) |
+| Desktop UI or playback | [Player boundaries](/developer/player-dependency-boundaries/) and [UI tests](/developer/ui-testing-workflow/) |
+| Shared data and native clients | [Rust crates](/reference/rust-api/) and [mobile contracts](/reference/mobile/) |
+| Search or collection drafts | [Discovery](/developer/semantic-discovery/) and [intelligence tools](/developer/intelligence-foundation/) |
+| Guides or settings reference | [Documentation workflow](/developer/documentation/) |
 
-## Related canonical references
-
-- [Contributing guide](https://github.com/Lowband21/ferrex/blob/dev/.github/CONTRIBUTING.md) remains the canonical GitHub-facing contribution document.
-- [Crate README inventory](/reference/crate-readmes/) links package-facing READMEs without duplicating them in the docs site.
-- [Mobile device-auth FlatBuffers contract](/reference/mobile/device-auth-flatbuffers/) captures the current generated-contract boundary for mobile clients.
+Before opening a pull request, see [Contributing](https://github.com/Lowband21/ferrex/blob/main/.github/CONTRIBUTING.md).

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 
 /// What to do about a device that films are not converted with.
-const HELP: &str = "https://ferrexmedia.org/operator/conversion/";
+const HELP: &str = "https://docs.ferrexmedia.org/operator/conversion/";
 
 #[derive(Debug, Clone)]
 pub enum Message {

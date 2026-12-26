@@ -1,0 +1,49 @@
+---
+title: Make and share collections
+description: Save titles and filters, build a collection from an idea, review drafts and choose who can see your picks.
+sidebar:
+  order: 6
+  label: Collections
+---
+
+Use a collection to keep films or series together. For example, keep a list of short films for weeknights. To play them in order and remember your place in the list, [make a channel](/start/channels/#plan-a-movie-night).
+
+## Save a title or a search
+
+- **Pick titles yourself.** Open a movie or series, choose **Save** or **Save to collection**, then select an existing collection or **New collection**. Check the name and save. Find it again under **Collections**.
+- **Start with filters.** Filter a library and choose **Save as collection** or **Save collection** where available. Check the matching titles and whether you're saving a new query or replacing an existing one. A saved query can change as your library changes.
+
+When editing a manual collection on desktop, switch to **Saved order** and clear the title filter to move entries. Review your changes before saving.
+
+## Build a collection from an idea
+
+This option depends on the server's [discovery settings](/developer/semantic-discovery/#provider-settings). Ordinary [title search](/start/playback/) works independently.
+
+1. Open **Collections → Build a collection**. Try “Three seaside mysteries for a rainy evening.” A sample fills in the box so you can edit it first.
+2. Choose **Build draft**. Ferrex looks through titles you can access. Watch history is off by default. You can browse while the draft runs.
+3. Review the picks. Remove a title or refine the idea, for example “Keep the mystery, but make it funny and under 100 minutes.” If a refinement fails, the previous picks remain available.
+4. Choose **Review & save**, check the included titles, give the collection a name and confirm. The collection starts private and refreshes manually.
+
+On desktop and Android, **Lock** keeps a pick during refinements. **Pin** keeps it through later refreshes of the saved collection. **Also considered** shows alternatives. If Ferrex reviewed only part of the library, **Review more titles** continues the same search.
+
+## Share a collection or channel
+
+Open an item you own and choose **Visibility**. Save the audience you want.
+
+| Audience | Who can open it |
+| --- | --- |
+| **Private** | Only you. This is the default. |
+| **Shared** | You and the accounts you select. Search by name or username. |
+| **Public** | Everyone signed in to this server, including future accounts. |
+
+Only the owner can edit the item. Each viewer keeps their own progress and still needs access to the underlying libraries. Selecting **Private** or **Public** clears any previous list of recipients.
+
+If **Shared** is unavailable, an administrator can grant **Share with specific users** under [People](/operator/console/#people-and-their-rights). This reveals other active accounts' names and usernames. Removing the permission hides the picker and keeps existing selections.
+
+## Recover a draft or save
+
+If a connection drops during a save, check the original result before creating another collection.
+
+- **Desktop** has **All drafts** in the builder. Search history is separate.
+- **Android** offers **View draft progress**, **Resume draft** or **Check draft** in Collections. **Set aside** keeps a local copy under **Stored drafts**. For an uncertain save, choose **Check collection save**.
+- **iPhone** lets you resume a draft during the same session. For an unconfirmed save, look in **Collections → Pending saves**, even after reopening the app.

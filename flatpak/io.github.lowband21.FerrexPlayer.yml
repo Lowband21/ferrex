@@ -286,3 +286,6 @@ modules:
     sources:
       - type: dir
         path: ..
+        skip:
+          - CHANGELOG.md
+          - docs

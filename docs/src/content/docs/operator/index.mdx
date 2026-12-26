@@ -1,29 +1,22 @@
 ---
-title: "Operator guide"
-description: "Configuration, conversion, security, recovery, demo, and FAQ documentation for running Ferrex."
+title: Manage a Ferrex server
+description: Add libraries, control access, diagnose playback, change settings and protect your data.
 sidebar:
   order: 1
-  label: "Overview"
+  label: Overview
 ---
 
-The operator guide is the home for running Ferrex safely. It prioritizes configuration, user data, recovery paths, and observable service behavior over implementation internals. If you have no server yet, [install one](/install/) first.
+After [installation](/install/), open the [server console](/operator/console/) in a browser or the desktop app. **Overview** shows active streams, disk space and problems that need attention.
 
-## Core operator pages
-
-| Page | Use it for |
+| Task | Guide |
 | --- | --- |
-| [The console](/operator/console/) | Look after a server from the desktop app or a browser: pages, changing settings, and what needs you. |
-| [Configuration](/operator/configuration/) | `.env`, Compose overlays, Nix shells, scanner policy, logging, TLS, and safe defaults. |
-| [Settings](/operator/settings/) | Every setting with its limits, default and environment variable, and how the console, files, containers and NixOS work together. |
-| [Backups](/operator/backups/) | What is backed up and when, restoring, a lost database, and moving to another machine. |
-| [Other programs](/operator/connections/) | Programs that bring films and series, keys for dashboards and scripts, and messages to a phone or mailbox when something happens. |
-| [Direct remote access](/operator/direct-remote-access/) | Connect without a tailnet or media relay, configure UDP reachability, share links/codes, and recover a pinned server identity. |
-| [Authentication security model](/operator/auth-security/) | Password sessions, device PIN sessions, remember-device trust, lockout, revoke, and no-wipe recovery. |
-| [If the database is lost](/operator/server-folder/) | What the server keeps in its own folder, what a new database gets back, and what belongs in a backup. |
-| [Converting films](/operator/conversion/) | Graphics hardware for films a device cannot play, on Docker, Unraid, NixOS, Linux and a Mac, and what to do when it is not used. |
-| [Demo mode](/operator/demo-mode/) | Disposable synthetic media libraries, demo credentials, reset endpoints, and demo caveats. |
-| [FAQ](/operator/faq/) | Short answers for platform support, HDR, embedded playback, SQLx errors, logging, demo mode, and UI tests. |
+| Add media, check a scan or correct a title | [Libraries and matching](/operator/libraries/) |
+| Create accounts, grant access or retire a device | [People and permissions](/operator/auth-security/) |
+| Change a setting or find out why it's locked | [Configuration](/operator/configuration/) and [all settings](/operator/settings/) |
+| Watch away from home | [Direct remote access](/operator/direct-remote-access/) |
+| Check buffering or enable a GPU | [Video conversion](/operator/conversion/) |
+| Connect a dashboard, set up alerts or receive import events | [Connections](/operator/connections/) |
+| Move servers or undo a change | [Backups and restore](/operator/backups/) |
+| Recover after losing a database | [Server folder and recovery](/operator/server-folder/) |
 
-## Recovery-first rule
-
-Any operator-facing change should document how to retry, reset, or recover without deleting more data than intended. Android and Android TV recovery guidance in the QA reference is especially strict: data-wipe-class problems should be treated as release blockers until a no-wipe exit exists.
+For a quick diagnosis, see [common questions](/operator/faq/). To explore with synthetic data, see [demo mode](/operator/demo-mode/).

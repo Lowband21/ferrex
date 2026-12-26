@@ -1,104 +1,41 @@
 # ferrexctl
 
-Configuration bootstrapper and packaging tool for the Ferrex media platform.
+Local tools for configuring a Ferrex server, running the Docker development stack and building packages. For a new installation, start with [Install a server](https://docs.ferrexmedia.org/install/).
 
-This crate provides both a library and CLI for managing Ferrex deployments:
-- Environment configuration generation
-- Docker Compose stack orchestration
-- Database migrations and preflight checks
-- Configuration validation
-- Flatpak packaging and release artifact generation
+From a checkout in a [development shell](https://docs.ferrexmedia.org/developer/), inspect the CLI or install it locally.
 
-## Installation
-
-```bash
-cargo install ferrexctl
+```sh
+cargo run --locked -p ferrexctl --bin ferrexctl -- --help
+cargo install --locked --path crates/ferrexctl --bin ferrexctl
 ```
 
-Or via GitHub releases for pre-built binaries.
+## Inspect a server
 
-## CLI Usage
+Run as the server account with the same `FERREX_CONFIG_DIR` and environment. The [settings commands](https://docs.ferrexmedia.org/operator/configuration/#command-line) use local files.
 
-### Configuration & Stack Management
+```sh
+ferrexctl settings list
+ferrexctl settings get scanning.watch.every
+ferrexctl settings check /path/to/ferrex.toml
+```
 
-```bash
-# Generate .env configuration
-ferrexctl init
+Use `ferrexctl hardware` to [test conversion](https://docs.ferrexmedia.org/operator/conversion/) with the server's FFmpeg build and device permissions.
 
-# Validate configuration and connectivity
-ferrexctl check
+## Run the development stack
 
-# Try what this machine can convert video with, and say how to fix the rest.
-# Run it with the server's account and FFmpeg: another account may be allowed
-# to use a device that the server is not.
-ferrexctl hardware
+From the repository root with Docker Compose available, generate a private `.env` and run the [development stack](../../docker-compose.dev.yml).
 
-# Start the Ferrex stack (Postgres and the server)
+```sh
+ferrexctl init --runner host
 ferrexctl stack up
-
-# Stop the Ferrex stack
-ferrexctl stack down
-
-# Run database preflight checks
-ferrexctl db preflight
-
-# Run database migrations
-ferrexctl db migrate
-
-# View stack status
 ferrexctl status
-
-# Tail logs
 ferrexctl logs --follow
 ```
 
-### Packaging & Release
+Press Ctrl+C to leave the log. Use `ferrexctl stack down` to stop. See `ferrexctl check --help` for configuration checks and `ferrexctl db --help` for preflight and migration options. The [normal Compose installation](https://docs.ferrexmedia.org/install/compose/) uses a separate file.
 
-```bash
-# Build Flatpak bundle (version from workspace Cargo.toml)
-ferrexctl package flatpak
+## Package a build
 
-# Build with custom output path
-ferrexctl package flatpak --output /tmp/ferrex-player.flatpak
+Use `ferrexctl package --help` for available targets. Preview workspace checks with `ferrexctl package preflight --scope workspace --dry-run`. See the [release guide](https://docs.ferrexmedia.org/release/) for package sources and checks.
 
-# Build with custom version
-ferrexctl package flatpak --version 0.2.0-beta
-
-# Generate release artifacts (Flatpak + manifest + checksums)
-ferrexctl package release
-
-# Skip preflight checks (fmt, clippy, tests)
-ferrexctl package release --skip-preflight
-
-# Dry run (preview without writing)
-ferrexctl package release --dry-run
-```
-
-## Options
-
-```
---env-file <PATH>      Path to .env file (default: .env)
---mode <MODE>          Stack mode: local or tailscale
---profile <PROFILE>    Cargo/Docker profile (default: release)
---non-interactive      Skip interactive prompts
---advanced             Show advanced configuration options
---tui                  Use TUI interface for configuration
-```
-
-## Library Usage
-
-```rust
-use ferrexctl::cli::{InitOptions, gen_init_merge_env};
-
-let opts = InitOptions {
-    env_path: ".env".into(),
-    non_interactive: true,
-    ..Default::default()
-};
-
-let outcome = gen_init_merge_env(&opts).await?;
-```
-
-## License
-
-Licensed under MIT OR Apache-2.0.
+[CLI definitions](src/bin/ferrexctl.rs) · MIT OR Apache-2.0

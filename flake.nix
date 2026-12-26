@@ -278,6 +278,9 @@
               generatedSourceRoots = map (name: "${sourceRoot}/${name}") [
                 ".direnv"
                 ".flatpak-builder"
+                # Changelog and static site output are independent of compiled packages.
+                "CHANGELOG.md"
+                "docs"
                 "cache"
                 "target"
                 "target-nix"

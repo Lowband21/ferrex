@@ -1,23 +1,18 @@
 ---
-title: "Project policies"
-description: "Canonical GitHub policy files for contributing, security, trademarks, and community conduct, with drift-prevention decisions."
+title: Project policies
+description: Find the private reporting process, contribution guide, code of conduct, licensing and trademark rules.
 sidebar:
-  order: 4
+  order: 7
 ---
-
-The GitHub policy files remain canonical because GitHub and external contributors expect them at stable repository paths. The docs site summarizes and links them instead of duplicating their full text.
-
-| Policy | Canonical source | Drift-prevention decision |
-| --- | --- | --- |
-| Contributing | [`.github/CONTRIBUTING.md`](https://github.com/Lowband21/ferrex/blob/dev/.github/CONTRIBUTING.md) | Canonical GitHub contributor onboarding. Docs-site developer pages link here and only summarize workflow-specific details. |
-| Security policy | [`.github/SECURITY.md`](https://github.com/Lowband21/ferrex/blob/dev/.github/SECURITY.md) | Canonical private vulnerability reporting policy. Operator/security pages link here for disclosure details. |
-| Trademarks | [`.github/TRADEMARKS.md`](https://github.com/Lowband21/ferrex/blob/dev/.github/TRADEMARKS.md) | Canonical trademark and brand-use guidance. README attribution continues to link here. |
-| Code of conduct | [`.github/CODE_OF_CONDUCT.md`](https://github.com/Lowband21/ferrex/blob/dev/.github/CODE_OF_CONDUCT.md) | Canonical community behavior policy for GitHub. |
 
 ## Security policy
 
-Ferrex vulnerabilities should be reported privately through GitHub Security Advisories when available or through the maintainer's GitHub profile. Do not open public issues for vulnerabilities.
+Report suspected vulnerabilities privately. Use GitHub's **Report a vulnerability** option if available, or contact the maintainer through their GitHub profile. Keep details out of public issues. See the [security policy](https://github.com/Lowband21/ferrex/blob/main/.github/SECURITY.md) for scope and response times.
 
-## Contribution workflow
+## Contribute
 
-Use the canonical [Contributing guide](https://github.com/Lowband21/ferrex/blob/dev/.github/CONTRIBUTING.md) for local setup, hooks, checks, and pull-request expectations. Detailed workflow pages in this docs site point back to that file when GitHub-facing contribution policy is the source of truth.
+Follow the [contribution guide](https://github.com/Lowband21/ferrex/blob/main/.github/CONTRIBUTING.md) and [code of conduct](https://github.com/Lowband21/ferrex/blob/main/.github/CODE_OF_CONDUCT.md). See [development setup](/developer/) to get started.
+
+## Licensing and trademarks
+
+Ferrex is licensed under [MIT](https://github.com/Lowband21/ferrex/blob/main/LICENSE-MIT) or [Apache-2.0](https://github.com/Lowband21/ferrex/blob/main/LICENSE-APACHE). For the project name, logos and brand usage, read the [trademark policy](https://github.com/Lowband21/ferrex/blob/main/.github/TRADEMARKS.md).

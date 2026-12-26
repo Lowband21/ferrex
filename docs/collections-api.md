@@ -1,10 +1,28 @@
-# Collections API integration notes
+# Collections API
 
-Collections use the shared DTOs in `ferrex_api_types::api::types::collections` and the route constants in `ferrex_api_types::api::routes::v1::collections`.
+For the viewer workflow, see [Make and share collections](https://docs.ferrexmedia.org/start/collections/). Clients use the [v1 router](../crates/ferrex-server/src/routes/v1.rs), [collection types](../crates/ferrex-api-types/src/api/types/collections.rs) and [authoring contract](../crates/ferrex-api-types/src/api/types/collection_authoring.rs). Use an authenticated session with the required library access.
+
+## Save a search or edit a collection
+
+The paths in this section are relative to `/api/v1/collections`. Check `GET /authoring-capabilities` for supported query fields, editing modes and batch limits. Keep a new operation UUID for each reviewed save.
+
+| Operation | Request | What to retain |
+| --- | --- | --- |
+| Preview a search | `POST /browse-preview` | Normalized query, observation, completeness and warnings |
+| Save the result | `POST /browse` or `PUT /{collection_id}/browse` | Reviewed input, `expected_observation` and, for updates, `expected_revision` |
+| Load the editor | `GET /{collection_id}/authoring` and `GET /{collection_id}/authoring-members` | Current version, observation and ordered members |
+| Apply an edit batch | `POST /{collection_id}/edits` | Operation ID, original edit list, expected version and observation |
+| Create from a [discovery proposal](https://docs.ferrexmedia.org/developer/semantic-discovery/) | `POST /live:create-from-proposal` | Request ID, reviewed proposal revision and membership |
+
+### Interrupted saves
+
+For a browse save or edit, keep the exact JSON and operation ID. Check `GET /authoring-operations/{operation_id}` for a receipt. A missing receipt can leave the result unknown. If `terminal_operation_resolution_v1` is advertised, read `GET /authoring-operations/{operation_id}/outcome`. Require a new user decision before `POST /authoring-operations/{operation_id}/resolve` because it can commit the original write. See [client retry rules](client-contracts.md#watch-history-progress-and-collection-edits).
+
+For creation from a proposal, use `GET /live-creation-requests/{request_id}` to check the original save before retrying.
 
 ## Auth and routing
 
-All collection endpoints are protected by the normal v1 authenticated route layer.
+The following routes use the `/api/v1` prefix shown.
 
 - `GET /api/v1/collections` lists collection summaries.
 - `POST /api/v1/collections` creates a manual/dynamic collection definition. User-scoped requests default to the authenticated owner. Create a private or public collection, then use the visibility endpoint to select recipients.
@@ -56,14 +74,12 @@ Responses return `page.total`, `page.limit`, and optional `page.next_cursor`. Cu
 
 ## Revision and error contract
 
-Mutating requests accept `expected_revision`. A stale revision maps to HTTP `409 Conflict`; invalid manual-operation payloads map to `400 Bad Request`; missing collections map to `404 Not Found`. Desktop callers should reload detail/items after a conflict and retry from the current revision.
+For a revision-checked change, send the `expected_revision` from the relevant read. A stale revision returns `409 Conflict`. Reload the affected items and review the new state before retrying. Invalid manual operations can return `400 Bad Request` and missing collections return `404 Not Found`.
 
 ## Availability and data preservation
 
 Manual membership rows intentionally do not cascade to media files. Listing in edit/admin contexts preserves unavailable, missing, tombstoned, and archived members so the UI can show recovery/removal choices instead of silently dropping user-managed rows. Normal read contexts filter to available members unless an explicit availability filter is supplied.
 
-## Validation evidence
+## Tests
 
-- SQLx offline metadata is checked in for the collection queries added by the stack.
-- Core repository coverage exercises rule validation, deterministic sorting/limits, availability filtering, preserved unavailable members, TMDB/person filtering, pagination, materialization, and revision conflicts.
-- Server route coverage exercises auth, create/add/duplicate/list pagination, availability filters, stale revision conflicts, and archive routing when a PostgreSQL test database with create-database permissions is available.
+Use a [disposable database](https://docs.ferrexmedia.org/developer/sqlx-postgres-workflow/). Run `cargo test --locked -p ferrex-core --features test-utils --test collection_repository --test collection_authoring_repository` for repository behavior and [the server tests](../crates/ferrex-server/tests/README.md) for routing.

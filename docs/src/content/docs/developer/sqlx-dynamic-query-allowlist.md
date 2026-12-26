@@ -1,56 +1,18 @@
 ---
-title: "SQLx dynamic query policy and allowlist"
-description: "Policy for compile-checked SQLx macros, reviewed dynamic-query exceptions, and guard commands."
+title: SQLx query policy
+description: Check application queries at compile time and document exceptions for PostgreSQL administration.
 sidebar:
-  order: 5
+  order: 6
 ---
 
-> **Drift-prevention:** This Starlight page is the canonical docs-site version. The legacy `docs/*.md` path now points here instead of carrying a second copy.
+Use SQLx macros such as `query!`, `query_as!`, `query_scalar!` and `query_file!` for application reads and writes. Bind values as parameters. After changing a query, [regenerate and check the offline metadata](/developer/sqlx-postgres-workflow/#change-a-query-or-migration).
 
-Ferrex keeps non-test application SQL on SQLx compile-checked macros wherever a statement is static and preparable. Repository/business queries must use `query!`, `query_as!`, `query_scalar!`, `query_file!`, or `migrate!` so type/schema drift is caught by SQLx offline metadata and CI.
+## Exceptions
 
-Dynamic SQLx APIs are forbidden in non-test Rust code unless they are explicitly reviewed admin/DDL exceptions:
+The [guard](https://github.com/Lowband21/ferrex/blob/main/scripts/check-sqlx-dynamic-guard.py) rejects dynamic SQLx calls in production code outside the [allowlist](https://github.com/Lowband21/ferrex/blob/main/scripts/sqlx-dynamic-allowlist.toml). Its exceptions cover PostgreSQL administration statements that cannot be prepared, including session `SET` and server `ALTER SYSTEM` tuning.
 
-- `sqlx::query(...)`
-- `sqlx::query_as(...)`
-- `sqlx::query_scalar(...)`
-- `sqlx::query_with(...)`
-- `sqlx::raw_sql(...)`
-- `sqlx::QueryBuilder`
+For a new administrative exception, explain why a macro cannot express the statement. Record its file, SQLx symbol, reason, reviewer and scope in the allowlist. Temporary exceptions need an `expires` date in `YYYY-MM-DD` form. Remove stale entries.
 
-The machine-readable source of truth is [`scripts/sqlx-dynamic-allowlist.toml`](https://github.com/Lowband21/ferrex/blob/dev/scripts/sqlx-dynamic-allowlist.toml). The guard fails on unallowlisted uses, stale allowlist entries, and expired temporary exceptions.
+## Verify
 
-## Current approved exceptions
-
-| Location | Statement source | Rationale |
-| --- | --- | --- |
-| `crates/ferrex-server/src/infra/postgres_tuning.rs` | `build_alter_system_statements` output executed by `apply_admin_tuning` | `ALTER SYSTEM SET ...` is administrative PostgreSQL utility SQL with runtime-selected setting values. It is only used on the admin tuning pool and is not a static, preparable application query. |
-| `crates/ferrex-core/src/database/postgres.rs` | `tuning_statements` passed into `PostgresDatabase::new` and applied in `after_connect` | Per-connection `SET ...` tuning statements are runtime-generated from detected/overridden tuning parameters. PostgreSQL session `SET` utility statements cannot be parameterized as normal prepared SQLx macros. |
-
-No repository/business read or write query is approved as an exception.
-
-## Exception process
-
-1. First try to express the SQL as a compile-checked SQLx macro and regenerate `.sqlx/` metadata.
-2. Only request an exception for non-preparable PostgreSQL utility/admin/DDL SQL whose text must be generated at runtime.
-3. Add exactly one `[[exceptions]]` entry to `scripts/sqlx-dynamic-allowlist.toml` for the source file and SQLx symbol.
-4. Include a reviewer, a concrete rationale, and `scope = "permanent"` or `scope = "temporary"`.
-5. Temporary exceptions must include an ISO `expires = "YYYY-MM-DD"`; the guard fails after that date.
-6. Run the guard. Stale or overly broad entries must be removed before review.
-
-## Commands
-
-```bash
-# Check only the dynamic SQLx policy/allowlist
-just sqlx-dynamic-guard
-# or:
-./scripts/check-sqlx-dynamic-guard.py
-
-# Run fixture tests for the guard implementation
-just sqlx-dynamic-guard-self-test
-
-# Run both required SQLx enforcement checks
-just sqlx-enforcement
-```
-
-CI and the pre-push hook run the dynamic guard plus the SQLx offline prepare check. See [Disposable SQLx PostgreSQL workflow](/developer/sqlx-postgres-workflow/) for disposable database setup and cache regeneration.
+Run `just sqlx-dynamic-guard` for changes to Rust database code or migrations. It also checks for gaps in migration numbers. If you change the guard, run `just sqlx-dynamic-guard-self-test`. Use `just sqlx-enforcement` for the combined guard and offline metadata check.

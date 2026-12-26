@@ -1,89 +1,40 @@
-# Native design contracts
+# Ferrex design tokens and previews
 
-`ferrex-design` owns the versioned interchange contract between design authoring
-and the desktop/Android preview adapters. It has no renderer or server dependency.
-The canonical example is `design/tokens.json`; generated JSON is a preview input,
-not a second place to author tokens.
+Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides [background generation](src/background/) for static previews.
 
-## Supported subset
+## Validate and regenerate
 
-Schema version 1 supports flattened named tokens with `$type`, `$value` and an
-optional `$description`. Supported types are sRGB `color` (`#RRGGBB` or
-`#RRGGBBAA`), `dimension` (`{value, unit: "logical"}`), `number`, `duration`
-(`{value, unit: "ms"}`), and one `fontFamily` string. Whole-value `{token.name}`
-aliases must have the same type as their targets. Cycles, missing aliases,
-unknown properties, unsupported units/types and out-of-range numbers are rejected
-with a token-specific diagnostic. Expressions and composite typography/shadow
-tokens must be normalized deliberately by the authoring adapter.
+Run from the repository root in a [development shell](https://docs.ferrexmedia.org/developer/).
 
-This is a bounded DTCG-style contract, **not full DTCG conformance**. Logical
-dimensions map to desktop logical pixels and Android dp; Android typography
-bindings map `font.size.*` to sp. Platform overrides preserve base token types and
-resolve before aliases, so aliases follow platform-specific values. The four
-platforms are `desktop`, `desktop_tenfoot`, `android_mobile`, and `android_tv`.
+```sh
+cargo run --locked -p ferrex-design -- validate design/tokens/shipped.json
+cargo run --locked -p ferrex-design -- gen-tokens --check \
+  crates/ferrex-player-ui/src/infra/design_tokens/generated.rs \
+  mobile/android/app/src/main/kotlin/com/ferrex/android/ui/theme/generated/FerrexTokens.kt \
+  mobile/ios/Generated/FerrexTokens.swift
+```
 
-Resolved bundles contain `colors`, `dimensions`, `numbers`, `durations_ms`, and
-`font_families` maps. Colors are normalized to uppercase **RGBA**, with alpha
-last; an Android adapter must reorder channels when producing ARGB. Values can
-be valid interchange tokens without being supported by a particular renderer.
-Adapters must show supported/ignored properties and keep the last valid state
-when an input is invalid. A valid export is not visual acceptance.
+Each generated file starts with its own `gen-tokens` command. After an intentional token change, rerun those commands using `cargo run --locked -p ferrex-design --` in place of `ferrex-design`. Review the diff and repeat the check. Verify [native layouts](https://docs.ferrexmedia.org/developer/ui-testing-workflow/) on each affected platform.
 
-## CLI and library
+## Format
 
-Run Cargo through the repository's canonical Nix development shell and shared
-heavy-job guard. Once built, the CLI has no runtime dependency on Nix:
+[Schema version 1](src/lib.rs) supports named tokens with `$type`, `$value` and an optional `$description`. Use sRGB hex colors, logical dimensions, numbers, durations in milliseconds or a single font family. A whole-value alias such as `{color.accent}` must resolve to a token of the same type. Cycles, unknown fields and unsupported units fail validation.
+
+Platforms are `desktop`, `desktop_tenfoot`, `android_mobile`, `android_tv` and `ios`. Overrides apply before alias resolution. Resolved JSON exports use RGBA hex. [Generated constants](src/codegen.rs) use ARGB colors and whole milliseconds. Tokens that differ between requested platforms are emitted per platform.
+
+## Export a preview
+
+```sh
+cargo run --locked -p ferrex-design -- export design/tokens.json android_mobile /tmp/mobile-design.json
+```
+
+For a preview that includes stories, pass the bundle, manifest and story files together.
 
 ```text
-ferrex-design validate design/tokens.json
-ferrex-design export design/tokens.json android_mobile /tmp/mobile-design.json
 ferrex-design validate BUNDLE.json MANIFEST.json STORY.json...
 ferrex-design publish BUNDLE.json MANIFEST.json PREVIEW_DIR STORY.json...
 ```
 
-`DesignBundle::load` validates every platform. `resolve(Platform)` returns a
-`ResolvedDesignBundle`, which has typed lookup helpers and `expect_revision`.
-`PublishedDesign::load(directory, platform)` follows `current.json`, checks
-provenance/revisions, validates the story manifest, and confirms the resolved
-artifact matches the original bundle. Direct `ResolvedDesignBundle::load` is
-available for standalone exports; consumers must also check the selected platform.
+A `StoryContract` describes states, input actions, transitions and acceptance criteria. Validation checks reachability, unique IDs, transition targets and component coverage. Shared overlays use a `history_previous_state` guard to return to their caller. Optional recovery and review annotations describe expected behavior without executing it. The manifest binds the story set and source revision to the bundle.
 
-Publication writes all artifacts to an immutable `snapshots/<revision>` directory
-before atomically replacing `current.json`. A failed validation leaves the last
-pointer untouched. Repeating identical publication is safe; reusing a revision
-for changed data is rejected. An exclusive `.publish.lock` serializes publishers;
-after a killed publisher, check its recorded PID before removing a stale lock.
-Readers do not need that lock. `unsupported_properties` in the manifest is an
-honest list of excluded fast-path features and is informational; unsupported
-values submitted as active tokens are rejected.
-
-`StoryContract` identifies intent, platform input actions, states, component
-mappings, events and acceptance criteria. Validation checks unique IDs, initial state, valid deterministic
-transitions, graph reachability and component coverage. Its transitions are an
-acceptance/specification graph, not an implementation of application behavior.
-`DesignManifest` binds the exact story set and source provenance to a bundle
-revision. Its optional component mappings link Penpot object IDs, native source,
-fixtures, captures and a code revision; missing links remain explicit empty
-lists. JSON Schemas live in `design/schemas`; cross-reference and alias
-validation is performed by the Rust implementation.
-
-The experimental v1 story contract also preserves optional recovery notes and
-named authority rules (`authority_contract`, an object of nonempty text lists).
-Transitions may carry a `recovery` effect identifier and a paired `kind` /
-`reviewer_only` classification: `user` / `false` or `reviewer-outcome` / `true`.
-Omission leaves a transition unclassified; it must not be interpreted as proof
-of user input or backend execution. Contradictory classifications are rejected.
-These annotations describe the study and never execute commands. Component
-mappings may include a nonempty `boundary` to qualify their evidence coverage.
-The publisher retains all these fields in immutable snapshots and revision
-identity. Unknown fields are still rejected. Earlier v1 readers that predate
-these optional fields reject annotated packages and retain their previous
-valid revision; rebuild the preview reader before publishing one to it.
-
-Shared overlays use `guard: {"history_previous_state": "caller-id"}` on their
-return transitions. The guard must equal the destination and name a caller with
-an entry into that overlay. The same event may have multiple targets only with
-distinct guards; mixing guarded and unconditional targets is rejected. A walker
-pops the actual caller frame. It must never expose every return as a free choice
-or construct a caller after a direct jump. Legacy string-labelled guards remain
-in older studies; newly structured guards carry the condition explicitly.
+[Publication](src/publication.rs) validates all platforms before updating `current.json` to point to an immutable `snapshots/<revision>` directory. Choose a new revision for changed data. `PublishedDesign::load` verifies the snapshot's provenance, story set and resolved values. Keep the previous working revision if loading fails.

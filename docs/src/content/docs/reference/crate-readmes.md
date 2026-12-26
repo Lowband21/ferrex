@@ -1,22 +1,24 @@
 ---
-title: "Crate README inventory"
-description: "Package-facing Ferrex crate README files that remain canonical and are linked from the docs site to avoid duplicate package metadata."
+title: Package guides
+description: Build individual apps, change shared components and find test instructions in the repository.
 sidebar:
-  order: 5
+  order: 6
 ---
 
-Crate and package README files remain canonical at their package paths because crates.io, IDEs, and repository browsers expect them there. The docs site links them and hosts cross-cutting guides separately.
+Use the [workspace map](/reference/rust-api/) to locate a crate. These guides live beside the code.
 
-| README | Purpose |
-| --- | --- |
-| [`crates/ferrex-contracts/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-contracts/README.md) | Trait surfaces and domain contracts built atop `ferrex-model`. |
-| [`crates/ferrex-model/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-model/README.md) | Shared media, library, user/auth, and metadata models. |
-| [`crates/ferrexctl/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrexctl/README.md) | Configuration bootstrapper and packaging CLI usage. |
-| [`crates/ferrex-player/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-player/README.md) | Desktop player facade, runtime notes, screenshots, validation, HDR, and Flatpak notes. |
-| [`crates/ferrex-player-foundation/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-player-foundation/README.md) | Dependency-light player primitives and boundary policy link. |
-| [`crates/ferrex-player-repository/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-player-repository/README.md) | Player-side media repository overlays and server-scoped disk cache support. |
-| [`crates/ferrex-player-ui/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-player-ui/README.md) | Desktop presentation layer during player crate decomposition. |
-| [`crates/ferrex-core/tests/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-core/tests/README.md) | Core test suite and scanner runtime regression commands. |
-| [`crates/ferrex-server/tests/README.md`](https://github.com/Lowband21/ferrex/blob/dev/crates/ferrex-server/tests/README.md) | Server E2E and scanner regression-suite commands. |
+## Server
 
-For cross-crate architecture, use [Architecture](/developer/architecture/). For player dependency direction and guard policy, use [Player dependency boundaries](/developer/player-dependency-boundaries/).
+- [Command-line tools](https://github.com/Lowband21/ferrex/blob/main/crates/ferrexctl/README.md) and [server settings](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-settings/README.md)
+- [Shared console logic](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-console/README.md) and [web console](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-web/README.md)
+- [Core tests](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-core/tests/README.md) and [server tests](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-server/tests/README.md)
+
+## Players
+
+- [Desktop builds](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player/README.md), [Android and TV](https://github.com/Lowband21/ferrex/blob/main/mobile/android/README.md) and [iPhone](https://github.com/Lowband21/ferrex/blob/main/mobile/ios/README.md)
+- [Desktop interface](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player-ui/README.md), [shared primitives](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player-foundation/README.md) and [media cache](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player-repository/README.md)
+
+## Shared contracts
+
+- [Data models](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-model/README.md), [domain traits](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-contracts/README.md) and [design contracts](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-design/README.md)
+- [Mobile code generation](https://github.com/Lowband21/ferrex/blob/main/mobile/shared/codegen/README.md) and [native client behavior](https://github.com/Lowband21/ferrex/blob/main/docs/client-contracts.md)

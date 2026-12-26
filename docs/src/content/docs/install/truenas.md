@@ -1,15 +1,15 @@
 ---
-title: "TrueNAS"
-description: "Install Ferrex on TrueNAS as a custom app with one container, update it and back it up."
+title: TrueNAS
+description: Install Ferrex as a custom Docker app with separate configuration and media datasets on TrueNAS.
 sidebar:
-  order: 3
+  order: 4
 ---
 
-This is for TrueNAS 24.10 and newer, where apps are Docker containers.
+Use an x86-64 system with Docker-based Apps (TrueNAS 24.10 or later). Choose an apps pool before starting.
 
-1. Under **Datasets**, add a dataset for Ferrex, such as `tank/ferrex`, with the preset **Generic**.
-2. Let the user `apps` read the dataset with your films and series. Choose it under **Datasets**, press **Edit** beside **Permissions**, and add the user with the permission to read.
-3. Under **Apps**, choose **Discover Apps**, and in the menu with the three dots **Install via YAML**. Call the app `ferrex` and paste this, with your own two datasets on the left:
+1. Under **Datasets**, add a dataset for Ferrex, such as `tank/ferrex`, with the **Generic** preset. Give the app account write access there.
+2. Let the user `apps` read the dataset with your films and series. Under **Permissions → Edit**, grant read and directory traversal access. The example uses UID and GID `568`. Check both on your NAS.
+3. Under **Apps → Discover Apps**, choose [Install via YAML](https://apps.truenas.com/managing-apps/installing-custom-apps/). Call the app `ferrex` and paste this configuration with your own dataset paths and time zone.
 
    ```yaml
    services:
@@ -29,27 +29,25 @@ This is for TrueNAS 24.10 and newer, where apps are Docker containers.
        stop_grace_period: 1m
    ```
 
-4. TrueNAS gets the image, about 1 GB, and unpacks it. That takes a few minutes, in which it says **pulling images** and can stay at 60%. Once the app is running, its log under **Workloads** shows the setup code. Open `http://ADDRESS:3000` and [create your account](/install/#the-first-account).
+4. Deploy the app. The **pulling images** step can stay at 60% for several minutes while TrueNAS downloads and unpacks about 1 GB. Once the app is running, its log under **Workloads** shows the setup code. Visit `http://NAS_ADDRESS:3000` and [create the first account](/install/#the-first-account).
 
-`568` is the user `apps` of TrueNAS.
-
-TrueNAS gives up after 20 minutes and says **Failed 'up' action**. If your connection is too slow for that, run `sudo docker pull ghcr.io/lowband21/ferrex-server:latest` in its shell first.
+If the download hits the [20-minute timeout](https://github.com/truenas/middleware/blob/master/src/middlewared/middlewared/plugins/apps/compose_utils.py#L69-L75) with **Failed 'up' action**, run `sudo docker pull ghcr.io/lowband21/ferrex-server:latest` in the TrueNAS shell and retry.
 
 ## Update
 
-Stop the app and start it again. It gets the latest image every time.
+Use the [installed app controls](https://apps.truenas.com/managing-apps/managing-installed-apps/) to update. Stop the app and start it again. It gets the latest image with the configuration above. If you pinned a tag, edit the YAML and redeploy. Check the running image and **Overview**.
 
 ## Back up
 
-Back up the dataset, or take snapshots of it. A snapshot holds everything at one moment, so it needs no exceptions. For a copy of single files, see [what to leave out](/install/#back-up).
+Copy [Ferrex backups](/operator/backups/) off the NAS. You can also back up the dataset or take snapshots of it. A snapshot holds everything at one point in time. For file copies, see [what to exclude](/install/#back-up).
 
 ## Graphics
 
-For Intel and AMD graphics, add this below `ports`, on the same level:
+For supported Intel and AMD graphics, add this block alongside `ports`.
 
 ```yaml
     devices:
       - /dev/dri:/dev/dri
 ```
 
-[Converting films](/operator/conversion/) says how to check it, and what NVIDIA needs.
+Redeploy the app and test the hardware under **Playback**. See [GPU access in Docker](/operator/conversion/#docker) for NVIDIA.

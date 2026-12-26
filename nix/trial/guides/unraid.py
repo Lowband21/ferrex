@@ -82,7 +82,7 @@ with subtest("An Unraid with an array and a pool"):
 
 with subtest("Add a container"):
     publish(IMAGE)
-    guide.says("Open Unraid's terminal and get the template:")
+    guide.says("Open Unraid's terminal and download the template.")
     terminal(guide.block())
     guide.says("choose **Add Container**, and then **ferrex** under")
     template = f"{TEMPLATES}/my-ferrex.xml"
@@ -94,13 +94,13 @@ with subtest("Add a container"):
     machine.succeed(f"curl -fsS '{page}'")
     first_evening(code_in(logs()))
     all_is_well()
-    guide.says(f"Ferrex keeps everything in `{APPDATA}`.")
+    guide.says(f"Ferrex stores the database and settings in `{APPDATA}`.")
     assert owners(APPDATA) == ["99:100"]
     # The Docker page shows it.
     icon = '{{index .Config.Labels "net.unraid.docker.icon"}}'
     icon = server.succeed(f"docker inspect -f '{icon}' ferrex").strip()
     server.succeed(f"curl -fsS {icon} | grep -ca PNG")
-    index.says("The daily backup is made at 4 in the morning there")
+    index.says("Daily backups run at 04:00 in this time zone")
     next_one = ask("GET", "/admin/backups")["next_at"]
     clock = f"TZ=Europe/Berlin date -d {next_one} +%H:%M"
     assert server.succeed(clock).strip() == "04:00"
@@ -135,8 +135,8 @@ with subtest("Graphics"):
 
 with subtest("From an older version"):
     server.succeed("docker rm -f ferrex", f"rm -r {APPDATA}")
-    index.says("Make a user that owns its database:")
-    words = shlex.quote(index.block("A PostgreSQL of yours"))
+    index.says("Create a role that owns the database.")
+    words = shlex.quote(index.block("External PostgreSQL"))
     world.succeed(
         f"echo {words} | sudo -u postgres psql -v ON_ERROR_STOP=1"
     )
@@ -155,7 +155,7 @@ with subtest("From an older version"):
     assert "home:container" in [one["key"] for one in needs()], needs()
     change = {"key": "scanning.watch.every", "value": "4m"}
     ask("PUT", "/admin/settings", {"revision": None, "changes": [change]})
-    guide.says("If you updated already, copy them out of it first")
+    guide.says("copy the files out before editing the container.")
     terminal(guide.block("From an older version"))
     guide.says("and add a path with the container path `/config` and the host")
     path = {
@@ -165,8 +165,8 @@ with subtest("From an older version"):
         "Mode": "rw",
         "Default": APPDATA,
     }
-    guide.says("so you can remove **Cache Path**.")
-    guide.says("and **Redis URL** can go as well.")
+    guide.says("Then remove **Cache Path**")
+    guide.says("and the obsolete **Redis URL**.")
     chosen |= {"Cache Path": None, "Redis URL": None}
     apply(older, chosen, [path])
     everything_is_there()

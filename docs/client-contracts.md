@@ -1,11 +1,14 @@
-# Native client foundation contract
+# Native client contract
 
-This boundary is deliberately smaller than a full client SDK. Native adapters
-own authenticated transport, Keychain/storage, suspend-inclusive clocks and media
-players. Rust owns protocol decoding and playback decisions. Endpoint handlers
-and their Rust DTOs remain authoritative; the table below defines the foundation
-slice, not a replacement for every Ferrex API. The browse data the clients read
-is the client data layer, described after it.
+Use this reference when implementing a native client. Start with the [API map](https://docs.ferrexmedia.org/reference/api/) and [sign-in formats](https://docs.ferrexmedia.org/reference/mobile/device-auth-flatbuffers/).
+
+- [Sessions and device identity](#formats-and-authority)
+- [Decoding and caches](#client-data-layer)
+- [Version and capability checks](#versions-optional-fields-and-capabilities)
+- [Playback](#shared-behavior-and-host-effects) and [watch parties](#watch-parties-on-the-remote-link)
+- [Retries and interrupted writes](#retry-uncertain-outcomes-and-recovery)
+
+Native adapters own authenticated transport, credential storage, suspend-inclusive clocks and media players. Rust provides shared decoding and playback decisions. Check the [handlers](../crates/ferrex-server/src/handlers/) and [Rust types](../crates/ferrex-api-types/src/api/types/) for the exact messages a build supports.
 
 ## Formats and authority
 
@@ -187,27 +190,18 @@ A copy the user sends to another app is outside this cleanup.
 
 ## Client data layer
 
-Each browse-data family has one decoder. Where it is `ferrex-client-core`,
-iOS reads through its exports: Home (the capabilities that choose the read,
-then the rows), library Browse's sorted order (the catalog index) and a detail
-page's watch state. For Browse, `LiveLibraryIndex` reads the index
-capabilities (`decodeCatalogIndexCapabilities`), has client-core build the
-request (`CatalogIndexRequest`) and decodes the answer against it
-(`CatalogIndexHandle.decodeAnswer`). Only the checks that need the session
-stay in Swift: the stamp's account, server, policy and corpus revisions are
-the grant's, and the library is one the grant may read (`LiveLibraryCatalog`,
-before the read). Android keeps its Kotlin decoders until it switches
-(below).
+For Browse on iOS, `LiveLibraryIndex` decodes the capabilities, builds
+the request with `CatalogIndexRequest` and calls
+`CatalogIndexHandle.decodeAnswer`. Check the account, server, policy, corpus
+revision and library against the active grant before using a response.
 
 | Family | Wire | Decoded by |
 | --- | --- | --- |
-| Libraries, batches, bundles, detail records, images, auth token | FlatBuffers from `mobile/shared/schemas` | Each client natively, from the shared schema; the server computes library diffs |
-| Home and the capabilities that choose its read; the library catalog index, its capabilities and its request; a detail page's watch reads (item progress, series watch status, next episode) | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
-| Search, collections, account, administration | JSON | Each client decodes these responses while the families move to `ferrex-client-core`. |
-| Channel guide, authoring, sessions, artwork and playback receipts | JSON | iPhone uses `ferrex-client-core` through `ferrex-connect-ffi`. Android uses typed Kotlin documents and the shared reference resolver. |
-| Channel programme artwork and parent series labels on Android Home | JSON | `ferrex-client-core` validates each reference batch against the captured grant and projects only display fields and typed identities |
-| Foundation JSON (the table above: sign-in, refresh, content access, stream ticket and playback) and `users/me`, media query and other reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now |
-| Opening a film: the request, what its answer means for the app's players, and what to do when a film stops | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
+| Libraries, batches, bundles, detail records, images and negotiated authentication responses | FlatBuffers | Platform readers using the [shared schemas](../mobile/shared/schemas/) |
+| Home, catalog index, progress, search and collections | JSON | Shared [client decoders](../crates/ferrex-client-core/src/) exposed by `ferrex-connect-ffi` and platform adapters |
+| Channel guide, authoring, sessions and receipts | JSON | Shared projections and client-specific readers. Check the [channels contract](channels-api.md) for each operation. |
+| Device login, content access and playback credentials | JSON | Host adapters and Rust client contracts |
+| Playback planning and completion | JSON | `ferrex-client-core` through `ferrex-connect-ffi` |
 | Remote WebSocket | JSON | `ferrex-remote-core` |
 
 `ferrex-client-core` is sans-IO. Hosts own transport, byte budgets, caches and

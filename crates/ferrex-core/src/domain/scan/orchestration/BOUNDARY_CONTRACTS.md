@@ -1,6 +1,6 @@
 # Scan orchestration boundary contracts
 
-This note pins the current black-box seams before scan orchestration is extracted. Tests should prefer public ports (`QueueService`, `ScanRunRepository`, `LibraryCommandExecutor`, `SeriesScanStateRepository`, `ScanCursorRepository`) and existing adapters instead of private implementation details.
+Use the [scanner runtime](runtime/README.md) and these tests to check a change. Prefer public interfaces (`QueueService`, `ScanRunRepository`, `LibraryCommandExecutor`, `SeriesScanStateRepository`, `ScanCursorRepository`) and existing adapters instead of private implementation details.
 
 | Boundary | Production owner | Contract to preserve | Owner tests |
 | --- | --- | --- | --- |

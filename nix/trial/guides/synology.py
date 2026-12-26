@@ -12,7 +12,7 @@ def build():
 
 with subtest("Folders"):
     guide.says("make a folder `ferrex` with a folder `config` in it.")
-    guide.says("The first account that you made usually has the numbers")
+    guide.says("Run `id` as that user to find the numeric user and group IDs.")
     server.succeed(
         # Shared folders let everybody in, and leave the rest to their ACLs.
         "install -d -m 777 /volume1/docker /volume1/video",
@@ -22,7 +22,7 @@ with subtest("Folders"):
 
 with subtest("A new project"):
     publish(IMAGE)
-    guide.says("and paste this with your own numbers and folders:")
+    guide.says("and paste this with your own IDs, folders and time zone.")
     # They are the usual ones.
     write(f"{PROJECT}/compose.yaml", guide.block())
     build()
@@ -52,7 +52,7 @@ with subtest("Everything is lost but a copy"):
     everything_is_there()
 
 with subtest("Graphics"):
-    guide.says("Add this below `ports`, on the same level:")
+    guide.says("Add this block alongside `ports`.")
     ports = "    ports:\n      - 3000:3000\n"
     more = {ports: ports + guide.block("Graphics")}
     edit(f"{PROJECT}/compose.yaml", more)

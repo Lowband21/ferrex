@@ -39,6 +39,8 @@ const STATE_MODULES: &[&str] = [
 
 const TAR_EXCLUDES: &[&str] = [
     "--exclude=./.flatpak-builder",
+    "--exclude=./CHANGELOG.md",
+    "--exclude=./docs",
     "--exclude=./target",
     "--exclude=./target-nix",
     "--exclude=./dist-release",

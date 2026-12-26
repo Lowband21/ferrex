@@ -1,0 +1,40 @@
+---
+title: Host a watch party
+description: Invite friends on the same Ferrex server, play a shared queue and get a screen back in sync.
+sidebar:
+  order: 5
+  label: Watch parties
+---
+
+A watch party plays a movie, episode or channel together on up to **10 screens**. Guests use their own accounts on the same server. Each needs permission to play the same copy of the title. For two screens on your own account, you can also [add a device](/start/devices/).
+
+## Invite someone
+
+1. Open [Devices](/start/devices/) and choose **Watch party → Start a party**. If you're already watching, choose **Start a party here** in the player. Playback pauses at that scene.
+2. Share the six-character code in **People** with your guests. Each guest opens **Watch party** on their own screen and enters the code.
+3. Choose **Play for all** to resume, or open **Queue** to choose a title. Late arrivals catch up automatically.
+
+Everyone can play, pause and seek until the host chooses **Switch to host only**. Volume, audio tracks and subtitles stay personal. Other participants can see your display name, device type and playback status.
+
+## Plan the next few titles
+
+In **Queue**, use **Find a title** or **Channels**. Anyone can add an entry, up to 32 in all. The host can reorder or remove entries, transfer hosting in **People**, or start a title immediately with **Play for everyone**. An empty queue leaves the party open.
+
+A channel contributes a copy of its current lineup. For a personal channel, that's the current turn and the available forecast. The owner needs to stay in the party. Playing the copy leaves the channel's own position alone.
+
+## Leave or stop
+
+| Action | What happens |
+| --- | --- |
+| Close the player | Others keep watching. Use **Watch here** or **Return to playback** to catch up. When everyone browses, playback pauses. |
+| **Stop for everyone** | The host stops playback and keeps the party, code and queue. |
+| **Leave party** | Just your screen leaves. If the host leaves, another eligible screen takes over or the party ends. |
+| **End for everyone** | The host pauses all screens and closes the party. |
+
+A party ends after 24 hours or a server restart. Each account keeps its own watch history.
+
+## If a screen falls behind
+
+A buffering screen can catch up without pausing everyone else. *Best effort* means Ferrex can't confirm a close match to the party clock. Try **Resync here**. If a disconnected screen loses its place in the party after the 30-second grace period, rejoin with the code.
+
+If starting or joining is unavailable, check that the apps and server are up to date. For custom roles the administrator can check [permissions](/operator/auth-security/#who-may-administer) for streaming, creating a party and joining one.

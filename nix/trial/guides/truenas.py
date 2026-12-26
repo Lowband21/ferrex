@@ -26,7 +26,7 @@ with subtest("Datasets"):
     bring_films("/mnt/tank/media")
     server.succeed("chmod -R o= /mnt/tank/media")
     guide.says("Let the user `apps` read the dataset with your films")
-    guide.says("add the user with the permission to read.")
+    guide.says("grant read and directory traversal access.")
     server.succeed("setfacl -R -m u:568:rX,d:u:568:rX /mnt/tank/media")
 
 with subtest("Install via YAML"):
@@ -63,7 +63,7 @@ with subtest("Back to a snapshot"):
     everything_is_there()
 
 with subtest("Graphics"):
-    guide.says("add this below `ports`, on the same level:")
+    guide.says("add this block alongside `ports`.")
     ports = "    ports:\n      - 3000:3000\n"
     edit(f"{APP}/app.yaml", {ports: ports + guide.block("Graphics")})
     app = start()

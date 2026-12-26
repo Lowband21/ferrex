@@ -103,7 +103,7 @@ let
           "Media server that brings its own database";
         "org.opencontainers.image.url" = "https://ferrexmedia.org/";
         "org.opencontainers.image.documentation" =
-          "https://ferrexmedia.org/install/";
+          "https://docs.ferrexmedia.org/install/";
         "org.opencontainers.image.source" = "https://github.com/Lowband21/ferrex";
         "org.opencontainers.image.licenses" = "MIT OR Apache-2.0";
         "org.opencontainers.image.version" = version;

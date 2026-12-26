@@ -8,27 +8,24 @@
 
   <description>
     <p>
-      Ferrex Player is a native desktop client for Ferrex media server,
-      focused on smooth animated UI, embedded mpv playback on Wayland and X11,
-      and high performance browsing of large media libraries.
+      Connect to your Ferrex server to browse films and series, search by title
+      or person, and resume a film where you left off.
     </p>
-    <p>Playback currently requires an AMD GPU with the Mesa RADV Vulkan driver.</p>
     <ul>
-      <li>Vulkan video and controls in one window, with HDR on compatible Wayland displays</li>
-      <li>Animated poster grids with GPU acceleration</li>
-      <li>Keyboard-driven navigation with smooth scrolling</li>
-      <li>Resume a title at its saved position</li>
-      <li>Responsive UI across sorting, filtering, and searching</li>
+      <li>Organize titles in collections and channels</li>
+      <li>Move playback between screens or join a watch party</li>
+      <li>Choose audio and subtitles in the player</li>
     </ul>
     <p>
-      Status: alpha. The player is under active development and best suited
-      for self-hosters and performance-minded enthusiasts.
+      Playback requires an AMD GPU with Mesa RADV and Vulkan 1.3.
+      Compatible Wayland displays support HDR. X11 uses SDR.
     </p>
   </description>
 
   <launchable type="desktop-id">io.github.lowband21.FerrexPlayer.desktop</launchable>
 
-  <url type="homepage">https://github.com/Lowband21/ferrex</url>
+  <url type="homepage">https://ferrexmedia.org/</url>
+  <url type="help">https://docs.ferrexmedia.org/start/</url>
   <url type="bugtracker">https://github.com/Lowband21/ferrex/issues</url>
   <url type="vcs-browser">https://github.com/Lowband21/ferrex</url>
   <url type="contribute">https://github.com/Lowband21/ferrex/blob/main/.github/CONTRIBUTING.md</url>

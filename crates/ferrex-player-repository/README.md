@@ -1,7 +1,5 @@
 # ferrex-player-repository
 
-Media repository overlays, yoke caches, and server-scoped disk cache support for
-Ferrex player clients.
+This crate provides `MediaRepo`, typed accessors, movie batches, series bundles, archived media caches and server-specific disk snapshots. See [the public modules](src/lib.rs) and [desktop architecture](https://docs.ferrexmedia.org/developer/player-dependency-boundaries/).
 
-This crate owns player-side `MediaRepo` access and cache primitives without
-depending on Iced, UI view code, playback backends, or the desktop player facade.
+Keep UI handles and playback logic in the layers that consume these types.

@@ -1,15 +1,15 @@
 ---
-title: "Synology"
-description: "Install Ferrex on a Synology NAS with one container, update it and back it up."
+title: Synology
+description: Run Ferrex in Container Manager, set folder permissions and update the project on a Synology NAS.
 sidebar:
-  order: 4
+  order: 5
 ---
 
-You need a model with an Intel or AMD processor and DSM 7.2 or newer. Install **Container Manager** from Package Center first.
+Use an x86-64 Synology NAS with DSM 7.2 or later and **Container Manager** installed.
 
-1. In File Station, open the shared folder `docker` and make a folder `ferrex` with a folder `config` in it.
-2. Find the numbers of a user who may read your films. Turn on SSH under **Control Panel → Terminal & SNMP**, sign in, and type `id`. The first account that you made usually has the numbers `1026` and `100`.
-3. In Container Manager, choose **Project → Create**. Call it `ferrex`, choose the folder `docker/ferrex` as its path, choose **Create docker-compose.yml** as its source, and paste this with your own numbers and folders:
+1. In File Station, open the `docker` share and make a folder `ferrex` with a folder `config` in it.
+2. Choose a user with read access to your videos and write access to `config`. Run `id` as that user to find the numeric user and group IDs. The example uses `1026` and `100`.
+3. In **Container Manager → Project → Create**, name the project `ferrex` and choose `docker/ferrex` as its path. Select **Create docker-compose.yml** and paste this with your own IDs, folders and time zone.
 
    ```yaml
    services:
@@ -30,23 +30,24 @@ You need a model with an Intel or AMD processor and DSM 7.2 or newer. Install **
        stop_grace_period: 1m
    ```
 
-4. Skip the web portal and finish. A window shows how the NAS gets the image, about 1 GB, and unpacks it. That takes a few minutes, and is done when **Exit Code: 0** stands at the end. Under **Container**, open **ferrex** and then **Log** to see the setup code. Open `http://ADDRESS:3000` and [create your account](/install/#the-first-account).
+4. Skip the optional web portal and finish. The progress window shows the NAS downloading and unpacking about 1 GB. Allow a few minutes and look for **Exit Code: 0**.
+5. Under **Container**, open **ferrex** and then **Log** to see the setup code. Visit `http://NAS_ADDRESS:3000` and [create the first account](/install/#the-first-account).
 
 ## Update
 
-Open the project, press **Action → Stop** and then **Action → Build**. It gets the latest image every time.
+Open the [project](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project), press **Action → Stop** and then **Action → Build**. It gets the latest image. Start the project and check **Overview**.
 
 ## Back up
 
-Include `docker/ferrex/config` in Hyper Backup. [What to leave out](/install/#back-up).
+Include `docker/ferrex/config` in Hyper Backup. Keep [Ferrex backups](/operator/backups/) off the NAS. See [what to leave out](/install/#back-up) when copying files.
 
 ## Graphics
 
-Models with Intel graphics have a folder `/dev/dri`. Add this below `ports`, on the same level:
+If the NAS has a supported GPU and `/dev/dri` exists, map the device in the `ferrex` service. Add this block alongside `ports`.
 
 ```yaml
     devices:
       - /dev/dri:/dev/dri
 ```
 
-[Converting films](/operator/conversion/) says how to check it.
+Rebuild the project and [test hardware conversion](/operator/conversion/#see-what-your-server-uses).

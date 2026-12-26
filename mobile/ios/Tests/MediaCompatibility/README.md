@@ -7,16 +7,15 @@ acceptance. None establishes full library coverage by itself.
 
 ## Reproduce the synthetic matrix
 
-Run this payload through the assigned `legion-queue check` in the pinned
-FFmpeg environment. The output belongs in the queue's temporary workspace.
+From the repository root, use an FFmpeg build with the encoders listed in
+[the generator](Fixtures/generate.py). Keep the output in a temporary directory.
 
 ```sh
 python3 mobile/ios/Tests/MediaCompatibility/Fixtures/generate.py \
   --output "$(mktemp -d)/matrix"
 ```
 
-The output directory must be new. For an Apple runner use its queue-supported
-check entry point, the same generator and a fresh output path. `matrix.json`
+The output directory must be new. Use the same generator on a Mac. `matrix.json`
 records hashes, encoder versions, probed stream metadata and unexecuted physical
 acceptance. The program fails if an encoder is missing; do not silently omit a
 case. Keep binaries and device results outside the product repository. These

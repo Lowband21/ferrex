@@ -4,8 +4,8 @@ Ferrex uses AVPlayer first and VideoLAN VLCKit for local format, subtitle and
 track coverage. The iOS deployment target remains 17.0 (including iPhone 12).
 
 `Package.swift` pins the upstream 2026-12-03 XCFramework archive and its SHA-256.
-SwiftPM downloads and verifies it inside the queue Apple worker; no framework
-is generated in or copied into the source checkout. The archive supports iOS
+SwiftPM downloads and verifies the archive during the Apple build. Keep the
+expanded framework outside the source checkout. The archive supports iOS
 15 and newer. Linux portable checks exclude this Apple binary explicitly.
 Apple compilation must import VLCKit unconditionally inside `#if os(iOS)` so
 missing linkage cannot silently turn the required engine into a stub.
@@ -21,7 +21,7 @@ VLCKit is LGPL-2.1-or-later. Preserve the dynamic framework, upstream notices
 and corresponding-source access in distribution. This is an upstream VLC 4
 prerelease, not a claim of stable-release or physical HDR acceptance. Changing
 the archive/checksum requires native decode, track, seek and revocation checks.
-The queue's unsigned engineering build is not a signed release artifact.
+Device installation requires a separately signed build.
 
 The pinned upstream build recipe declares libVLC `18011914a`. Its
 `modules/video_output/apple/VLCSampleBufferDisplay.m` is the modern CoreMedia

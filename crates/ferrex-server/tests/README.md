@@ -1,43 +1,46 @@
-# Ferrex Server Tests
+# Ferrex server tests
+
+Run these commands at the repository root in `nix develop .#server`. See [core tests](../../ferrex-core/tests/README.md) for the scanner test kit.
+
+## Server and browser tests
+
+On Linux with KVM, run a [NixOS test](../../../nix/trial/) in a virtual machine from the repository root.
+
+| Command | What it exercises |
+| --- | --- |
+| `nix build .#ferrex-server-trial` | First account, settings, rebuild and database recovery with and without a backup |
+| `nix build .#ferrex-server-faults` | Disk, job and media failures, console warnings and webhook notifications |
+| `nix build .#ferrex-server-programs` | Importers, folder mapping and webhooks |
+| `nix build .#ferrex-server-browser` | Browser setup and administration with screenshots |
+
+For an [installation guide](../../../nix/trial/guides/), use `nix build .#ferrex-guide-compose` or replace `compose` with `nixos`, `synology`, `truenas` or `unraid`.
+
+## Scanner regressions
+
+```sh
+SQLX_OFFLINE=true cargo test --locked -p ferrex-server --lib infra::scan::scan_manager::tests
+SQLX_OFFLINE=true cargo test --locked -p ferrex-server --test scan_completion_regression -- --test-threads=1
+```
+
+`scan_completion_regression` starts its own temporary PostgreSQL server with `initdb` and `postgres`. For the following tests, use the admin connection from the [disposable SQLx database](https://docs.ferrexmedia.org/developer/sqlx-postgres-workflow/) to create per-test databases.
+
+```bash
+just sqlx-db-migrate
+(
+  source .env.sqlx
+  export DATABASE_URL="$DATABASE_URL_ADMIN" SQLX_OFFLINE=true
+  cargo test --locked -p ferrex-server --test scan_lifecycle -- --test-threads=1
+  cargo test --locked -p ferrex-server --test mobile_media_flatbuffers series_bundle_finalization_emits_once_and_feeds_sync_fetch -- --test-threads=1
+)
+just sqlx-db-stop
+```
+
+These cover the scan lifecycle and series bundle finalization. For queue and recovery tests, see the [scanner contracts](../../ferrex-core/src/domain/scan/orchestration/BOUNDARY_CONTRACTS.md).
 
 ## Ignored fixtures
 
-The `#[ignore]` tests here are opt-in fixtures, not an end-to-end suite; the `e2e` Cargo feature gates no tests. Each needs its own setup, described in its doc comment, so run one at a time by name rather than with a blanket `-- --ignored`:
+Run individual fixtures by name after reading their setup instructions. Some start long-lived services.
 
-- `image_card_prewarm_routes`, `manifest_and_blob_statement_counts_do_not_scale_with_keys`: statement-count evidence that installs a process-wide subscriber; run it alone with `--test-threads 1`.
-- `lab_routes`, `lab_browser_fixture`: interactive browser fixture; needs `LAB_BROWSER_READY_FILE` and an explicitly isolated database, and runs until `<ready-file>.stop` exists.
-- `native_playback_qa`, `native_playback_qa_server`: normal-app QA server; needs `FERREX_NATIVE_PLAYBACK_QA_ROOT` set to an owned, 0700 root with generated media.
-
-## Scanner regression suite
-
-The scanner regression suite protects the runtime contracts for scan kickoff deduplication, downstream-aware scan completion, rehydrated scan recovery, persisted cursor completion replay, series dispatcher gating, and series bundle finalization. Run commands from the repository root; the canonical shell is used because it provides the Rust toolchain plus PostgreSQL binaries needed by the self-contained server scan test.
-
-### Focused commands
-
-Fast/in-process coverage with no external database requirement:
-
-```bash
-nix develop .#ferrex-player --command env cargo test -p ferrex-core --test scanner_runtime_testkit
-nix develop .#ferrex-player --command env cargo test -p ferrex-core --lib domain::scan::actors::library::tests
-nix develop .#ferrex-player --command env cargo test -p ferrex-server --lib infra::scan::scan_manager::tests
-nix develop .#ferrex-player --command env cargo test -p ferrex-server --test scan_completion_regression -- --test-threads=1
-```
-
-DB-backed coverage requires `DATABASE_URL` pointing at a PostgreSQL database where the user can create/drop per-test databases. The `sqlx::test` cases apply `ferrex_core::MIGRATOR` automatically; no manual migration step is needed. Keep `SQLX_OFFLINE=true` so compile-time SQLx checks use the checked-in metadata while the tests use `DATABASE_URL` at runtime.
-
-```bash
-export DATABASE_URL="postgresql://postgres:password@localhost:5432/postgres?options=-csearch_path%3Dferrex,public"
-
-nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL" cargo test -p ferrex-core --lib domain::scan::orchestration::dispatcher::tests -- --test-threads=1
-nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL" cargo test -p ferrex-core --lib domain::scan::orchestration::persistence::tests::enqueue_reuses_ready_deferred_and_leased_dedupe_rows -- --test-threads=1
-nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL" cargo test -p ferrex-core --lib domain::scan::orchestration::scan_run::tests -- --test-threads=1
-nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL" cargo test -p ferrex-server --test scan_lifecycle -- --test-threads=1
-nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL" cargo test -p ferrex-server --test mobile_media_flatbuffers series_bundle_finalization_emits_once_and_feeds_sync_fetch -- --test-threads=1
-```
-
-### CI and nextest notes
-
-- These tests are ordinary Rust tests and can run under `cargo nextest run` with the same package/test filters once CI provisions the same `DATABASE_URL` contract.
-- Keep DB-backed scanner commands serialized until a dedicated nextest profile assigns database-heavy tests to a constrained group.
-- `scan_completion_regression` intentionally starts a temporary PostgreSQL process using `initdb`/`postgres` from the Nix shell. That keeps the focused server regression self-contained and avoids adding Docker/testcontainers dependencies.
-- The scanner runtime testkit uses temporary directories, in-memory event buses, and fake actors/providers rather than TMDB, network, or media playback services, so it is suitable for fast CI lanes.
+- [Image prewarming](image_card_prewarm_routes.rs) uses a process-wide subscriber. Run `manifest_and_blob_statement_counts_do_not_scale_with_keys` alone with `--test-threads=1`.
+- [Lab](lab_routes.rs) requires an isolated database and `LAB_BROWSER_READY_FILE`. The `lab_browser_fixture` runs until `<ready-file>.stop` exists.
+- [Native playback](native_playback_qa.rs) requires an owned directory with mode `0700` and generated media. Set `FERREX_NATIVE_PLAYBACK_QA_ROOT` for `native_playback_qa_server`.

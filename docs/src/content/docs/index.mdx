@@ -1,49 +1,31 @@
 ---
-title: "Ferrex documentation"
-description: "Entry point for Ferrex operator, developer, reference, and release documentation."
+title: Ferrex documentation
+description: Set up a self-hosted media server, connect a player, and watch your films and series at home or away.
 sidebar:
   order: 1
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import { LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-Ferrex combines a Rust media server, native desktop playback, Android and Android TV clients, packaging, and generated mobile contracts. This site is the canonical public documentation target at `https://ferrexmedia.org/`.
+Ferrex streams your films and series from a server you control. Watch in a native app and manage the server in a browser or the desktop player. See [what’s new](/release/changelog/).
 
 <CardGrid>
-  <Card title="Install Ferrex" icon="open-book" href="/install/">
-    Start a server in one container on Unraid, TrueNAS, Synology or any machine with Docker, or on NixOS.
-  </Card>
-  <Card title="Operate Ferrex" icon="setting" href="/operator/console/">
-    Look after a server in its console, change its settings, restore a backup, and connect other programs.
-  </Card>
-  <Card title="Build and extend" icon="rocket" href="/developer/architecture/">
-    Navigate the Rust workspace, player crate boundaries, UI testing, and SQLx workflows used by contributors.
-  </Card>
-  <Card title="Mobile reference" icon="document" href="/reference/mobile/">
-    Find the mobile FlatBuffers contracts and generated-code boundaries.
-  </Card>
-  <Card title="Release and packaging" icon="star" href="/release/flathub-submission/">
-    Follow packaging references such as the Flathub submission guide and release-preflight source material.
-  </Card>
+  <LinkCard title="Connect a player" href="/start/" description="Join an existing server on a computer, phone or Android TV." />
+  <LinkCard title="Install a server" href="/install/" description="Start with Docker, a NAS or NixOS and add your first library." />
 </CardGrid>
 
-## Start with your role
+## Watch
 
-| Reader goal | Go to |
-| --- | --- |
-| Set up a channel or pick up where you left off | [Watch and make channels](/start/channels/) |
-| Run a server at home | [Install Ferrex](/install/) |
-| Look after a server | [The console](/operator/console/) and [every setting](/operator/settings/) |
-| Get back what was lost | [Backups](/operator/backups/) |
-| Run a server from source | [Configuration](/operator/configuration/) |
-| Check deployment/security assumptions | [Authentication security model](/operator/auth-security/) and [project policies](/reference/project-policies/) |
-| Understand the codebase | [Architecture](/developer/architecture/) |
-| Change desktop player crates or UI | [Player dependency boundaries](/developer/player-dependency-boundaries/) and [UI testing workflow](/developer/ui-testing-workflow/) |
-| Work on database/query metadata | [SQLx dynamic query policy](/developer/sqlx-dynamic-query-allowlist/) and [SQLx PostgreSQL workflow](/developer/sqlx-postgres-workflow/) |
-| Work with mobile generated contracts | [Mobile device-auth FlatBuffers contract](/reference/mobile/device-auth-flatbuffers/) |
+- [Find a title and resume playback](/start/playback/) or [move it to another screen](/start/devices/).
+- [Find another film two actors made together](/start/connections/).
+- [Make a collection](/start/collections/) from individual picks or an idea.
+- [Follow a series or plan a lineup](/start/channels/) that remembers your place.
+- [Host a watch party](/start/watch-parties/) with a shared queue and individual subtitles.
 
-## Site conventions
+## Run a server
 
-- Operator pages explain observable behavior, configuration, recovery paths, and validation commands before implementation details.
-- Developer pages link architecture decisions to the crates, scripts, tests, and Nix shells that enforce them.
-- Release pages summarize packaging workflows while leaving deployment, DNS, and secret-dependent hosting automation to separate approved work.
+[Open the console](/operator/console/) to [fix a match](/operator/libraries/), [manage access](/operator/auth-security/) or [restore a backup](/operator/backups/). [Change a setting](/operator/configuration/) or look up its [default and environment variable](/operator/settings/). See [server guides](/operator/) for remote access, conversion and troubleshooting.
+
+## Contribute
+
+[Set up a development environment](/developer/), explore the [architecture](/developer/architecture/) or look up [client and API contracts](/reference/).

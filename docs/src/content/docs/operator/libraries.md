@@ -1,0 +1,69 @@
+---
+title: Add a library and fix matches
+description: Organize films and episodes, add folders, run a scan and review unmatched or misidentified files.
+sidebar:
+  order: 4
+  label: Libraries and matching
+---
+
+Open the [console](/operator/console/) with an account that can manage libraries. On a new server, go to **Metadata** and add your [TMDB API key](https://www.themoviedb.org/settings/api) for titles, artwork and cast. If the key is rejected, correct it before trying the scan again.
+
+## Organize your folders
+
+Keep films and series in separate folders. Names that include the year help distinguish remakes. For episodes, include the season and episode number in the filename.
+
+```text
+/media/
+  Films/
+    Dune (2021)/
+      Dune (2021).mkv
+  Series/
+    Dark (2017)/
+      Season 1/
+        Dark S01E01.mkv
+        Dark S01E02.mkv
+```
+
+In Docker, use the path **inside the container**. A mount of `/srv/video:/media:ro` makes `/srv/video/Films` available as `/media/Films`. The server needs permission to read the files and traverse their parent directories. It skips hidden folders and system folders such as NAS recycle bins.
+
+## Add and scan
+
+1. Choose **Libraries → Add a library**. Select **Films** or **Series** and give the library a name. The type is fixed when you save.
+2. Choose **Add a folder**, navigate to the folder for that type and choose **Take this folder**. Add more folders of the same type if needed.
+3. Leave **Keep it up to date** enabled and choose **Save**. Follow the scan under **Libraries**. When titles appear, check a movie or episode in a [player](/start/).
+
+**Notice new files at once** listens for local changes. In automatic mode, Ferrex checks recognized network shares every 30 seconds by default. Mount shares before starting Ferrex. Restart a container if it missed the mount. If a mount misses changes, try [timer mode](/operator/configuration/#scanning).
+
+Keep **Scan regularly** enabled to catch missed files and removals. If you turn it off when creating the library, you can defer the first scan and start it manually.
+
+**Pause** keeps a scan's place across restarts and defers removals until the scan finishes. **Stop** ends the scan and keeps what it already found. Check **Last scans** for problems before starting another one.
+
+## Leave files out
+
+An empty `.ignore` skips a folder. To skip only matching files, put one pattern per line in it. Ferrex also reads `.plexignore`. Use **All settings → Skip folders** for exclusions that apply to every library.
+
+A deleted or newly excluded title can remain visible for a while. Ferrex waits for the scan to finish, then checks again after a [grace period](/operator/settings/#scanningmissingkeep) of 15 minutes by default. If you undo the rule in time, the entry stays.
+
+## How Ferrex chooses a title
+
+A match you confirmed in Ferrex comes first. Next, the scanner checks title IDs from a [connected program](/operator/connections/#programs-that-bring-films-and-series), then IDs in filenames, NFO files or `.plexmatch`. It can also match by name.
+
+When a program and a file point to different titles, compare the sources in **Review**. Ferrex flags the conflict and keeps an existing library match until you change it.
+
+## Correct a match
+
+Open **Review**. Choose **Not matched** or **Could be wrong**, then select a file. Compare the filename and file details with the proposed titles.
+
+- Choose a candidate and check what will change before selecting **Use**. If necessary, search by name or paste a TMDB, IMDb or TVDB link or number. Watch history follows a corrected match.
+- Use **Ignore** for a file you want to leave out. To undo a choice, open **Decided** and choose **Take back**.
+- Select several files to decide about them together. Check the affected titles before confirming.
+
+Decisions survive later scans. Ferrex also records them in [`matches.json`](/operator/server-folder/#the-servers-folder).
+
+## A title is missing
+
+Check the mount and the server account's permissions first, especially if a disk or network share was offline. In **Review**, check **Cannot be read** for empty or damaged files and **Details missing** for missing artwork or metadata. After correcting the cause, scan again.
+
+Ferrex skips symbolic links during scans. If **Cannot be read** lists a folder with links to videos or other folders, add or mount the actual media folder where the server can read it.
+
+**Start over** rebuilds the library and interrupts playback from it. **Delete** removes the library. Both leave the original files on disk. For a missing share, restore the mount first.

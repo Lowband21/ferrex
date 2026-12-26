@@ -11,8 +11,8 @@
   "scripts": {
     "dev": "astro dev --host 127.0.0.1",
     "start": "astro dev --host 127.0.0.1",
-    "check": "astro check",
-    "build": "astro build",
+    "check": "node --test scripts/changelog.test.mjs && astro check",
+    "build": "astro build && node scripts/check-links.mjs",
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "0.9.9",
+    "parse5": "7.3.0",
     "typescript": "6.0.3"
   }
 }

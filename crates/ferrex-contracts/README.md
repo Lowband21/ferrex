@@ -1,26 +1,12 @@
 # ferrex-contracts
 
-Trait surfaces and domain contracts built atop `ferrex-model`.
+Use the traits in [`ferrex_contracts::prelude`](src/lib.rs) to work with media IDs, details and operations across owned and archived [Ferrex models](../ferrex-model/README.md).
 
-This crate provides the trait definitions and contracts that define
-the boundaries between Ferrex components:
-- Repository traits for data access
-- Service traits for business logic
-- Event contracts for async communication
-
-## Features
-
-- `serde` - Enable serde support via ferrex-model
-- `rkyv` - Enable rkyv support via ferrex-model
-- `chrono` - Enable chrono support via ferrex-model
-
-## Usage
+Within the Ferrex workspace, enable `rkyv` for archived values. The `serde` and `chrono` features forward to `ferrex-model`. See the [manifest](Cargo.toml) for dependencies.
 
 ```toml
 [dependencies]
-ferrex-contracts = { version = "0.1.0-alpha", features = ["serde"] }
+ferrex-contracts = { workspace = true, features = ["rkyv"] }
 ```
 
-## License
-
-Licensed under MIT OR Apache-2.0.
+[Workspace guide](https://docs.ferrexmedia.org/reference/rust-api/) · MIT OR Apache-2.0

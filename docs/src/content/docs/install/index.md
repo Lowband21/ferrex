@@ -1,67 +1,74 @@
 ---
-title: "Install Ferrex"
-description: "One container for Unraid, TrueNAS, Synology or any machine with Docker, or a few lines for NixOS. What it needs, how to update it and what to back up."
+title: Install a Ferrex server
+description: Choose Docker Compose, Unraid, TrueNAS, Synology or NixOS, then create your first administrator and add media.
 sidebar:
   order: 1
-  label: "Overview"
+  label: Choose an installation
 ---
 
-The server runs in one container and brings its own database. There is nothing else to install, no password to invent and no file to edit. It needs an x86-64 machine, two folders and one port:
+Already have a server? [Connect a player](/start/).
 
-| In the container | What it is for |
+## Choose your system
+
+| System | Guide |
 | --- | --- |
-| `/config` | Everything that Ferrex keeps: accounts, history, settings, artwork and backups. Use a disk of the machine itself, best an SSD, and not a network share |
-| `/media` | Your films and series. Ferrex only reads them |
-| Port 3000 | Browsers and the apps |
+| Linux or Docker Desktop | [Docker Compose](/install/compose/) with one container, or [a separate database](/install/compose/#separate-database-container) |
+| NAS | [Unraid](/install/unraid/), [TrueNAS](/install/truenas/) or [Synology](/install/synology/) |
+| NixOS | [Ferrex service and local PostgreSQL](/install/nixos/) |
 
-If you later turn on [direct access from anywhere](/operator/direct-remote-access/), publish the UDP port 33111 as well.
+The x86-64 container includes the server, the browser console, FFmpeg and PostgreSQL. Reserve local disk space for `/config`, mount your films and series read-only at `/media` and make TCP port `3000` available to your trusted network. [Direct remote access](/operator/direct-remote-access/) is optional and uses a separate UDP port.
 
-Choose your system: [Unraid](/install/unraid/), [TrueNAS](/install/truenas/), [Synology](/install/synology/), [Docker Compose](/install/compose/) or [NixOS](/install/nixos/).
+The host needs a few minutes to download and unpack the container image, about 1 GB. Your installation guide explains where to check progress.
 
 ## The first account
 
-Open `http://ADDRESS:3000` with the address of the machine. The first time, it takes a few minutes until this page appears, because the machine has to get the image, about 1 GB, and unpack it. Your guide says how to see that it is still working. Ferrex then asks for a setup code, which proves that the server is yours. It is in the container's log:
+Look for a message like this in the container log. Use the code from **your own server**.
 
 ```text
 This server has no accounts. Its setup code is 7KQM-X2HD-9TRB. Enter it in Ferrex to create the first one.
 ```
 
+1. Open `http://localhost:3000` on the host or `http://ADDRESS:3000` on another device, replacing `ADDRESS` with the server's LAN name or IP address.
+2. Enter the **setup code** from the latest server log and create the first administrator. A restart generates a new code while there are no accounts. If you configured `FERREX_SETUP_TOKEN`, use that instead. [NixOS generates a token](/install/nixos/).
+3. On **Overview**, follow **Titles and artwork** to add a TMDB API key for matching films and series. Then [add separate libraries](/operator/libraries/) and check the first scan.
+4. [Connect a player](/start/) with your server address and account. Open a title, play a few seconds and check that you can resume it.
+
+Keep the code private. If you expected an existing server and see the setup form, **stop before creating an account**. Check that you mounted the right [server folder](/operator/server-folder/) and connected to the right database.
+
 ## What you can set
 
-| Variable | Default | What it does |
+| Container variable | Default | Use |
 | --- | --- | --- |
-| `PUID`, `PGID` | `1000` | The user and the group that own the files in `/config`. They must be allowed to read your media |
-| `UMASK` | `022` | What others may not do with new files |
-| `TZ` | UTC | Your time zone, such as `Europe/Berlin`. The daily backup is made at 4 in the morning there |
-| `DATABASE_URL` | empty | [A PostgreSQL of yours](#a-postgresql-of-yours) instead of the one inside |
+| `PUID` and `PGID` | `1000` each | User and group that own `/config` and can read the media |
+| `UMASK` | Inherited | Permission mask for new files |
+| `TZ` | `Etc/UTC` in Compose | Daily backups run at 04:00 in this time zone |
+| `DATABASE_URL` | Unset | Connect to [your own database](#external-postgresql) |
 
-Everything else is in the console. Every setting also has [a variable of its own](/operator/settings/), which the console then shows but cannot change.
+For artwork, conversions, cache or backups on another disk, mount the folder into the container **before starting it**. For example, mount `/srv/ferrex/backups:/backups` and choose `/backups` in the [console](/operator/console/). Ferrex takes ownership of empty folders on startup. After changing user IDs, check write access to existing files yourself.
 
-If your films are in several places, map each one below `/media`, such as `/media/films` and `/media/series`.
-
-Artwork and backups can go to another disk. Map a folder for them first, such as `/backups`, and choose it in the console. Ferrex writes there as the same user. It takes over an empty folder, but never changes the owner of what is already in one. So if you change `PUID` later, you have to do that yourself.
-
-If the folder for artwork cannot be used when the server starts, for example because its disk is missing, Ferrex uses `/config/cache` until the next start. Backups go nowhere else in such a case. The console tells you about both.
+If the artwork disk is missing on startup, Ferrex uses `/config/cache` until the next start. Backups wait for their configured folder. Check [Overview](/operator/console/#when-something-needs-you) before filling a smaller disk.
 
 ## Update
 
-Get the new image and start the container again. Your guide says where to press. When a new version changes the database, Ferrex makes a backup first.
+Check that you have a recent backup, then follow your installation guide to update. Ferrex attempts a backup before applying a database migration. Check **Overview** for problems afterward.
 
 ## Back up
 
-Back up the folder that you mapped to `/config`. Ferrex puts a backup of everything into `/config/backups` every day, so you can copy the folder while the server is running and lose a day at most.
+Back up the folder that you mapped to `/config`. Check the latest [backup archive](/operator/backups/) and keep an off-machine copy. Back up your media separately.
 
-You can leave out two folders in it: `cache` is made again from the internet, and `postgres` is the database at work, whose files are of no use when they are copied from a running server. If `postgres` is missing, Ferrex restores the latest backup by itself. [More about backups](/operator/backups/).
+When copying the [server folder](/operator/server-folder/) while Ferrex is running, skip `cache` (replaceable files) and `postgres` (the live database). Keep the archives in `backups`, including any held on a separate disk. When the database is empty, Ferrex restores the latest backup by itself.
 
-## A PostgreSQL of yours
+<span id="a-postgresql-of-yours"></span>
 
-Any PostgreSQL from version 15 on will do. It needs no extensions beyond those that belong to it. Alpine packages these as `postgresql-contrib`. Make a user that owns its database:
+## External PostgreSQL
+
+Use PostgreSQL 15 or later with its standard extensions available. On distributions that split them out, install the matching contrib package. Create a role that owns the database. **Replace `choose-one` with a unique password** before running this example as a database administrator.
 
 ```sql
 CREATE ROLE ferrex LOGIN PASSWORD 'choose-one';
 CREATE DATABASE ferrex OWNER ferrex;
 ```
 
-Then set `DATABASE_URL` to `postgresql://ferrex:choose-one@192.168.1.5:5432/ferrex`. The database inside the container stays off.
+In the container settings, set `DATABASE_URL` to `postgresql://ferrex:choose-one@192.168.1.5:5432/ferrex`. Substitute your server address and URL-encoded password. The bundled database stays off when this variable is set.
 
-You can change over at any time and in both directions. Make a backup in the console first: Ferrex restores the latest one into an empty database when it starts. Before you go back to the database inside, delete its folder `postgres` in `/config`, which still has the contents of that time.
+Before switching databases, [make and download a backup](/operator/backups/) in the console. Stop Ferrex, point it at an **empty** database and keep the backup in the configured folder. To return to bundled PostgreSQL, unset `DATABASE_URL` and move the old `postgres` folder out of `/config` while stopped. Keep the old data until you verify the restored accounts, libraries and watch history.

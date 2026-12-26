@@ -1,5 +1,8 @@
-blank_issues_disabled: true
+blank_issues_enabled: false
 contact_links:
+  - name: Ferrex documentation
+    url: https://docs.ferrexmedia.org/
+    about: Install a server, connect a player or troubleshoot a problem.
   - name: Security Policy
     url: https://github.com/Lowband21/ferrex/security/policy
     about: Report vulnerabilities privately. Please do not open public issues for security problems.

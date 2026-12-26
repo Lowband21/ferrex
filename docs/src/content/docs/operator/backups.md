@@ -1,90 +1,84 @@
 ---
-title: "Backups"
-description: "What a Ferrex server backs up, when, and how to bring everything back on the same or another machine."
+title: Back up and restore Ferrex
+description: Save your database and server files, restore an archive, move to another machine or start over.
 sidebar:
-  order: 4
+  order: 9
+  label: Backups and restore
 ---
 
-Ferrex backs up by itself. A backup holds the whole database and the files in the server's own folder: accounts, watch history, collections, channels, uploaded artwork, libraries with their titles, settings, and keys. It also holds the key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes), even if you keep that somewhere else. It does not hold films or artwork that Ferrex can download again.
+In the [console](/operator/console/), open **Backups → Back up now**. Wait for the new archive to appear, check its date and size, then download a private copy to another machine. Verify you can restore it before retiring the old server.
 
-## When one is made
+The archive includes the database and Ferrex's top-level settings and state files. It covers watch history, accounts, libraries, collections, channels, uploaded artwork and the keys Ferrex created. It includes a readable [remote access key](/operator/direct-remote-access/#backup-recovery-and-identity-changes) for this server, even in a custom location.
 
-| Backup | When | How many stay |
-| --- | --- | --- |
-| Daily | At 4 in the morning, or as soon as the server runs again | 14 |
-| Before an update | When a new version is about to change the database | 5 |
-| Before a restore | So that a restore can be undone | 5 |
-| Before starting from nothing | So that this can be undone | All, until you delete them |
-| By hand | In the console under **Backups**, or with `ferrex-server backup make` | All, until you delete them |
+**Back up your media separately.** Downloadable artwork can be rebuilt.
 
-[Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later. It also says when the backups are gone: probably their disk is not connected, and new ones would go to the wrong place.
+## Schedule and retention
 
-Ferrex makes no backup when it could fill the disk, because a full disk stops the database as well.
+| Trigger | Default retention |
+| --- | --- |
+| Daily at 04:00 server time, or on the next start if missed | 14 daily copies |
+| Before an update that changes an existing database | 5 copies |
+| Before restoring over an existing server | 5 copies |
+| By hand, imported or before starting from nothing | Until you delete them |
+
+The default folder is `backups` inside the [server folder](/operator/server-folder/). Use [backup settings](/operator/settings/#backups) to change the hour, retention or destination. Mount the destination if it is outside `/config` in a container.
+
+Use another disk if possible. If a disk disappears, fills up or becomes read-only, **Overview** reports the problem. Ferrex retries failed scheduled backups an hour later. It never redirects backups to a different folder.
+
+Check the latest archive before updating. A migration can proceed even if the pre-update backup failed.
 
 ## Restore
 
-Choose a backup in the console and press **Restore**. The server first backs up how it is now, starts again, and restores before anything else happens. Either everything is back afterwards or nothing has changed, and the page then says why. That also holds if the power fails in between, and the next start then tries again. Until the restore is complete, the database needs room for both.
+A restore replaces the current database, accounts and settings. **Deleted accounts, previous passwords and revoked [API keys](/operator/connections/#keys) can work again.** Allow space for two copies of the database. If the archive comes from a newer server, update Ferrex first. Check the [password key](#use-the-same-password-key) before moving a backup between servers.
 
-Everything is as it was then, even what somebody changed since for a good reason: a deleted account is back, an old password works, and so does a [key](/operator/connections/#keys) that was revoked. The [record of changes](/operator/auth-security/#record-of-changes) names the keys that came back, so that you can revoke them again.
+1. Select the archive in **Backups**. For a downloaded archive, use **Bring one in** first.
+2. Choose **Restore** and confirm. Ferrex restarts and performs the restore before serving requests.
+3. Sign in and check the last restore result. Open [People → Changes](/operator/auth-security/#record-of-changes) to see which keys came back. Revoke any you no longer want and check the restored accounts.
+4. Check your libraries and a known resume point. To undo the restore, select the pre-restore backup.
 
-Without the console, for example when the server does not start:
+Ferrex stages the files before replacing the database. If power fails during the switch, start the server again to finish the restore.
 
-```bash
+Without the console, run these commands as the service user with the server's configuration. Substitute the exact name from the list.
+
+```sh
 ferrex-server backup list
 ferrex-server backup restore ferrex-20261225-040000-schedule.tar
 ```
 
-Then restart the server.
-
-A backup from an older version goes through all updates since. One from a newer version cannot be restored: update the server first.
+Restart the server to apply the request. `ferrex-server backup make` creates a backup immediately.
 
 ## If the database is lost
 
-When Ferrex starts with a new, empty database and finds backups, it restores the latest one by itself. Settings, libraries and accounts also lie in files of their own, which are newer, so those files win.
+A server starting with a fresh database looks for the most recent usable backup in its backup folder. Automatic recovery keeps newer files already present in the server folder. An explicit restore uses the selected archive's files.
 
-The database of a container is in `/config/postgres`. If a broken disk damaged it, stop the container, rename that folder, and start the container again: Ferrex makes a new database and restores the backup.
+If the backup disk was missing during recovery, Ferrex may start with a new history. **Overview** identifies the missing backup. Reconnect the disk and restart the container so it sees the mount. In **Backups**, restore the named archive. Ferrex preserves the earlier backups while you decide.
 
-If the backups cannot be reached at that moment, for example because their disk is not connected, the server starts with a new history. The Overview in the console then says what is missing and which backup to restore:
+Choose **Keep what is there now** only if you want to continue with the new history.
 
-1. Connect the disk. Restart the container if you use one, because it does not see a disk that was connected later.
-2. Restore the backup on the page **Backups**. The server first backs up how it is now.
-
-Until then the server deletes no backup from before. If you would rather go on with the new history, press **Keep what is there now** on that page.
-
-To begin with an empty server on purpose, [start from nothing](#start-from-nothing) instead of deleting the database.
-
-## Start from nothing
-
-This deletes every account and library, and everything that anybody did: what they watched, their collections, their channels and their devices. In the console it is under **Backups**. Your films and their folders stay as they are.
-
-1. The server makes a backup. If that fails, it deletes nothing and says why.
-2. Scans end, and so does everything that plays.
-3. The database is emptied in one step, which either works or changes nothing. The [files with accounts and libraries](/operator/server-folder/) follow.
-4. The server starts again and asks for its first administrator. That takes the new [setup code](/operator/auth-security/#the-first-account) from its log, or the setup token that you chose.
-
-The settings stay, because they belong to the machine. So does the record of changes, which tells who did this. [Programs that bring films and series, and places for messages](/operator/connections/), stay connected, but keys for other programs stop working, because whoever made them is gone. Only a key that you [added to `connections.toml` yourself](/operator/connections/#a-key-of-your-own) works again once there is a new administrator, so remove it there if nobody should use it. The server also keeps its identity, so paired devices still find it, but everybody signs in anew.
-
-To get everything back, restore the backup from step 1. If nobody should be able to do that, delete the backups as well. They still hold everything, and a server that loses its database restores the latest one by itself.
+If the bundled database is damaged, first preserve the entire server folder and verify that you have an archive. Stop the container, move the `postgres` directory out of the host folder mounted at `/config`, then restart. Keep the old copy until you verify recovery. For an external database, provide a fresh database instead. [What survives without a database backup](/operator/server-folder/#what-a-new-database-gets-back).
 
 ## Move to another machine
 
-1. Copy the server's own folder to the new machine: `/config` for a container, `/var/lib/ferrex` on NixOS. Leave out `postgres` in it, which is the database of a container at work. Or download a single backup in the console and put it into the `backups` folder there.
-2. Start Ferrex with an empty database. It restores the backup by itself.
-3. If your media lies in another place there, change the folders of your libraries.
+1. Make and download a fresh archive. Preserve [external secrets and the remote identity](#keep-them-safe). Stop the old server before bringing its replacement online.
+2. On the new machine, copy the server folder without the running database files, or put the archive in the new server's `backups` folder. Match the file permissions and provide the same external secrets.
+3. Start with an empty database. Check the restore result and sign in. Update [library folders](/operator/libraries/) if paths changed and check playback. If the new machine already has a configured server, use [Restore](#restore) instead.
 
-If the new server is running already, choose **Bring one in** on its Backups page instead, take the backup you downloaded, and then **Restore**. Everything that was on the new server is replaced.
+### Use the same password key
 
-The server keeps its identity, so paired devices find it again once they can reach it.
+Ferrex generated the password key unless you supplied `AUTH_PASSWORD_PEPPER`. Generated keys travel with a backup. If you set the environment variable, provide the same value on the new server. Ferrex refuses a restore when the key would leave you unable to sign in.
 
-Passwords only work with the key they were set with. A server that made this key up by itself has it in its folder and in every backup, so there is nothing to do. A server that was started with an `AUTH_PASSWORD_PEPPER` uses that instead, and then the new one needs the same:
+NixOS normally sets `AUTH_PASSWORD_PEPPER` in `/var/lib/ferrex/secrets.env` or your `secretsFile`. When moving from a server that generated its own key, use `password_pepper` from its `keys.toml`, also stored as `home/keys.toml` in the archive. Keep the value private.
 
-- Every NixOS server has one, in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`. If you move there from a server without one, set it to the `password_pepper` in the old server's `keys.toml`, which every backup contains as `home/keys.toml`.
-- A container only has one if you set it, for example in the `.env` file of an older version.
+## Start from nothing
 
-With another key nobody could sign in. Ferrex therefore refuses such a backup and says which value it needs.
+**Backups → Start from nothing** erases every account and library, watch history, collections, channels and device sessions. Playback and scans stop. The server keeps your media, settings, identity, connections and administrative record. [API keys](/operator/connections/#keys) created in the console stop working when their administrators are deleted. A [key configured by hand](/operator/connections/#a-key-of-your-own) can work again once you create a new administrator. Remove its table if access should end.
+
+Ferrex makes a backup first and cancels the reset if that fails. After restart, create a new [first account](/operator/auth-security/#the-first-account). To reverse the reset, restore that backup. Existing archives still contain the old accounts and data.
 
 ## Keep them safe
 
-A backup holds password hashes and keys, and a short `AUTH_PASSWORD_PEPPER` can be guessed from it. Only the server's own user can read the files. Copy them only to a place that is just as private.
+Restrict access to backups. Each `tar` archive contains `about.json`, compressed database rows under `tables/` and server files under `home/`. These include password hashes, keys and [integration credentials](/operator/connections/). Save subdirectories, environment files and credentials supplied outside Ferrex separately.
 
-Each one is an ordinary `tar` archive. `about.json` says what is in it, `tables/` has the rows of every table as compressed text, and `home/` has the server's files.
+- Save any external `AUTH_PASSWORD_PEPPER`, `AUTH_TOKEN_KEY` and other deployment secrets. On NixOS keep `/var/lib/ferrex/secrets.env` or your configured `secretsFile`.
+- Check for `home/remote.json` in the archive before moving a server that uses direct access. Older archives and backups made when the key was unreadable can lack it. In that case, keep a separate private copy of the original key.
+- If you change the backup folder, include that location in your off-machine copies.

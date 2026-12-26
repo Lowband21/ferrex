@@ -7,9 +7,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the suggestion! For security requests (hardening, vulnerabilities), follow the Security Policy instead of filing a public issue.
-
-        Security: https://github.com/Lowband21/ferrex/blob/main/.github/SECURITY.md
+        [Report security issues privately](https://github.com/Lowband21/ferrex/blob/main/.github/SECURITY.md).
+        For help getting started, see the [Ferrex guides](https://docs.ferrexmedia.org/).
 
   - type: checkboxes
     id: checks
@@ -27,16 +26,20 @@ body:
       label: Target area(s)
       multiple: true
       options:
-        - server
-        - player
-        - core
-        - model
-        - contracts
-        - database / SQLx
-        - docker / compose
-        - build / CI
-        - docs
-        - other / unsure
+        - Desktop player
+        - Android phone
+        - Android TV
+        - iPhone
+        - Server console
+        - Libraries and scanning
+        - Playback and conversion
+        - Remote access and devices
+        - Server and database
+        - API and client libraries
+        - Installation and updates
+        - Build and CI
+        - Documentation
+        - Other or unsure
 
   - type: textarea
     id: problem

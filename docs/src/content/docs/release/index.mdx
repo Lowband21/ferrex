@@ -1,25 +1,52 @@
 ---
-title: "Release and packaging guide"
-description: "Packaging, release-preflight, Flathub, and promotion references for Ferrex maintainers."
+title: Release and packaging
+description: Check the version, build the right artifact for each platform and verify it before publishing.
 sidebar:
   order: 1
-  label: "Overview"
+  label: Overview
 ---
 
-The release section covers steps that move Ferrex from reviewed development work to packaged artifacts and stable channels. It does not add deployment, hosting, DNS, or secret-dependent automation.
+Looking for a download? See [Choose a player](/start/players/) or [Install a server](/install/). The [changelog](/release/changelog/) tracks main. The checks below are for maintainers preparing a package.
 
-## Current release references
+## Identify the build
 
-| Page | Use it for |
+Record the source revision, package version and target. A local Nix package can report `unversioned`. The [build information input](https://github.com/Lowband21/ferrex/tree/main/nix/build-info) supplies release identity independently of the Rust workspace version.
+
+[Release verification](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/publish-verify.yml) compares `v*` tags with `workspace.package.version` in [Cargo.toml](https://github.com/Lowband21/ferrex/blob/main/Cargo.toml). For `ferrexctl-v*` tags it checks the version Cargo resolves for [ferrexctl](https://github.com/Lowband21/ferrex/blob/main/crates/ferrexctl/Cargo.toml), including an inherited workspace version. The verifier expects the matching image tag without the prefix, under `ghcr.io/<owner>/ferrex-server` or `ghcr.io/<owner>/ferrexctl`.
+
+From the repository root, check a tag locally with Bash 4 or later, Python 3.11 or later, Cargo and `jq`. This only reads the checkout.
+
+```bash
+read -r -p "Tag to verify: " tag
+( source scripts/release/lib.sh && verify_release_tag "$tag" )
+```
+
+Use `bash scripts/release/test-versions.sh` to test version inheritance, independently versioned packages and image names without contacting a registry.
+
+### Preview a ferrexctl release
+
+The [workspace workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/release.yml) runs on `v*` tags. For a standalone CLI release, `ferrexctl package release-init` prepares the draft and its assets. With a GitHub `origin`, preview the tag, image, tarball and checksums from your checkout.
+
+```bash
+(
+  source scripts/release/lib.sh
+  cargo run --locked -p ferrexctl --bin ferrexctl -- package release-init "$(ferrexctl_version)" --dry-run
+)
+```
+
+Keep `--dry-run` for a preview. A live run can push an image and create a draft release. Check the [verification workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/publish-verify.yml) after a tag push.
+
+## Build and verify
+
+| Target | Build and check |
 | --- | --- |
-| [Flathub submission guide](/release/flathub-submission/) | Preparing the Flatpak manifest submission, creating the Flathub app branch, and post-merge maintenance expectations. |
-| [Crate README inventory](/reference/crate-readmes/) | Package-facing crate README files that remain canonical for package consumers. |
-| [Project policies](/reference/project-policies/) | Security, contribution, trademark, and conduct policies used during release review. |
+| Server | On Linux, build `.#ferrex-server` or `.#ferrex-image` with Nix. Test [first setup](/install/#the-first-account), a scan, playback and [restore](/operator/backups/) on disposable data. See [image workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/docker-images.yml). |
+| Linux desktop | Test `nix build .#ferrex-player` and the [Flatpak bundle](/release/flathub-submission/) separately. Verify the bundled playback libraries and play a file on supported hardware. |
+| Windows | `nix build .#ferrex-player-windows` on x86-64 Linux produces the ZIP and installer. The manual [development workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/windows-dist.yml) uploads a ZIP. |
+| macOS | Build `.#ferrex-player-macos-zip` on Apple silicon. Run [the app and archive checks](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player/README.md#macos). |
+| Android and TV | [Build and test both variants](https://github.com/Lowband21/ferrex/blob/main/mobile/android/README.md). Check application IDs, signing and version codes for distribution. |
+| iPhone | Use the [Apple release build](https://github.com/Lowband21/ferrex/blob/main/mobile/ios/README.md#distribution). The output IPA still requires signing and provisioning. |
 
-## Source material still owned by the repository
+## Before announcing a release
 
-- `README.md` lists core packaging commands and platform support.
-- `packaging.toml`, `dist-workspace.toml`, `flatpak/`, and `docker/` contain target-specific packaging configuration.
-- `CHANGELOG.md` tracks release highlights and roadmap notes.
-
-Promotion from `dev` to `main` remains a separate human-reviewed release decision.
+Check [CI](https://github.com/Lowband21/ferrex/actions), [release artifacts](https://github.com/Lowband21/ferrex/releases) and any [crate publication](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/crates-publish.yml) separately. Verify filenames, checksums, supported platforms and upgrade notes against what a reader can actually download.

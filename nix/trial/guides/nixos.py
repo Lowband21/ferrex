@@ -39,13 +39,13 @@ with subtest("From a configuration without Ferrex to the first evening"):
         f"mkdir -p {HERE}",
         f"install -m 644 {CONFIGURATION} {HERE}/configuration.nix",
     )
-    guide.says("Add Ferrex to the flake of the machine, which is called")
+    guide.says("Add Ferrex to your system flake. This example names the host")
     write(f"{HERE}/flake.nix", guide.block())
-    guide.says("The user `ferrex` has to be allowed to read `mediaRoot`.")
+    guide.says("Grant the `ferrex` user read access to `mediaRoot`.")
     bring_films("/srv/media")
-    guide.says("This starts the server and a database for it.")
+    guide.says("Apply the configuration to start Ferrex and PostgreSQL.")
     print(types(guide.block()))
-    guide.says("NixOS makes up a setup token for the first account:")
+    guide.says("NixOS generates a setup token for the first account.")
     code = types(guide.block()).strip().removeprefix("FERREX_SETUP_TOKEN=")
     guide.says("Open `http://ADDRESS:3000`.")
     first_evening(code)
@@ -53,7 +53,7 @@ with subtest("From a configuration without Ferrex to the first evening"):
     is_from(commit)
 
 with subtest("Everything is lost but a copy"):
-    guide.says(f"Back up `{KEPT}`. Its folder `backups` holds the database")
+    guide.says(f"Back up `{KEPT}`. Its `backups` folder contains database archives.")
     back_up(KEPT)
     server.succeed(
         "systemctl stop ferrex-server ferrex-db-migrate ferrex-db-extensions "
@@ -66,12 +66,12 @@ with subtest("Everything is lost but a copy"):
     everything_is_there()
 
 with subtest("Update, with another disk for the backups"):
-    guide.says("If Ferrex should put its backups on another disk, name the")
+    guide.says("set the backup destination in your NixOS configuration.")
     text = server.succeed(f"cat {HERE}/configuration.nix")
-    more = guide.block("Back up")
+    more = guide.block("Storage on another disk")
     write(f"{HERE}/configuration.nix", text.removesuffix("}\n") + more + "}\n")
     folder = re.search('"(.*)"', more)[1]
-    guide.says("Make the folder yourself and give it to the user `ferrex`.")
+    guide.says("Create the backup directory and give the `ferrex` user write access.")
     server.succeed(f"install -d -o ferrex -g ferrex {folder}")
     commit = github("Lowband21/ferrex", "HEAD", RELEASES[1])
     print(types(guide.block("Update")))

@@ -7,9 +7,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to file a bug! For security issues, do not use this form — please see the Security Policy instead.
-
-        Security: https://github.com/Lowband21/ferrex/blob/main/.github/SECURITY.md
+        [Report security issues privately](https://github.com/Lowband21/ferrex/blob/main/.github/SECURITY.md).
+        For help getting started, see the [Ferrex guides](https://docs.ferrexmedia.org/).
 
   - type: checkboxes
     id: checks
@@ -31,23 +30,26 @@ body:
       description: Select the area(s) most related to the issue.
       multiple: true
       options:
-        - server
-        - player
-        - core
-        - model
-        - contracts
-        - database / SQLx
-        - docker / compose
-        - build / CI
-        - docs
-        - other / unsure
+        - Desktop player
+        - Android phone
+        - Android TV
+        - iPhone
+        - Server console
+        - Libraries and scanning
+        - Playback and conversion
+        - Remote access and devices
+        - Server and database
+        - API and client libraries
+        - Installation and updates
+        - Build and CI
+        - Documentation
+        - Other or unsure
 
   - type: input
     id: version
     attributes:
-      label: Ferrex version or commit
-      description: "Release tag (e.g., v0.x.y) or commit SHA (git rev-parse HEAD). If using a prebuilt binary, include its filename."
-      placeholder: v0.x.y or 0123abcd
+      label: Ferrex versions or commits
+      description: Include both server and player versions if applicable. For an unversioned build, give the revision or package filename.
     validations:
       required: true
 
@@ -55,14 +57,10 @@ body:
     id: environment
     attributes:
       label: Environment details
-      description: Provide OS/arch, how you ran Ferrex, and relevant tool versions.
+      description: Include the device, operating system and installation method. For playback issues, include the GPU, driver and media format if known.
       placeholder: |
-        OS: Ubuntu 22.04 (x86_64) / macOS 14.5 (arm64) / Windows 11
-        Run method: cargo / just / docker
-        Rust: rustc 1.7x.x (if built locally)
-        Database: Postgres <version> (if applicable)
-        Other: GPU/driver, shell, etc.
-      render: bash
+        Server running on a NAS with Docker Compose
+        Android TV player on the same network
     validations:
       required: true
 
@@ -70,7 +68,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Clear, minimal steps to trigger the bug. Include configs or sample data if relevant.
+      description: Give the shortest steps that reproduce the problem. Omit private addresses, accounts and keys.
       placeholder: |
         1. …
         2. …
@@ -98,18 +96,14 @@ body:
     id: logs
     attributes:
       label: Relevant logs/output
-      description: Paste logs with sensitive data removed. Use fenced code blocks for readability.
-      placeholder: |
-        ```text
-        <logs here>
-        ```
+      description: Remove keys, tokens, connection links, account names and private file paths before pasting logs.
       render: text
 
   - type: textarea
     id: extra
     attributes:
       label: Additional context/screenshots
-      description: Links, screenshots, or anything else that helps.
+      description: Check screenshots for personal details, QR codes and other secrets before sharing.
 
   - type: checkboxes
     id: willing

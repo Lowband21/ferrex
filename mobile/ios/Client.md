@@ -1,0 +1,43 @@
+# iPhone client internals
+
+Use this guide when changing the [iPhone app](README.md). The [shared client contract](../../docs/client-contracts.md) defines wire formats and recovery across mobile platforms.
+
+## Launch and identity
+
+[FerrexClientApp](App/FerrexApp/FerrexClientApp.swift) opens the client root. [ClientComposition](Sources/FerrexClient/Composition/ClientComposition.swift) chooses the session and data sources at launch.
+
+- A normal launch uses a verified server session. Browse, Home, detail, search, collection drafts and playback use that account's library access.
+- Hosted app tests start with an inert session. A debug launch with `-FerrexDevelopmentComposition` uses sample data and in-memory sign-in. Use it to review layouts. It has no live player or server connection.
+- Keep Rust presentation handles on one main-actor host and deliver events in order. Call asynchronous binding methods without blocking the UI. On loss of access, stop the connection and await shutdown. Cancelling the view's task alone can leave network work running.
+
+Restore authenticated navigation before resolving content links. Recheck the active account, server and permitted libraries after any asynchronous read. Keep credentials, connection URLs and private links out of logs.
+
+## Library and artwork
+
+[Data](Sources/FerrexClient/Data/) synchronizes library tables and joins them to catalog, Home and detail responses decoded by `ferrex-client-core`. A request must use the active session's authority. Reject late responses after an account change. Treat a missing entry and an explicit denial differently.
+
+[Artwork](Sources/FerrexClient/Artwork/) reads image manifests and blobs and manages memory and disk caches. Test a cold launch, a warm cache, a changed image and a change of account. Check that a reused cell cannot display the previous item's image.
+
+## Playback
+
+[Player](Sources/FerrexClient/Player/) asks the shared play-intent controller for the starting point. A normal resume reads current progress. An explicit start position, start over or retry retains the chosen position. Abandon the launch if the page or session has changed.
+
+The server can offer an original file or a converted stream. The app uses AVPlayer and [VLCKit](Dependencies/VLCKit.md). On a server without a playback plan, the client uses its synchronized media information to choose an engine. Preserve the logical movie or episode identity when changing files or engines.
+
+[WatchParty](Sources/FerrexClient/WatchParty/) shares the remote timeline. Only the current engine should report progress. Check leaving a party, changing tracks, interruptions and returning to the originating page on both local and converted media.
+
+## Durable writes
+
+The session owner records accepted writes in `Application Support/FerrexWrites/operations.sqlite` before sending them. This journal lives outside the replaceable content caches. Keep it intact across outages, token changes and app restarts. A storage error must surface before an unsaved event is sent.
+
+Each entry belongs to a server, account, device, sign-in scope and library grant. Signing out pauses delivery. A new verified session with the same grant can resume it. A different grant cannot replay the work. Keep credentials and resolved server URLs out of the journal.
+
+| Operation | Recovery rule |
+| --- | --- |
+| Player observation | Open a viewing on the first confirmed sample. Advance with revisioned receipts. |
+| Manual watch action | Retry the recorded command. Have the viewer review a conflict before replacing it. |
+| Collection edit | Retain the reviewed operation and check its status before offering a resolution. |
+
+Retain the operation's lowercase UUID and exact request bytes. A lost response can follow a successful change. Refreshing a credential must not cause an independent second mutation. An explicit server outcome settles the original attempt.
+
+When adding a write type, implement a versioned `JournalFamily` in [Writes](Sources/FerrexFoundation/Writes/), register it with `NativeWrites` and expose a typed owner method. Test a dropped response, relaunch, sign-out, changed grants and late replies. Verify that a PIN session cannot resume password-only work.

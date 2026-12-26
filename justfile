@@ -20,7 +20,7 @@ diagnostic_filter := 'utils/jq/cargo-diagnostic-filter.jq'
 # Documentation package manager through Corepack.
 # Uses the pnpm version pinned by docs/package.json.
 
-docs_pnpm := "corepack pnpm --dir docs"
+docs_pnpm := "cd docs && corepack pnpm"
 
 # Timestamped log file definitions
 
@@ -221,23 +221,18 @@ dev: check fmt lint
     @echo "✅ All checks passed!"
 
 # Documentation site
-[no-cd]
 docs-install:
     {{ docs_pnpm }} install --frozen-lockfile
 
-[no-cd]
 docs-dev *args:
     {{ docs_pnpm }} run dev {{ args }}
 
-[no-cd]
 docs-check:
     {{ docs_pnpm }} run check
 
-[no-cd]
 docs-build:
     {{ docs_pnpm }} run build
 
-[no-cd]
 docs-preview *args:
     {{ docs_pnpm }} run preview {{ args }}
 

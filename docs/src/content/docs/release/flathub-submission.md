@@ -1,88 +1,24 @@
 ---
-title: "Flathub submission guide"
-description: "How to prepare and submit the Ferrex Player Flatpak manifest to Flathub and maintain post-merge updates."
+title: Flatpak builds and Flathub submission
+description: Verify the Linux player bundle and prepare the sources and metadata for a separate Flathub submission.
 sidebar:
-  order: 2
+  order: 3
+  label: Flatpak and Flathub
 ---
 
-> **Drift-prevention:** This Starlight page is the canonical Flathub submission guide. The legacy `packaging/flathub/README.md` path now points here to prevent duplicate instructions.
+The Linux app ID is `io.github.lowband21.FerrexPlayer`. To install a downloaded bundle, see [Choose a player](/start/players/#desktop).
 
-This guide documents how to submit Ferrex Player to Flathub for distribution. The Git commands below apply to the separate upstream Flathub repository clone; use Jujutsu for Ferrex repository work.
+## Check a release bundle
 
-## Prerequisites
+The [Flatpak workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/flatpak.yml) uses the [repository manifest](https://github.com/Lowband21/ferrex/blob/main/flatpak/io.github.lowband21.FerrexPlayer.yml). It builds `ferrex-player.flatpak`, checks the launcher and bundled libraries, and attaches a versioned bundle to a GitHub release on a `v*` tag.
 
-- Flatpak manifest is already configured: `flatpak/io.github.lowband21.FerrexPlayer.yml`
-- AppStream metadata: `flatpak/io.github.lowband21.FerrexPlayer.metainfo.xml`
-- Desktop entry: `flatpak/io.github.lowband21.FerrexPlayer.desktop`
-- Icons: 128x128, 192x192, 512x512 in `flatpak/icons/`
+Install the bundle in a test account. Launch it, connect to a test server and play a title. Check keyboard navigation, seek, audio and subtitles. Test HDR on a supported Wayland display and SDR on X11. Verify the actual package before linking to it.
 
-## Submission Steps
+## Prepare a Flathub submission
 
-### 1. Fork the Flathub Repository
+The repository manifest builds from the parent checkout, reads mpv patches from outside the manifest directory and fetches Cargo dependencies during the build. Copying the YAML alone leaves these inputs behind.
 
-```bash
-gh repo fork flathub/flathub --clone=true
-cd flathub
-```
-
-### 2. Create Your App Branch
-
-```bash
-git checkout -b io.github.lowband21.FerrexPlayer
-```
-
-### 3. Add Your Manifest
-
-Copy your manifest to the repository root:
-
-```bash
-cp /path/to/ferrex/flatpak/io.github.lowband21.FerrexPlayer.yml .
-```
-
-### 4. Create flathub.json (Optional)
-
-If you need special build options, create `flathub.json`:
-
-```json
-{
-  "only-arches": ["x86_64"],
-  "skip-icons-check": false
-}
-```
-
-### 5. Submit Pull Request
-
-```bash
-git add .
-git commit -m "Add io.github.lowband21.FerrexPlayer"
-git push origin io.github.lowband21.FerrexPlayer
-gh pr create --title "Add io.github.lowband21.FerrexPlayer" --body "Ferrex Player - Watch your Ferrex library on Wayland with embedded mpv"
-```
-
-### 6. Wait for Review
-
-The Flathub team will review your PR. Common checks:
-- AppStream metadata validation
-- Desktop file validation
-- Build succeeds on Flathub infrastructure
-- Security review
-
-### 7. Post-Merge
-
-After merge, your app will be:
-- Built automatically on Flathub's infrastructure
-- Published to https://flathub.org/apps/io.github.lowband21.FerrexPlayer
-- Available via `flatpak install flathub io.github.lowband21.FerrexPlayer`
-
-## Maintenance
-
-After initial submission, updates are handled via:
-- x-data-checker (automatic version updates)
-- Manual PRs for major changes
-- Flathub's build system monitors your releases
-
-## References
-
-- [Flathub App Submission Guide](https://github.com/flathub/flathub/wiki/App-Submission)
-- [Flatpak Manifest Documentation](https://docs.flatpak.org/en/latest/manifests.html)
-- [AppStream Metadata Guide](https://www.freedesktop.org/software/appstream/docs/)
+1. Check [Flathub's requirements](https://docs.flathub.org/docs/for-app-authors/requirements). Pin the release source, include the required patches, and supply the Cargo and Git dependencies as reproducible build inputs. Check that the build works without build-time network access.
+2. Review the [desktop entry, icons and AppStream metadata](https://github.com/Lowband21/ferrex/tree/main/flatpak). Match the app ID, version, screenshots and license information to the release. Review runtime permissions for server access, audio and graphics.
+3. Build, install and lint the prepared manifest and repository using [Flathub's submission guide](https://docs.flathub.org/docs/for-app-authors/submission). Repeat the playback checks on that build.
+4. For a new app, follow the submission guide's pull request process. Add an install link to the user guide only after a published build is available.

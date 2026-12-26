@@ -1,21 +1,22 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-const githubEditBase = 'https://github.com/Lowband21/ferrex/edit/dev/docs/';
+const githubEditBase = 'https://github.com/Lowband21/ferrex/edit/main/docs/';
 
 export default defineConfig({
-  site: 'https://ferrexmedia.org/',
+  site: 'https://docs.ferrexmedia.org/',
   base: '/',
   trailingSlash: 'always',
   redirects: {
+    '/start/content-standards/': '/developer/documentation/',
+    '/reference/existing-docs/': '/reference/',
     '/operator/unraid/': '/install/unraid/',
   },
   integrations: [
     starlight({
       title: 'Ferrex Docs',
       description:
-        'Documentation for operating, extending, and releasing the Ferrex media server and native clients.',
-      tagline: 'Native media server and player documentation',
+        'Install a Ferrex server, connect your players and watch your own films and series.',
       logo: {
         src: './src/assets/ferrex-logo.svg',
         alt: 'Ferrex',
@@ -56,27 +57,30 @@ export default defineConfig({
       sidebar: [
         { label: 'Overview', link: '/' },
         {
-          label: 'Start here',
+          label: 'Watch',
           items: [{ autogenerate: { directory: 'start' } }],
         },
         {
-          label: 'Install',
+          label: 'Install a server',
           items: [{ autogenerate: { directory: 'install' } }],
         },
         {
-          label: 'Operate Ferrex',
+          label: 'Manage a server',
           items: [{ autogenerate: { directory: 'operator' } }],
         },
         {
           label: 'Build and extend',
+          collapsed: true,
           items: [{ autogenerate: { directory: 'developer' } }],
         },
         {
           label: 'Reference',
+          collapsed: true,
           items: [{ autogenerate: { directory: 'reference' } }],
         },
         {
           label: 'Release',
+          collapsed: true,
           items: [{ autogenerate: { directory: 'release' } }],
         },
       ],

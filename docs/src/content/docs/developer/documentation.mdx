@@ -1,0 +1,32 @@
+---
+title: Write and test documentation
+description: Edit a guide, choose a stable URL and verify links and settings on the built site.
+sidebar:
+  order: 9
+  label: Documentation
+---
+
+Use **Edit page** to find the Markdown or MDX file behind a guide. The site uses [Astro Starlight](https://starlight.astro.build/). Its [source directory](https://github.com/Lowband21/ferrex/tree/main/docs/src/content/docs) follows the public URL structure.
+
+## Add or update a guide
+
+1. Start with one task for one reader. Use **Watch** for viewers, **Install** for the first setup and **Manage** for running servers. Put implementation detail under **Build and extend** or **Reference**.
+2. Give the page a searchable title and a short description. Name prerequisites, use the labels people see on screen and explain how to tell whether the action worked. Warn about data loss before the step that can cause it.
+3. Link to existing instructions for shared steps. Use paths like `/operator/libraries/` inside the site. Preserve published URLs when renaming pages by adding redirects in [astro.config.mjs](https://github.com/Lowband21/ferrex/blob/main/docs/astro.config.mjs). Keep headings stable when other pages link to them.
+4. Check the behavior against the current implementation. Distinguish optional features, development builds and released packages.
+
+The [settings reference](/operator/settings/) is generated from `ferrex-settings`. Update the [catalog](https://github.com/Lowband21/ferrex/tree/main/crates/ferrex-settings/src/catalog) and regenerate the reference when changing a setting.
+
+```sh
+FERREX_WRITE_REFERENCE=1 cargo test -p ferrex-settings the_reference_page_is_up_to_date
+```
+
+## Preview and verify
+
+From the repository root in either [development shell](/developer/), run `just docs-install` once and `just docs-dev` while writing. Open the address it prints.
+
+Before submitting, run `just docs-check` and `just docs-build`. The build checks local links and section targets in the generated HTML. Preview with `just docs-preview`. Try the instructions from a clean starting point, check the page on a narrow screen and open external links yourself.
+
+The [installation tests](https://github.com/Lowband21/ferrex/tree/main/nix/trial/guides) read instructions and fenced examples directly from the guides. When changing a step, check the matching script. On Linux with KVM, run `nix build .#ferrex-guide-compose` or substitute `nixos`, `synology`, `truenas` or `unraid`.
+
+See the [site README](https://github.com/Lowband21/ferrex/blob/main/docs/README.md) for commands without Nix and links from other sites.

@@ -1,5 +1,6 @@
 # Ignore build artifacts and large directories to speed up Docker builds
 .git
+.jj
 .gitignore
 .dockerignore
 **/target
@@ -10,3 +11,7 @@ node_modules/
 *.log
 *.tmp
 *.bak
+
+# These change with documentation builds, independently of the binaries.
+/CHANGELOG.md
+/docs/
