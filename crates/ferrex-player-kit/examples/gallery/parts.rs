@@ -2,7 +2,7 @@
 
 use super::{Gallery, Message, Page, fixtures};
 use ferrex_player_kit::field;
-use ferrex_player_kit::instrument::{meter, meter_attention};
+use ferrex_player_kit::instrument::meter;
 use ferrex_player_kit::notice::News;
 use ferrex_player_kit::paint::Paint;
 use ferrex_player_kit::{
@@ -432,12 +432,6 @@ fn places(kit: &Kit) -> Element<'_, Message> {
         row![
             label(kit, "Disk").size(Type::Small).width(kit.px(60.0)),
             meter(kit, 0.62)
-        ]
-        .spacing(kit.px(12.0))
-        .align_y(Alignment::Center),
-        row![
-            label(kit, "/backup").size(Type::Small).width(kit.px(60.0)),
-            meter_attention(kit, 0.98),
         ]
         .spacing(kit.px(12.0))
         .align_y(Alignment::Center),

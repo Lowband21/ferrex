@@ -835,24 +835,8 @@ pub fn legend<'a, Message: 'a>(
 
 /// How full something is, from 0 to 1.
 pub fn meter<'a, Message: 'a>(kit: &Kit, share: f32) -> Element<'a, Message> {
-    gauge(kit, share, kit.mark())
-}
-
-/// How full something is that should not be full.
-pub fn meter_attention<'a, Message: 'a>(
-    kit: &Kit,
-    share: f32,
-) -> Element<'a, Message> {
-    gauge(kit, share, kit.ink(Ink::Attention))
-}
-
-fn gauge<'a, Message: 'a>(
-    kit: &Kit,
-    share: f32,
-    color: Color,
-) -> Element<'a, Message> {
     let tall = kit.px(6.0);
-    let mark = Mark::new(Side::Bottom, tall, color).share(share);
+    let mark = Mark::new(Side::Bottom, tall, kit.mark()).share(share);
     surface(Paint::well().mark(Some(mark)), Space::new())
         .width(Length::Fill)
         .height(tall)

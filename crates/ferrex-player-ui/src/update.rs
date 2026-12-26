@@ -46,7 +46,6 @@ use crate::domains::player::update::update_player;
 use crate::domains::search::update as search_update;
 use crate::domains::settings::update::update_settings;
 use crate::domains::ui::update::update_ui;
-use crate::domains::user_management::update::update_user_management;
 use crate::state::State;
 use iced::Task;
 
@@ -150,8 +149,7 @@ pub fn update(
     );
     let refresh_personal = personal_sources_changed(&message) || matches!(
         &message,
-        DomainMessage::Event(crate::common::messages::CrossDomainEvent::LibraryUpdated
-            | crate::common::messages::CrossDomainEvent::MediaListChanged)
+        DomainMessage::Event(crate::common::messages::CrossDomainEvent::MediaListChanged)
             | DomainMessage::Media(crate::domains::media::messages::MediaMessage::ProgressUpdateSent(..))
     );
 
@@ -265,11 +263,6 @@ pub fn update(
         // Route settings messages to the settings domain handler
         DomainMessage::Settings(settings_msg) => {
             update_settings(state, settings_msg)
-        }
-
-        // Route user management messages to the user management domain handler
-        DomainMessage::UserManagement(user_mgmt_msg) => {
-            update_user_management(state, user_mgmt_msg)
         }
 
         DomainMessage::Console(message) => DomainUpdateResult::task(

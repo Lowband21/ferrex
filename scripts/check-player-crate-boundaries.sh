@@ -12,7 +12,6 @@ non_ui_crates=(
   ferrex-player-media
   ferrex-player-metadata
   ferrex-player-search
-  ferrex-player-user-admin
 )
 
 runtime_dependency_pattern='^[[:space:]]*(iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|ferrex-player-mpv|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*)[[:space:]]*='

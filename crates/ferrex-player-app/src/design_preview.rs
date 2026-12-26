@@ -1264,14 +1264,6 @@ mod tests {
             state.disk_image_cache.is_none()
                 && state.disk_media_repo_cache.is_none()
         );
-        assert!(
-            state
-                .domains
-                .user_management
-                .state
-                .user_admin_service
-                .is_none()
-        );
         assert!(Arc::ptr_eq(
             &state.api_service,
             &state.domains.settings.api_service

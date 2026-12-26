@@ -34,10 +34,6 @@ impl TenFootKeyboardKey {
             Self::Done => "Done".to_string(),
         }
     }
-
-    pub fn is_action(self) -> bool {
-        !matches!(self, Self::Character(_) | Self::Space)
-    }
 }
 
 /// Edits are interpreted against the native widget's retained selection.

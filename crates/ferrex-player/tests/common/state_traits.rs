@@ -100,13 +100,6 @@ pub trait StreamingState {
     fn media_store(&self) -> &MediaStore;
 }
 
-/// User management domain state requirements
-pub trait UserManagementState {
-    fn api_client(&self) -> &ApiClient;
-    fn user_permissions(&self) -> Option<&UserPermissions>;
-    fn auth_manager(&self) -> &AuthManager;
-}
-
 /// A trait that combines all domain states for integration testing
 pub trait IntegrationState:
     AuthState
@@ -116,7 +109,6 @@ pub trait IntegrationState:
     + MetadataState
     + SettingsState
     + StreamingState
-    + UserManagementState
 {
 }
 

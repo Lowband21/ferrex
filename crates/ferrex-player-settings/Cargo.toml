@@ -42,8 +42,6 @@ ferrex-player-api = { workspace = true }
 ferrex-player-auth = { workspace = true }
 ferrex-player-foundation = { workspace = true }
 
-chrono.workspace = true
 hsluv = "0.3"
 iced_core = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_core" }
 serde.workspace = true
-uuid.workspace = true

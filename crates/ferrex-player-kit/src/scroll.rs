@@ -14,7 +14,7 @@ use iced::advanced::{
 };
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::scrollable::{
-    self, Anchor, AutoScroll, Direction, Rail, Scrollbar, Scroller,
+    self, AutoScroll, Direction, Rail, Scrollbar, Scroller,
 };
 use iced::{
     Background, Border, Color, Element, Event, Length, Rectangle, Renderer,
@@ -84,15 +84,6 @@ impl<'a, Message> Scroll<'a, Message> {
     ) -> Self {
         Self {
             content: self.content.on_scroll(moved),
-            ..self
-        }
-    }
-
-    /// Starts at the end and stays there while lines are added, as a log does.
-    #[must_use]
-    pub fn from_end(self) -> Self {
-        Self {
-            bar: self.bar.anchor(Anchor::End),
             ..self
         }
     }

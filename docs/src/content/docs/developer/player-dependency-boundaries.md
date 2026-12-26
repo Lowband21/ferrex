@@ -25,7 +25,7 @@ For example, put a search state transition in `ferrex-player-search`. Test it th
 ## Dependency rules
 
 - Keep `ferrex-player-foundation` small. Shared primitives must work without Iced, playback libraries or Ferrex domain crates.
-- API, authentication, repository, library, media, metadata, search and user administration code must stay independent of UI and playback runtimes. The settings crate can use `iced_core` for value types such as colors and points.
+- API, authentication, repository, library, media, metadata and search code must stay independent of UI and playback runtimes. The settings crate can use `iced_core` for value types such as colors and points.
 - Lower layers should import their dependencies directly. Importing the top-level player facade from them would pull the app back in.
 - Keep the default player build usable without linking native mpv. Test the linked renderer in the [native build](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player/README.md).
 

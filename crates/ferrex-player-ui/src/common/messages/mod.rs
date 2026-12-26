@@ -11,7 +11,6 @@ use crate::domains::settings;
 use crate::domains::ui;
 
 use crate::domains::search;
-use crate::domains::user_management;
 
 use ferrex_core::player_prelude::{
     LibraryId, MediaFile, MediaID, User, UserPermissions,
@@ -131,9 +130,6 @@ pub enum DomainMessage {
     /// The server console
     Console(crate::domains::console::Message),
 
-    /// User management domain
-    UserManagement(user_management::messages::UserManagementMessage),
-
     /// Search domain
     Search(search::messages::SearchMessage),
 
@@ -193,12 +189,6 @@ impl From<metadata::messages::MetadataMessage> for DomainMessage {
 impl From<settings::messages::SettingsMessage> for DomainMessage {
     fn from(msg: settings::messages::SettingsMessage) -> Self {
         DomainMessage::Settings(msg)
-    }
-}
-
-impl From<user_management::messages::UserManagementMessage> for DomainMessage {
-    fn from(msg: user_management::messages::UserManagementMessage) -> Self {
-        DomainMessage::UserManagement(msg)
     }
 }
 
@@ -269,7 +259,6 @@ impl DomainMessage {
             Self::Ui(msg) => msg.name(),
             Self::Metadata(msg) => msg.name(),
             Self::Settings(msg) => msg.name(),
-            Self::UserManagement(msg) => msg.name(),
             Self::Console(_) => "Console",
             Self::Search(msg) => msg.as_str(),
             Self::Focus(msg) => msg.name(),
@@ -328,9 +317,6 @@ impl std::fmt::Debug for DomainMessage {
             Self::Settings(msg) => {
                 write!(f, "DomainMessage::Settings({:?})", msg)
             }
-            Self::UserManagement(msg) => {
-                write!(f, "DomainMessage::UserManagement({:?})", msg)
-            }
             // Settings can be keys, and answers name people.
             Self::Console(_) => f.write_str("Console"),
             Self::Search(msg) => write!(f, "DomainMessage::Search({:?})", msg),
@@ -365,7 +351,6 @@ pub enum CrossDomainEvent {
     ), // Auth command execution completed
 
     // Library events
-    LibraryUpdated,
     MediaListChanged,
     LibrarySelected(LibraryId),
     LibrarySelectHome, // Select all libraries (show all content)

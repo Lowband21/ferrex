@@ -3425,8 +3425,6 @@ dependencies = [
 name = "ferrex-player"
 version = "0.1.2-alpha"
 dependencies = [
- "anyhow",
- "async-trait",
  "chrono",
  "ferrex-core",
  "ferrex-model",
@@ -3436,7 +3434,6 @@ dependencies = [
  "iced",
  "iced_runtime",
  "rand 0.9.3",
- "serde_json",
  "tokio",
  "uuid",
 ]
@@ -3465,7 +3462,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite 0.28.0",
- "urlencoding",
  "uuid",
 ]
 
@@ -3587,7 +3583,6 @@ dependencies = [
 name = "ferrex-player-library"
 version = "0.1.2-alpha"
 dependencies = [
- "anyhow",
  "base64 0.22.1",
  "chrono",
  "eventsource-stream",
@@ -3722,7 +3717,6 @@ dependencies = [
 name = "ferrex-player-settings"
 version = "0.1.2-alpha"
 dependencies = [
- "chrono",
  "ferrex-core",
  "ferrex-model",
  "ferrex-player-api",
@@ -3731,7 +3725,6 @@ dependencies = [
  "hsluv",
  "iced_core",
  "serde",
- "uuid",
 ]
 
 [[package]]
@@ -3773,7 +3766,6 @@ dependencies = [
  "ferrex-player-repository",
  "ferrex-player-search",
  "ferrex-player-settings",
- "ferrex-player-user-admin",
  "ferrex-presentation",
  "ferrex-remote-core",
  "filesize",
@@ -3782,7 +3774,6 @@ dependencies = [
  "getrandom 0.3.4",
  "hdrhistogram",
  "hkdf",
- "hsluv",
  "iced",
  "iced_aw",
  "iced_runtime",
@@ -3826,15 +3817,6 @@ dependencies = [
  "uuid",
  "yoke",
  "zeroize",
-]
-
-[[package]]
-name = "ferrex-player-user-admin"
-version = "0.1.2-alpha"
-dependencies = [
- "ferrex-core",
- "ferrex-player-api",
- "uuid",
 ]
 
 [[package]]

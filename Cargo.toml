@@ -27,7 +27,6 @@ members = [
   "crates/ferrex-player-playback",
   "crates/ferrex-player-search",
   "crates/ferrex-player-settings",
-  "crates/ferrex-player-user-admin",
   "crates/ferrex-model",
   "crates/ferrex-api-types",
   "crates/ferrex-client-core",
@@ -147,10 +146,6 @@ version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-settings]
 path = "crates/ferrex-player-settings"
-version = "0.1.2-alpha"
-
-[workspace.dependencies.ferrex-player-user-admin]
-path = "crates/ferrex-player-user-admin"
 version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-app]

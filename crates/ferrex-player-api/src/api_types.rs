@@ -12,9 +12,8 @@ pub use ferrex_core::api::routes::v1::{
 pub use ferrex_core::api::types::collections::*;
 pub use ferrex_core::api::types::intelligence::*;
 pub use ferrex_core::player_prelude::{
-    AdminUserInfo, ApiResponse, BatchMediaRequest, BatchMediaResponse,
-    ConfirmClaimRequest, ConfirmClaimResponse, CreateLibraryRequest,
-    CreateUserRequest, DemoLibraryStatus, DemoResetRequest, DemoStatus,
+    ApiResponse, BatchMediaRequest, BatchMediaResponse, ConfirmClaimRequest,
+    ConfirmClaimResponse, DemoLibraryStatus, DemoResetRequest, DemoStatus,
     EnhancedMovieDetails, EnhancedSeriesDetails, EpisodeID, EpisodeReference,
     FetchMediaRequest, ImageData, ImageRequest, ImageSize, Library, LibraryId,
     LibraryMediaCache, LibraryMediaResponse, LibraryReference, LibraryType,

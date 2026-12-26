@@ -349,9 +349,9 @@ impl Gallery {
     }
 }
 
-/// What the strip at the bottom pulls up.
+/// What the strip at the bottom pulls up, the latest first.
 fn log(kit: &Kit) -> Element<'_, Message> {
-    let lines = fixtures::LOG.iter().map(|(time, ink, line)| {
+    let lines = fixtures::LOG.iter().rev().map(|(time, ink, line)| {
         let words = iced::widget::row![
             label(kit, *time).size(Type::Small).mono().ink(Ink::Dim),
             label(kit, *line).size(Type::Small).mono().ink(*ink).fill(),
@@ -359,7 +359,7 @@ fn log(kit: &Kit) -> Element<'_, Message> {
         .spacing(kit.px(14.0));
         ruled(kit, words).height(28.0).first().into()
     });
-    scroll(kit, Column::with_children(lines)).from_end().into()
+    scroll(kit, Column::with_children(lines)).into()
 }
 
 /// A short paragraph with a name, as inspectors have them.

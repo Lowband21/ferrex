@@ -4,8 +4,3 @@
 pub mod api;
 pub mod auth;
 pub mod metadata;
-pub mod user_management;
-
-pub use ferrex_player_api::services::{
-    CompatToggles, ServiceBuilder, ServiceRef,
-};

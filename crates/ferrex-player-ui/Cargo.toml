@@ -56,7 +56,6 @@ ferrex-player-metadata = { workspace = true }
 ferrex-player-playback = { workspace = true }
 ferrex-player-search = { workspace = true }
 ferrex-player-settings = { workspace = true }
-ferrex-player-user-admin = { workspace = true }
 
 # Iced
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [
@@ -150,9 +149,6 @@ bytemuck = { version = "1.24", features = ["derive"] }
 
 # Font rendering for SDF atlas generation
 fontdue = "0.9"
-
-# Color space conversions (HSLuv for perceptually uniform colors)
-hsluv = "0.3"
 
 # Advanced caching and concurrency
 dashmap.workspace = true

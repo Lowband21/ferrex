@@ -14,7 +14,6 @@ pub mod player;
 pub mod search;
 pub mod settings;
 pub mod ui;
-pub mod user_management;
 
 use crate::common::{
     messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
@@ -49,7 +48,6 @@ pub struct DomainRegistry {
     pub player: player::PlayerDomain,
     pub settings: settings::SettingsDomain,
     pub ui: ui::UIDomain,
-    pub user_management: user_management::UserManagementDomain,
     pub search: search::SearchDomain,
 }
 
@@ -76,7 +74,6 @@ impl DomainRegistry {
             self.player.handle_event(&event).map(DomainMessage::Player),
             self.settings.handle_event(&event),
             self.ui.handle_event(&event),
-            self.user_management.handle_event(&event),
             into_iced_task(
                 self.search.handle_event(&event).map(DomainMessage::Search),
             ),

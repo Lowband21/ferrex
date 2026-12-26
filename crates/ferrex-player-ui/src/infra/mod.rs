@@ -103,5 +103,3 @@ pub mod profiling {
     feature = "profiling-stats"
 )))]
 pub use self::profiling::PROFILER;
-
-pub use services::{CompatToggles, ServiceBuilder};

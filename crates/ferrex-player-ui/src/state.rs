@@ -25,10 +25,8 @@ use crate::{
             views::virtual_carousel::{CarouselFocus, CarouselRegistry},
             windows::WindowManager,
         },
-        user_management::UserManagementDomainState,
     },
     infra::{
-        ServiceBuilder,
         adapters::AuthManagerAdapter,
         cache::{PlayerDiskImageCache, PlayerDiskImageCacheLimits},
         constants::layout::calculations::ScaledLayout,
@@ -43,8 +41,7 @@ use crate::{
     },
 };
 use ferrex_player_api::{
-    ApiClient, ApiClientAdapter,
-    services::{api::ApiService, user_management::UserAdminApiAdapter},
+    ApiClient, ApiClientAdapter, services::api::ApiService,
 };
 
 use ferrex_core::player_prelude::{
@@ -302,9 +299,6 @@ impl State {
                 }
             };
 
-        // Create service builder/toggles first (used by multiple domains)
-        let service_builder = ServiceBuilder::new();
-
         // RUS-136: Create single ApiClientAdapter instance to share across all domains
         let api_adapter =
             Arc::new(ApiClientAdapter::new(Arc::new(api_client.clone())));
@@ -408,19 +402,6 @@ impl State {
         let settings_state =
             SettingsDomainState::new(auth_service.clone(), api_service.clone());
 
-        let mut user_mgmt_state = UserManagementDomainState {
-            api_service: Some(api_service.clone()),
-            user_admin_service: None,
-            ..Default::default()
-        };
-
-        if service_builder.toggles().prefer_trait_services {
-            let api_arc = std::sync::Arc::new(api_client.clone());
-            let adapter = UserAdminApiAdapter::new(api_arc);
-            user_mgmt_state.user_admin_service =
-                Some(std::sync::Arc::new(adapter));
-        }
-
         let player_domain = PlayerDomain::new(Some(api_service.clone()));
 
         let search_domain = SearchDomain::new_with_metrics(
@@ -442,10 +423,6 @@ impl State {
             settings: crate::domains::settings::SettingsDomain::new(
                 settings_state,
             ),
-            user_management:
-                crate::domains::user_management::UserManagementDomain::new(
-                    user_mgmt_state,
-                ),
             search: search_domain,
         };
 
