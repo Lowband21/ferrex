@@ -834,8 +834,8 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
                 |reply| Outcome::Verified(Box::new(reply)),
             )
         }
-        ConnectionEffect::ClearSession { op, scope, .. } => {
-            clear_session(state, op, scope)
+        ConnectionEffect::ClearSession { op, server, scope } => {
+            clear_session(state, op, &server, scope)
         }
         ConnectionEffect::OpenServerPicker { op, .. } => {
             // The editor that asked opens itself once this op is recorded.
@@ -905,13 +905,23 @@ fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
 }
 
 /// `ClearSession`: a sign-out runs the native sign-out (the server is told,
-/// and its completion shows the login flow); an expired or replaced login is
-/// only forgotten on this device. The lifecycle accepts any result.
+/// and its completion shows the login flow); an expired login is only
+/// forgotten on this device. The lifecycle accepts any result.
 fn clear_session(
     state: &mut State,
     op: OpId,
+    server: &ServerKey,
     scope: ClearScope,
 ) -> Task<DomainMessage> {
+    let cleared = Task::done(message(Message::Done {
+        op,
+        outcome: Outcome::Reported(ConnectionResult::Done),
+    }));
+    // Another server was chosen. By now the services are the ones for it, and
+    // the login that is saved there has to stay.
+    if server_key(&state.server_url).as_ref() != Some(server) {
+        return cleared;
+    }
     let rebuild = if state.direct_connection.is_some() {
         Task::done(DomainMessage::Endpoint(
             crate::endpoint::Message::RestartCurrent,
@@ -919,10 +929,6 @@ fn clear_session(
     } else {
         Task::none()
     };
-    let cleared = Task::done(message(Message::Done {
-        op,
-        outcome: Outcome::Reported(ConnectionResult::Done),
-    }));
     let signing_out = matches!(
         state.connection.state(),
         Some(ConnectionState::SignedOut {

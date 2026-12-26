@@ -775,6 +775,35 @@ async fn c7_unreachable_expired_and_refused_reach_distinct_screens() {
     );
 }
 
+/// Each server has a saved login of its own. By the time the lifecycle ends
+/// the session at the last one, the services are those of the chosen one.
+#[tokio::test]
+async fn choosing_another_server_keeps_the_login_saved_for_it() {
+    let mut host = Host::ready(|_| {}).await;
+    let (opened, picker) = open_picker(&mut host.state);
+    assert!(opened);
+    let picker = settle(&mut host.state, picker);
+    host.run(picker);
+    host.state.server_url = "http://127.0.0.1:9".into();
+    let chosen = server_chosen(&mut host.state);
+    let chosen = settle(&mut host.state, chosen);
+    host.run(chosen);
+    host.until("the chosen server", |state| {
+        matches!(
+            state.connection.state(),
+            Some(ConnectionState::SignedOut {
+                reason: SignedOutReason::ChangedServer,
+                ..
+            })
+        )
+    })
+    .await;
+    // Time for what else follows from the choice.
+    host.pump(Duration::from_millis(300)).await;
+    let auth = host.state.domains.auth.state.auth_service.clone();
+    assert!(auth.load_from_keychain().await.unwrap().is_some());
+}
+
 /// C8: the network returns during the backoff (the network monitor
 /// portal's message): the server is probed at once, before the retry comes
 /// due, and the backoff starts over.

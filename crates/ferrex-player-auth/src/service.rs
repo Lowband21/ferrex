@@ -71,8 +71,8 @@ pub trait AuthService: Send + Sync {
         &self,
     ) -> Result<(), crate::errors::SessionFailure>;
 
-    /// The connection lifecycle's `ClearSession` for a login that expired or
-    /// whose server was replaced (D6): forget it on this device only.
+    /// The connection lifecycle's `ClearSession` for a login that expired
+    /// (D6): forget it on this device only.
     async fn forget_session(&self) -> RepositoryResult<()>;
 
     /// Clear the originating login after a server operation revoked it.

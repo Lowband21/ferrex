@@ -1431,7 +1431,7 @@ impl AuthManager {
     }
 
     /// Forget the stored session on this device without a server sign-out:
-    /// the login expired, or another server was chosen (D6 `ClearSession`).
+    /// the login expired (D6 `ClearSession`).
     pub async fn forget_session(&self) -> AuthResult<()> {
         let _commit = self.session_commit.lock().await;
         self.session_epoch.fetch_add(1, Ordering::SeqCst);
