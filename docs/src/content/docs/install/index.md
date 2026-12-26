@@ -18,7 +18,7 @@ Already have a server? [Connect a player](/start/).
 
 The x86-64 container includes the server, the browser console, FFmpeg and PostgreSQL. Reserve local disk space for `/config`, mount your films and series read-only at `/media` and make TCP port `3000` available to your trusted network. [Direct remote access](/operator/direct-remote-access/) is optional and uses a separate UDP port.
 
-The host needs a few minutes to download and unpack the container image, about 1 GB. Your installation guide explains where to check progress.
+The host needs a few minutes to download the container image, about 700 MB, and unpack it to about 2 GB. Your installation guide explains where to check progress.
 
 ## The first account
 

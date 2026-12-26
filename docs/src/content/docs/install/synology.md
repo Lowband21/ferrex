@@ -30,7 +30,7 @@ Use an x86-64 Synology NAS with DSM 7.2 or later and **Container Manager** insta
        stop_grace_period: 1m
    ```
 
-4. Skip the optional web portal and finish. The progress window shows the NAS downloading and unpacking about 1 GB. Allow a few minutes and look for **Exit Code: 0**.
+4. Skip the optional web portal and finish. The progress window shows the NAS downloading and unpacking about 700 MB. Allow a few minutes and look for **Exit Code: 0**.
 5. Under **Container**, open **ferrex** and then **Log** to see the setup code. Visit `http://NAS_ADDRESS:3000` and [create the first account](/install/#the-first-account).
 
 ## Update

@@ -29,7 +29,7 @@ Use an x86-64 system with Docker-based Apps (TrueNAS 24.10 or later). Choose an 
        stop_grace_period: 1m
    ```
 
-4. Deploy the app. The **pulling images** step can stay at 60% for several minutes while TrueNAS downloads and unpacks about 1 GB. Once the app is running, its log under **Workloads** shows the setup code. Visit `http://NAS_ADDRESS:3000` and [create the first account](/install/#the-first-account).
+4. Deploy the app. The **pulling images** step can stay at 60% for several minutes while TrueNAS downloads and unpacks about 700 MB. Once the app is running, its log under **Workloads** shows the setup code. Visit `http://NAS_ADDRESS:3000` and [create the first account](/install/#the-first-account).
 
 If the download hits the [20-minute timeout](https://github.com/truenas/middleware/blob/master/src/middlewared/middlewared/plugins/apps/compose_utils.py#L69-L75) with **Failed 'up' action**, run `sudo docker pull ghcr.io/lowband21/ferrex-server:latest` in the TrueNAS shell and retry.
 

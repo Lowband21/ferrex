@@ -16,7 +16,7 @@ The [Unraid template](https://github.com/Lowband21/ferrex/blob/main/unraid/ferre
 
 2. On the **Docker** page choose **Add Container**, and then **ferrex** under **Template**.
 3. Under **Media**, choose the share with your films and series. It mounts read-only at `/media`. Keep **Ferrex's folder** on local storage. By default, Ferrex stores the database and settings in `/mnt/user/appdata/ferrex`.
-4. Check that the container account can read the media and write to the app data folder. The template defaults to user `99` and group `100`. Select **Apply**. Keep the page open while Unraid downloads and unpacks about 1 GB. Allow several minutes and wait for **The command finished successfully!**
+4. Check that the container account can read the media and write to the app data folder. The template defaults to user `99` and group `100`. Select **Apply**. Keep the page open while Unraid downloads and unpacks about 700 MB. Allow several minutes and wait for **The command finished successfully!**
 5. Click the container icon. **Logs** shows the setup code, and **WebUI** opens Ferrex. [Create the first account](/install/#the-first-account).
 
 ## Update

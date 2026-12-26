@@ -30,7 +30,7 @@ docker compose up -d
 docker compose logs -f ferrex
 ```
 
-The first download is about 1 GB and can take a few minutes to unpack. Copy the setup code and press Ctrl+C to leave the log. Open [the console](http://localhost:3000) on the host or use the server's LAN address. Create the first administrator, [add a library](https://docs.ferrexmedia.org/operator/libraries/) and [connect a player](https://docs.ferrexmedia.org/start/).
+The first download is about 700 MB and can take a few minutes to unpack. Copy the setup code and press Ctrl+C to leave the log. Open [the console](http://localhost:3000) on the host or use the server's LAN address. Create the first administrator, [add a library](https://docs.ferrexmedia.org/operator/libraries/) and [connect a player](https://docs.ferrexmedia.org/start/).
 
 You can [configure the server](https://docs.ferrexmedia.org/operator/configuration/) in the console or a file. The [settings reference](https://docs.ferrexmedia.org/operator/settings/) lists defaults and environment variables. Ferrex keeps [accounts and libraries on disk](https://docs.ferrexmedia.org/operator/server-folder/) to help recover from a lost database.
 

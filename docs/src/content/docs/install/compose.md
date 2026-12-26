@@ -21,7 +21,7 @@ Use an x86-64 host with Docker Compose. On Windows, [use a managed volume](#dock
    docker compose logs -f ferrex
    ```
 
-   On the first run, Docker shows progress as it downloads and unpacks about 1 GB. This can take several minutes. Look for the code in the log within about a minute of the container starting.
+   On the first run, Docker shows progress as it downloads and unpacks about 700 MB. This can take several minutes. Look for the code in the log within about a minute of the container starting.
 
 4. Open `http://localhost:3000` on the host or use its LAN address. [Create the administrator and add media](/install/#the-first-account).
 
