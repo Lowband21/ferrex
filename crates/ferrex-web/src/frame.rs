@@ -251,6 +251,8 @@ fn question(bench: Bench) -> Element {
             div {
                 class: "dialog",
                 role: "alertdialog",
+                // Whoever presses on its words can still close it with Escape.
+                tabindex: "-1",
                 "aria-modal": "true",
                 "aria-labelledby": "question",
                 onclick: move |event| event.stop_propagation(),

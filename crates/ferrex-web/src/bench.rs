@@ -81,12 +81,14 @@ impl Bench {
         self.state.set(state);
     }
 
-    /// Opens the page that the address names.
+    /// Opens the page that the address names. If it names none, it gets the
+    /// open one, because the way back leads there as well.
     pub fn follow(self) {
-        let wanted = Page::named(&web::place());
         let open = self.desk.peek().page();
-        if let Some(page) = wanted.filter(|page| *page != open) {
-            self.act(Message::Open(page));
+        match Page::named(&web::place()) {
+            None => web::rename(open.name()),
+            Some(page) if page != open => self.act(Message::Open(page)),
+            Some(_) => {}
         }
     }
 

@@ -16,7 +16,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     AddEventListenerOptions, Element, Event, File, HtmlAnchorElement,
     HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent,
-    RequestCredentials, RequestInit, Response, Storage, VisibilityState,
+    RequestCredentials, RequestInit, Response, ScrollIntoViewOptions,
+    ScrollLogicalPosition, Storage, VisibilityState,
 };
 
 /// The time, and how far this place is ahead of UTC.
@@ -97,6 +98,13 @@ pub fn place() -> String {
 pub fn go(place: &str) {
     if let Some(window) = web_sys::window() {
         let _ = window.location().set_hash(place);
+    }
+}
+
+/// The same, without another step on the way back.
+pub fn rename(place: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().replace(&format!("#{place}"));
     }
 }
 
@@ -377,16 +385,26 @@ pub fn follow_the_keyboard() {
 
 /// The keyboard came to a control. Tab leads on from what the details cover.
 fn arrive(control: HtmlElement) {
-    if let Used::Tab { back } = USED.get()
-        && is_covered(&control)
-    {
-        pass(&control, back);
-        return;
+    if let Used::Tab { back } = USED.get() {
+        show(&control);
+        if is_covered(&control) {
+            pass(&control, back);
+            return;
+        }
     }
     HOLDERS.with_borrow_mut(|holders| {
         holders.retain(|one| one.is_connected() && *one != control);
         holders.push(control);
     });
+}
+
+/// Brings all of a control into view. For one that gets the keyboard, WebKit
+/// is content with a narrow part of it.
+fn show(control: &Element) {
+    let way = ScrollIntoViewOptions::new();
+    way.set_block(ScrollLogicalPosition::Nearest);
+    way.set_inline(ScrollLogicalPosition::Nearest);
+    control.scroll_into_view_with_scroll_into_view_options(&way);
 }
 
 /// Leads the keyboard on from a control to the next one that can be seen.
@@ -475,12 +493,17 @@ pub fn lies_over() -> bool {
     sheet().is_some()
 }
 
-/// Whether the details lie over all of a control.
+/// Whether the details lie over a control, or leave only an edge of it that
+/// nobody would notice.
 fn is_covered(control: &Element) -> bool {
-    let left = |one: &Element| one.get_bounding_client_rect().left();
+    const EDGE: f64 = 16.0;
     lies_in(control, ".work")
         && !lies_in(control, ".details")
-        && sheet().is_some_and(|sheet| left(control) >= left(&sheet))
+        && sheet().is_some_and(|sheet| {
+            let control = control.get_bounding_client_rect();
+            let sheet = sheet.get_bounding_client_rect();
+            sheet.left() - control.left() < control.width().min(EDGE)
+        })
 }
 
 fn find(id: &str) -> Option<HtmlElement> {

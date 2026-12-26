@@ -238,7 +238,7 @@ pub fn SignIn(away: State) -> Element {
                 // The way to the first film comes first, whatever page the
                 // address names.
                 if new {
-                    web::go(Page::default().name());
+                    web::rename(Page::default().name());
                 }
                 bench.welcome(State::In(person));
             }
