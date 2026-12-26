@@ -6,7 +6,7 @@ use iced::Task;
 use uuid::Uuid;
 
 use crate::common::messages::DomainMessage;
-use crate::domains::auth::types::AuthenticationFlow;
+use crate::domains::auth::{storage::AuthStorage, types::AuthenticationFlow};
 use crate::infra::service_registry::init_registry;
 use crate::state::{InterfaceMode, State};
 
@@ -40,18 +40,8 @@ impl AppConfig {
     }
 
     pub fn from_environment() -> Self {
-        // Prefer http by default during local development to avoid TLS surprises.
-        // Rationale: release builds do not accept self-signed TLS; http avoids connection failures.
-        let raw = std::env::var("FERREX_SERVER_URL")
-            .ok()
-            .or_else(|| {
-                crate::domains::auth::storage::AuthStorage::new()
-                    .ok()
-                    .and_then(|store| {
-                        store.load_selected_endpoint().ok().flatten()
-                    })
-            })
-            .unwrap_or_else(|| "http://localhost:3000".to_string());
+        let store = AuthStorage::new().ok();
+        let raw = first_server(given_address(), store.as_ref());
         let server_url = sanitize_server_url(&raw);
         let tenfoot_mode = tenfoot_mode_requested();
 
@@ -139,6 +129,29 @@ impl AppConfig {
         self.tenfoot_mode = enabled;
         self
     }
+}
+
+/// The server that this computer is set up for, such as by NixOS.
+fn given_address() -> Option<String> {
+    let given = std::env::var("FERREX_SERVER_URL").ok();
+    given.filter(|address| !address.trim().is_empty())
+}
+
+/// The server to start with. One that was chosen in the player goes before
+/// the one that the computer is set up for.
+fn first_server(given: Option<String>, store: Option<&AuthStorage>) -> String {
+    let chosen = |store: &AuthStorage| {
+        store
+            .load_selected_endpoint(given.as_deref())
+            .ok()
+            .flatten()
+    };
+    // Prefer http by default during local development to avoid TLS surprises.
+    // Rationale: release builds do not accept self-signed TLS; http avoids connection failures.
+    store
+        .and_then(chosen)
+        .or(given)
+        .unwrap_or_else(|| "http://localhost:3000".to_string())
 }
 
 fn sanitize_server_url(input: &str) -> String {
@@ -334,6 +347,28 @@ mod tests {
 
         assert!(config.tenfoot_enabled());
         assert_eq!(config.interface_mode(), InterfaceMode::TenFoot);
+    }
+
+    #[test]
+    fn chosen_server_goes_before_the_one_of_the_computer() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("auth_cache.enc");
+        let store = AuthStorage::with_cache_path(path);
+        let first = |given: Option<&str>| {
+            first_server(given.map(Into::into), Some(&store))
+        };
+        assert_eq!(first(None), "http://localhost:3000");
+        let given = Some("https://home.test");
+        assert_eq!(first(given), "https://home.test");
+        let chosen = "https://chosen.test";
+        store.save_selected_endpoint(chosen, given).unwrap();
+        assert_eq!(first(given), chosen);
+        assert_eq!(first(None), chosen);
+        assert_eq!(first(Some("https://moved.test")), "https://moved.test");
+        assert_eq!(
+            first_server(given.map(Into::into), None),
+            "https://home.test"
+        );
     }
 
     #[test]

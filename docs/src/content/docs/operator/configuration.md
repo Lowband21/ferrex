@@ -83,7 +83,7 @@ Ferrex listens on TCP port `3000` by default. Restrict plain HTTP to a trusted n
 
 Set **Network → Web address** to the URL you can open from another device, such as `https://films.example.org`. This tells phones and alerts where to find the console. It does not expose a port or set up HTTPS. Away from home, use a VPN or a reachable HTTPS endpoint.
 
-The setting [`network.address`](/operator/settings/#networkaddress) accepts `FERREX__NETWORK__ADDRESS` or `FERREX_SERVER_URL`. Loopback addresses like `http://localhost:3000` count as unset for this purpose. The desktop player reads `FERREX_SERVER_URL` from its own environment.
+The setting [`network.address`](/operator/settings/#networkaddress) accepts `FERREX__NETWORK__ADDRESS` or `FERREX_SERVER_URL`. Loopback addresses like `http://localhost:3000` count as unset for this purpose. The desktop player reads `FERREX_SERVER_URL` from its own environment and starts with that server. If you choose another one in the player, it keeps that choice for as long as the variable stays the same.
 
 To serve HTTPS from Ferrex, point `TLS_CERT_PATH` and `TLS_KEY_PATH` at readable PEM files for the certificate chain and private key. Restart after changing either file. Behind a reverse proxy, keep the backend reachable only through the proxy before turning on `TRUST_PROXY_HEADERS`. See [network settings](/operator/settings/#network) and [sign-in limits](/operator/auth-security/#limits-on-guessing).
 

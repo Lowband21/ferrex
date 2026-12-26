@@ -198,7 +198,11 @@ fn replace_endpoint(
     replacement.skip_stored_session = !selection.restore_session;
     replacement.endpoint.error = AuthStorage::new()
         .and_then(|storage| {
-            storage.save_selected_endpoint(&selection.destination)
+            let given = super::given_address();
+            storage.save_selected_endpoint(
+                &selection.destination,
+                given.as_deref(),
+            )
         })
         .err()
         .map(|_| "Server changed. Address not saved.".into());

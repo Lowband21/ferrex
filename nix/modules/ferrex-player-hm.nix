@@ -16,7 +16,7 @@ in
     serverUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Optional URL of the ferrex server.";
+      description = "The server the player starts with. Another one chosen in the player counts for as long as this stays the same.";
     };
 
     settings = lib.mkOption {

@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
         )?)?;
     let origin = "https://ferrex.example.ts.net:8443";
     let storage = AuthStorage::new()?;
-    storage.save_selected_endpoint(origin)?;
+    storage.save_selected_endpoint(origin, None)?;
     let manager = AuthManager::new(ApiClient::new(origin.into()));
     let result = manager
         .authenticate_device(

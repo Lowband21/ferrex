@@ -59,6 +59,15 @@ const ARGON2_MEM_COST: u32 = 64 * 1024; // 64 MB
 const ARGON2_TIME_COST: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 4;
 
+/// The server that was chosen in the player, and the address that the
+/// computer was set up for at that time.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Selected {
+    Server(u32, String),
+    InsteadOf(u32, String, String),
+}
+
 /// Encrypted auth data with metadata
 #[derive(Debug, Serialize, Deserialize)]
 struct EncryptedAuthData {
@@ -334,8 +343,13 @@ impl AuthStorage {
             .join("selected_endpoint.json")
     }
 
-    /// A small local startup preference, unrelated to credentials or recovery.
-    pub fn load_selected_endpoint(&self) -> Result<Option<String>> {
+    /// The server that was chosen in the player. `given` is the address that
+    /// this computer is set up for. Once that is another one than at the time
+    /// of the choice, the choice is out of date.
+    pub fn load_selected_endpoint(
+        &self,
+        given: Option<&str>,
+    ) -> Result<Option<String>> {
         let path = self.selected_endpoint_path();
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
@@ -350,22 +364,35 @@ impl AuthStorage {
         if bytes.len() > 65536 {
             anyhow::bail!("Saved server address is invalid");
         }
-        let (version, endpoint): (u32, String) =
-            serde_json::from_slice(&bytes)?;
-        if version != 1 {
-            anyhow::bail!("Saved server address version is unsupported");
+        let selected: Selected = serde_json::from_slice(&bytes)?;
+        let (endpoint, then) = match selected {
+            Selected::Server(1, endpoint) => (endpoint, None),
+            Selected::InsteadOf(2, endpoint, then) => (endpoint, Some(then)),
+            _ => anyhow::bail!("Saved server address version is unsupported"),
+        };
+        let address = ferrex_player_api::ApiClient::normalize_profile;
+        let given = given.and_then(|given| address(given).ok());
+        if given.is_some() && given != then.and_then(|then| address(&then).ok())
+        {
+            return Ok(None);
         }
-        Ok(Some(ferrex_player_api::ApiClient::normalize_profile(
-            &endpoint,
-        )?))
+        Ok(Some(address(&endpoint)?))
     }
 
     /// Synchronous publication serializes selections in the single root update.
     /// No queued earlier selection can overwrite a later selected endpoint.
-    pub fn save_selected_endpoint(&self, endpoint: &str) -> Result<()> {
+    pub fn save_selected_endpoint(
+        &self,
+        endpoint: &str,
+        given: Option<&str>,
+    ) -> Result<()> {
         use std::io::Write;
-        let endpoint =
-            ferrex_player_api::ApiClient::normalize_profile(endpoint)?;
+        let address = ferrex_player_api::ApiClient::normalize_profile;
+        let endpoint = address(endpoint)?;
+        let selected = match given.and_then(|given| address(given).ok()) {
+            Some(given) => Selected::InsteadOf(2, endpoint, given),
+            None => Selected::Server(1, endpoint),
+        };
         let path = self.selected_endpoint_path();
         let parent = path
             .parent()
@@ -381,7 +408,7 @@ impl AuthStorage {
                 options.mode(0o600);
             }
             let mut file = options.open(&tmp)?;
-            file.write_all(&serde_json::to_vec(&(1u32, endpoint))?)?;
+            file.write_all(&serde_json::to_vec(&selected)?)?;
             file.sync_all()?;
             drop(file);
             std::fs::rename(&tmp, &path)?;
@@ -1226,16 +1253,40 @@ mod endpoint_tests {
         assert!(!b.is_auto_login_enabled(&user).await.unwrap_or(false));
         let recovery = tmp.path().join("old-operation.json");
         std::fs::write(&recovery, b"original uuid and body").unwrap();
-        root.save_selected_endpoint("https://server.test/Ferrex")
+        root.save_selected_endpoint("https://server.test/Ferrex", None)
             .unwrap();
-        root.save_selected_endpoint("localhost:3000/api/v1")
+        root.save_selected_endpoint("localhost:3000/api/v1", None)
             .unwrap();
         assert_eq!(
-            root.load_selected_endpoint().unwrap().as_deref(),
+            root.load_selected_endpoint(None).unwrap().as_deref(),
             Some("http://localhost:3000")
         );
         assert_eq!(std::fs::read(recovery).unwrap(), b"original uuid and body");
         assert!(a.is_auto_login_enabled(&user).await.unwrap());
+    }
+
+    #[test]
+    fn chosen_server_stays_until_the_computer_is_set_up_for_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(AUTH_CACHE_FILE);
+        let store = AuthStorage::with_cache_path(path);
+        let (old, new) = ("https://old.test", "https://new.test");
+        let chosen = "https://chosen.test";
+        let loaded = |given| store.load_selected_endpoint(given).unwrap();
+        assert_eq!(loaded(Some(old)), None);
+        store.save_selected_endpoint(chosen, Some(old)).unwrap();
+        for given in [None, Some(old), Some("https://OLD.test:443/")] {
+            assert_eq!(loaded(given).as_deref(), Some(chosen), "{given:?}");
+        }
+        assert_eq!(loaded(Some(new)), None);
+        // Nobody can start with this one.
+        assert_eq!(loaded(Some("ftp://old.test")).as_deref(), Some(chosen));
+        // Older versions of the player only know this form.
+        store.save_selected_endpoint(chosen, None).unwrap();
+        let saved = std::fs::read_to_string(store.selected_endpoint_path());
+        assert_eq!(saved.unwrap(), r#"[1,"https://chosen.test"]"#);
+        assert_eq!(loaded(None).as_deref(), Some(chosen));
+        assert_eq!(loaded(Some(old)), None);
     }
 }
 
@@ -1269,10 +1320,10 @@ mod direct_profile_tests {
                 .await
                 .unwrap_or(false)
         );
-        root.save_selected_endpoint(&descriptor.to_link().unwrap())
+        root.save_selected_endpoint(&descriptor.to_link().unwrap(), None)
             .unwrap();
         assert_eq!(
-            root.load_selected_endpoint().unwrap().unwrap(),
+            root.load_selected_endpoint(None).unwrap().unwrap(),
             descriptor.to_link().unwrap()
         );
         descriptor.endpoint_key = "cd".repeat(32);
