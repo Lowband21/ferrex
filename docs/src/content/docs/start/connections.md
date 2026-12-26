@@ -6,30 +6,58 @@ sidebar:
   label: Explore connections
 ---
 
-Open a movie, series, episode or [collection](/start/collections/). Starting from a season uses the whole series.
+Use a recent player and server with Connections. Open a movie, series, episode or [collection](/start/collections/). Starting from a season uses the whole series.
 
 - **Desktop** — Choose **Connections** in the header. In **TV mode**, look in the sidebar.
 - **Android phone** — Tap **Connections** on the title page. For a collection, open **More actions → Connections**.
 - **Android TV** — Choose **Connections** in the sidebar.
+- **iPhone** — In a [signed build](/start/players/#phone-and-tv), tap **Connections** at the top of a title page or in an open collection.
 
 Ferrex looks for links in the libraries you can see. It uses the server’s credits and other metadata, so it works without a model provider. Choose **Details** to open a title or **Back** to retrace your steps.
 
 ## Where else have these two worked together?
 
-1. Open a film they were both in and choose **Connections → Cast & crew**. Search by name or job.
+1. Open a film they both worked on and choose **Connections → Cast & crew**. Search by name or job.
 2. Choose **Worked with…** beside the first person. Find the second person and choose **Find shared work**.
 3. The film you started with is left out. Choose **Include starting work** to bring it back.
+4. Check the role beside each name. If you want other films with the same actor and director, choose **Cast** for one and **Director** for the other. To change a job, select the person’s name and role. Choose **Any role** to widen the search.
 
 To see one person’s work, choose **All credits** under **Cast & crew**. Episode credits appear separately from series credits. If a guest star is missing, try the episode itself.
 
+## Trace a chain of credits
+
+To start with someone outside the cast of the film you have open, choose **Add a title or person**, search for a name and choose **Start with this person**. Choose **Find a collaborator or title** to look for the second person. In the desktop player’s TV mode, **Keyboard** opens a letter grid. Use the directional buttons to type and select **Go** to search.
+
+Choose **Find shared work** for two people, then **Trace credits** to see a shortest chain between them. You can also trace two titles or a title and a person. Read the cards below the chain to see the evidence. If someone directed one film and acted in the next, their card says *Director → Cast*. Each film lists the people who connect it to the rest of the path.
+
+Try **Find a path without this** on a step to look for another route. Choose **Restore skipped links** to bring those options back. A series credit alone doesn’t establish a shared episode. Only a film or a specific episode, including its guest credits, can join two people on a path. A shared credit doesn’t establish that two people shared a scene.
+
 ## Find a film for two people
 
-Start with one viewer’s pick. In **Connections**, choose **Add a title or person**, search for the other pick and choose **Find a film between**. Read what each suggestion has in common with your choices. Use **Filters → Hide watched** to narrow the list.
+Start with one viewer’s pick. In **Connections**, choose **Add a title or person**, search for the other pick and choose **Find a film between**. Read what each suggestion has in common with your choices. Use **Filters → Hide watched** to narrow the list. Ferrex checks the signed-in viewer’s history. The other viewer only needs to pick a title.
 
-Choose **Trace credits** to see how two titles or two people connect through other work. Try **Find a path without this** on a step to look for another route.
+For example, a film might have the first pick’s cinematographer and an actor from the second. A strong match on just one side won’t qualify. A broad idea like an investigation needs a second clue from the same pick. Look for two subjects joined by a plus sign. You can choose the pair to see what else fits both clues. **Common ground** shows a different possibility, where all three films share one connection. **People in common** lists credits shared by the two original choices.
+
+Have two hours? Choose **Filters → 120 min**. A time limit requires a film of known length. Ferrex prefers the file’s duration and rounds up to whole minutes. If no film qualifies, try a longer time or **Clear filters**. Credits and paths remain available with any time limit.
+
+## Find patterns in a collection
+
+Choose **Connections** on a collection with several films or series. Ferrex compares the collection with the rest of your available library. You might find that two of three films here share a subject that appears in only two of the other hundred films in your library. The suggestions leave out titles already in the collection. Use **Details** to open a suggestion and the usual [collection controls](/start/collections/) to add it. Exploring alone leaves your collection unchanged.
 
 ## Keep a reason you like
 
+A film can belong to several groups. An editor might work with the same director on several films and share a subject with a different group of titles. Select **See all matches** to explore a connection. If the pair is an editor and a director, choose the button that keeps just the editor to find their work with other directors.
+
+- **Explore** starts again from the suggested title.
+- **Keep this reason** changes the starting title while keeping the connection.
+- **Skip this reason** leaves out titles with that connection for this search.
+- **Filters → Outside these genres** can take a theme somewhere unexpected. A night shift might lead from science fiction to a thriller.
+- **Filters → Skip known franchise matches** can help if you keep seeing sequels.
+
 When a group of matches interests you, choose **Follow this reason**. Return to **Connections → Following** and choose **Find titles** to see matches as the library grows. Choose **Unfollow** to remove the reason. You can explore with a PIN, but following or unfollowing requires a full sign-in.
 
-If matches look wrong, check the filters and ask the server administrator to [check the title’s match](/operator/libraries/#correct-a-match).
+## When a connection is missing
+
+The credit counts at the bottom show how many available titles have recorded credits. A film’s cast list can still be incomplete. Copies with the same provider identity count once. **Different directors** and **Outside these genres** need director or genre information for both the starting titles and the suggested title. Clear a filter if those details are missing.
+
+Ferrex can suggest themes from keywords or English descriptions. These suggestions can be wrong. A theme never supplies a step in a credit path. If matches look wrong, check the filters and ask the server administrator to [check the title’s match](/operator/libraries/#correct-a-match).

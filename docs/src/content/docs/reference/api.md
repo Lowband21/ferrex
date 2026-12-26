@@ -30,7 +30,7 @@ The [collections contract](https://github.com/Lowband21/ferrex/blob/main/docs/co
 
 ### Explore connections
 
-For a walkthrough in the player, see [Explore connections](/start/connections/).
+For a walkthrough in the player, see [Explore connections](/start/connections/). For request examples, ranking and access checks, see the [media connections API](/developer/connections/).
 
 Send a [`ConnectionRequest`](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-api-types/src/api/types/connections.rs) with a work, person or collection as `source`. The server can find shared credits, trace paths between people, suggest a film between two choices or explain patterns in a collection. It uses the local catalog and the viewer's library access. These requests work without a model provider.
 

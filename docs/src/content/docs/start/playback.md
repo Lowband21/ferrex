@@ -8,7 +8,7 @@ sidebar:
 
 To pick up a film, open **Continue Watching** on Home. To find something new, browse a library or open **Search** and type a title or a person's name. Look under **Series** for episodes matching a title, number or credit.
 
-On desktop and Android, [open Connections](/start/connections/) to find other work by the cast or compare two picks.
+On desktop, Android and iPhone, [open Connections](/start/connections/) to find other work by the cast or compare two picks.
 
 ## Play or resume
 

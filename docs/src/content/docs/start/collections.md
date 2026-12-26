@@ -15,6 +15,8 @@ Use a collection to keep films or series together. For example, keep a list of s
 
 When editing a manual collection on desktop, switch to **Saved order** and clear the title filter to move entries. Review your changes before saving.
 
+To see what’s distinctive about a collection and find more titles like it, [explore its connections](/start/connections/#find-patterns-in-a-collection). This uses the library’s existing metadata and works without a model provider.
+
 ## Build a collection from an idea
 
 This option depends on the server's [discovery settings](/developer/semantic-discovery/#provider-settings). Ordinary [title search](/start/playback/) works independently.
