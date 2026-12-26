@@ -16,6 +16,7 @@ internal data class HomePresentationActions(
     val onPlay: ((rowKey: String, itemKey: String) -> Unit)? = null,
     val onOpenRow: ((rowKey: String) -> Unit)? = null,
     val onManage: (() -> Unit)? = null,
+    val onConnections: ((rowKey: String, itemKey: String, target: MediaRouteArgs) -> Unit)? = null,
 )
 
 /** Ephemeral action capture. It is never persisted or treated as a playback credential. */

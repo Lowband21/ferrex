@@ -58,8 +58,11 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     private fun dialog(): android.app.Dialog? = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
 
-    fun settle() {
-        repeat(FRAMES) {
+    fun settle() = advanceFrames(FRAMES)
+
+    /** Draw a particular point in an animation using the same layout and frame clock. */
+    fun advanceFrames(count: Int) {
+        repeat(count) {
             Snapshot.sendApplyNotifications()
             // Animations follow the frame clock; delays follow the test scheduler. Both advance a frame.
             dispatcher.scheduler.advanceTimeBy(FRAME_MILLIS)
@@ -101,6 +104,16 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         settle()
     }
 
+    /** A remote holds its activation key, then releases over the same card. */
+    fun hold(code: Int) {
+        val target: android.view.Window.Callback = dialog() ?: activity.get()
+        val start = android.os.SystemClock.uptimeMillis()
+        val release = start + android.view.ViewConfiguration.getLongPressTimeout() + 10L
+        target.dispatchKeyEvent(KeyEvent(start, start, KeyEvent.ACTION_DOWN, code, 0))
+        target.dispatchKeyEvent(KeyEvent(start, release, KeyEvent.ACTION_UP, code, 0))
+        settle()
+    }
+
     /** Taps the control tagged [tag], which must be on screen and enabled. */
     fun tap(tag: String) {
         val node = nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
@@ -138,6 +151,9 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } &&
             node.size.height > 0 && node.boundsInRoot.height >= node.size.height - 1 && node.boundsInRoot.top >= 0f
     }
+
+    /** Sample the final frame, including any clipping applied after layout. */
+    fun pixel(x: Int, y: Int): Int = screen.getPixel(x, y)
 
     /** Writes what the television shows when FERREX_TV_CAPTURE_DIR names a folder. */
     fun picture(name: String) {

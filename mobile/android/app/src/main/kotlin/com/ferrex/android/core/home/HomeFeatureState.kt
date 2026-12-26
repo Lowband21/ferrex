@@ -117,6 +117,23 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             row: String, item: String, captured: MediaRouteArgs): Boolean =
             open(controller, session, repository, row, item, allowColdDetails = true)?.copy(libraryId = null) == captured.copy(libraryId = null)
 
+        /** A Home read can use the authorized work before a reference supplies its library.
+         * Retained rows from a refresh or a different session cannot start that read. */
+        fun isCurrentConnection(
+            controller: HomeController?, session: SignedInSession, scope: ServerCacheScope,
+            row: String, key: String, route: MediaRouteArgs,
+        ): Boolean {
+            val grant = ContentAccessAuthority.snapshot(scope) ?: return false
+            val snapshot = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return false
+            val home = snapshot.home ?: return false
+            return snapshot.status == HomeStatus.Ready && session.user.id == grant.accountId &&
+                ServerCacheScope.canonicalizeServerUrl(session.serverUrl) == scope.canonicalServerUrl &&
+                home.server_id == grant.serverId && home.authority.policy_revision == grant.policyRevision &&
+                home.authority.corpus_revision == grant.corpusRevision &&
+                route.libraryId?.let { ContentAccessAuthority.permits(scope, it) } != false &&
+                isCurrentDetails(controller, session, null, row, key, route)
+        }
+
         fun openRow(controller: HomeController?, session: SignedInSession, rowKey: String): HomeRowDestination? {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return null
             if (state.status != HomeStatus.Ready) return null

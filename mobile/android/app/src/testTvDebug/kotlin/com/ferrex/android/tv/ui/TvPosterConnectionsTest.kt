@@ -1,0 +1,200 @@
+package com.ferrex.android.tv.ui
+
+import android.app.Application
+import android.view.KeyEvent.KEYCODE_BACK
+import android.view.KeyEvent.KEYCODE_DPAD_CENTER
+import android.view.KeyEvent.KEYCODE_DPAD_DOWN
+import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+import android.view.KeyEvent.KEYCODE_MENU
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.browse.BrowseViewMode
+import com.ferrex.android.core.browse.HomeLibraryTab
+import com.ferrex.android.core.browse.LibraryMediaCard
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.contentaccess.verifiedTestScope
+import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.search.*
+import com.ferrex.android.tv.ui.foundation.RememberTvFocusEntry
+import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.tv.ui.foundation.cancelTvFocusEntryOnNavigation
+import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.connections.ConnectionDialog
+import com.ferrex.android.ui.connections.ConnectionEntry
+import com.ferrex.android.ui.connections.ConnectionPosters
+import com.ferrex.android.ui.theme.FerrexTheme
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, qualifiers = "w960dp-h540dp-land-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class TvPosterConnectionsTest {
+    @Test
+    fun wideBrowseCanTurnOverPlayAndReturnToTheSamePlayTarget() {
+        val library = "00000000-0000-4000-8000-000000000002"
+        val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
+        val posters = ConnectionPosters(library)
+        val focus = TvFocusRestorer("browse")
+        val grid = LazyGridState()
+        val played = mutableListOf<LibraryMediaCard>()
+        val connections = mutableListOf<LibraryMediaCard>()
+        RenderedScreen {
+            FerrexTheme {
+                RememberTvFocusEntry(focus)
+                Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas).padding(22.dp)) {
+                    TvBrowseMediaGrid(posters.cards, BrowseViewMode.Wide, posters.images, posters.loader,
+                        scope, focus, grid, true, onSelect = { error("Details") }, presentation = { null },
+                        onPlay = { played.add(it) }, playable = { true }, playLabel = { "Play" },
+                        onConnections = { connections.add(it) })
+                }
+            }
+        }.use { screen ->
+            val play = screen.focused()
+            assertTrue(play.orEmpty().startsWith("Play Arrival"))
+            screen.picture("design-browse-tv")
+            screen.hold(KEYCODE_DPAD_CENTER)
+            assertTrue(screen.visible("Connections"))
+            screen.picture("design-browse-tv-turn")
+            screen.press(KEYCODE_BACK)
+            assertFalse(screen.visible("Connections"))
+            assertEquals(play, screen.focused())
+            assertTrue(played.isEmpty() && connections.isEmpty())
+            screen.press(KEYCODE_MENU, KEYCODE_DPAD_CENTER)
+            assertEquals(posters.cards.first(), connections.single())
+            assertTrue(played.isEmpty())
+            assertEquals(play, screen.focused())
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals(posters.cards.first(), played.single())
+        }
+    }
+
+    private fun RenderedScreen.showsReverse(title: String): Boolean =
+        (visible("Connections") || visible("Explore")) && nodes().any { node ->
+            "Connections for $title" in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+        }
+
+    @Test
+    fun okStillOpensDetailsAndBothMenuAndHoldCanTurnAPoster() {
+        val library = "00000000-0000-4000-8000-000000000002"
+        val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
+        val posters = ConnectionPosters(library)
+        val visit = TvHomeVisitRetention()
+        val restorer = visit.focus
+        val rows = mutableIntStateOf(TvUiScaleReferenceRows)
+        val session = posters.session(scope)
+        val details = mutableListOf<String>()
+        val requests = mutableListOf<JsonObject>()
+        val grant = requireNotNull(ContentAccessAuthority.snapshot(scope)).connectionAuthority()
+        val reader = ConnectionReader(object : MediaSearchTransport {
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("Search")
+            override suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> {
+                requests.add(request)
+                return ApiResult.Success(posters.suggestions(request, grant))
+            }
+        })
+        val entry = ConnectionEntry(scope, reader, 1uL, null, mutableStateMapOf()) { true }
+        val actions = posters.actions(entry) { _, key -> details.add(key) }
+        RenderedScreen {
+            FerrexTheme {
+                val header = remember { FocusRequester() }
+                posters.HomeBackground {
+                    TvUiScaled(rows.intValue) {
+                        Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(restorer)) {
+                            TvNavigationShell("home", "Home", enabled = true, modalVisible = entry.visible, headerFocus = header,
+                                onDestination = {}, onDiagnostics = {}, channelsEnabled = true, homeFocusRestorer = restorer) { padding ->
+                                TvUnscaled {
+                                    TvHomeContent(
+                                        state = session, repositoryState = null, homeFeature = posters.home,
+                                        movieLibraryInfos = emptyList(), seriesLibraryInfos = emptyList(),
+                                        movieLibraries = emptyList(), seriesLibraries = emptyList(),
+                                        selectedTab = HomeLibraryTab.Movies, onSelectedTab = {}, selectedMovieLibraryId = null,
+                                        selectedSeriesLibraryId = null, selectedMovieInfo = null, selectedSeriesInfo = null,
+                                        onSelectedMovieLibrary = {}, onSelectedSeriesLibrary = {}, imageResolutions = posters.images,
+                                        imageLoader = posters.loader, scope = scope, focusRestorer = restorer, searchAvailable = true,
+                                        playbackNotice = null, connectionStatus = posters.health, onRetryContinueWatching = {},
+                                        onRetryConnection = {}, onOpenSearch = {}, onOpenGrid = {}, onOpenDetail = {},
+                                        onRetryLibraries = {}, onSyncSelected = {}, onClearSelected = {}, onClearAll = {},
+                                        onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
+                                        contentPadding = padding, homeActions = actions, homeHeaderKeys = tvHomeHeaderKeys(true),
+                                        scrollState = visit.scroll, railStates = visit.rails,
+                                    )
+                                }
+                            }
+                        }
+                        ConnectionDialog(entry, true, posters.images, posters.loader) { error("Unexpected Details") }
+                    }
+                }
+            }
+        }.use { screen ->
+            fun nextFilmLeft() = screen.nodes().filter { node ->
+                node.config.getOrNull(SemanticsProperties.TestTag) != null &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains("Blade Runner 2049") }
+            }.minBy { it.boundsInRoot.top }.boundsInRoot.left
+
+            val neighbor = nextFilmLeft()
+            screen.picture("design-home-tv")
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals(posters.cards.first().stableKey, details.single())
+            screen.press(KEYCODE_MENU)
+            screen.picture("design-home-tv-turn")
+            assertTrue(screen.showsReverse("Arrival"))
+            assertEquals(neighbor, nextFilmLeft(), 1f)
+            assertTrue(screen.visible("Arrival"))
+            screen.press(KEYCODE_DPAD_RIGHT)
+            assertFalse(screen.visible("Explore") || screen.visible("Connections"))
+            assertTrue(requests.isEmpty())
+            val selected = requireNotNull(restorer.restorationState.lastTarget(restorer.screen))
+            screen.hold(KEYCODE_DPAD_CENTER)
+            assertTrue(screen.showsReverse("Blade Runner 2049"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-blade-runner")
+            val origin = requireNotNull(connectionOrigin(posters.cards[1].route, null))
+            assertEquals(origin["source"], requests.single()["source"])
+            assertTrue(screen.visible("Denis Villeneuve"))
+            assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
+            screen.press(KEYCODE_BACK)
+            assertFalse(entry.visible)
+            assertEquals(1, details.size)
+            assertEquals(selected, restorer.restorationState.lastTarget(restorer.screen))
+            assertTrue(screen.focused().orEmpty().contains("Blade Runner 2049"))
+            screen.picture("design-home-tv-return")
+
+            // The largest TV setting leaves room for a single scrolling column.
+            rows.intValue = 2
+            screen.press(KEYCODE_MENU, KEYCODE_DPAD_CENTER)
+            assertEquals("Back", screen.focused())
+            assertTrue(screen.visible("Blade Runner 2049"))
+            screen.picture("design-tv-two-rows")
+            repeat(8) {
+                if (!screen.focused().orEmpty().contains("Details, Arrival")) screen.press(KEYCODE_DPAD_DOWN)
+            }
+            assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
+            screen.picture("design-tv-two-rows-focused")
+            screen.press(KEYCODE_BACK)
+            assertFalse(entry.visible)
+            assertEquals(2, requests.size)
+            assertEquals(1, details.size)
+        }
+    }
+}

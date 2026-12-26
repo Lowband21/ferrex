@@ -1,9 +1,12 @@
 package com.ferrex.android.ui.connections
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -11,27 +14,29 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import com.ferrex.android.ui.components.BrowseIcon
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
 import com.ferrex.android.core.browse.MediaRouteArgs
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.detail.DetailLoadResult
+import com.ferrex.android.core.home.HomeController
+import com.ferrex.android.core.home.HomeFeatureState
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.ServerCacheScope
-import com.ferrex.android.core.mediaart.MediaArtObject
-import com.ferrex.android.core.mediaart.MediaArtRequest
 import com.ferrex.android.core.search.*
-import com.ferrex.android.ui.components.FerrexMediaArt
 import com.ferrex.android.ui.components.RemoteDialogFocus
 import com.ferrex.android.ui.theme.ModernBrowseTheme as Colors
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -39,23 +44,47 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** Only requests survive a trip to Details. Never store results or pending writes across accounts. */
+/** Retain only the route, a cover key and reading position across a visit to Details. */
 internal class ConnectionEntry(
     val scope: ServerCacheScope,
     val reader: ConnectionReader,
     val frame: ULong,
-    val source: JsonObject,
+    val source: JsonObject?,
     private val trails: MutableMap<ULong, ConnectionTrail>,
     private val admitted: () -> Boolean,
 ) {
+    private var retired = false
+    fun retire() { retired = true }
     var images by mutableStateOf(emptySet<ImageRequestKey>())
-    val trail: ConnectionTrail? get() = trails[frame]?.takeIf { it.root == source }
+    val trail: ConnectionTrail? get() = trails[frame]?.takeIf { source == null || it.root == source }
     val visible get() = trail != null
-    fun current() = admitted() && ContentAccessAuthority.isCurrent(scope)
-    fun open() {
-        if (!current()) return
+    fun current() = !retired && admitted() && ContentAccessAuthority.isCurrent(scope)
+    fun open() { source?.let { start(it, null) } }
+
+    fun openPoster(route: MediaRouteArgs, cover: ImageRequestKey? = null, backdrop: ImageRequestKey? = null) {
+        if (source != null || route.libraryId?.let { ContentAccessAuthority.permits(scope, it) } != true) return
+        connectionOrigin(route, null)?.let { start(it, cover, backdrop) }
+    }
+
+    /** A Home occurrence has an authorized work ID even before its library cache arrives.
+     * A read needs just that ID. Opening a result still requires a verified library. */
+    fun openHomePoster(
+        controller: HomeController?, session: SignedInSession, row: String, key: String, route: MediaRouteArgs,
+    ) {
+        if (source != null || !current() ||
+            !HomeFeatureState.isCurrentConnection(controller, session, scope, row, key, route)) return
+        val occurrence = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey)?.home
+            ?.rows?.firstOrNull { it.row_key == row }?.items?.firstOrNull { it.id == key }
+        val work = occurrence?.takeIf { it.media_id.id == route.mediaId && it.media_id.kind == route.mediaType.routeValue }
+        val cover = work?.poster_iid?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
+        val backdrop = work?.backdrop_iid?.let { ImageRequestKey(it, BrowseImageCategory.Backdrop) }
+        connectionOrigin(route, null)?.let { start(it, cover, backdrop) }
+    }
+
+    private fun start(root: JsonObject, cover: ImageRequestKey?, backdrop: ImageRequestKey? = null) {
+        if (!current() || visible) return
         if (trails.size >= 6 && frame !in trails) trails.keys.minOrNull()?.let { trails.remove(it) }
-        trails[frame] = ConnectionTrail(source)
+        trails[frame] = ConnectionTrail(root, listOf(ConnectionStep(root, cover = cover, backdrop = backdrop)))
     }
     fun replace(old: ConnectionTrail, next: ConnectionTrail?) {
         if (trails[frame] !== old || !current()) return
@@ -75,13 +104,16 @@ internal fun rememberConnections(
     current: () -> Boolean,
 ): ConnectionEntry? {
     val trails = remember(scope, session, repository) { mutableStateMapOf<ULong, ConnectionTrail>() }
-    val source = remember(route, collection) { connectionOrigin(route, collection) } ?: return null
+    val source = remember(route, collection) { connectionOrigin(route, collection) }
+    if ((route != null || collection != null) && source == null) return null
     if (repository == null || !available || !ContentAccessAuthority.isCurrent(scope)) return null
     if (route != null && route.libraryId?.let { ContentAccessAuthority.permits(scope, it) } != true) return null
     val admitted by rememberUpdatedState(current)
-    return remember(scope, session, frame, source, repository) {
+    val entry = remember(scope, session, frame, source, repository) {
         ConnectionEntry(scope, repository.connections, frame, source, trails) { admitted() }
     }
+    DisposableEffect(entry) { onDispose { entry.retire() } }
+    return entry
 }
 
 @Composable
@@ -90,30 +122,58 @@ internal fun ConnectionDialog(
     tv: Boolean,
     images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?,
+    detail: DetailLoadResult? = null,
     onDetails: (MediaRouteArgs) -> Boolean,
 ) {
     if (entry == null || !entry.current()) return
     val trail = entry.trail ?: return
-    val back = { entry.replace(trail, trail.back()) }
+    val sourceImages = detail?.takeIf {
+        entry.source != null && trail.current.request["source"] == connectionOrigin(it.route, null)?.get("source")
+    }?.let {
+        when (it) {
+            is DetailLoadResult.Movie -> it.detail.images
+            is DetailLoadResult.Series -> it.detail.series.images
+            is DetailLoadResult.Season -> it.series?.images
+            is DetailLoadResult.Episode -> it.detail.images
+            is DetailLoadResult.Missing -> null
+        }
+    }
+    val cover = trail.current.cover ?: if (detail is DetailLoadResult.Episode) sourceImages?.still else sourceImages?.poster
+    val backdrop = trail.current.backdrop ?: sourceImages?.backdrop ?: sourceImages?.still
+    var turned by remember(entry, trail) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val back = { if (turned != null) turned = null else entry.replace(trail, trail.back()) }
+    // A dialog creates a new window with the display's default density.
+    // Preserve the caller's TV row scale and the viewer's font scale.
+    val density = LocalDensity.current
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        ModernBrowseTypography {
-            Surface(
-                color = Colors.Canvas, contentColor = Colors.Text, shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
-                    .padding(if (tv) 24.dp else 8.dp).widthIn(max = 820.dp).fillMaxSize().testTag("connections")
-                    .semantics { paneTitle = "Connections" },
-            ) {
-                val first = remember { FocusRequester() }
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Choice("Back", Modifier.focusRequester(first), press = back)
-                        Text("Connections", Modifier.weight(1f).padding(horizontal = 10.dp),
-                            color = Colors.Teal, style = MaterialTheme.typography.titleMedium)
-                        Choice("Close") { entry.replace(trail, null) }
-                    }
-                    HorizontalDivider(color = Colors.Muted.copy(alpha = .25f))
-                    key(entry, trail.current.request, trail.steps.size) {
-                        ConnectionResults(entry, trail, images, loader, onDetails, tv, first)
+        CompositionLocalProvider(LocalDensity provides density) {
+            ModernBrowseTypography {
+                Surface(
+                    color = Colors.Canvas, contentColor = Colors.Text,
+                    modifier = Modifier.fillMaxSize().testTag("connections")
+                        .semantics { paneTitle = "Connections" },
+                ) {
+                    val first = remember { FocusRequester() }
+                    // Home may still have both images in memory. Only the
+                    // active, verified reply can bring them into this window.
+                    val allowed = entry.images
+                    ConnectionBackground(images, loader, backdrop?.takeIf { it in allowed }, cover?.takeIf { it in allowed })
+                    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                        .padding(if (tv) 16.dp else 0.dp).fillMaxSize()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            val compact = !tv || density.fontScale >= 1.3f
+                            Choice("Back", Modifier.focusRequester(first), icon = "back", iconOnly = compact, press = back)
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (tv) BrowseIcon("connections", tint = Colors.Teal)
+                                Text("Connections", color = Colors.Text, style = MaterialTheme.typography.titleMedium)
+                            }
+                            Choice("Close", icon = "close", iconOnly = compact) { entry.replace(trail, null) }
+                        }
+                        key(entry, trail.current.request, trail.steps.size) {
+                            ConnectionResults(entry, trail, images, loader, cover, backdrop, onDetails, tv, first, turned) { turned = it }
+                        }
                     }
                 }
             }
@@ -121,31 +181,43 @@ internal fun ConnectionDialog(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+// A television normally scrolls its focused item toward the top of a list.
+// Scroll only as far as needed here to keep the poster above its choices.
+@OptIn(ExperimentalFoundationApi::class)
+private val KeepPosterInView = object : BringIntoViewSpec {}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ConnectionResults(
     entry: ConnectionEntry,
     trail: ConnectionTrail,
     images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?,
+    cover: ImageRequestKey?,
+    backdrop: ImageRequestKey?,
     onDetails: (MediaRouteArgs) -> Boolean,
     tv: Boolean,
     first: FocusRequester,
+    turned: Pair<Int, Int>?,
+    turn: (Pair<Int, Int>?) -> Unit,
 ) {
     val jobs = rememberCoroutineScope()
     var page by remember { mutableStateOf<ConnectionPage?>(null) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
-    val returnTarget = remember { FocusRequester() }
-    var restore by remember { mutableStateOf(trail.current.scroll) }
+    val navigation = rememberScrollState()
+    var section by remember { mutableIntStateOf(trail.current.section) }
+    var restore by remember { mutableIntStateOf(trail.current.scroll) }
+    var navigationRestore by remember { mutableIntStateOf(trail.current.navigationScroll) }
     val request = trail.current.request
     var query by remember { mutableStateOf((request["text"] as? JsonPrimitive)?.content.orEmpty()) }
-    fun active() = entry.current() && entry.trail?.current?.request == request
+    fun active() = entry.current() && entry.trail === trail
     suspend fun refresh() {
         if (!active()) return
         val response = entry.reader.page(entry.scope, request)
         if (!active()) return
+        section = section.coerceIn(0, (response?.groups?.lastIndex ?: 0).coerceAtLeast(0))
         page = response
         error = if (response == null) "Check your connection and library access, then refresh. This feature needs a server with Connections." else null
         busy = false
@@ -153,13 +225,20 @@ private fun ConnectionResults(
     fun read(next: JsonObject) {
         if (busy || !active()) return
         if (next == request) {
+            turn(null)
             busy = true
             jobs.launch { refresh() }
-        } else entry.replace(trail, trail.advance(next, scroll.value))
+        } else {
+            val selected = turned?.let { (group, item) -> page?.groups?.getOrNull(group)?.items?.getOrNull(item)?.open }
+            val prior = trail.advance(next, scroll.value, turned?.first ?: section, navigation.value, selected?.id, selected)
+            entry.replace(trail, prior)
+        }
     }
     fun change(update: ConnectionInterest) {
         if (busy || !active()) return
+        turn(null)
         restore = scroll.value
+        navigationRestore = navigation.value
         busy = true
         jobs.launch {
             val confirmed = entry.reader.change(entry.scope, update)
@@ -176,128 +255,169 @@ private fun ConnectionResults(
         // Loading has no scroll range. Wait for the new cards before restoring the selected title.
         if (!busy && page != null) {
             withFrameNanos { }
+            navigation.scrollTo(navigationRestore)
             scroll.scrollTo(restore)
         }
     }
-    val selected = trail.current.selection
-    val hasTarget = !busy && selected != null && page?.groups?.any { group ->
-        group.items.any { it.open?.id == selected }
-    } == true
-    // Compose dialogs have their own input mode, even on an already focused TV.
-    RemoteDialogFocus(tv, if (hasTarget) returnTarget else first)
-    DisposableEffect(entry, page) {
-        entry.images = page?.groups.orEmpty().flatMap { it.items }.mapNotNull { it.open?.art() }.take(64).toSet()
+    val data = page.takeUnless { busy }
+    DisposableEffect(entry, data, cover, backdrop) {
+        entry.images = if (data == null) emptySet() else
+            (listOfNotNull(cover, backdrop) + data.groups.flatMap { it.items }.mapNotNull { it.open?.art() }).distinct().take(64).toSet()
         onDispose { entry.images = emptySet() }
     }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(scroll).padding(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (busy) {
-            Text("Checking your library…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Colors.Teal)
-            return@Column
+    if (data == null) {
+        RemoteDialogFocus(tv, first)
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (busy) "Checking your library…" else error.orEmpty(),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Colors.Teal)
+            else Choice("Refresh", icon = "refresh") { read(request) }
         }
-        error?.let {
-            Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            Choice("Refresh") { read(request) }
+        return
+    }
+
+    val entryProgress = remember { Animatable(0f) }
+    LaunchedEffect(data) { entryProgress.animateTo(1f, tween(200)) }
+    val distance = if (trail.returning) (-32).dp else 32.dp
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().offset(x = distance * (1f - entryProgress.value))) {
+        val wide = maxWidth >= 740.dp && LocalDensity.current.fontScale < 1.5f && maxHeight >= 300.dp
+        val indexed = wide && data.groups.size > 1 && data.groups.any { it.items.isNotEmpty() }
+        val returning = trail.current.selection?.let { id ->
+            val index = trail.current.section
+            data.groups.getOrNull(index)?.items?.indexOfFirst { it.open?.id == id }
+                ?.takeIf { it >= 0 && (!indexed || section == index) }?.let { index to it }
         }
-        val data = page ?: return@Column
-        Text(data.title, Modifier.semantics { heading() }, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.headlineSmall)
-        if (data.detail.isNotBlank()) Text(data.detail, color = Colors.Muted)
-        data.notice?.let { Text(it, color = Colors.Teal) }
-        data.searchHint?.let { hint ->
-            fun submit() = read(connectionSearch(request, query))
-            OutlinedTextField(query, { if (it.codePointCount(0, it.length) <= 96) query = it },
-                modifier = Modifier.fillMaxWidth().testTag("connections-search"), label = { Text(hint) },
-                singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submit() }))
-            Choice("Search") { submit() }
-        }
-        Actions(data.actions, ::read)
-        data.groups.forEach { group ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 10.dp)) {
-                val kind = when (group.kind) {
-                    "credits" -> "Credits"
-                    "shared" -> "In common"
-                    "path" -> "Credit path"
-                    "choice" -> "Choices"
-                    "interest" -> "Following"
-                    else -> "Suggestions"
-                }
-                Text(kind, color = Colors.Teal, style = MaterialTheme.typography.labelLarge)
-                Text(group.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                if (group.detail.isNotBlank()) Text(group.detail, color = Colors.Muted)
-                Actions(group.actions, ::read)
-                group.interest?.let { update ->
-                    Choice(if (update.follow) "Follow this reason" else "Unfollow", context = group.title) { change(update) }
+        var jump by remember(data, wide) { mutableStateOf<Pair<Int, Int>?>(null) }
+        val landing = if (tv && wide && data.detail == RelatedTitleDetail &&
+            data.groups.getOrNull(section)?.items?.firstOrNull()?.open != null) section to 0 else null
+        val target = jump ?: returning ?: landing
+        val returnTarget = remember(target) { FocusRequester() }
+        RemoteDialogFocus(tv, if (target != null) returnTarget else first)
+        val navigationPane: @Composable () -> Unit = {
+            Origin(data, wide, cover, images, loader, query, { query = it }, { read(connectionSearch(request, query)) }, ::read)
+            val path = data.groups.singleOrNull()?.takeIf { it.kind == "path" }
+            if (wide && path != null && path.detail.isNotBlank()) {
+                HorizontalDivider(color = Colors.Muted.copy(alpha = .25f), modifier = Modifier.padding(vertical = 14.dp))
+                Text(path.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (indexed) {
+                Eyebrow("Connections · ${data.groups.size}", Modifier.padding(top = 16.dp, bottom = 6.dp))
+                data.groups.forEachIndexed { index, group ->
+                    GroupLink(group.title, index, section == index) {
+                        turn(null)
+                        section = index
+                        val position = group.items.indexOfFirst { it.open != null || it.actions.isNotEmpty() }
+                        val next = position.takeIf { it >= 0 }?.let { index to it }
+                        if (tv && next != null) {
+                            if (target == next) returnTarget.requestFocus()
+                            jump = next
+                        } else jump = null
+                        jobs.launch { scroll.scrollTo(0) }
+                    }
                 }
             }
-            group.items.forEach { card ->
-                Surface(color = Colors.Drawer, contentColor = Colors.Text, shape = RoundedCornerShape(10.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val art = card.open?.art()
-                        if (art != null && loader != null && entry.current()) {
-                            val picture = MediaArtObject.forCategory(art.category, request = MediaArtRequest(art), fallbackLabel = "No poster")
-                            FerrexMediaArt(picture, images[art], loader, null, Modifier.width(64.dp)
-                                .aspectRatio(if (art.category == BrowseImageCategory.Episode) 16f / 9f else 2f / 3f),
-                                shape = RoundedCornerShape(5.dp), showPlaceholderText = false)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            if (card.subtitle.isNotBlank()) Text(card.subtitle, color = Colors.Muted, style = MaterialTheme.typography.bodySmall)
-                            card.reasons.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                card.open?.let { link ->
-                                    val focus = if (tv && link.id == trail.current.selection) {
-                                        Modifier.focusRequester(returnTarget)
-                                    } else Modifier
-                                    Choice("Details", focus, context = card.title) {
-                                        val route = link.route()
-                                        if (!busy && route != null && active() && ContentAccessAuthority.permits(entry.scope, link.library)) {
-                                            entry.replace(trail, trail.select(scroll.value, link.id))
-                                            if (!onDetails(route)) {
-                                                page = null
-                                                error = "This title is no longer available. Refresh to check again."
-                                            }
-                                        }
-                                    }
+        }
+        val artwork = remember(images, loader) { ConnectionArtwork(images, loader) }
+        val results: @Composable () -> Unit = {
+            data.groups.forEachIndexed { index, group ->
+                if (!indexed || section == index) key(index) {
+                    Chapter(group, index, data.groups.size, wide, data.title, turned?.takeIf { it.first == index }?.second,
+                        tv, ::read, ::change) { position, item, pair, flipFocus ->
+                        val focus = if (tv && target == (index to position)) Modifier.focusRequester(returnTarget) else Modifier
+                        val slot = index to position
+                        val restoreTurn = jump == null && trail.current.turn && group.kind != "path" &&
+                            item.open != null && item.actions.isNotEmpty()
+                        ResultCard(item, group, pair, wide, artwork, focus, restoreTurn, flipFocus,
+                            turned == slot, { turn(if (turned == slot) null else slot) }, ::read) { link ->
+                            val route = link.route()
+                            if (!busy && route != null && active() && ContentAccessAuthority.permits(entry.scope, link.library)) {
+                                val selected = trail.select(scroll.value, link.id, index, navigation.value)
+                                entry.replace(trail, selected)
+                                if (!onDetails(route)) {
+                                    entry.replace(selected, trail)
+                                    page = null
+                                    error = "This title is no longer available. Refresh to check again."
                                 }
-                                card.actions.forEach { action -> Choice(action.label, context = card.title) { read(action.request) } }
                             }
                         }
                     }
                 }
             }
+            Coverage(data.coverage)
         }
-        with(data.coverage) {
-            Text("Credits in your library   ·   $filmsWithCredits/$movies films   ·   $seriesWithCredits/$series series   ·   " +
-                "$episodesWithCredits/$episodes episodes   ·   $guests episodes with guest credits", color = Colors.Muted, style = MaterialTheme.typography.bodySmall)
+        if (wide && data.groups.isNotEmpty()) {
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxHeight().fillMaxWidth(.35f)
+                    .verticalScroll(navigation).padding(horizontal = 18.dp, vertical = 12.dp)) { navigationPane() }
+                CompositionLocalProvider(LocalBringIntoViewSpec provides KeepPosterInView) {
+                    Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 22.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)) { results() }
+                }
+            }
+        } else {
+            // Keep the scroll layer inside the page gutters. On older Android
+            // renderers an edge-to-edge layer can clip the trailing actions.
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) { navigationPane() }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) { results() }
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Actions(actions: List<ConnectionAction>, read: (JsonObject) -> Unit) {
-    if (actions.isEmpty()) return
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        actions.forEach { action -> Choice(action.label) { read(action.request) } }
+private fun Origin(
+    page: ConnectionPage,
+    wide: Boolean,
+    cover: ImageRequestKey?,
+    images: Map<ImageRequestKey, ImageResolution>,
+    loader: ImageLoader?,
+    query: String,
+    update: (String) -> Unit,
+    submit: () -> Unit,
+    read: (JsonObject) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (cover != null && loader != null && LocalDensity.current.fontScale < 1.45f) {
+                OriginPoster(cover, images[cover] as? ImageResolution.Ready, loader)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (page.detail == RelatedTitleDetail) {
+                    Text("What to watch after", color = Colors.Teal, style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(page.title, Modifier.semantics { heading() },
+                    style = if (wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                if (page.detail != RelatedTitleDetail && page.detail.isNotBlank()) Text(page.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        page.notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Colors.Teal) }
+        page.searchHint?.let { hint ->
+            OutlinedTextField(query, { if (it.codePointCount(0, it.length) <= 96) update(it) },
+                modifier = Modifier.fillMaxWidth().testTag("connections-search"), label = { Text(hint) },
+                singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit() }))
+            Choice("Search", icon = "search", prominent = true, press = submit)
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            page.actions.forEach { action ->
+                val view = (action.request["view"] as? JsonPrimitive)?.content
+                val icon = when (view) {
+                    "choose" -> "search"
+                    "trace" -> "connections"
+                    "credits" -> "party"
+                    "following" -> "collections"
+                    "filters" -> "sort-filter"
+                    else -> "forward"
+                }
+                Choice(action.caption(), icon = icon) { read(action.request) }
+            }
+        }
     }
-}
-
-@Composable
-private fun Choice(label: String, modifier: Modifier = Modifier, context: String? = null, press: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    OutlinedButton(
-        press, modifier.onFocusChanged { focused = it.isFocused }
-            .semantics { if (context != null) contentDescription = "$label, $context" },
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (focused) Colors.Teal else Colors.Drawer,
-            contentColor = if (focused) Colors.Canvas else Colors.Text,
-        ),
-        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Colors.Text else Colors.Teal.copy(alpha = .45f)),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(8.dp),
-    ) { Text(label) }
 }

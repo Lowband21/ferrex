@@ -3,11 +3,15 @@ package com.ferrex.android.ui.connections
 import android.app.Application
 import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
@@ -16,6 +20,7 @@ import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.RenderedScreen
 import com.ferrex.android.ui.theme.FerrexTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,68 +30,217 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 
-/** Use the product dialog, its focus requests and the real scope checks. */
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@LooperMode(LooperMode.Mode.PAUSED)
-class ConnectionsScreenTest {
-    private val film = "00000000-0000-4000-8000-000000000004"
-    private val library = "00000000-0000-4000-8000-000000000002"
-    private val opened = mutableListOf<MediaRouteArgs>()
-    private val inDetails = mutableStateOf(false)
-    private var reads = 0
-    private var writes = 0
-    private lateinit var entry: ConnectionEntry
+/** Render the product dialog against a controlled library using real scope checks. */
+internal abstract class ConnectionsScreenFixture {
+    protected val film = "00000000-0000-4000-8000-000000000004"
+    protected val library = "00000000-0000-4000-8000-000000000002"
+    protected val opened = mutableListOf<MediaRouteArgs>()
+    protected val inDetails = mutableStateOf(false)
+    protected var reads = 0
+    protected var writes = 0
+    protected lateinit var entry: ConnectionEntry
 
-    private fun show(tv: Boolean): RenderedScreen {
+    protected var pending: CompletableDeferred<Unit>? = null
+    protected var failRead = false
+    protected var failWrite = false
+    protected var admitted = true
+    protected val requests = mutableListOf<JsonObject>()
+
+    protected fun show(
+        tv: Boolean, cinema: Boolean = false, path: Boolean = false, pair: Boolean = false,
+        narrow: Boolean = false, fromPoster: Boolean = false,
+    ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val grant = ContentAccessAuthority.snapshot(scope)!!.connectionAuthority()
-        val root = connectionOrigin(null, "00000000-0000-4000-8000-000000000003")!!
+        val root = if (path) buildJsonObject {
+            putJsonObject("source") { put("person", 1) }
+            putJsonObject("other") { put("person", 2) }
+            put("view", "trace")
+            putJsonObject("filters") { put("second_role", "Director") }
+        } else if (cinema) buildJsonObject {
+            putJsonObject("source") { putJsonObject("work") { put("Movie", film) } }
+            if (pair) putJsonObject("other") { putJsonObject("work") { put("Movie", "00000000-0000-4000-8000-000000000009") } }
+        } else connectionOrigin(null, "00000000-0000-4000-8000-000000000003")!!
         val next = JsonObject(root + ("topic" to JsonPrimitive("keyword:radio")))
         val saved = ConnectionInterest("keyword:radio", true, grant)
         val link = ConnectionLink(SearchMediaId(SearchMediaType.Movie, film), library)
         val card = ConnectionCard("Signal", "97 min", listOf("Radio operator"), link, emptyList())
         val coverage = ConnectionCoverage(4, 3, 0, 0, 0, 0, 0)
+        val posters = if (cinema) ConnectionPosters(library) else null
+        fun option(label: String, view: String) = ConnectionAction(label, JsonObject(root + ("view" to JsonPrimitive(view))))
+        fun suggestion(index: Int, title: String, duration: String, reason: String): ConnectionCard {
+            val id = "00000000-0000-4000-8000-00000000001$index"
+            val other = link.copy(id = SearchMediaId(SearchMediaType.Movie, id), poster = id)
+            return ConnectionCard(title, "Film · $duration", listOf(reason), other,
+                listOf(ConnectionAction("Explore", buildJsonObject {
+                    putJsonObject("source") { putJsonObject("work") { put("Movie", id) } }
+                })))
+        }
+        val picks = listOf(
+            suggestion(0, "Arrival", "2016 · 116 min", "Science Fiction"),
+            suggestion(1, "Blade Runner 2049", "2017 · 164 min", "Hans Zimmer · Music"),
+            suggestion(2, "Annihilation", "2018 · 115 min", "Oscar Isaac · Cast"),
+        )
+        val images = posters?.images.orEmpty()
+        fun trace(request: JsonObject): ConnectionPage {
+            val trace = JsonObject(request - "expected" + ("view" to JsonPrimitive("trace")))
+            val filters = trace.getValue("filters").jsonObject
+            val role = filters["first_role"]?.jsonPrimitive?.content ?: "Any role"
+            if (request["view"] == JsonPrimitive("trace_first_role")) {
+                val cast = JsonObject(filters + ("first_role" to JsonPrimitive("Cast")))
+                val roles = listOf(ConnectionAction("Any role", root),
+                    ConnectionAction("Cast", JsonObject(trace + ("filters" to cast))))
+                return ConnectionPage("Amy Adams", "Choose a credit. Cast includes guest appearances.", emptyList(),
+                    listOf(ConnectionGroup("choice", "Credit role", "", emptyList(), roles)), coverage = coverage, authority = grant)
+            }
+            val original = listOf(
+                ConnectionAction("Amy Adams · $role", JsonObject(trace + ("view" to JsonPrimitive("trace_first_role")))),
+                ConnectionAction("Denis Villeneuve · Director", JsonObject(trace + ("view" to JsonPrimitive("trace_second_role")))),
+            )
+            if (request.containsKey("omit")) {
+                return ConnectionPage("Trace credits", "Amy Adams → Denis Villeneuve",
+                    original + ConnectionAction("Restore skipped links", JsonObject(trace - "omit")), emptyList(),
+                    notice = "No path found in the available credits with these roles and exclusions.",
+                    coverage = coverage, authority = grant)
+            }
+            val arrival = picks.first()
+            val skip = ConnectionAction("Find a path without this", JsonObject(trace + ("omit" to
+                buildJsonArray { add(arrival.actions.single().request.getValue("source")) })))
+            val steps = listOf(
+                ConnectionCard("Amy Adams", "Cast", emptyList(), actions = emptyList()),
+                arrival.copy(reasons = listOf("Amy Adams · Cast", "Denis Villeneuve · Director"), actions = arrival.actions + skip),
+                ConnectionCard("Denis Villeneuve", "Director", emptyList(), actions = listOf(option("See credits", "explore"))),
+            )
+            val group = ConnectionGroup("path", "Shortest credit path",
+                "Only credits on available films or individual episodes can connect two people.", steps, emptyList())
+            return ConnectionPage("Trace credits", "Amy Adams → Arrival → Denis Villeneuve",
+                original, listOf(group), coverage = coverage, authority = grant)
+        }
+        fun between(request: JsonObject): ConnectionPage {
+            val limit = JsonObject(root + ("filters" to buildJsonObject { put("max_minutes", 120) }))
+            if (request["view"] == JsonPrimitive("filters")) {
+                return ConnectionPage("Filters", "", emptyList(), listOf(ConnectionGroup("choice", "Running time", "",
+                    emptyList(), listOf(ConnectionAction("120 min", limit)))), coverage = coverage, authority = grant)
+            }
+            val arrival = picks.first()
+            val reasons = listOf("Dune · Denis Villeneuve · Director", "Nocturnal Animals · Amy Adams · Cast")
+            fun keep(label: String, topic: String) = ConnectionAction(label,
+                JsonObject(request + ("topic" to JsonPrimitive(topic))))
+            val actions = listOf(keep("Denis Villeneuve · Director", "person:9:Director"), keep("Amy Adams · Cast", "person:2:Cast"))
+            val match = arrival.copy(reasons = reasons, actions = arrival.actions + actions)
+            val filters = if (request.containsKey("filters")) "Filters · ≤ 120 min" else "Filters"
+            return ConnectionPage("Dune + Nocturnal Animals", "Each film needs a reason from both choices.",
+                listOf(option("Change second choice", "choose"), option("Trace credits", "trace"), option(filters, "filters")),
+                listOf(ConnectionGroup("credits", "Between the two", "A different shared credit on each side",
+                    listOf(match), emptyList())), coverage = coverage, authority = grant)
+        }
         val backend = object : MediaSearchTransport {
             override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("Unused")
             override suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> {
                 reads++
+                requests.add(request)
+                pending?.await()
+                if (failRead) return ApiResult.HttpError(404, "Unavailable")
+                if (path) return ApiResult.Success(trace(request))
+                if (pair) return ApiResult.Success(between(request))
+                if (fromPoster) return ApiResult.Success(requireNotNull(posters).suggestions(request, grant))
+                if (cinema && request["source"] == picks.first().actions.first().request["source"]) {
+                    val cast = ConnectionGroup("credits", "Denis Villeneuve · Director", "Shared credit",
+                        listOf(picks[1]), emptyList(), null)
+                    return ApiResult.Success(ConnectionPage("Arrival", "2016 · 116 min", emptyList(), listOf(cast),
+                        coverage = coverage, authority = grant))
+                }
+                if (cinema && request["topic"] == null) {
+                    val actions = listOf(option("Add a title or person", "choose"), option("Cast & crew", "credits"),
+                        option("Filters", "filters"), option("Following", "following"))
+                    val choices = listOf(ConnectionAction("See all matches", next),
+                        ConnectionAction("Skip this reason", JsonObject(root + ("filters" to buildJsonObject { put("without", saved.topic) }))))
+                    val groups = listOf(
+                        ConnectionGroup("credits", "Denis Villeneuve · Director", "Shared credit", picks.take(2), choices, saved),
+                        ConnectionGroup("similarity", "Alien world", "Shared subject", picks.takeLast(1), choices, saved))
+                    return ApiResult.Success(ConnectionPage("Dune", "Choose a connection to explore, or bring a second title.",
+                        actions, groups, coverage = coverage, authority = grant))
+                }
                 val more = request.containsKey("topic")
                 val choices = if (more) emptyList() else listOf(ConnectionAction("See all matches", next))
                 val groups = if (more) listOf(ConnectionGroup("similarity", "Radio", "", listOf(card), emptyList(),
-                    if (tv) null else saved.copy(follow = writes == 0))) else emptyList()
+                    if (tv) null else saved.copy(follow = writes % 2 == 0))) else emptyList()
                 return ApiResult.Success(ConnectionPage(if (more) "Results" else "Shelf", "", choices, groups,
                     coverage = coverage, authority = grant))
             }
             override suspend fun connectionInterest(scope: ServerCacheScope, change: ConnectionInterest): ApiResult<ConnectionInterest> {
-                assertEquals(saved, change)
+                assertEquals(saved.copy(follow = writes == 0), change)
                 writes++
+                if (failWrite) return ApiResult.HttpError(502, "Lost response")
                 return ApiResult.Success(change)
             }
         }
-        entry = ConnectionEntry(scope, ConnectionReader(backend), 1uL, root, mutableStateMapOf()) { true }
-        entry.open()
-        return RenderedScreen(if (tv) 1920 else 1080, if (tv) 1080 else 2280, television = tv) {
+        entry = ConnectionEntry(scope, ConnectionReader(backend), 1uL, root.takeUnless { fromPoster }, mutableStateMapOf()) { admitted }
+        if (!fromPoster) entry.open() else if (tv) {
+            val card = requireNotNull(posters).cards.first()
+            entry.openPoster(card.route, card.imageKey, card.backdropKey)
+        }
+        val width = if (tv) 1920 else if (narrow) 960 else 1080
+        val height = if (tv) 1080 else if (narrow) 1920 else 2280
+        return RenderedScreen(width, height, television = tv) {
             FerrexTheme {
                 if (!inDetails.value) {
-                    ConnectionDialog(entry, tv, emptyMap(), null) {
-                        opened.add(it)
-                        inDetails.value = true
-                        true
+                    val density = if (narrow) Density(3f, 1.6f) else LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        if (fromPoster && !tv) requireNotNull(posters).Home(entry)
+                        ConnectionDialog(entry, tv, images, posters?.loader) {
+                            opened.add(it)
+                            inDetails.value = true
+                            true
+                        }
                     }
+                } else if (fromPoster && !tv) {
+                    val art = requireNotNull(posters)
+                    val movie = remember { art.bladeRunner(opened.single()) }
+                    val details = remember {
+                        ConnectionEntry(scope, entry.reader, 2uL, connectionOrigin(movie.route, null),
+                            mutableStateMapOf()) { inDetails.value && admitted }
+                    }
+                    art.Details(details, movie) { inDetails.value = false }
                 }
             }
         }
     }
 
-    private fun RenderedScreen.select(label: String) {
+    protected fun RenderedScreen.select(label: String, during: String? = null) {
         val button = nodes().single { node ->
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } &&
+            (node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
+                label in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()) &&
                 node.config.getOrNull(SemanticsActions.OnClick) != null
         }
         assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+        if (during != null) {
+            advanceFrames(7)
+            picture(during)
+        }
         settle()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+internal class ConnectionsScreenTest : ConnectionsScreenFixture() {
+    @Test
+    fun knownCreditsAndExactDestinationsCanBeNamedWithoutChangingTheRequest() {
+        val credit = ConnectionGroup("credits", "Lisa Cholodenko · Director", "Shared credit", emptyList(), emptyList())
+        assertEquals("Also directed by" to "Lisa Cholodenko", credit.creditHeading())
+        assertNull(credit.copy(detail = "Two of four titles").creditHeading())
+        assertNull(credit.copy(title = "Unfamiliar job").creditHeading())
+        val item = ConnectionCard("Arrival", "", emptyList(),
+            ConnectionLink(SearchMediaId(SearchMediaType.Movie, film), library), emptyList())
+        val origin = requireNotNull(connectionOrigin(item.open?.route(), null))
+        val exact = ConnectionAction("Explore", origin)
+        val other = ConnectionAction("Explore", requireNotNull(connectionOrigin(null, library)))
+        assertEquals("Start from Arrival", exact.caption(item))
+        assertEquals("Explore", other.caption(item))
+        assertEquals(origin, exact.request)
     }
 
     @Test
@@ -121,7 +275,7 @@ class ConnectionsScreenTest {
             assertTrue(screen.visible("Signal"))
             assertEquals(0, writes)
             screen.picture("connections-phone")
-            screen.select("Follow this reason")
+            screen.select("Follow this connection")
             assertTrue(screen.visible("Unfollow"))
             screen.select("Details")
             assertEquals(film, opened.single().mediaId)

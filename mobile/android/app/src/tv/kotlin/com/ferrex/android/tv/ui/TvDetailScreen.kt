@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,11 +44,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -159,6 +162,7 @@ internal fun TvMediaDetailScreen(
     onOpenDetail: (MediaRouteArgs) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onSave: (() -> Unit)? = null,
+    onConnections: (() -> Unit)? = null,
     follow: PhoneDetailFollow? = null,
     /** Left from the first control of a row. */
     onLeaveToSidebar: () -> Unit = {},
@@ -302,6 +306,11 @@ internal fun TvMediaDetailScreen(
                         .onPreviewKeyEvent { event ->
                             val direction = event.key.couchDirection
                             when {
+                                event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_MENU &&
+                                    onConnections != null && focusAllowed && options == null -> {
+                                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) onConnections()
+                                    true
+                                }
                                 event.type != KeyEventType.KeyDown -> false
                                 direction != null -> { carryOut(couch.move(direction)); true }
                                 // The remote's Play key starts the episode it is on, or what Play does here.
@@ -322,8 +331,8 @@ internal fun TvMediaDetailScreen(
                             when {
                                 page == null -> TvCompactText("Loading details…", TvCompactTextRole.Heading)
                                 page.emptyState != null -> TvCompactText(page.emptyState.title, TvCompactTextRole.Heading)
-                                else -> TvDetailHero(page, detailResult, art, bar, couch, watchState, artwork, playbackNotice, ::choose) {
-                                    options = TvDetailOptions(page.title, null, bar.more)
+                                else -> TvDetailHero(page, detailResult, art, bar, couch, watchState, artwork, playbackNotice, onConnections, ::choose) {
+                                    options = TvDetailOptions(page.title, null, bar.more, titleActions = true)
                                 }
                             }
                             if (notices.isNotEmpty()) TvDetailRow(CouchRow.Notices, couch, Modifier.padding(end = PageInset)) {
@@ -357,9 +366,16 @@ internal fun TvMediaDetailScreen(
                         }
                     }
                     options?.let { shown ->
-                        TvOptionsPanel(shown.title, shown.detail, shown.items.map { item ->
-                            TvOption(item.place.name.lowercase() + ":" + item.name, item.icon.browseIcon, item.name, item.enabled, item.reason) { choose(item) }
-                        }) { options = null }
+                        val choices = shown.items.map { item ->
+                            TvOption(item.place.name.lowercase() + ":" + item.name, item.icon.browseIcon, item.name,
+                                item.enabled, item.reason) { choose(item) }
+                        }
+                        // Some remotes have no Menu key. Keep the page's existing
+                        // actions in order, and leave the season controls alone.
+                        val explore = if (shown.titleActions && onConnections != null) {
+                            listOf(TvOption("connections", "connections", "Connections", true, null, onConnections))
+                        } else emptyList()
+                        TvOptionsPanel(shown.title, shown.detail, choices + explore) { options = null }
                     }
                 }
             }
@@ -368,7 +384,9 @@ internal fun TvMediaDetailScreen(
 }
 
 /** An open `⋯` or season panel. */
-private class TvDetailOptions(val title: String, val detail: String?, val items: List<WatchBarItem>)
+private class TvDetailOptions(
+    val title: String, val detail: String?, val items: List<WatchBarItem>, val titleActions: Boolean = false,
+)
 
 private const val TvSeasonSettleMillis = 120L
 private const val TvFocusAttempts = 6
@@ -393,14 +411,31 @@ private fun tvHeroArt(page: DetailPageModel, width: Dp): TvHeroArt? {
 /** Title, facts, the first lines of the synopsis and the watch bar: everything needed to press Play. */
 @Composable
 private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: TvHeroArt?, bar: DetailWatchBar, couch: TvCouchPage,
-    watchState: WatchRepositoryState, artwork: TvDetailArtwork, notice: String?, onSelect: (WatchBarItem) -> Unit, onMore: () -> Unit) {
+    watchState: WatchRepositoryState, artwork: TvDetailArtwork, notice: String?, onConnections: (() -> Unit)?,
+    onSelect: (WatchBarItem) -> Unit, onMore: () -> Unit) {
     val playing = (bar.primary?.target as? WatchBarTarget.Action)?.action
     val saved = playing?.takeIf { it.kind == DetailPageActionKind.Resume }?.playbackContract?.logicalMediaId?.let(watchState::mediaProgress)
     val progress = saved?.progressRatio?.takeIf { it > 0f }
     Row(Modifier.fillMaxWidth().padding(end = PageInset), horizontalArrangement = Arrangement.spacedBy(HeroGap)) {
         art?.let {
-            TvDetailArt(it.art, it.aspect, artwork, Modifier.width(it.width).aspectRatio(it.aspect)) {
-                BrowseIcon("play", size = 28.dp, tint = ModernBrowseTheme.Muted)
+            // Pointer and accessibility activation do not add a second D-pad
+            // target before Play. The existing watch bar owns remote focus.
+            val current by rememberUpdatedState(onConnections)
+            val target = if (onConnections == null) Modifier else Modifier
+                .pointerInput(page.stableKey) { detectTapGestures { current?.invoke() } }
+                .semantics(mergeDescendants = true) {
+                    onClick("Connections for ${page.title}") { onConnections(); true }
+                }
+            Column(Modifier.width(it.width).then(target), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TvDetailArt(it.art, it.aspect, artwork, Modifier.width(it.width).aspectRatio(it.aspect)) {
+                    BrowseIcon("play", size = 28.dp, tint = ModernBrowseTheme.Muted)
+                }
+                if (onConnections != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        BrowseIcon("connections", size = 16.dp, tint = ModernBrowseTheme.Teal)
+                        Text("Menu · Connections", fontSize = 11.sp, lineHeight = 15.sp, color = ModernBrowseTheme.Teal)
+                    }
+                }
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {

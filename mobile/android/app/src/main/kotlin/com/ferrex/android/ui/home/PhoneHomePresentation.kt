@@ -1,5 +1,6 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.connections.TurnablePoster
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -146,7 +147,8 @@ internal fun HomeDestinationContent(
                             unavailableReason = row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
                         row.kind == HomeRowKind.ContinueWatching -> HomeContinueSection(row, imageResolutions,
                             imageLoader.takeIf { imageLoaderAvailable }, scope, onRetryContinue,
-                            onSelect = { onDetails(row.key, it.card.stableKey) }, channels = channelRows[row.key],
+                            onSelect = { onDetails(row.key, it.card.stableKey) },
+                            onConnections = actions?.onConnections?.let { links -> { item -> item.openRoute?.let { links(row.key, item.card.stableKey, it) } } }, channels = channelRows[row.key],
                             onPlay = actions?.onPlay?.let { play -> { item: HomeFeatureCard -> play(row.key, item.card.stableKey) } })
                         row.items.isEmpty() -> HomeStageStatusBand(row.title, row.subtitle, density,
                             variant = FerrexStageSurfaceVariant.EmptyState,
@@ -155,6 +157,7 @@ internal fun HomeDestinationContent(
                             })
                         else -> HomeShelfSection(row, imageResolutions, imageLoaderAvailable, imageLoader, scope, density, availableHeight = availableHeight,
                             onSelect = { onDetails(row.key, it.card.stableKey) },
+                            onConnections = actions?.onConnections?.let { links -> { item -> item.openRoute?.let { links(row.key, item.card.stableKey, it) } } },
                             onOpenRow = actions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }?.let { open -> { open(row.key) } })
                     }
                 }
@@ -258,6 +261,7 @@ internal fun HomeContinueSection(
     scope: ServerCacheScope,
     onRetry: () -> Unit,
     onSelect: (HomeFeatureCard) -> Unit,
+    onConnections: ((HomeFeatureCard) -> Unit)? = null,
     onPlay: ((HomeFeatureCard) -> Unit)? = null,
     channels: PhoneHomeChannelsRowBinding? = null,
 ) {
@@ -300,12 +304,15 @@ internal fun HomeContinueSection(
                                 request = artKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop",
                                 grounding = MediaArtGrounding.Flat,
                                 targetIdentity = MediaArtTargetIdentity(row.surfaceKey, card.stableKey, card.title))
-                            FerrexMobileContinueCard(card.title, card.subtitle, art, artKey?.let(resolutions::get), imageLoader,
-                                scope.canonicalServerUrl, continueWatchingCardState(item.continueCard).copy(enabled = item.openRoute != null),
-                                onClick = { onSelect(item) }, modifier = Modifier.width(180.dp),
-                                testTag = "home-continue.${row.key}.${card.stableKey}",
-                                onPlay = onPlay?.takeIf { item.playRoute != null }?.let { play -> { play(item) } },
-                                playLabel = item.playLabel, resumeLabel = item.resumeLabel, caption = item.continueCaption)
+                            TurnablePoster(card.title, onConnections?.takeIf { item.openRoute != null }?.let { links -> { links(item) } },
+                                identity = card.route.stableKey) {
+                                FerrexMobileContinueCard(card.title, card.subtitle, art, artKey?.let(resolutions::get), imageLoader,
+                                    scope.canonicalServerUrl, continueWatchingCardState(item.continueCard).copy(enabled = item.openRoute != null),
+                                    onClick = { onSelect(item) }, modifier = Modifier.width(180.dp),
+                                    testTag = "home-continue.${row.key}.${card.stableKey}",
+                                    onPlay = onPlay?.takeIf { item.playRoute != null }?.let { play -> { play(item) } },
+                                    playLabel = item.playLabel, resumeLabel = item.resumeLabel, caption = item.continueCaption)
+                            }
                         }
                     }
                 }
@@ -324,6 +331,7 @@ internal fun HomeShelfSection(
     density: FerrexStageDensityFamily,
     availableHeight: Dp,
     onSelect: (HomeFeatureCard) -> Unit,
+    onConnections: ((HomeFeatureCard) -> Unit)? = null,
     onOpenRow: (() -> Unit)? = null,
 ) {
     BoxWithConstraints {
@@ -331,14 +339,17 @@ internal fun HomeShelfSection(
         FerrexMobileMediaRail(shelf.key, shelf.title, shelf.items, { it.card.stableKey }, density,
             headerActionLabel = "See all", onHeaderAction = onOpenRow) { item, identity ->
             val card = item.card
-            FerrexMobileMediaCard(
-                title = card.title, subtitle = card.subtitle, metadata = null,
-                art = mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", shelf.surfaceKey, identity.renderKey, card.title),
-                resolution = card.imageKey?.let(imageResolutions::get), imageLoader = imageLoader.takeIf { imageLoaderAvailable },
-                serverUrl = scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid, alignTitleRows = true,
-                state = MobileMediaCardState(enabled = item.openRoute != null), modifier = Modifier.width(cardWidth),
-                onClick = { onSelect(item) },
-            )
+            TurnablePoster(card.title, onConnections?.takeIf { item.openRoute != null }?.let { links -> { links(item) } },
+                identity = card.route.stableKey) {
+                FerrexMobileMediaCard(
+                    title = card.title, subtitle = card.subtitle, metadata = null,
+                    art = mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", shelf.surfaceKey, identity.renderKey, card.title),
+                    resolution = card.imageKey?.let(imageResolutions::get), imageLoader = imageLoader.takeIf { imageLoaderAvailable },
+                    serverUrl = scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid, alignTitleRows = true,
+                    state = MobileMediaCardState(enabled = item.openRoute != null), modifier = Modifier.width(cardWidth),
+                    onClick = { onSelect(item) },
+                )
+            }
         }
     }
 }

@@ -735,8 +735,10 @@ internal fun TvHomeScreen(
         visibleKeys = imageKeys,
     )
     val imageResolutions = visibleImageState.resolutions
-    com.ferrex.android.ui.connections.ConnectionDialog(connections, true, imageResolutions, imageLoader) {
-        nav.openDetail(connectionCaller, it)
+    TvUiScaled(homeRows) {
+        com.ferrex.android.ui.connections.ConnectionDialog(connections, true, imageResolutions, imageLoader, detailResult) {
+            nav.openDetail(connectionCaller, it)
+        }
     }
 
     suspend fun syncLibrary(library: LibraryInfo): LibraryRepositoryState? =
@@ -864,7 +866,9 @@ internal fun TvHomeScreen(
         }, authority = ::currentPlayAuthority)
     }
     LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.authority.epoch) { playIntent.authorityChanged(currentPlayAuthority()) }
-    LaunchedEffect(playIntent, childScreen, selectedTab, selectedMovieLibraryId, selectedSeriesLibraryId) { playIntent.synchronize() }
+    LaunchedEffect(playIntent, childScreen, selectedTab, selectedMovieLibraryId, selectedSeriesLibraryId, connections?.visible) {
+        playIntent.synchronize()
+    }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
 
     // Back's one decision site (D14, D15): a host layer closes first (I6), then the shared
@@ -988,7 +992,7 @@ internal fun TvHomeScreen(
         val originatingMovieLibrary = selectedMovieLibraryId
         val originatingSeriesLibrary = selectedSeriesLibraryId
         val pressedAuthorized = com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
-        fun pressedSurface() = nav.isCurrent(pressedCaller) && selectedTab == originatingTab &&
+        fun pressedSurface() = connections?.visible != true && nav.isCurrent(pressedCaller) && selectedTab == originatingTab &&
             selectedMovieLibraryId == originatingMovieLibrary && selectedSeriesLibraryId == originatingSeriesLibrary
         val pressed = { pressedSurface() &&
             (!pressedAuthorized || com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) }
@@ -1273,6 +1277,14 @@ internal fun TvHomeScreen(
         }
     }
     val homeActions = HomePresentationActions(
+        onConnections = connections?.takeIf { it.source == null }?.let { links ->
+            { row, item, target ->
+                if (homeActionAllowed() && links.current()) {
+                    links.openHomePoster(homeController, state, row, item, target)
+                    if (links.visible) homePlayRequest = null
+                }
+            }
+        },
         onDetails = { row, item -> if (homeActionAllowed()) {
             homePlayRequest = null
             // Details may load by the current server-owned identity; Play retains its separate cache admission.
@@ -1429,7 +1441,7 @@ internal fun TvHomeScreen(
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> if (builderShown) "Build a collection" else "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
         enabled = true, modalVisible = modalVisible,
         headerFocus = headerFocus, onDestination = ::selectRoot,
-        onConnections = connections?.let { it::open },
+        onConnections = connections?.takeIf { it.source != null }?.let { it::open },
         back = if (builderShown || childScreen is TvHomeChild.Detail || nav.collectionFrame() != null)
             TvSidebarBack(if (builderShown) "Back to Collections" else detailBackLabel(), sidebarBack) { handleBack(BackSource.EXPLICIT) } else null,
         visit = nav.view.top.id.takeIf { childScreen is TvHomeChild.Detail },
@@ -1572,6 +1584,12 @@ internal fun TvHomeScreen(
                 focusRestorer = if (personalFolder != null) personalFocus else gridFocusRestorer,
                 gridState = libraryGridState,
                 onSelect = { card -> if (browseCardCurrent(card)) openBrowseDetail(card, selectedTab) },
+                onConnections = connections?.takeIf { it.source == null }?.let { links ->
+                    { card -> if (browseCardCurrent(card)) {
+                        browsePlayRequest = null
+                        links.openPoster(card.route, card.imageKey, card.backdropKey)
+                    } }
+                },
                 viewMode = if (personalFolder != null) personalLayout ?: browseMode else browseMode,
                 onViewModeChanged = { if (personalFolder != null) personalLayout = it else changeBrowseLayout(it) },
                 onNavigationInterrupted = { browsePlayRequest = null },
@@ -1606,6 +1624,7 @@ internal fun TvHomeScreen(
         is TvHomeChild.Detail -> TvMediaDetailScreen(
             detailResult = detailResult,
             restoreFocus = !detailLoading,
+            onConnections = connections?.takeIf { it.source != null }?.let { it::open },
             onSave = if (collectionSaveController != null && CollectionMediaId.saveTarget(screen.route) != null) { { saveDetail(screen) } } else null,
             follow = detailFollow,
             retainedCouch = currentDetailCouch,

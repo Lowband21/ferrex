@@ -34,11 +34,27 @@ import org.robolectric.annotation.LooperMode
 class PhoneDetailWatchBarTest {
     private val sample = SampleDetails()
     private var saves = 0
+    private var connections: (() -> Unit)? = null
     private val played = mutableListOf<PlaybackRouteContract>()
     private val marked = mutableListOf<Pair<BulkWatchScope, Boolean>>()
 
     private fun visit(result: DetailLoadResult, steps: RenderedScreen.() -> Unit) =
         RenderedScreen(1080, 2340, television = false) { Page(result) }.use(steps)
+
+    @Test(timeout = 120_000) fun connectionsOpensFromTheTitleOrItsArtWithoutPlayingOrSaving() {
+        var visits = 0
+        connections = { visits++ }
+        visit(sample.movie()) {
+            picture("design-phone-detail")
+            tap("phone-detail-connections")
+            assertEquals(1, visits)
+            tap("phone-detail-connection-art")
+            assertEquals(2, visits)
+            assertStarts("Resume · 42:00", says("phone-detail-playback"))
+            assertTrue(played.isEmpty())
+            assertEquals(0, saves)
+        }
+    }
 
     /** A series and the season shown under it have the same controls in the same places, each acting on its own. */
     @Test(timeout = 120_000) fun aSeriesAndItsSeasonHaveTheSameBar() = visit(sample.series()) {
@@ -85,6 +101,7 @@ class PhoneDetailWatchBarTest {
                 onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
                 onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { played += it },
                 onSave = if (result is DetailLoadResult.Episode) null else ({ saves++; Unit }), callerLabel = "library",
+                onConnections = connections,
             )
         }
     }

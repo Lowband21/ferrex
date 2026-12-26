@@ -403,9 +403,11 @@ internal fun PhoneHomeScreen(
     val connections = com.ferrex.android.ui.connections.rememberConnections(
         scope, state.sessionKey, searchRepository, routes.navigation.view.top.id,
         selectedDetailRoute, collectionState.inspection?.collectionId,
-        !playerVisible && detailConnectionUi.networkActionsEnabled && collectionState.layer == null,
+        !playerVisible && detailConnectionUi.networkActionsEnabled && collectionState.layer == null && collectionActionId == null,
     ) { routes.isCurrent(connectionCaller) && routes.activePlaybackContract == null && shell?.isAdmitted() != false }
     val connectionImages = connections?.images.orEmpty()
+    // A film picker obscures the surface that requested a resume position.
+    LaunchedEffect(playIntent, connections?.visible) { if (connections?.visible == true) playIntent.synchronize() }
     // The restorations already read back on this scope (D6 AuthorityRestored).
     val refreshed = remember(scope.directoryName) { longArrayOf(state.restorations) }
 
@@ -914,7 +916,7 @@ internal fun PhoneHomeScreen(
         visibleKeys = imageKeys,
     )
     val imageResolutions = visibleImageState.resolutions
-    com.ferrex.android.ui.connections.ConnectionDialog(connections, false, imageResolutions, imageLoader) {
+    com.ferrex.android.ui.connections.ConnectionDialog(connections, false, imageResolutions, imageLoader, detailResult) {
         routes.openDetail(it, connectionCaller)
     }
 
@@ -970,7 +972,7 @@ internal fun PhoneHomeScreen(
         // reports Back to Rust once it is no longer current, and the launch keeps it as caller.
         val pressedCaller = entered?.caller ?: routes.caller
         val pressedAuthorized = com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
-        val pressed = { routes.isCurrent(pressedCaller) && entered?.current(routes) != false &&
+        val pressed = { connections?.visible != true && routes.isCurrent(pressedCaller) && entered?.current(routes) != false &&
             (!pressedAuthorized || com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) }
         playIntent.activate(
             route = contract,
@@ -996,7 +998,7 @@ internal fun PhoneHomeScreen(
                 } else {
                     fun authorized() = companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
-                    val current = { routes.isCurrent(pressedCaller) && entered?.current(routes) != false && authorized() }
+                    val current = { connections?.visible != true && routes.isCurrent(pressedCaller) && entered?.current(routes) != false && authorized() }
                     if (!ordinaryPlayback.request(route,
                             caller = when (routes.selectedDestination) {
                                 PhoneShellDestination.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
@@ -1033,18 +1035,23 @@ internal fun PhoneHomeScreen(
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
         // D15: the card's surface stays the caller; stopping playback returns to it.
         val entered = companionPlayEntry.takeIf { it.current(routes) } ?: return
-        fun current() = entered.current(routes) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+        fun current() = connections?.visible != true && entered.current(routes) &&
+            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
             refreshVisibleWatchState(detail, ::current)
             if (current()) playResolved(detail, entered)
         }
     }
-    fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false) {
+    fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false, explore: Boolean = false) {
         val controls = if (fromCollection) collectionLibrary.query.controls else browseQuery.controls
         val sourceOrder = controls?.state?.value?.order ?: return
         if (!(if (fromCollection) collectionViewCurrent() else browseViewCurrent()) || controls.admitted(sourceOrder) != true || sourceOrder.items.none {
             it.media_id.id == card.route.mediaId && it.media_id.kind == card.route.mediaType.routeValue && it.library_id == card.route.libraryId
         }) return
+        if (explore) {
+            connections?.openPoster(card.route, card.imageKey, card.backdropKey)
+            return
+        }
         if (card.route.mediaType != BrowseMediaType.Series) {
             if (play) playCard(card) else routes.openDetail(card.route)
             return
@@ -1344,6 +1351,14 @@ internal fun PhoneHomeScreen(
         }
     }
     val homeActions = HomePresentationActions(
+        onConnections = connections?.takeIf { it.source == null }?.let { links ->
+            { row, item, target ->
+                if (homeActionAllowed() && links.current()) {
+                    links.openHomePoster(homeController, state, row, item, target)
+                    if (links.visible) homePlayRequest = null
+                }
+            }
+        },
         onDetails = { row, item -> if (homeActionAllowed()) {
             homePlayRequest = null
             openHomeDetails(row, item)
@@ -1574,7 +1589,7 @@ internal fun PhoneHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { routes.openDetail(it) },
-                onConnections = connections?.let { it::open },
+                onConnections = connections?.takeIf { it.source != null }?.let { it::open },
                 callerLabel = callerRoute?.takeIf { parent ->
                     parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
                 }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
@@ -1626,7 +1641,7 @@ internal fun PhoneHomeScreen(
                 onDestinationSelected = ::selectRoot,
                 inspectionTitle = collectionState.inspection?.title,
                 onInspectionBack = ::closeCollection,
-                onConnections = connections?.let { it::open },
+                onConnections = connections?.takeIf { it.source != null }?.let { it::open },
                 browseHeader = browseHeader,
                 connection = homeConnectionUi,
                 modalVisible = connections?.visible == true || approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null ||
@@ -1786,6 +1801,9 @@ internal fun PhoneHomeScreen(
                         },
                         selectedLibraryId = selectedBrowseLibraryId,
                         onSelect = { openBrowseCard(it, false) },
+                        onConnections = connections?.takeIf { it.source == null }?.let {
+                            { card -> openBrowseCard(card, false, explore = true) }
+                        },
                         onSyncSelected = {
                             if (selectedTab == HomeLibraryTab.Movies) syncSelectedLibrary()
                             else coroutineScope.launch { if (browseViewCurrent()) browseQuery.controls?.refreshApplied() }

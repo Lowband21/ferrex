@@ -39,6 +39,7 @@ class TvDetailRemoteTest {
     private val sample = SampleDetails()
     private var backs = 0
     private var follows = 0
+    private var connections: (() -> Unit)? = null
     private val opened = mutableListOf<MediaRouteArgs>()
     private val played = mutableListOf<PlaybackRouteContract>()
     private val marked = mutableListOf<Pair<BulkWatchScope, Boolean>>()
@@ -89,6 +90,26 @@ class TvDetailRemoteTest {
         press(OK)
         assertEquals(BulkWatchScope.Season(sample.season(2)) to true, marked.single())
         assertStarts("Season 2", requireNotNull(focused()))
+    }
+
+    @Test(timeout = 120_000) fun connectionsKeepsPlayAndMoreInPlaceWithOrWithoutAMenuKey() {
+        var visits = 0
+        connections = { visits++ }
+        visit(sample.movie()) {
+            assertStarts("Resume · 42:00", requireNotNull(focused()))
+            picture("design-tv-detail")
+            press(KeyEvent.KEYCODE_MENU)
+            assertEquals(1, visits)
+            assertStarts("Resume · 42:00", requireNotNull(focused()))
+            assertStarts("More options", go(RIGHT, RIGHT, RIGHT, RIGHT))
+            assertStarts("Clear progress", go(OK))
+            repeat(8) { if (focused()?.startsWith("Connections") != true) go(DOWN) }
+            assertStarts("Connections", requireNotNull(focused()))
+            press(OK)
+            assertEquals(2, visits)
+            assertTrue(played.isEmpty())
+            assertStarts("More options", requireNotNull(focused()))
+        }
     }
 
     /** One row holds every control: `⋯` keeps the rest, and Left from Play is Back. */
@@ -172,6 +193,7 @@ class TvDetailRemoteTest {
                 },
                 onOpenDiagnostics = {}, onSave = if (shown is DetailLoadResult.Episode) null else ({}),
                 follow = if (shown is DetailLoadResult.Series) PhoneDetailFollow("Follow", true, { follows++ }, null) else null,
+                onConnections = connections,
                 onLeaveToSidebar = { sidebar.requestFocus() }, retainedCouch = couch,
             )
         }

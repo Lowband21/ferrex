@@ -34,6 +34,7 @@ import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.connections.ConnectionCorner
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.presentation.core.BarControl
 import com.ferrex.presentation.core.BarRoom
@@ -104,7 +105,9 @@ internal fun PhoneCompactDetail(
                 composition.callerLabel?.let { Text("Back to $it", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 composition.onConnections?.let { open ->
-                    TextButton(onClick = open, modifier = Modifier.testTag("phone-detail-connections")) {
+                    FilledTonalButton(onClick = open,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = ModernBrowseTheme.DetailsAction),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("phone-detail-connections")) {
                         BrowseIcon("connections", tint = ModernBrowseTheme.Teal)
                         Spacer(Modifier.width(6.dp))
                         Text("Connections", color = ModernBrowseTheme.Teal)
@@ -121,12 +124,20 @@ internal fun PhoneCompactDetail(
                         val media = if (page.hero.foreground != null) presentation.heroMedia.getOrNull(1) ?: presentation.heroMedia.first() else presentation.heroMedia.first()
                         val aspect = if (page.kind == DetailPageKind.Episode) 16f / 9f else 2f / 3f
                         val artHeight = policy.detailPosterWidth / aspect
-                        FerrexDetailMediaObject(
-                            art = art, presentation = media.copy(sizing = DetailMediaSizing(policy.detailPosterWidth, artHeight, artHeight, aspect), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
-                            imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
-                            modifier = Modifier.width(policy.detailPosterWidth).clip(RoundedCornerShape(8.dp)),
-                            showPlaceholderText = false,
-                        )
+                        val open = composition.onConnections
+                        val target = if (open == null) Modifier else Modifier
+                            .testTag("phone-detail-connection-art")
+                            .clickable(role = Role.Button, onClickLabel = "Connections for ${page.title}", onClick = open)
+                        Box(Modifier.width(policy.detailPosterWidth).clip(RoundedCornerShape(8.dp)).then(target)) {
+                            FerrexDetailMediaObject(
+                                art = art, presentation = media.copy(
+                                    sizing = DetailMediaSizing(policy.detailPosterWidth, artHeight, artHeight, aspect),
+                                    badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
+                                imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
+                                modifier = Modifier.fillMaxWidth(), showPlaceholderText = false,
+                            )
+                            if (open != null) ConnectionCorner(Modifier.align(Alignment.BottomEnd).padding(4.dp))
+                        }
                     }
                     val identity: @Composable () -> Unit = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

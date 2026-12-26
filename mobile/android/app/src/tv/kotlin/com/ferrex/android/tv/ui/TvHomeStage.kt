@@ -212,6 +212,11 @@ internal fun TvHomeContent(
                             else -> entry.route?.let(onOpenDetail)
                         }
                     }
+                    val links: ((TvPosterEntry) -> Unit)? = homeActions?.onConnections?.let { open ->
+                        { entry: TvPosterEntry ->
+                            if (entry.route != null) open(row.key, entry.stableKey, entry.route)
+                        }
+                    }
                     val channelBinding = channelRows[row.key]
                     if (row.kind == HomeRowKind.Channels && channelBinding != null) {
                         com.ferrex.android.tv.ui.channels.TvHomeChannelsRow(row.key, row.title, channelBinding,
@@ -236,6 +241,7 @@ internal fun TvHomeContent(
                                     channelBinding.actions[id]?.onOpen != null)
                             } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
                             onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title,
+                            onConnections = links,
                             onRemoteKey = { entry, event ->
                                 val play = when (event.keyCode) {
                                     android.view.KeyEvent.KEYCODE_INFO -> false
@@ -248,7 +254,7 @@ internal fun TvHomeContent(
                     } else {
                         // Only the actual collection destination can expose See all; no fixture route is promoted.
                         TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
-                            preferred == row.surfaceKey, onDetails,
+                            preferred == row.surfaceKey, onDetails, onConnections = links,
                             onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
                                 ?.let { openRow -> { openRow(row.key) } },
                             listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
@@ -525,6 +531,7 @@ internal fun ContinueWatchingSection(
     autoFocus: Boolean,
     onRetry: () -> Unit,
     onSelect: (TvPosterEntry) -> Unit,
+    onConnections: ((TvPosterEntry) -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     onBrowse: (() -> Unit)? = null,
     enabled: (TvPosterEntry) -> Boolean = { true },
@@ -591,6 +598,7 @@ internal fun ContinueWatchingSection(
                 onSelect = onSelect,
                 wide = true,
                 onRemoteKey = onRemoteKey,
+                onConnections = onConnections,
                 listState = listState,
                 enabled = enabled,
                 onFocusedEntry = if (lineTier) ({ focusedEntry = it }) else null,
@@ -608,6 +616,7 @@ internal fun TvShelfSection(
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     onSelect: (TvPosterEntry) -> Unit,
+    onConnections: ((TvPosterEntry) -> Unit)? = null,
     /** See all, as the last card of the rail. A row with no cards has no rail, so no See all. */
     onSeeAll: (() -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
@@ -630,6 +639,7 @@ internal fun TvShelfSection(
             wide = false,
             listState = listState,
             onSeeAll = onSeeAll,
+            onConnections = onConnections,
             rowTitle = shelf.title,
         )
     }

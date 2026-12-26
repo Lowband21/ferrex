@@ -205,6 +205,8 @@ internal fun AuthenticatedPhoneShell(
                                         selected = true,
                                     ) { if (!nowPlayingSelected && inspectionTitle == null) select(selectedDestination) }
                                     Spacer(Modifier.weight(1f))
+                                    if (inspectionTitle != null && onConnections != null && safeWidth >= PhoneShellHeaderHeight * 6)
+                                        ShellIconButton("connections", "Connections", enabled = !modalVisible, onClick = onConnections)
                                     ShellIconButton("search", "Search media", enabled = !modalVisible, selected = rootSearch) { select(PhoneShellDestination.Search) }
                                     Box {
                                         val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null

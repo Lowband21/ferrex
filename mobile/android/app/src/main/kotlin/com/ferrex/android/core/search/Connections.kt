@@ -130,21 +130,40 @@ internal fun connectionSearch(request: JsonObject, query: String) = JsonObject(
     request + mapOf("text" to JsonPrimitive(query.trim()), "page" to JsonPrimitive(0)),
 )
 
-internal data class ConnectionStep(val request: JsonObject, val scroll: Int = 0, val selection: SearchMediaId? = null)
+internal data class ConnectionStep(val request: JsonObject, val scroll: Int = 0, val selection: SearchMediaId? = null,
+    val section: Int = 0, val navigationScroll: Int = 0, val turn: Boolean = false,
+    val cover: ImageRequestKey? = null,
+    val backdrop: ImageRequestKey? = null,
+)
 
 internal data class ConnectionTrail(
     val root: JsonObject,
     val steps: List<ConnectionStep> = listOf(ConnectionStep(root)),
+    val returning: Boolean = false,
 ) {
     val current get() = steps.last()
-    fun advance(next: JsonObject, scroll: Int): ConnectionTrail {
+    fun advance(next: JsonObject, scroll: Int, section: Int = 0, navigationScroll: Int = 0,
+                turnedTitle: SearchMediaId? = null, from: ConnectionLink? = null): ConnectionTrail {
         if (current.request == next) return this
-        val prior = current.copy(scroll = scroll, selection = null)
-        return copy(steps = (steps.dropLast(1) + prior + ConnectionStep(next)).takeLast(48))
+        val prior = current.copy(scroll = scroll, selection = turnedTitle, section = section,
+            navigationScroll = navigationScroll, turn = turnedTitle != null)
+        val source = next["source"]
+        // An action can keep the old starting point, start with this film or
+        // jump to someone else. Never infer its artwork from the label.
+        val cover = when {
+            source == null -> null
+            source == current.request["source"] -> current.cover
+            from != null && source == connectionOrigin(from.route(), null)?.get("source") -> from.art()
+            else -> null
+        }
+        val backdrop = current.backdrop.takeIf { source != null && source == current.request["source"] }
+        return copy(steps = (steps.dropLast(1) + prior + ConnectionStep(next, cover = cover, backdrop = backdrop))
+            .takeLast(48), returning = false)
     }
-    fun back(): ConnectionTrail? = if (steps.size > 1) copy(steps = steps.dropLast(1)) else null
-    fun select(scroll: Int, id: SearchMediaId) = copy(
-        steps = steps.dropLast(1) + current.copy(scroll = scroll, selection = id),
+    fun back(): ConnectionTrail? = if (steps.size > 1) copy(steps = steps.dropLast(1), returning = true) else null
+    fun select(scroll: Int, id: SearchMediaId, section: Int = 0, navigationScroll: Int = 0) = copy(
+        returning = true, steps = steps.dropLast(1) + current.copy(scroll = scroll, selection = id, section = section,
+            navigationScroll = navigationScroll, turn = false),
     )
 }
 

@@ -2,6 +2,7 @@ package com.ferrex.android.tv.ui
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
+import com.ferrex.android.ui.connections.TurnablePoster
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.getValue
@@ -96,6 +97,7 @@ internal fun TvPosterRow(
     onSeeAll: (() -> Unit)? = null,
     rowTitle: String = title.orEmpty(),
     onRemoteKey: ((TvPosterEntry, android.view.KeyEvent) -> Boolean)? = null,
+    onConnections: ((TvPosterEntry) -> Unit)? = null,
 ) {
     if (entries.isEmpty()) return
     val seeAll = onSeeAll?.takeIf { !wide }
@@ -161,22 +163,25 @@ internal fun TvPosterRow(
                 val remote = if (active && onRemoteKey != null) Modifier.onPreviewKeyEvent { event ->
                     onRemoteKey(entry, event.nativeKeyEvent)
                 } else Modifier
-                TvPosterCard(
-                    entry = entry,
-                    enabled = active,
-                    posterResolution = imageResolutions.posterResolution(entry),
-                    backdropResolution = imageResolutions.backdropResolution(entry),
-                    imageLoader = imageLoader,
-                    scope = scope,
-                    focusRequester = requesters[itemKey],
-                    semanticLabel = railItem.identity.semanticLabel(entry.title),
-                    onFocused = { focusRestorer.record(surfaceKey, itemKey); onFocusedEntry?.invoke(entry) },
-                    onSelect = { onSelect(entry) },
-                    modifier = remote.width(if (wide) resumeWidth else cardWidth),
-                    density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
-                    testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
-                    rowMetrics = rowMetrics,
-                )
+                TurnablePoster(entry.title, onConnections?.takeIf { active && entry.route != null }
+                    ?.let { links -> { links(entry) } }, tv = true, identity = entry.route?.stableKey ?: entry.stableKey) {
+                    TvPosterCard(
+                        entry = entry,
+                        enabled = active,
+                        posterResolution = imageResolutions.posterResolution(entry),
+                        backdropResolution = imageResolutions.backdropResolution(entry),
+                        imageLoader = imageLoader,
+                        scope = scope,
+                        focusRequester = requesters[itemKey],
+                        semanticLabel = railItem.identity.semanticLabel(entry.title),
+                        onFocused = { focusRestorer.record(surfaceKey, itemKey); onFocusedEntry?.invoke(entry) },
+                        onSelect = { onSelect(entry) },
+                        modifier = remote.width(if (wide) resumeWidth else cardWidth),
+                        density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
+                        testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
+                        rowMetrics = rowMetrics,
+                    )
+                }
             }
             if (seeAll != null) item(key = TvRailSeeAllKey) {
                 TvSeeAllCard(rowTitle, seeAll, requesters[TvRailSeeAllKey], cardWidth, rowMetrics,

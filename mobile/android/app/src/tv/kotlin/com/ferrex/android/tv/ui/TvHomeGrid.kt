@@ -7,6 +7,7 @@ import com.ferrex.android.tv.ui.foundation.RememberTvGridDisappearanceRecovery
 import com.ferrex.android.tv.ui.foundation.cancelTvFocusEntryOnNavigation
 
 import androidx.activity.compose.BackHandler
+import com.ferrex.android.ui.connections.TurnablePoster
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -147,6 +148,7 @@ internal fun TvLibraryGridScreen(
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     onNavigationInterrupted: () -> Unit = {},
     personal: PersonalLibraries? = null,
+    onConnections: ((LibraryMediaCard) -> Unit)? = null,
 ) {
     val screen = personal?.screen
     val folder = screen?.selected
@@ -300,6 +302,7 @@ internal fun TvLibraryGridScreen(
                         gridState = gridState,
                         autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_CARDS,
                         onSelect = onSelect,
+                        onConnections = onConnections,
                         presentation = presentation,
                         onPlay = onPlay,
                         playable = playable,
@@ -791,11 +794,12 @@ internal fun TvBrowseMediaGrid(
     modifier: Modifier = Modifier,
     entryFocusRequester: FocusRequester? = null,
     onMoveUp: (() -> Boolean)? = null,
+    onConnections: ((LibraryMediaCard) -> Unit)? = null,
 ) {
     val index = remember(cards) { TvBrowseGridIndex(cards) }
     TvLibraryCells(index, viewMode, imageResolutions, imageLoader, scope, focusRestorer, gridState,
         autoFocus, onSelect, presentation, onPlay, playable, playLabel, modifier, entryFocusRequester,
-        onMoveUp, entryFor = { it.toPosterEntry() })
+        onMoveUp, entryFor = { it.toPosterEntry() }, onConnections = onConnections)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -819,6 +823,7 @@ private fun <T> TvLibraryCells(
     onMoveUp: (() -> Boolean)? = null,
     entryFor: (T) -> TvPosterEntry,
     posterFor: (T) -> (@Composable () -> Unit)? = { null },
+    onConnections: ((T) -> Unit)? = null,
 ) {
     val wide = viewMode == BrowseViewMode.Wide
     val currentOnPlay by rememberUpdatedState(onPlay)
@@ -917,52 +922,54 @@ private fun <T> TvLibraryCells(
                     val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { isEntry })
                     val entry = remember(card) { entryFor(card) }
                     val posterContent = posterFor(card)
-                    if (wide) {
-                        val playKey = "$itemKey:play"
-                        val canPlay = onPlay != null && playable(card)
-                        val isPlayEntry by remember(restoredKeyState, playKey) { derivedStateOf { restoredKeyState.value == playKey } }
-                        val playRequester = rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { isPlayEntry })
-                        // Metadata and artwork are projected only for composed cells. Browse keeps its
-                        // typed route: this pure presentation never invokes a collection resolver.
-                        // presentation(card) reads live cache state, so it is evaluated, not remembered.
-                        TvCollectionWideCard(
-                            card = entry,
-                            presentation = presentation(card),
+                    TurnablePoster(entry.title, onConnections?.let { links -> { if (current()) links(card) } }, tv = true, identity = entry.route?.stableKey ?: entry.stableKey) {
+                        if (wide) {
+                            val playKey = "$itemKey:play"
+                            val canPlay = onPlay != null && playable(card)
+                            val isPlayEntry by remember(restoredKeyState, playKey) { derivedStateOf { restoredKeyState.value == playKey } }
+                            val playRequester = rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { isPlayEntry })
+                            // Metadata and artwork are projected only for composed cells. Browse keeps its
+                            // typed route: this pure presentation never invokes a collection resolver.
+                            // presentation(card) reads live cache state, so it is evaluated, not remembered.
+                            TvCollectionWideCard(
+                                card = entry,
+                                presentation = presentation(card),
+                                posterResolution = imageResolutions.posterResolution(entry),
+                                backdropResolution = imageResolutions.backdropResolution(entry),
+                                imageLoader = imageLoader,
+                                scope = scope,
+                                detailsRequester = requester,
+                                playRequester = playRequester,
+                                onDetailsFocused = { record(itemKey) },
+                                onPlayFocused = { record(playKey) },
+                                onDetails = { if (current()) onSelect(card) },
+                                onPlay = onPlay?.takeIf { canPlay }?.let { play -> { if (current()) play(card) } },
+                                detailsTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
+                                playTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_CARDS, playKey),
+                                modifier = Modifier.fillMaxWidth().height(cardHeight),
+                                playLabel = playLabel(card),
+                                artworkHeight = artworkHeight,
+                                compactMetadata = compactWide,
+                                semanticTitle = identity.semanticLabel(entry.title),
+                                posterContent = posterContent,
+                            )
+                        } else TvPosterCard(
+                            entry = entry,
                             posterResolution = imageResolutions.posterResolution(entry),
                             backdropResolution = imageResolutions.backdropResolution(entry),
                             imageLoader = imageLoader,
                             scope = scope,
-                            detailsRequester = requester,
-                            playRequester = playRequester,
-                            onDetailsFocused = { record(itemKey) },
-                            onPlayFocused = { record(playKey) },
-                            onDetails = { if (current()) onSelect(card) },
-                            onPlay = onPlay?.takeIf { canPlay }?.let { play -> { if (current()) play(card) } },
-                            detailsTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
-                            playTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_CARDS, playKey),
-                            modifier = Modifier.fillMaxWidth().height(cardHeight),
-                            playLabel = playLabel(card),
-                            artworkHeight = artworkHeight,
-                            compactMetadata = compactWide,
-                            semanticTitle = identity.semanticLabel(entry.title),
+                            focusRequester = requester,
+                            semanticLabel = identity.semanticLabel(entry.title),
                             posterContent = posterContent,
+                            onFocused = { record(itemKey) },
+                            onSelect = { if (current()) onSelect(card) },
+                            modifier = Modifier.fillMaxWidth().height(cardHeight),
+                            artworkWidth = ((cardHeight - caption).coerceAtLeast(1.dp) / 1.5f),
+                            density = TvPosterCardDensity.DenseGrid,
+                            testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
                         )
-                    } else TvPosterCard(
-                        entry = entry,
-                        posterResolution = imageResolutions.posterResolution(entry),
-                        backdropResolution = imageResolutions.backdropResolution(entry),
-                        imageLoader = imageLoader,
-                        scope = scope,
-                        focusRequester = requester,
-                        semanticLabel = identity.semanticLabel(entry.title),
-                        posterContent = posterContent,
-                        onFocused = { record(itemKey) },
-                        onSelect = { if (current()) onSelect(card) },
-                        modifier = Modifier.fillMaxWidth().height(cardHeight),
-                        artworkWidth = ((cardHeight - caption).coerceAtLeast(1.dp) / 1.5f),
-                        density = TvPosterCardDensity.DenseGrid,
-                        testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
-                    )
+                    }
                 }
             }
         }

@@ -75,6 +75,27 @@ class HomeFeatureStateTest {
             assertEquals(view.rows[0].items.single().openRoute, HomeFeatureState.open(controller, session, repo, "continue_watching", "movie:$HOME_COLLECTION"))
         }
     }
+    @Test fun connectionsNeedTheSameAdmittedHomeOccurrenceButNoReferenceHydration() = runBlocking {
+        fixture { controller, session, repo, _, commands ->
+            val scope = requireNotNull(repo.scope)
+            val row = "optional"
+            val key = "movie:$HOME_COLLECTION"
+            val target = HomeFeatureState.open(controller, session, null, row, key, allowColdDetails = true)!!
+            fun permitted(at: String = row, route: MediaRouteArgs = target, account: SignedInSession = session) =
+                HomeFeatureState.isCurrentConnection(controller, account, scope, at, key, route)
+            assertNull(target.libraryId)
+            assertTrue(permitted())
+            assertFalse(permitted("hidden"))
+            assertFalse(permitted("continue_watching"))
+            assertFalse(permitted(route = target.copy(mediaId = HOME_OPERATION)))
+            assertFalse(permitted(route = target.copy(libraryId = HOME_ACCOUNT)))
+            assertFalse(permitted(account = session.copy(authority = session.authority.copy(epoch = 99uL))))
+            ContentAccessAuthority.lapse()
+            assertFalse(permitted())
+            assertEquals(0, commands.get())
+        }
+    }
+
     @Test fun missingRevokedAndForeignCachesCannotSupplyExecutableTargetsOrLeakOldAccountFrames() = runBlocking {
         fixture { controller, session, repo, _, commands ->
             val missing = HomeFeatureState.project(controller, session, null)
