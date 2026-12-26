@@ -25,7 +25,7 @@ use crate::{
     log::Level,
     page::Page,
     people::{self, Draft},
-    question::Question,
+    question::{Lost, Question},
     review::{Group, Verdict},
 };
 use ferrex_api_types::api::{
@@ -118,6 +118,8 @@ pub struct Desk {
     wanted: Option<String>,
     /// Something that waits for a yes.
     pub question: Option<Question>,
+    /// Where somebody wants to go once they agree to lose what they typed.
+    next: Option<Message>,
     /// Whether a backup of another server is on its way to this one.
     pub is_bringing: bool,
     /// Where the artwork is that was asked for.
@@ -144,8 +146,10 @@ pub enum Message {
     Tick(Clock),
     /// The server answered.
     Answered(Ask, Answer),
-    /// Leaves the console.
+    /// Leaves the console. What was typed there waits.
     Leave,
+    /// Leaves it for good, with everything that was typed there.
+    SignOut,
     /// Opens a page.
     Open(Page),
     /// Something was typed into the search at the top.
@@ -322,7 +326,7 @@ pub enum Effect {
     /// Bring the row of this setting into view, and the keyboard to its
     /// control. The page that has it is open.
     Show(String),
-    /// Show what was open before.
+    /// Show what was open before, or sign out if there is nothing else.
     Leave,
 }
 
@@ -379,15 +383,121 @@ impl Desk {
         self.console.page()
     }
 
-    /// Whether something would be lost that nobody has saved.
+    /// Whether something would be lost if somebody went away now.
     pub fn has_drafts(&self) -> bool {
-        self.is_writing()
-            || self.has_new_key()
-            || self.console.settings.bar().is_some()
+        self.loses(&Message::SignOut).is_some() || !self.sent.is_empty()
+    }
+
+    /// What nobody has saved and would be lost with this.
+    fn loses(&self, message: &Message) -> Option<Lost> {
+        if !self.ends_form(message) {
+            return None;
+        }
+        let form = self.unsaved();
+        if form.is_some() || !matches!(message, Message::SignOut) {
+            return form;
+        }
+        // Those wait on their page, as long as somebody can come back.
+        if self.has_new_key() {
+            return Some(Lost::New);
+        }
+        self.console.settings.bar().map(|_| Lost::Settings)
+    }
+
+    /// What is typed or chosen in the form beside the page and would be lost
+    /// with it.
+    pub(crate) fn unsaved(&self) -> Option<Lost> {
+        // Nobody can see or save it there any more.
+        if self.console.is_denied(self.page()) {
+            return None;
+        }
+        let account = self.account.as_ref();
+        let library = self.library.as_ref();
+        // A new key, or a new address, waits until somebody comes back.
+        let link = self.connection.as_ref().filter(|_| !self.has_new_key());
+        let forms = [
+            account.map(|one| (one.unsaved(), one.sending)),
+            library.map(|one| (one.unsaved(), one.sending)),
+            link.map(|one| (one.unsaved(), one.sending)),
+        ];
+        let mut forms = forms.into_iter().flatten();
+        forms.find_map(|(what, sending)| {
+            what.map(|what| match sending {
+                true => Lost::Sent(what),
+                false => Lost::Typed(what),
+            })
+        })
+    }
+
+    /// Whether the form beside the page goes away with this.
+    fn ends_form(&self, message: &Message) -> bool {
+        match message {
+            Message::SignOut
+            | Message::Open(_)
+            | Message::Tab(_)
+            | Message::FillLibrary(..)
+            | Message::Reconnect(..)
+            | Message::Renew(_)
+            | Message::FindWatched(_)
+            | Message::FindLines(_) => true,
+            Message::Look(subject) => {
+                !matches!(subject, Subject::Setting(_))
+                    && !self.is_subject(subject)
+            }
+            Message::WriteAccount(id) => !self.writes_account(*id),
+            Message::WriteLibrary(id) => !self.writes_library(*id),
+            Message::Connect(part) => !self.writes_new(*part),
+            Message::ReviewLibrary(_) => self.page() != Page::Review,
+            Message::Remedy(remedy) => !matches!(
+                remedy,
+                health::Remedy::LookAgain | health::Remedy::Unknown
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether the form beside the page is about this account, or about a new
+    /// one.
+    fn writes_account(&self, id: Option<Uuid>) -> bool {
+        let open = self.account.as_ref().filter(|one| !one.sending);
+        open.is_some_and(|one| one.id == id)
+    }
+
+    /// The same for a library.
+    fn writes_library(&self, id: Option<Uuid>) -> bool {
+        let open = self.library.as_ref().filter(|one| !one.sending);
+        open.is_some_and(|one| one.id == id)
+    }
+
+    /// Whether it is about something new of this kind.
+    fn writes_new(&self, part: Part) -> bool {
+        let open = self.connection.as_ref().filter(|one| !one.sending);
+        open.is_some_and(|one| one.part == part && one.id.is_none())
     }
 
     /// Something happened. Returns what to do about it.
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
+        if let Some(lost) = self.loses(&message) {
+            self.question = Some(Question::Leave(lost));
+            self.next = Some(message);
+            return Vec::new();
+        }
+        let mut effects = self.act(message);
+        // The server may answer while somebody still thinks about that. Once
+        // nothing would be lost any more, they go on without an answer.
+        if let Some(Question::Leave(_)) = &self.question {
+            let lost = self.next.as_ref().and_then(|next| self.loses(next));
+            self.question = lost.map(Question::Leave);
+            if self.question.is_none()
+                && let Some(next) = self.next.take()
+            {
+                effects.extend(self.act(next));
+            }
+        }
+        effects
+    }
+
+    fn act(&mut self, message: Message) -> Vec<Effect> {
         let requests = match message {
             Message::Tick(clock) => self.console.tick(clock),
             Message::Answered(Ask::Form(number), answer) => {
@@ -412,7 +522,7 @@ impl Desk {
                 }
                 requests
             }
-            Message::Leave => return vec![Effect::Leave],
+            Message::Leave | Message::SignOut => return vec![Effect::Leave],
             Message::Open(page) => self.open(page),
             Message::Search(text) => {
                 self.subject = None;
@@ -429,7 +539,9 @@ impl Desk {
             Message::Look(subject)
                 if self.is_subject(&subject) && !self.explains_unasked() =>
             {
-                self.subject = None;
+                if !self.is_writing() {
+                    self.subject = None;
+                }
                 Vec::new()
             }
             Message::Look(subject) => self.look(subject),
@@ -478,6 +590,9 @@ impl Desk {
                 self.tab = tab;
                 self.look_back()
             }
+            // Whoever wants to write what is open goes on there.
+            Message::WriteAccount(id) if self.writes_account(id) => Vec::new(),
+            Message::WriteLibrary(id) if self.writes_library(id) => Vec::new(),
             Message::WriteAccount(id) => {
                 self.subject = self.subject.take().filter(|_| id.is_some());
                 if let Some(all) = &self.console.people {
@@ -511,10 +626,7 @@ impl Desk {
             Message::FillLibrary(kind, folder) => {
                 let mut requests = self.open(Page::Libraries);
                 requests.extend(self.write_library(None));
-                if let Some(draft) = &mut self.library {
-                    draft.edit(libraries::Edit::Kind(kind));
-                    draft.edit(libraries::Edit::Take(folder));
-                }
+                self.library = Some(libraries::Draft::with(kind, folder));
                 requests
             }
             // It would take the place of what can be seen only once.
@@ -527,6 +639,7 @@ impl Desk {
                 self.console.tell(words.into(), true);
                 Vec::new()
             }
+            Message::Connect(part) if self.writes_new(part) => Vec::new(),
             Message::Connect(part) => {
                 self.subject = None;
                 self.revealed = None;
@@ -694,11 +807,17 @@ impl Desk {
                 Vec::new()
             }
             Message::Yes => match self.question.take() {
+                Some(Question::Leave(_)) => {
+                    self.drop_drafts();
+                    let next = self.next.take();
+                    return next.map_or_else(Vec::new, |next| self.act(next));
+                }
                 Some(question) => self.carry_out(question),
                 None => Vec::new(),
             },
             Message::No => {
                 self.question = None;
+                self.next = None;
                 Vec::new()
             }
             Message::Dismiss(id) => {
@@ -941,6 +1060,10 @@ impl Desk {
 
     /// Whether there is a form beside the page.
     fn is_writing(&self) -> bool {
+        // What was found lies over all of that.
+        if !self.search.trim().is_empty() {
+            return false;
+        }
         match self.page() {
             Page::Connections => self.connection.is_some(),
             _ => self.account.is_some() || self.library.is_some(),
@@ -1177,18 +1300,28 @@ impl Desk {
         draft.sending = true;
         draft.wrong = None;
         let name = draft.name.trim().to_owned();
-        let said = match draft.id {
-            None => format!("{name} is there and is being scanned"),
-            Some(_) => format!("{name} is saved"),
-        };
-        let (method, path) = match draft.id {
-            None => (Method::Post, libraries::LIBRARIES.to_owned()),
+        let (said, method, path, body) = match draft.id {
+            None => {
+                let scan = draft.is_scanned();
+                let said = if scan {
+                    format!("{name} is there and is being scanned")
+                } else {
+                    format!("{name} is there")
+                };
+                let new = libraries::New {
+                    library: wanted,
+                    scan,
+                };
+                let path = libraries::LIBRARIES.to_owned();
+                (said, Method::Post, path, serde_json::to_string(&new).ok())
+            }
             Some(id) => {
-                let id = id.to_string();
-                (Method::Put, libraries::LIBRARY.replace("{id}", &id))
+                let said = format!("{name} is saved");
+                let path = libraries::LIBRARY.replace("{id}", &id.to_string());
+                let body = serde_json::to_string(&wanted).ok();
+                (said, Method::Put, path, body)
             }
         };
-        let body = serde_json::to_string(&wanted).ok();
         vec![Request {
             ask: self.send(name, said),
             method,
@@ -1228,9 +1361,12 @@ impl Desk {
             Subject::Device(id) => self.console.look_at_device(id),
             _ => Vec::new(),
         });
+        // A setting that somebody found has nothing to do with the page.
+        if !matches!(subject, Subject::Setting(_)) {
+            self.drop_drafts();
+        }
         self.subject = Some(subject);
         self.unasked = false;
-        self.drop_drafts();
         requests
     }
 
@@ -1332,6 +1468,8 @@ impl Desk {
         let nothing: Option<&()> = None;
         let about = question.about();
         match question {
+            // Whoever says yes goes on to what they wanted instead.
+            Question::Leave(_) => Vec::new(),
             Question::Stop { key, .. } => {
                 self.subject = None;
                 let path = playback::STOP.to_owned();
@@ -1635,6 +1773,7 @@ mod tests {
         let mut desk = with_people();
         let [ben, clara] = ["Ben", "Clara"].map(|name| {
             desk.update(Message::WriteAccount(None));
+            desk.update(Message::Yes);
             for edit in [
                 people::Edit::Name(name.into()),
                 people::Edit::Password("secret words".into()),
@@ -1655,12 +1794,157 @@ mod tests {
 
         // Whoever went on to something else still hears how it ended.
         desk.update(Message::Open(Page::Libraries));
-        assert!(!desk.has_drafts());
+        desk.update(Message::Yes);
         desk.update(Message::WriteLibrary(None));
-        assert!(desk.has_drafts());
         desk.update(Message::Answered(clara, Ok((200, "{}".into()))));
         assert!(desk.library.is_some());
         assert_eq!(told(&desk), ("Clara is saved".into(), false));
+    }
+
+    #[test]
+    fn whoever_goes_on_from_a_changed_form_is_asked_first() {
+        let mut desk = with_people();
+        desk.update(Message::WriteAccount(None));
+        assert!(!desk.has_drafts(), "nobody typed anything");
+        let typed = people::Edit::Name("Ben".into());
+        desk.update(Message::EditAccount(typed));
+        assert!(desk.has_drafts());
+        desk.update(Message::WriteAccount(None));
+        let leave = Message::Open(Page::Libraries);
+        assert_eq!(desk.update(leave.clone()), []);
+        let question = desk.question.clone().unwrap();
+        let said = "The new account is not saved yet, and would be lost.";
+        assert_eq!(question.consequence(), said);
+        desk.update(Message::No);
+        assert_eq!(desk.update(Message::Yes), [], "that was a no");
+        assert_eq!(desk.page(), Page::People);
+        assert_eq!(desk.account.as_ref().unwrap().name, "Ben");
+
+        desk.update(leave);
+        desk.update(Message::Yes);
+        assert_eq!((desk.page(), &desk.question), (Page::Libraries, &None));
+        assert!(!desk.has_drafts());
+        desk.update(Message::Open(Page::People));
+        assert_eq!(desk.account, None);
+    }
+
+    #[test]
+    fn whoever_goes_on_too_early_waits_until_it_is_saved() {
+        for (answer, saved) in [(refused(), false), (ok(&()), true)] {
+            let mut desk = with_people();
+            desk.update(Message::WriteAccount(None));
+            for edit in [
+                people::Edit::Name("Ben".into()),
+                people::Edit::Password("secret words".into()),
+            ] {
+                desk.update(Message::EditAccount(edit));
+            }
+            let sent = form(&desk.update(Message::SaveAccount));
+            assert!(desk.has_drafts());
+            assert_eq!(desk.update(Message::Open(Page::Libraries)), []);
+            let said = |desk: &Desk| {
+                desk.question.as_ref().map(|asked| asked.consequence())
+            };
+            let expected = "The new account is still being saved, and would \
+                            be lost if that fails.";
+            assert_eq!(said(&desk).as_deref(), Some(expected));
+            desk.update(Message::Answered(sent, answer));
+            if saved {
+                assert_eq!((desk.page(), said(&desk)), (Page::Libraries, None));
+                assert!(!desk.has_drafts());
+                continue;
+            }
+            let expected =
+                "The new account is not saved yet, and would be lost.";
+            assert_eq!(said(&desk).as_deref(), Some(expected));
+            desk.update(Message::No);
+            assert_eq!(desk.page(), Page::People);
+            let open = desk.account.as_ref().unwrap();
+            assert_eq!((&*open.name, open.sending), ("Ben", false));
+        }
+    }
+
+    #[test]
+    fn a_new_key_that_waits_is_no_reason_to_forget_another_form() {
+        let mut desk = with_people();
+        let save = make_key(&mut desk, &sample::connections());
+        let made = Message::Answered(save.ask, ok(&sample::new_key()));
+        desk.update(Message::Open(Page::People));
+        assert_eq!(desk.question, None, "it waits there");
+        desk.update(Message::WriteAccount(None));
+        let typed = people::Edit::Name("Ben".into());
+        desk.update(Message::EditAccount(typed));
+        for before in [Message::No, made] {
+            desk.update(before);
+            desk.update(Message::Open(Page::Overview));
+            assert!(desk.question.is_some());
+            desk.update(Message::No);
+            assert_eq!(desk.account.as_ref().unwrap().name, "Ben");
+        }
+
+        // Nothing waits for somebody who signs out.
+        assert_eq!(desk.update(Message::SignOut), []);
+        let what = "The new account".to_owned();
+        let form = Question::Leave(Lost::Typed(what));
+        assert_eq!(desk.question, Some(form));
+        desk.update(Message::No);
+        desk.update(Message::Close);
+        assert_eq!(desk.update(Message::SignOut), []);
+        assert_eq!(desk.question, Some(Question::Leave(Lost::New)));
+        assert_eq!(desk.update(Message::Yes), [Effect::Leave]);
+    }
+
+    #[test]
+    fn settings_wait_on_every_page_but_not_for_somebody_who_signs_out() {
+        let mut desk = desk();
+        let settings = ferrex_settings::Settings::default();
+        let view = ferrex_settings::wire::SettingsView::new(
+            &settings,
+            &settings,
+            1,
+            vec![],
+            "/c".into(),
+        );
+        desk.update(Message::Answered(Ask::Settings, ok(&view)));
+        assert_eq!(desk.update(Message::SignOut), [Effect::Leave]);
+        let every = "scanning.watch.every".to_owned();
+        desk.update(Message::Type(every, "5".into()));
+        desk.update(Message::Open(Page::Libraries));
+        assert_eq!(desk.question, None);
+        assert_eq!(desk.update(Message::SignOut), []);
+        assert_eq!(desk.question, Some(Question::Leave(Lost::Settings)));
+        assert_eq!(desk.update(Message::Yes), [Effect::Leave]);
+    }
+
+    #[test]
+    fn nobody_is_asked_about_a_form_that_they_cannot_see() {
+        let mut desk = with_people();
+        desk.update(Message::WriteAccount(None));
+        let typed = people::Edit::Name("Ben".into());
+        desk.update(Message::EditAccount(typed));
+        let refused = Ok((403, String::new()));
+        desk.update(Message::Answered(Ask::People, refused));
+        assert!(desk.console.is_denied(Page::People));
+        desk.update(Message::Open(Page::Libraries));
+        assert_eq!((desk.page(), &desk.question), (Page::Libraries, &None));
+    }
+
+    #[test]
+    fn a_search_does_not_touch_the_form_behind_it() {
+        let mut desk = with_people();
+        desk.update(Message::WriteAccount(None));
+        let typed = people::Edit::Name("Ben".into());
+        desk.update(Message::EditAccount(typed));
+        desk.update(Message::Search("watch".into()));
+        let every = "scanning.watch.every".to_owned();
+        desk.update(Message::Look(Subject::Setting(every)));
+        // That is about the setting, because nobody sees the form.
+        desk.update(Message::Close);
+        assert_eq!((&desk.subject, &desk.question), (&None, &None));
+        desk.update(Message::Search(String::new()));
+        assert_eq!(desk.account.as_ref().unwrap().name, "Ben");
+        desk.update(Message::Close);
+        assert_eq!(desk.account, None);
     }
 
     #[test]
@@ -1714,6 +1998,7 @@ mod tests {
 
         let mut all = sample::libraries();
         desk.update(Message::Open(Page::Libraries));
+        desk.update(Message::Yes);
         desk.update(news(Ask::Libraries, &all));
         desk.update(Message::WriteLibrary(Some(all.all[0].id)));
         let every = libraries::Edit::Every("90".into());
@@ -1767,9 +2052,40 @@ mod tests {
             body.contains(r#""folders":["/media/Films & more"]"#),
             "{body}"
         );
+        assert!(body.contains(r#""scan":true"#), "{body}");
         let sent = request.ask.clone();
         desk.update(Message::Answered(sent, Ok((200, "{}".into()))));
         assert_eq!(desk.library, None);
+        let said = "Films is there and is being scanned";
+        assert_eq!(desk.console.notices().last().unwrap().text, said);
+    }
+
+    #[test]
+    fn nobody_hears_of_a_scan_that_does_not_begin() {
+        use libraries::Edit::{Now, On, Regular};
+        for (edits, scan) in [
+            (vec![], true),
+            (vec![Regular(false)], true),
+            (vec![Regular(false), Now(false)], false),
+            (vec![On(false)], false),
+        ] {
+            let mut desk = desk();
+            let folder = "/mnt/films".to_owned();
+            let fill = Message::FillLibrary(libraries::Kind::Films, folder);
+            desk.update(fill);
+            assert!(!desk.has_drafts(), "nobody typed that");
+            for edit in edits {
+                desk.update(Message::EditLibrary(edit));
+            }
+            let request = only(desk.update(Message::SaveLibrary));
+            let body = request.body.unwrap();
+            let new: libraries::New = serde_json::from_str(&body).unwrap();
+            assert_eq!(new.scan, scan, "{body}");
+            let done = Ok((200, "{}".into()));
+            desk.update(Message::Answered(request.ask, done));
+            let notice = &desk.console.notices().last().unwrap().text;
+            assert_eq!(notice.ends_with("scanned"), scan, "{notice}");
+        }
     }
 
     fn ok(data: &impl serde::Serialize) -> Answer {
@@ -1814,6 +2130,7 @@ mod tests {
             (
                 vec![
                     Message::Open(Page::Libraries),
+                    Message::Yes,
                     Message::WriteLibrary(None),
                     Message::EditLibrary(folder),
                 ],
@@ -1825,6 +2142,7 @@ mod tests {
             (
                 vec![
                     Message::Open(Page::Connections),
+                    Message::Yes,
                     Message::Connect(Part::Target),
                     typed(Blank::Address, "https://ntfy.sh/attic"),
                 ],

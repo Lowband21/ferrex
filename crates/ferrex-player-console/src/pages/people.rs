@@ -295,6 +295,9 @@ fn form<'a>(
             .on_submit(Message::SaveAccount);
         asked("Password", field.into())
     });
+    // What else happens has to be there before somebody saves it.
+    let besides =
+        |words: &'static str| prose(kit, words, Type::Small, Ink::Soft);
     let title =
         |text: &'static str| label(kit, text).size(Type::Small).strong();
     type Turn = fn(bool, uuid::Uuid) -> Edit;
@@ -332,6 +335,7 @@ fn form<'a>(
         .push(name)
         .push(username)
         .push(password)
+        .push(draft.after_password().map(besides))
         .spacing(kit.px(space::GAP));
     let mut content = Column::new().push(fields);
     if decides {
@@ -347,7 +351,10 @@ fn form<'a>(
         content = content.push(prose(kit, words, Type::Small, Ink::Soft));
     }
     let may = decides || signs_in.is_some();
-    content = content.push(may.then(|| title("They may"))).push(signs_in);
+    content = content
+        .push(may.then(|| title("They may")))
+        .push(signs_in)
+        .push(draft.after_switching_off().map(besides));
     if decides {
         let rights = draft.rights(all);
         content = content.push(rights_of(desk, kit, rights, 0.0, |held| {
@@ -358,10 +365,6 @@ fn form<'a>(
     let content = surface(Paint::none(), content)
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);
-    let head = match draft.id {
-        None => "New account".into(),
-        Some(_) => format!("Change {}", draft.name),
-    };
     let actions = [
         action(kit, "Cancel").on_press(Message::Close),
         action(kit, "Save")
@@ -370,7 +373,7 @@ fn form<'a>(
             .on_press(Message::SaveAccount),
     ];
     let all = Column::new()
-        .push(bar(kit, head))
+        .push(bar(kit, draft.title()))
         .push(scroll(kit, content))
         .push(wrong)
         .push(footer(kit, actions));

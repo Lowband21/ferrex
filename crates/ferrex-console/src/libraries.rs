@@ -7,10 +7,10 @@ use crate::{
     meanwhile::{follow, merged},
 };
 use serde::{Deserialize, Serialize};
-use std::mem;
+use std::{collections::BTreeSet, mem};
 use uuid::Uuid;
 
-/// Every library. A POST with a [`Wanted`] adds one and scans it.
+/// Every library. A POST with a [`New`] adds one.
 pub const LIBRARIES: &str = "/api/v1/admin/libraries";
 /// One of them. PUT with a [`Wanted`] changes it, and DELETE forgets it.
 pub const LIBRARY: &str = "/api/v1/admin/libraries/{id}";
@@ -216,6 +216,22 @@ pub struct Wanted {
     /// change if it is another one by now. An older console does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
+}
+
+/// A library that somebody adds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct New {
+    /// What it is like.
+    #[serde(flatten)]
+    pub library: Wanted,
+    /// Whether to scan it at once. An older console does not tell, and wants
+    /// it. With regular scans, the first one is due at once anyway.
+    #[serde(default = "yes")]
+    pub scan: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What somebody sees of a library who changes it.
@@ -704,9 +720,11 @@ pub struct Draft {
     pub regular: bool,
     /// How often, in minutes, as somebody types it.
     pub every_minutes: String,
-    /// The library that this began with, unless it is a new one.
-    seen: Option<Seen>,
-    /// Whether that is another one by now, as the server says.
+    /// Whether a new one is scanned at once.
+    pub now: bool,
+    /// What this began with: the library, or what a new one starts as.
+    began: Seen,
+    /// Whether the library is another one by now, as the server says.
     pub(crate) behind: bool,
     /// Why it was not saved, or why a folder cannot be looked at.
     pub wrong: Option<String>,
@@ -735,50 +753,103 @@ pub enum Edit {
     Regular(bool),
     /// How often, in minutes.
     Every(String),
+    /// Whether a new one is scanned at once.
+    Now(bool),
 }
 
 impl Draft {
     /// A new library.
     pub fn new() -> Self {
-        Self {
-            id: None,
-            name: Kind::Films.title().into(),
-            typed_name: false,
-            kind: Kind::Films,
+        let kind = Kind::Films;
+        let began = Seen {
+            name: kind.title().into(),
             folders: Vec::new(),
-            path: String::new(),
-            place: None,
             on: true,
             watches: true,
             regular: true,
-            every_minutes: "60".into(),
-            seen: None,
+            every_minutes: 60,
+        };
+        Self::begin(kind, began)
+    }
+
+    /// A library that is there.
+    pub fn of(one: &Library) -> Self {
+        Self {
+            id: Some(one.id),
+            typed_name: true,
+            ..Self::begin(one.kind, one.seen())
+        }
+    }
+
+    /// A new one for a folder that is known already.
+    pub(crate) fn with(kind: Kind, folder: String) -> Self {
+        let mut draft = Self::new();
+        draft.edit(Edit::Kind(kind));
+        draft.edit(Edit::Take(folder));
+        // Nobody has typed that.
+        draft.began.folders.clone_from(&draft.folders);
+        draft
+    }
+
+    fn begin(kind: Kind, began: Seen) -> Self {
+        Self {
+            id: None,
+            name: began.name.clone(),
+            typed_name: false,
+            kind,
+            folders: began.folders.clone(),
+            path: String::new(),
+            place: None,
+            on: began.on,
+            watches: began.watches,
+            regular: began.regular,
+            every_minutes: began.every_minutes.to_string(),
+            now: true,
+            began,
             behind: false,
             wrong: None,
             sending: false,
         }
     }
 
-    /// A library that is there.
-    pub fn of(one: &Library) -> Self {
-        let seen = one.seen();
-        Self {
-            id: Some(one.id),
-            name: one.name.clone(),
-            typed_name: true,
-            kind: one.kind,
-            folders: seen.folders.clone(),
-            path: String::new(),
-            place: None,
-            on: one.on,
-            watches: one.watches,
-            regular: one.regular,
-            every_minutes: one.every_minutes.to_string(),
-            seen: Some(seen),
-            behind: false,
-            wrong: None,
-            sending: false,
+    /// The words above it.
+    pub fn title(&self) -> String {
+        match self.id {
+            None => "New library".into(),
+            Some(_) => format!("Change {}", self.began.name),
         }
+    }
+
+    /// What nobody has saved yet, if anything was typed or chosen.
+    pub(crate) fn unsaved(&self) -> Option<String> {
+        let was = &self.began;
+        // Nobody minds which of the folders comes first.
+        let set = |all: &[String]| -> BTreeSet<String> {
+            all.iter().cloned().collect()
+        };
+        let changed = !self.path.trim().is_empty()
+            || self.typed_name && self.name != was.name
+            || set(&self.folders) != set(&was.folders)
+            || self.on != was.on
+            || self.watches != was.watches
+            || self.regular != was.regular
+            || self.every_minutes != was.every_minutes.to_string()
+            || self.may_wait() && !self.now;
+        changed.then(|| match self.id {
+            None => "The new library".into(),
+            Some(_) => format!("What you changed about {}", was.name),
+        })
+    }
+
+    /// Whether somebody can choose that it is scanned at once. With regular
+    /// scans, the first one is due at once.
+    pub fn may_wait(&self) -> bool {
+        self.id.is_none() && self.on && !self.regular
+    }
+
+    /// Whether a new one is scanned at once.
+    pub(crate) fn is_scanned(&self) -> bool {
+        self.on && (self.now || !self.may_wait())
     }
 
     /// Somebody else changed the library, and this has to go on from there.
@@ -789,9 +860,7 @@ impl Draft {
             return;
         };
         self.behind = false;
-        let Some(was) = self.seen.replace(now.clone()) else {
-            return;
-        };
+        let was = mem::replace(&mut self.began, now.clone());
         let every = |seen: &Seen| seen.every_minutes.to_string();
         follow(&mut self.every_minutes, &every(&was), every(&now));
         follow(&mut self.on, &was.on, now.on);
@@ -829,6 +898,7 @@ impl Draft {
             Edit::Watches(watches) => self.watches = watches,
             Edit::Regular(regular) => self.regular = regular,
             Edit::Every(minutes) => self.every_minutes = minutes,
+            Edit::Now(now) => self.now = now,
         }
     }
 
@@ -884,7 +954,7 @@ impl Draft {
             watches: self.watches,
             regular: self.regular,
             every_minutes,
-            seen: self.seen.clone(),
+            seen: self.id.map(|_| self.began.clone()),
         })
     }
 }
@@ -1053,6 +1123,33 @@ mod tests {
             seen: Some(all.all[0].seen()),
         };
         assert_eq!(draft.wanted(), Ok(expected));
+    }
+
+    #[test]
+    fn only_what_somebody_typed_or_chose_can_be_lost() {
+        let mut draft = Draft::new();
+        draft.edit(Edit::Kind(Kind::Series));
+        assert_eq!(draft.unsaved(), None, "it is one press");
+        for edit in [Edit::Regular(false), Edit::Now(false)] {
+            draft.edit(edit);
+            assert!(draft.unsaved().is_some());
+        }
+        draft.edit(Edit::Regular(true));
+        assert_eq!(draft.unsaved(), None, "it begins at once anyway");
+        draft.edit(Edit::Path("/mnt".into()));
+        assert_eq!(draft.unsaved().as_deref(), Some("The new library"));
+        let mut draft = Draft::of(&library());
+        assert_eq!((draft.unsaved(), draft.may_wait()), (None, false));
+        draft.edit(Edit::Regular(false));
+        assert!(!draft.may_wait(), "it was scanned long ago");
+        let said = "What you changed about Films";
+        assert_eq!(draft.unsaved().as_deref(), Some(said));
+        draft.edit(Edit::Regular(true));
+        assert_eq!(draft.unsaved(), None, "it is as it was");
+        // An older console does not say when to scan.
+        let wanted = serde_json::to_string(&draft.wanted().unwrap()).unwrap();
+        let new: New = serde_json::from_str(&wanted).unwrap();
+        assert_eq!((new.library, new.scan), (draft.wanted().unwrap(), true));
     }
 
     #[test]

@@ -103,8 +103,18 @@ const TABLE: &[Row] = &[
     // Whoever starts jobs and backups has to see what became of them.
     (
         Get,
-        &[health::HEALTH, jobs::JOBS, day::DAY, backup::BACKUPS],
+        &[health::HEALTH, jobs::JOBS, day::DAY],
         &["server:read_settings", "server:manage_tasks"],
+    ),
+    // Whoever starts from nothing does so there, after a last backup.
+    (
+        Get,
+        &[backup::BACKUPS],
+        &[
+            "server:read_settings",
+            "server:manage_tasks",
+            "server:reset_database",
+        ],
     ),
     (
         Put,
@@ -349,6 +359,7 @@ impl Desk {
             Message::Tick(_)
             | Message::Answered(..)
             | Message::Leave
+            | Message::SignOut
             | Message::Search(_)
             | Message::Close
             | Message::Shut
@@ -466,6 +477,7 @@ impl Desk {
 
     fn may_ask(&self, question: &Question) -> bool {
         let (method, route) = match question {
+            Question::Leave(_) => return true,
             Question::Stop { .. } => (Post, playback::STOP),
             Question::Restore { .. } => (Post, backup::RESTORE),
             Question::SignOut { .. } => (Post, people::SIGN_OUT),
@@ -676,7 +688,7 @@ mod tests {
 
     #[test]
     fn the_menu_has_the_pages_that_open() {
-        let cases: [(&[&str], &[Page]); 5] = [
+        let cases: [(&[&str], &[Page]); 6] = [
             (&["media:stream", "libraries:read"], &[]),
             (&["users:read"], &[Page::People]),
             (
@@ -688,6 +700,7 @@ mod tests {
                 &[Page::Overview, Page::Jobs, Page::Backups],
             ),
             (&["server:read_logs"], &[Page::Log, Page::People]),
+            (&["server:reset_database"], &[Page::Backups]),
         ];
         for (rights, pages) in cases {
             let access = somebody(rights);
@@ -847,6 +860,7 @@ mod tests {
             Message::TryConverters,
             Message::BackUp,
             Message::GoOn,
+            Message::SignOut,
         ]);
         for path in [
             log::REPORT.to_owned(),
@@ -917,7 +931,10 @@ mod tests {
             if !opens && !desk.may(&message) {
                 continue;
             }
-            let effects = desk.update(message.clone());
+            let mut effects = desk.update(message.clone());
+            if let Some(Question::Leave(_)) = &desk.question {
+                effects = desk.update(Message::Yes);
+            }
             for effect in &effects {
                 let (method, path) = match effect {
                     Effect::Ask(request) => (request.method, &request.path),
@@ -954,6 +971,63 @@ mod tests {
         }
         let all = walk(&Access::all());
         assert!(all.len() > 40, "{all:?}");
+    }
+
+    #[test]
+    fn nothing_that_somebody_typed_is_lost_without_a_question() {
+        let fill = |blank| Fill::Text(blank, "words".into());
+        let forms = [
+            [
+                Message::Open(Page::People),
+                Message::WriteAccount(Some(BEN)),
+                Message::EditAccount(Edit::Name("Benno".into())),
+            ],
+            [
+                Message::Open(Page::Libraries),
+                Message::WriteLibrary(None),
+                Message::EditLibrary(Change::Name("Anime".into())),
+            ],
+            [
+                Message::Open(Page::Connections),
+                Message::Connect(Part::Target),
+                Message::EditConnection(fill(Blank::Address)),
+            ],
+        ];
+        for form in forms {
+            let mut asks = 0;
+            for message in everything() {
+                let is_of_the_form = matches!(
+                    message,
+                    Message::Close
+                        | Message::EditAccount(_)
+                        | Message::SaveAccount
+                        | Message::EditLibrary(_)
+                        | Message::SaveLibrary
+                        | Message::EditConnection(_)
+                        | Message::SaveConnection
+                );
+                if is_of_the_form {
+                    continue;
+                }
+                let mut desk = Desk::new(Place::default(), Access::all());
+                for before in form.clone() {
+                    let effects = desk.update(before);
+                    sample::settle(&mut desk, effects);
+                }
+                let said = format!("{:?}, then {message:?}", form[1]);
+                let (typed, page) = (desk.unsaved(), desk.page());
+                assert!(typed.is_some(), "{said}");
+                desk.update(message);
+                assert_eq!(desk.unsaved(), typed, "{said}");
+                if matches!(desk.question, Some(Question::Leave(_))) {
+                    asks += 1;
+                    desk.update(Message::No);
+                    assert_eq!(desk.unsaved(), typed, "{said}");
+                    assert_eq!(desk.page(), page, "{said}");
+                }
+            }
+            assert!(asks > 20, "{:?} was asked {asks} times", form[1]);
+        }
     }
 
     /// Somebody who looks after accounts, while they change one.

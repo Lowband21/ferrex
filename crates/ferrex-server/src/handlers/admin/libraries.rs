@@ -24,7 +24,7 @@ use axum::{
     http::StatusCode,
 };
 use chrono::Utc;
-use ferrex_console::libraries::{Kind, Libraries, Order, Place, Wanted};
+use ferrex_console::libraries::{Kind, Libraries, New, Order, Place, Wanted};
 use ferrex_core::{
     api::types::{ApiResponse, ScanRunMode, ScanStartDisposition},
     domain::{
@@ -57,13 +57,16 @@ pub async fn read(
     Ok(Json(ApiResponse::success(all)))
 }
 
-/// Adds a library and scans it.
+/// Adds a library, and scans it unless that can wait.
 pub async fn add(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Json(wanted): Json<Wanted>,
+    Json(New {
+        library: wanted,
+        scan,
+    }): Json<New>,
 ) -> Answer {
     if demo_mode::is_demo_mode(&state) {
         return Err(AppError::conflict("The demo has its own libraries"));
@@ -95,7 +98,7 @@ pub async fn add(
         by = user.display_name,
         "adding a library"
     );
-    add_library(&state, &author, library, true).await?;
+    add_library(&state, &author, library, scan).await?;
     state.needs().soon();
     read(State(state), Extension(user)).await
 }

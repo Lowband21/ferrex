@@ -9,8 +9,8 @@ use ferrex_console::{
     health::{HEALTH, Health, LOOK_AGAIN},
     jobs::{JOBS, Jobs, TRY_AGAIN},
     libraries::{
-        Draft, Edit, FOLDERS, How, Kind, LIBRARIES, LIBRARY, Libraries, Order,
-        Place, RESET, SCAN, State, Wanted,
+        Draft, Edit, FOLDERS, How, Kind, LIBRARIES, LIBRARY, Libraries, New,
+        Order, Place, RESET, SCAN, State, Wanted,
     },
     people::PEOPLE,
     viewing::{HISTORY, STATISTICS},
@@ -143,6 +143,31 @@ async fn a_library_is_added_scanned_and_deleted(pool: PgPool) -> Result<()> {
     assert!(films.join("Dune (2021)/Dune (2021).mkv").exists());
     let (status, _) = console.send(Method::DELETE, &path, Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_first_scan_waits_if_somebody_wants_that(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let media = tempfile::tempdir()?;
+    let media = media.path().canonicalize()?;
+    for (name, scan) in [("Films", true), ("Series", false)] {
+        let folder = media.join(name);
+        fs::create_dir(&folder)?;
+        let new = json!(New {
+            library: wanted(name, &[&folder]),
+            scan,
+        });
+        let (status, body) = console.send(Method::POST, LIBRARIES, new).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let all: Libraries = data(body);
+        let mut all = all.all.iter();
+        let library = all.find(|library| library.name == name).unwrap();
+        assert_eq!(library.scan.is_some(), scan, "{name}");
+        assert!(library.on, "{name}");
+    }
     Ok(())
 }
 

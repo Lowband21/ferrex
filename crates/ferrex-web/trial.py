@@ -803,6 +803,17 @@ def visit(page, server, pictures, engine):
     choose(page, "Concerts")
     keep_all("library-new")
     choose(page, "Take this folder")
+    # Whoever goes on from a form that they changed is asked first, whichever way they go.
+    open_page("Jobs")
+    expect(dialog.get_by_text("The new library is not saved yet")).to_be_visible()
+    keep_all("question-leave")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_have_count(0)
+    page.go_back()
+    expect(dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert page.evaluate("location.hash") == "#libraries", "the address names another page"
     choose(page, "Save")
     expect(page.get_by_text("Films is there and is being scanned")).to_be_visible()
     method, path, body = server.changes[-1]
@@ -1130,9 +1141,18 @@ def bad_moments(page, server, pictures, engine):
     wait_until(lambda: not server.expired)
     expect(waiting).to_be_visible()
 
-    # Whoever signs out is out, even with a sign-in that has run out.
+    # Whoever signs out is out, even with a sign-in that has run out. What they changed and did not
+    # apply goes with it, so they are asked first.
+    dialog = page.get_by_role("alertdialog")
+    leave = page.get_by_role("button", name="Sign out", exact=True)
+    leave.click()
+    expect(dialog.get_by_text("What you changed in the settings is not applied")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_have_count(0)
+    expect(waiting).to_be_visible()
+    leave.click()
     server.expired = True
-    page.get_by_role("button", name="Sign out", exact=True).click()
+    dialog.get_by_role("button", name="Leave").click()
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
     assert not server.signed_in
     page.get_by_label("Name").fill("anna")
@@ -1149,9 +1169,10 @@ def bad_moments(page, server, pictures, engine):
     page.get_by_role("button", name="Create account").click()
     expect(page.get_by_text("Two steps to the first film")).to_be_visible()
 
-    # A form that nobody has saved does not go away without a question.
+    # What somebody typed does not go away without a question.
     page.get_by_role("button", name="Add a library").first.click()
     expect(page.get_by_role("button", name="Take this folder")).to_be_visible()
+    page.locator("#library-name").fill("Old films")
     with page.expect_event("dialog") as asked:
         page.close(run_before_unload=True)
     assert asked.value.type == "beforeunload", asked.value.type

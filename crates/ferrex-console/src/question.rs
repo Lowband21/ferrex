@@ -78,6 +78,21 @@ pub enum Question {
         /// What people call it.
         name: String,
     },
+    /// Goes on to something else, although this would be lost.
+    Leave(Lost),
+}
+
+/// What would be lost if somebody went on to something else now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lost {
+    /// Something typed or chosen that nobody has saved, in words.
+    Typed(String),
+    /// The same, while it is on its way to the server.
+    Sent(String),
+    /// A key or an address that can be seen only once.
+    New,
+    /// Settings that nobody has applied.
+    Settings,
 }
 
 impl Question {
@@ -94,6 +109,7 @@ impl Question {
             Self::RemoveBackup { name, .. } => format!("remove {name}"),
             Self::StartFromNothing => "start from nothing".into(),
             Self::Disconnect { id, .. } => format!("disconnect {id}"),
+            Self::Leave(_) => "leave".into(),
         }
     }
 
@@ -126,6 +142,9 @@ impl Question {
                 Part::Target => format!("Send nothing more to {name}?"),
                 _ => format!("Disconnect {name}?"),
             },
+            Self::Leave(Lost::Sent(_)) => "Leave before it is saved?".into(),
+            Self::Leave(Lost::New) => "Leave without copying it?".into(),
+            Self::Leave(_) => "Leave without saving?".into(),
         }
     }
 
@@ -198,6 +217,18 @@ impl Question {
                 };
                 words.into()
             }
+            Self::Leave(Lost::Typed(what)) => {
+                format!("{what} is not saved yet, and would be lost.")
+            }
+            Self::Leave(Lost::Sent(what)) => format!(
+                "{what} is still being saved, and would be lost if that fails."
+            ),
+            Self::Leave(Lost::New) => "What was just made can be seen only \
+                 once. Copy it first, and then choose Done."
+                .into(),
+            Self::Leave(Lost::Settings) => "What you changed in the settings \
+                 is not applied yet, and would be lost."
+                .into(),
         }
     }
 
@@ -217,6 +248,7 @@ impl Question {
             Self::RemoveBackup { .. }
             | Self::RemoveAccount { .. }
             | Self::RemoveLibrary { .. } => "Delete",
+            Self::Leave(_) => "Leave",
         }
     }
 }

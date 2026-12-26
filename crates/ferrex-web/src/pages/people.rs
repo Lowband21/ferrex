@@ -291,9 +291,11 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
     let wrong = draft.wrong.as_deref().map(|wrong| {
         attention("It is not saved yet", &format!("{wrong}."), None)
     });
-    let head = match draft.id {
-        None => "New account".into(),
-        Some(_) => format!("Change {}", draft.name),
+    // What else happens has to be there before somebody saves it.
+    let besides = |words: Option<&'static str>| {
+        words.map(|words| {
+            rsx! { p { class: "besides", role: "status", "{words}" } }
+        })
     };
     let actions = [
         action("Cancel").on_press(Message::Close),
@@ -303,7 +305,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             .on_press(Message::SaveAccount),
     ];
     rsx! {
-        {bar(&head, "", vec![])}
+        {bar(&draft.title(), "", vec![])}
         div {
             class: "scroll form",
             "aria-busy": "{draft.sending}",
@@ -318,6 +320,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             if let Some(password) = password {
                 label { r#for: PASSWORD, "Password" }
                 {password}
+                {besides(draft.after_password())}
             }
             if decides {
                 h3 { "They are" }
@@ -331,6 +334,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             if decides || active.is_some() {
                 h3 { "They may" }
                 {active}
+                {besides(draft.after_switching_off())}
             }
             if decides { {rights} }
         }

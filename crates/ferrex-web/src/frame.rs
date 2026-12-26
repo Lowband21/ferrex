@@ -88,7 +88,7 @@ fn Top() -> Element {
     let version = health.map_or("", |health| health.version.as_str());
     let alarms = desk.alarms();
     let text = desk.search.clone();
-    let mut leaving = use_signal(|| false);
+    let leaving = bench.leaving;
     rsx! {
         header { class: "top",
             div { class: "cell server",
@@ -131,14 +131,7 @@ fn Top() -> Element {
                     title: "Sign out",
                     "aria-label": "Sign out",
                     "aria-disabled": if leaving() { "true" },
-                    onclick: move |_| async move {
-                        if *leaving.peek() {
-                            return;
-                        }
-                        leaving.set(true);
-                        bench.leave().await;
-                        leaving.set(false);
-                    },
+                    onclick: move |_| bench.act(Message::SignOut),
                     {sign("log-out")}
                 }
             }

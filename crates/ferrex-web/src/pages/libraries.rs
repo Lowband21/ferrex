@@ -246,7 +246,6 @@ fn place_of(all: &Libraries, folder: &Folder) -> Element {
 
 /// A new library, or one that somebody changes.
 fn form(bench: Bench, draft: &Draft) -> Element {
-    let desk = bench.desk.read();
     let edit = move |edit| bench.act(Message::EditLibrary(edit));
     let save = || -> Option<Box<dyn Fn()>> {
         Some(Box::new(move || bench.act(Message::SaveLibrary)))
@@ -290,13 +289,6 @@ fn form(bench: Bench, draft: &Draft) -> Element {
     let wrong = draft.wrong.as_deref().map(|wrong| {
         attention("It is not saved yet", &format!("{wrong}."), None)
     });
-    let head = match desk.console.libraries.as_ref().zip(draft.id) {
-        Some((all, id)) => {
-            let name = all.library(id).map_or("", |one| one.name.as_str());
-            format!("Change {name}")
-        }
-        None => "New library".into(),
-    };
     let actions = [
         action("Cancel").on_press(Message::Close),
         action("Save")
@@ -305,7 +297,7 @@ fn form(bench: Bench, draft: &Draft) -> Element {
             .on_press(Message::SaveLibrary),
     ];
     rsx! {
-        {bar(&head, "", vec![])}
+        {bar(&draft.title(), "", vec![])}
         div {
             class: "scroll form",
             "aria-busy": "{draft.sending}",
@@ -347,6 +339,15 @@ fn form(bench: Bench, draft: &Draft) -> Element {
             if draft.on && draft.regular {
                 label { r#for: "library-every", "Every" }
                 {every}
+            }
+            if draft.may_wait() {
+                {turned(
+                    "Scan it now",
+                    "Without it, what is in the folders waits until somebody \
+                     scans it",
+                    draft.now,
+                    move |on| edit(Edit::Now(on)),
+                )}
             }
         }
         {wrong}

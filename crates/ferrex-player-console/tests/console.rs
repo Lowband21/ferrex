@@ -191,7 +191,10 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     let again = Ask::Folders(String::new());
     act(&mut desk, Do::Answered(again, ok(&place())));
     show("libraries-new", &desk, &kit, usual);
+    act(&mut desk, Do::EditLibrary(Change::Regular(false)));
     act(&mut desk, Do::Tab(Tab::Scanning));
+    show("libraries-question", &desk, &kit, usual);
+    act(&mut desk, Do::Yes);
     act(
         &mut desk,
         Do::Type("scanning.watch.every".into(), "5".into()),
@@ -238,13 +241,19 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     act(&mut desk, Do::AllRights(true));
     show("people-rights-all", &desk, &kit, tall);
     act(&mut desk, Do::WriteAccount(Some(clara)));
+    let password = Edit::Password("secret words".into());
+    for edit in [password, Edit::Active(false)] {
+        act(&mut desk, Do::EditAccount(edit));
+    }
     show("people-change", &desk, &kit, tall);
     act(&mut desk, Do::AllRights(false));
     act(&mut desk, Do::WriteAccount(None));
+    act(&mut desk, Do::Yes);
     act(&mut desk, Do::EditAccount(Edit::Name("Dora".into())));
     act(&mut desk, Do::EditAccount(Edit::Everything(false)));
     show("people-new", &desk, &kit, usual);
     act(&mut desk, Do::Tab(Tab::Rules));
+    act(&mut desk, Do::Yes);
     show("people-rules", &desk, &kit, usual);
     act(&mut desk, Do::Tab(Tab::Changes));
     act(&mut desk, Do::Answered(Ask::Changes(1), ok(&changes())));
@@ -280,6 +289,7 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
         &mut desk,
         Do::Look(Subject::Connection(Part::Target, family)),
     );
+    act(&mut desk, Do::Yes);
     show("connections-messages", &desk, &kit, usual);
     act(&mut desk, Do::Connect(Part::Target));
     act(
@@ -295,6 +305,7 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     act(&mut desk, Do::Answered(test.ask.clone(), refused));
     show("connections-place", &desk, &kit, tall);
     act(&mut desk, Do::Tab(Tab::Keys));
+    act(&mut desk, Do::Yes);
     act(&mut desk, Do::Connect(Part::Key));
     act(&mut desk, typed(Blank::Name, "Homepage"));
     show("connections-key", &desk, &kit, usual);

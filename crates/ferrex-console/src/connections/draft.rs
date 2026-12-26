@@ -10,7 +10,10 @@ use crate::{
     libraries::Libraries,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    mem,
+};
 
 /// A field to fill in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -285,6 +288,8 @@ pub struct Draft {
     /// Its id, unless it is a new one.
     pub id: Option<String>,
     texts: BTreeMap<Blank, String>,
+    /// What was typed for other ways to get messages there.
+    aside: HashMap<By, BTreeMap<Blank, String>>,
     /// Whether somebody chose the name. Until then it follows the rest.
     named: bool,
     /// How messages get there.
@@ -305,6 +310,8 @@ pub struct Draft {
     place: String,
     /// What is known of the program, from the server or from a look at it.
     pub found: Option<Sight>,
+    /// What its folders were called here before somebody typed that.
+    places: BTreeMap<String, Option<String>>,
     /// Whether the program has just answered.
     pub answered: bool,
     /// What was just made and can be seen only once, each with its name.
@@ -319,6 +326,17 @@ pub struct Draft {
     pub sending: bool,
     /// Tells the answer to what was sent last from all others.
     number: u64,
+    /// What this began with.
+    began: Began,
+}
+
+/// What somebody can change about a connection, as it was at first.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Began {
+    texts: BTreeMap<Blank, String>,
+    by: By,
+    wants: BTreeSet<Wish>,
+    kept: Option<bool>,
 }
 
 impl std::fmt::Debug for Draft {
@@ -365,6 +383,7 @@ impl Draft {
             part,
             id: None,
             texts: BTreeMap::new(),
+            aside: HashMap::new(),
             named: false,
             by,
             // Nobody has to hear of every film.
@@ -376,6 +395,7 @@ impl Draft {
             of_a_name: false,
             place: String::new(),
             found: None,
+            places: BTreeMap::new(),
             answered: false,
             made: Vec::new(),
             arrived: false,
@@ -383,11 +403,23 @@ impl Draft {
             trying: false,
             sending: false,
             number: 0,
+            began: Began::default(),
         };
         if part == Part::Target {
             draft.texts.insert(Blank::Name, by.name().into());
         }
-        draft
+        draft.begin()
+    }
+
+    /// Remembers how it is now, to know later what somebody changed.
+    fn begin(mut self) -> Self {
+        self.began = Began {
+            texts: self.texts.clone(),
+            by: self.by,
+            wants: self.wants.clone(),
+            kept: self.kept,
+        };
+        self
     }
 
     /// Something that is there. A key cannot be changed.
@@ -437,7 +469,7 @@ impl Draft {
         draft.id = Some(id.to_owned());
         draft.texts = texts.into_iter().collect();
         draft.named = true;
-        Some(draft)
+        Some(draft.begin())
     }
 
     /// A new address for a program that somebody connected by hand.
@@ -595,6 +627,46 @@ impl Draft {
         }
     }
 
+    /// What nobody has saved yet, if anything was typed or chosen.
+    pub(crate) fn unsaved(&self) -> Option<String> {
+        let was = &self.began;
+        // Until somebody chooses a name, it follows the rest.
+        let typed = |texts: &BTreeMap<Blank, String>| {
+            let all = texts.iter().map(|(blank, text)| (*blank, text));
+            let all = all.map(|(blank, text)| (blank, text.trim().to_owned()));
+            let typed = all.filter(|(blank, text)| {
+                !text.is_empty() && (self.named || *blank != Blank::Name)
+            });
+            typed.collect::<Vec<_>>()
+        };
+        let called = |here: &Option<String>| {
+            let here = here.as_deref().unwrap_or_default();
+            here.trim().to_owned()
+        };
+        let mut folders = self.found.iter().flat_map(|found| &found.folders);
+        let moved = folders.any(|one| {
+            let was = self.places.get(&one.there);
+            was.is_some_and(|was| called(was) != called(&one.here))
+        });
+        let is_new = self.id.is_none();
+        let changed = moved
+            || typed(&self.texts) != typed(&was.texts)
+            || self.aside.values().any(|texts| !typed(texts).is_empty())
+            || self.wants != was.wants
+            || !is_new && (self.by, self.kept) != (was.by, was.kept);
+        changed.then(|| match (is_new, self.part) {
+            (false, _) if self.renews => "The new address".into(),
+            (false, _) => {
+                let name = was.texts.get(&Blank::Name);
+                let name = name.map_or("", String::as_str);
+                format!("What you changed about {name}")
+            }
+            (true, Part::Program) => "The new program".into(),
+            (true, Part::Target) => "The new place for messages".into(),
+            (true, Part::Key | Part::Unknown) => "The new key".into(),
+        })
+    }
+
     /// Takes in what somebody typed or chose. The libraries tell where a
     /// folder belongs. While it is being saved it takes nothing, because the
     /// form closes after that.
@@ -610,7 +682,7 @@ impl Draft {
         match edit {
             Edit::Text(blank, text) => {
                 if matches!(blank, Blank::Address | Blank::Key) {
-                    self.found = None;
+                    self.forget_folders();
                 }
                 if blank == Blank::Name {
                     self.named = !text.is_empty();
@@ -624,12 +696,18 @@ impl Draft {
                 for folder in folders {
                     let known = libraries.and_then(|all| all.around(&here));
                     folder.library = known.map(|one| one.name.clone());
-                    folder.here = Some(here.clone());
+                    let was = folder.here.replace(here.clone());
+                    self.places.entry(folder.there.clone()).or_insert(was);
                 }
             }
             Edit::By(by) if by != self.by => {
-                // An address of one is of no use to the other.
-                self.texts.retain(|blank, _| *blank == Blank::Name);
+                // An address of one is of no use to the other. Whoever goes
+                // back finds what they typed there.
+                let mut theirs = self.aside.remove(&by).unwrap_or_default();
+                let name = self.texts.remove(&Blank::Name);
+                theirs.extend(name.map(|name| (Blank::Name, name)));
+                let mine = mem::replace(&mut self.texts, theirs);
+                self.aside.insert(self.by, mine);
                 self.by = by;
                 if !self.named {
                     self.texts.insert(Blank::Name, by.name().into());
@@ -637,7 +715,7 @@ impl Draft {
             }
             Edit::Way(way) if way != self.way => {
                 self.way = way;
-                self.found = None;
+                self.forget_folders();
                 self.answered = false;
             }
             Edit::By(_) | Edit::Way(_) => {}
@@ -650,6 +728,12 @@ impl Draft {
             }
             Edit::May(may) => self.may = may,
         }
+    }
+
+    /// Another program has other folders.
+    fn forget_folders(&mut self) {
+        self.found = None;
+        self.places.clear();
     }
 
     /// Has the server look at the program or send a test, or says what is
@@ -928,8 +1012,12 @@ mod tests {
         draft.edit(Edit::By(By::Email), None);
         assert_eq!(draft.text(Blank::Name), "Family", "somebody chose it");
         typed(&mut draft, &[(Blank::Address, "mail.example.org:587")]);
-        // Whoever presses what is chosen already loses nothing.
-        draft.edit(Edit::By(By::Email), None);
+        // Whoever presses what is chosen already loses nothing, nor does
+        // whoever only looks at the others.
+        for by in [By::Email, By::Ntfy, By::Email] {
+            draft.edit(Edit::By(by), None);
+        }
+        assert_eq!(draft.text(Blank::Name), "Family");
         assert_eq!(missing(&mut draft), "Enter whom it is from");
         typed(
             &mut draft,
@@ -1036,6 +1124,68 @@ mod tests {
         let request = draft.save(1).unwrap();
         assert_eq!(request.method, Method::Put);
         assert!(program(request).renew);
+    }
+
+    #[test]
+    fn only_what_somebody_typed_or_chose_can_be_lost() {
+        let all = sample::connections();
+        let lost = Draft::unsaved;
+        for (part, blank, what) in [
+            (Part::Program, Blank::Address, "The new program"),
+            (Part::Target, Blank::Address, "The new place for messages"),
+            (Part::Key, Blank::Name, "The new key"),
+        ] {
+            let mut draft = Draft::new(part);
+            draft.edit(Edit::By(By::Discord), None);
+            draft.edit(Edit::Way(Way::Hand), None);
+            assert_eq!(lost(&draft), None, "{what}");
+            typed(&mut draft, &[(blank, "words")]);
+            assert_eq!(lost(&draft).as_deref(), Some(what));
+            typed(&mut draft, &[(blank, " ")]);
+            assert_eq!(lost(&draft), None, "{what}");
+        }
+        let mut draft = Draft::new(Part::Target);
+        typed(&mut draft, &[(Blank::Address, "https://ntfy.sh/a")]);
+        draft.edit(Edit::By(By::Discord), None);
+        assert!(lost(&draft).is_some(), "it is there for whoever goes back");
+
+        let place = &all.targets[0];
+        let mut draft = Draft::of(&all, Part::Target, &place.id).unwrap();
+        let said = format!("What you changed about {}", place.name);
+        for wish in [Wish::Titles, Wish::Needs] {
+            let wanted = place.wants.contains(&wish);
+            assert_eq!(lost(&draft), None);
+            draft.edit(Edit::Wish(wish, !wanted), None);
+            assert_eq!(lost(&draft).as_ref(), Some(&said));
+            draft.edit(Edit::Wish(wish, wanted), None);
+        }
+        draft.edit(Edit::Keep(false), None);
+        assert_eq!(lost(&draft).as_ref(), Some(&said));
+
+        let program = &all.programs[0];
+        let mut draft = Draft::of(&all, Part::Program, &program.id).unwrap();
+        assert_eq!(lost(&draft), None);
+        let folder = program.folders[0].clone();
+        for (here, changed) in
+            [(Some("/mnt/other".into()), true), (folder.here, false)]
+        {
+            let here = here.unwrap();
+            draft.edit(Edit::Folder(folder.there.clone(), here), None);
+            assert_eq!(lost(&draft).is_some(), changed);
+        }
+        let unknown = all.programs[1].folders.iter();
+        let mut unknown = unknown.filter(|one| one.here.is_none());
+        let there = unknown.next().unwrap().there.clone();
+        let id = &all.programs[1].id;
+        let mut draft = Draft::of(&all, Part::Program, id).unwrap();
+        for (here, changed) in [("/mnt/other", true), ("", false)] {
+            draft.edit(Edit::Folder(there.clone(), here.into()), None);
+            assert_eq!(lost(&draft).is_some(), changed, "{here:?}");
+        }
+        let mut draft = Draft::renewed(&all, &all.programs[2].id).unwrap();
+        assert_eq!(lost(&draft), None);
+        typed(&mut draft, &[(Blank::Reach, "http://nas:3000")]);
+        assert_eq!(lost(&draft).as_deref(), Some("The new address"));
     }
 
     #[test]

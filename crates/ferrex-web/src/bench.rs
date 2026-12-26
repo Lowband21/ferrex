@@ -29,6 +29,8 @@ pub struct Bench {
     pub panes: Signal<Panes>,
     /// Whether the log is open below every page.
     pub log: Signal<bool>,
+    /// Whether somebody is being signed out.
+    pub leaving: Signal<bool>,
 }
 
 impl Bench {
@@ -40,6 +42,7 @@ impl Bench {
             desk: Signal::new(Desk::default()),
             panes: Signal::new(Panes::recall()),
             log: Signal::new(web::recall("log").is_some()),
+            leaving: Signal::new(false),
         }
     }
 
@@ -98,7 +101,13 @@ impl Bench {
         let (before, asked) = self.open();
         let effects = self.desk.write().update(message);
         let (page, asks) = self.open();
-        if page != before {
+        // The way back in the browser changes the address before anybody is
+        // asked whether they want to go.
+        let strayed = asked && !asks && {
+            let named = Page::named(&web::place());
+            named.is_some_and(|named| named != page)
+        };
+        if page != before || strayed {
             web::go(page.name());
         }
         if asks && !asked {
@@ -144,9 +153,12 @@ impl Bench {
             Effect::Show(key) => {
                 spawn_forever(web::lead_into(settings::place(&key)));
             }
-            // The page asks for its pictures itself, and there is nowhere
-            // else to go.
-            Effect::Picture(_) | Effect::Leave => {}
+            // There is nothing else here that somebody could go back to.
+            Effect::Leave => {
+                spawn_forever(self.leave());
+            }
+            // The page asks for them itself.
+            Effect::Picture(_) => {}
         }
     }
 
@@ -166,8 +178,14 @@ impl Bench {
     }
 
     /// Signs out of this browser.
-    pub async fn leave(mut self) {
-        match self.wait(sign_in::leave()).await {
+    async fn leave(mut self) {
+        if *self.leaving.peek() {
+            return;
+        }
+        self.leaving.set(true);
+        let left = self.wait(sign_in::leave()).await;
+        self.leaving.set(false);
+        match left {
             None => {}
             Some(Ok(())) => self.welcome(State::Out),
             Some(Err(trouble)) => {

@@ -303,6 +303,8 @@ impl Role {
 pub struct Draft {
     /// The account, unless it is a new one.
     pub id: Option<Uuid>,
+    /// Whether it is the account of whoever changes it.
+    you: bool,
     /// What they type to sign in. It follows the name until somebody changes
     /// it.
     pub username: String,
@@ -315,13 +317,15 @@ pub struct Draft {
     pub roles: BTreeSet<Uuid>,
     /// The libraries they see. Everything if there is no list.
     pub libraries: Option<BTreeSet<Uuid>>,
+    /// Those that were chosen before they were let see everything.
+    chosen: BTreeSet<Uuid>,
     /// Whether they may sign in.
     pub active: bool,
     /// Rights that are decided for them alone.
     pub exceptions: Vec<Exception>,
-    /// The account that this began with, unless it is a new one.
-    seen: Option<Seen>,
-    /// Whether that is another one by now, as the server says.
+    /// What this began with: the account, or what a new one starts as.
+    began: Seen,
+    /// Whether the account is another one by now, as the server says.
     pub(crate) behind: bool,
     /// Why it was not saved.
     pub wrong: Option<String>,
@@ -372,41 +376,87 @@ impl Draft {
     /// A new account, which starts as somebody who only watches.
     pub fn new(all: &People) -> Self {
         let viewer = all.roles.iter().find(|role| role.name == "user");
-        Self {
-            id: None,
-            username: String::new(),
-            typed_username: false,
+        Self::begin(Seen {
             name: String::new(),
-            password: String::new(),
+            active: true,
             roles: viewer.map(|role| role.id).into_iter().collect(),
             libraries: None,
-            active: true,
             exceptions: Vec::new(),
-            seen: None,
+        })
+    }
+
+    /// An account that is there.
+    pub fn of(one: &Account) -> Self {
+        Self {
+            id: Some(one.id),
+            you: one.you,
+            username: one.username.clone(),
+            typed_username: true,
+            ..Self::begin(one.seen())
+        }
+    }
+
+    fn begin(began: Seen) -> Self {
+        let some = began.libraries.as_ref();
+        Self {
+            id: None,
+            you: false,
+            username: String::new(),
+            typed_username: false,
+            name: began.name.clone(),
+            password: String::new(),
+            roles: began.roles.iter().copied().collect(),
+            libraries: some.map(|some| some.iter().copied().collect()),
+            chosen: BTreeSet::new(),
+            active: began.active,
+            exceptions: began.exceptions.clone(),
+            began,
             behind: false,
             wrong: None,
             sending: false,
         }
     }
 
-    /// An account that is there.
-    pub fn of(one: &Account) -> Self {
-        let some = one.libraries.as_ref();
-        Self {
-            id: Some(one.id),
-            username: one.username.clone(),
-            typed_username: true,
-            name: one.name.clone(),
-            password: String::new(),
-            roles: one.roles.iter().copied().collect(),
-            libraries: some.map(|some| some.iter().copied().collect()),
-            active: one.active,
-            exceptions: one.exceptions.clone(),
-            seen: Some(one.seen()),
-            behind: false,
-            wrong: None,
-            sending: false,
+    /// The words above it.
+    pub fn title(&self) -> String {
+        match self.id {
+            None => "New account".into(),
+            Some(_) => format!("Change {}", self.began.name),
         }
+    }
+
+    /// What nobody has saved yet, if anything was typed or chosen.
+    pub(crate) fn unsaved(&self) -> Option<String> {
+        let set = |ids: &[Uuid]| ids.iter().copied().collect::<BTreeSet<_>>();
+        let was = &self.began;
+        let changed = !self.password.is_empty()
+            || self.id.is_none() && self.typed_username
+            || self.name != was.name
+            || self.active != was.active
+            || self.roles != set(&was.roles)
+            || self.libraries != was.libraries.as_deref().map(set)
+            || !rights::same(&self.exceptions, &was.exceptions);
+        changed.then(|| match self.id {
+            None => "The new account".into(),
+            Some(_) => format!("What you changed about {}", was.name),
+        })
+    }
+
+    /// What a new password leads to, once one was typed for an account that
+    /// is there.
+    pub fn after_password(&self) -> Option<&'static str> {
+        let typed = self.id.is_some() && !self.password.is_empty();
+        typed.then_some(if self.you {
+            "Saving signs you out everywhere, also here."
+        } else {
+            "Saving signs them out everywhere."
+        })
+    }
+
+    /// What it leads to if they may not sign in any more.
+    pub fn after_switching_off(&self) -> Option<&'static str> {
+        (self.began.active && !self.active && self.id.is_some())
+            .then_some("Saving signs them out everywhere.")
     }
 
     /// Takes in what somebody typed or chose. While it is being saved it takes
@@ -436,8 +486,15 @@ impl Draft {
             }
             Edit::Password(password) => self.password = password,
             Edit::Role(role, on) => put(&mut self.roles, role, on),
-            Edit::Everything(all) => {
-                self.libraries = (!all).then(BTreeSet::new);
+            // Whoever goes back finds what was chosen before.
+            Edit::Everything(true) => {
+                if let Some(some) = self.libraries.take() {
+                    self.chosen = some;
+                }
+            }
+            Edit::Everything(false) => {
+                let chosen = &mut self.chosen;
+                self.libraries.get_or_insert_with(|| mem::take(chosen));
             }
             Edit::Library(library, on) => {
                 if let Some(some) = &mut self.libraries {
@@ -464,9 +521,13 @@ impl Draft {
             return;
         };
         self.behind = false;
-        let Some(was) = self.seen.replace(now.clone()) else {
-            return;
-        };
+        let was = mem::replace(&mut self.began, now.clone());
+        if self.libraries.is_none()
+            && let (Some(was), Some(now)) = (&was.libraries, &now.libraries)
+        {
+            // Whoever goes back finds what is right by then.
+            self.chosen = merged(mem::take(&mut self.chosen), was, now);
+        }
         let decided = |all: &[Exception], right: &str| {
             let mut all = all.iter().filter(|one| one.right == right);
             all.next().map(|one| (one.allowed, one.reason.clone()))
@@ -492,18 +553,13 @@ impl Draft {
         }
     }
 
-    /// The rights that were decided for them alone when this began.
-    fn known(&self) -> &[Exception] {
-        self.seen.as_ref().map_or(&[], |seen| &seen.exceptions)
-    }
-
     fn decide(&mut self, right: String, choice: Option<bool>) {
         let Some(allowed) = choice else {
             self.exceptions.retain(|one| one.right != right);
             return;
         };
         // Whoever goes back to what it was finds the reason again.
-        let mut known = self.known().iter();
+        let mut known = self.began.exceptions.iter();
         let known =
             known.find(|one| one.right == right && one.allowed == allowed);
         let new = Exception {
@@ -541,8 +597,10 @@ impl Draft {
         let roles = all.roles.iter();
         let roles: Vec<_> =
             roles.filter(|role| self.roles.contains(&role.id)).collect();
-        let known =
-            |name: &str| self.known().iter().any(|one| one.right == name);
+        let known = |name: &str| {
+            let mut known = self.began.exceptions.iter();
+            known.any(|one| one.right == name)
+        };
         Rights::of(&all.rights, &roles, &self.exceptions, known)
     }
 
@@ -563,7 +621,7 @@ impl Draft {
             return Err("Choose at least one role");
         }
         let password = self.password.clone();
-        let decided = !rights::same(&self.exceptions, self.known());
+        let decided = !rights::same(&self.exceptions, &self.began.exceptions);
         let exceptions = self.exceptions.iter().map(|one| Exception {
             by: None,
             ..one.clone()
@@ -579,7 +637,7 @@ impl Draft {
                 .map(|some| some.iter().copied().collect()),
             active: self.active,
             exceptions: decided.then(|| exceptions.collect()),
-            seen: self.seen.clone(),
+            seen: self.id.map(|_| self.began.clone()),
         })
     }
 }
@@ -691,6 +749,46 @@ mod tests {
     }
 
     #[test]
+    fn whoever_let_somebody_see_everything_can_go_back() {
+        let all = all();
+        let mut draft = Draft::of(&all.accounts[0]);
+        assert_eq!(draft.unsaved(), None);
+        for _ in 0..2 {
+            draft.edit(Edit::Everything(true));
+        }
+        assert_eq!(draft.wanted().unwrap().libraries, None);
+        let said = "What you changed about Anna";
+        assert_eq!(draft.unsaved().as_deref(), Some(said));
+        for _ in 0..2 {
+            draft.edit(Edit::Everything(false));
+        }
+        assert_eq!(draft.unsaved(), None, "it is as it was");
+    }
+
+    #[test]
+    fn a_form_says_whom_it_signs_out() {
+        let all = all();
+        let anna = &all.accounts[0];
+        let other = Account {
+            you: false,
+            ..anna.clone()
+        };
+        let forms = [Draft::new(&all), Draft::of(anna), Draft::of(&other)];
+        let said = forms.map(|mut draft| {
+            let says = |draft: &Draft| {
+                (draft.after_password(), draft.after_switching_off())
+            };
+            assert_eq!(says(&draft), (None, None));
+            draft.edit(Edit::Password("secret words".into()));
+            draft.edit(Edit::Active(false));
+            says(&draft)
+        });
+        let them = Some("Saving signs them out everywhere.");
+        let you = Some("Saving signs you out everywhere, also here.");
+        assert_eq!(said, [(None, None), (you, them), (them, them)]);
+    }
+
+    #[test]
     fn a_form_goes_on_from_what_somebody_else_saved() {
         let [admin, user] = [10, 11].map(Uuid::from_u128);
         let [films, series, family] = [20, 21, 22].map(Uuid::from_u128);
@@ -742,6 +840,18 @@ mod tests {
         draft.catch_up(&all);
         let some = draft.wanted().unwrap().libraries;
         assert_eq!(some, Some(vec![films, family]));
+
+        // Nor does somebody get back by accident what others took away.
+        let one = &mut all.accounts[0];
+        one.libraries = Some(vec![films, series]);
+        let mut draft = Draft::of(one);
+        draft.edit(Edit::Everything(true));
+        one.libraries = Some(vec![films]);
+        draft.behind = true;
+        draft.catch_up(&all);
+        assert_eq!(draft.wanted().unwrap().libraries, None);
+        draft.edit(Edit::Everything(false));
+        assert_eq!(draft.wanted().unwrap().libraries, Some(vec![films]));
     }
 
     #[test]

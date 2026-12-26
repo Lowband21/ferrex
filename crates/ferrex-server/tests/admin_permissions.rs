@@ -359,7 +359,15 @@ async fn each_administrative_route_asks_for_its_own_permission(
         (M::GET, of(review::EFFECT), TITLES),
         (M::GET, of(&picture), TITLES),
         (M::POST, review::DECIDE.into(), &["libraries:update"]),
-        (M::GET, backup::BACKUPS.into(), WORK),
+        (
+            M::GET,
+            backup::BACKUPS.into(),
+            &[
+                "server:read_settings",
+                "server:manage_tasks",
+                "server:reset_database",
+            ],
+        ),
         (M::POST, backup::BACKUPS.into(), TASKS),
         // A backup holds everything, whatever permissions somebody collects.
         (M::GET, of(backup::BACKUP), &[]),

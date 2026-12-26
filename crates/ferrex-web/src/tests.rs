@@ -65,6 +65,7 @@ fn stage() -> Element {
             desk: Signal::new(desk),
             panes: Signal::new(Panes::default()),
             log: Signal::new(true),
+            leaving: Signal::new(false),
         }
     });
     rsx! { Frame {} }

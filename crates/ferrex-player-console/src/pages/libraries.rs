@@ -69,7 +69,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         .iter()
         .find(|one| desk.is_subject(&Subject::Library(one.id)));
     let details = match &desk.library {
-        Some(draft) => Some(form(desk, kit, draft)),
+        Some(draft) => Some(form(kit, draft)),
         None => chosen.map(|one| explained(desk, kit, all, one)),
     };
     Parts::new(panel(list)).inspector(DETAILS, details)
@@ -344,11 +344,7 @@ fn place_of<'a>(
 }
 
 /// A new library, or one that somebody changes.
-fn form<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    draft: &'a Draft,
-) -> Element<'a, Message> {
+fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
     let asked = |name: &'static str, control: Element<'a, Message>| {
         let name = label(kit, name).size(Type::Small).ink(Ink::Dim);
         column![name, control].spacing(kit.px(space::TINY))
@@ -414,6 +410,15 @@ fn form<'a>(
             .on_submit(Message::SaveLibrary);
         asked("Every", minutes.into())
     });
+    let now = draft.may_wait().then(|| {
+        turned(
+            kit,
+            "Scan it now",
+            "Without it, what is in the folders waits until somebody scans it",
+            draft.now,
+            turn(Edit::Now),
+        )
+    });
     let more = draft.on.then(|| {
         Column::new()
             .push(turned(
@@ -431,6 +436,7 @@ fn form<'a>(
                 turn(Edit::Regular),
             ))
             .push(every)
+            .push(now)
             .spacing(kit.px(space::GAP))
     });
     let rules = Column::new()
@@ -457,13 +463,6 @@ fn form<'a>(
     let wrong = draft.wrong.as_deref().map(|wrong| {
         attention(kit, "It is not saved yet", format!("{wrong}."))
     });
-    let head = match desk.console.libraries.as_ref().zip(draft.id) {
-        Some((all, id)) => {
-            let name = all.library(id).map_or("", |one| one.name.as_str());
-            format!("Change {name}")
-        }
-        None => "New library".into(),
-    };
     let actions = [
         action(kit, "Cancel").on_press(Message::Close),
         action(kit, "Save")
@@ -472,7 +471,7 @@ fn form<'a>(
             .on_press(Message::SaveLibrary),
     ];
     let all = Column::new()
-        .push(bar(kit, head))
+        .push(bar(kit, draft.title()))
         .push(scroll(kit, content))
         .push(wrong)
         .push(footer(kit, actions));

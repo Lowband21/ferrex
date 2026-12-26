@@ -495,6 +495,7 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .form h3 { font-size: 13px; margin: 20px 0 4px; }
 .choose { display: flex; align-items: center; justify-content: space-between; }
 .explained { font-size: 13px; margin: -2px 0 8px; }
+.besides { font-size: 13px; margin: 6px 0 8px; color: var(--soft); }
 .device.may > .sign { color: var(--good); }
 .all-rights { padding: 10px 0; }
 .right-choice { display: grid; justify-items: start; gap: 8px; padding: 12px 0; border-top: 1px solid var(--seam); }
