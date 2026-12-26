@@ -16,6 +16,7 @@ use tokio::time::Duration;
 
 use anyhow::{Result, bail};
 
+/// Initialize the environment and check database access for the selected stack.
 pub async fn stack_db_preflight(
     opts: &options::StackOptions,
     extra_args: &str,
@@ -84,6 +85,7 @@ pub async fn stack_db_preflight(
     }
 }
 
+/// Run the database migrations for the selected host or Compose server.
 pub async fn stack_db_migrate(
     opts: &options::StackOptions,
     extra_args: &str,

@@ -7,7 +7,9 @@ use url::Url;
 /// Error type for credential validation issues.
 #[derive(Debug, Clone)]
 pub struct CredentialError {
+    /// Explanation of the rejected credential.
     pub message: String,
+    /// Suggested correction to the configuration.
     pub hint: String,
 }
 

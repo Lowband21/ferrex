@@ -1,6 +1,6 @@
 //! ISO 639-2 aliases with ISO 639-1 equivalents, from iso-codes 4.20.1.
-//! Code identifiers only; names and translations are intentionally omitted.
-//! https://salsa.debian.org/iso-codes-team/iso-codes
+//! See [iso-codes](https://salsa.debian.org/iso-codes-team/iso-codes)
+//! for names and translations.
 
 pub(super) const ALIASES: &[(&str, &str)] = &[
     ("aar", "aa"),

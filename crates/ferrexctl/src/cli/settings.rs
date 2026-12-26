@@ -10,6 +10,7 @@ use ferrex_settings::{
 };
 use std::{fs, path::PathBuf};
 
+/// Local settings operations available under `ferrexctl settings`.
 #[derive(Debug, Subcommand)]
 pub enum SettingsCommand {
     /// Show the settings that differ from their default
@@ -19,15 +20,30 @@ pub enum SettingsCommand {
         all: bool,
     },
     /// Show one setting, what it does and where its value comes from
-    Get { key: String },
+    Get {
+        /// Dotted setting name, such as `scanning.watch.every`.
+        key: String,
+    },
     /// Change a setting. A running server notices within seconds
-    Set { key: String, value: String },
+    Set {
+        /// Dotted name of the setting to override.
+        key: String,
+        /// New value in the setting's environment variable syntax.
+        value: String,
+    },
     /// Return to what the system declares, or to the default
-    Unset { key: String },
+    Unset {
+        /// Dotted name of the override to remove.
+        key: String,
+    },
     /// Check a settings file without using it
-    Check { file: PathBuf },
+    Check {
+        /// Path to the TOML file to validate.
+        file: PathBuf,
+    },
 }
 
+/// Run a settings operation against the configured server folder.
 pub fn run(command: SettingsCommand) -> Result<()> {
     match command {
         SettingsCommand::Check { file } => return check(&file),

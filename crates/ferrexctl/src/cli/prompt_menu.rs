@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow};
 
 use std::path::PathBuf;
 
+/// Update the supplied setup state through a sequence of prompts.
 pub fn run_prompt_menu(
     state: &mut state::PromptState,
     advanced: bool,
@@ -280,6 +281,7 @@ pub fn run_prompt_menu(
     Ok(())
 }
 
+/// Render the menu entry for one setting in the current setup state.
 pub fn menu_label(state: &state::PromptState, item: MenuItem) -> String {
     match item {
         MenuItem::Finish => "Finish and write .env  — save & exit".into(),

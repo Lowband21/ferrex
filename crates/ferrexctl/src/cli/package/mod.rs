@@ -735,54 +735,20 @@ fn read_ferrexctl_version() -> Result<String> {
         )
     })?;
 
-    match parse_ferrexctl_version(&content) {
-        Some(version) => Ok(version),
-        None => {
-            let workspace_cargo_path = workspace.join("Cargo.toml");
-            let workspace_content = fs::read_to_string(&workspace_cargo_path)
-                .with_context(|| {
-                format!(
-                    "failed to read workspace Cargo.toml at {}",
-                    workspace_cargo_path.display()
-                )
-            })?;
-            parse_workspace_version(&workspace_content).with_context(
-                || "failed to parse version from workspace Cargo.toml",
-            )
-        }
+    let manifest: toml::Table = toml::from_str(&content)
+        .context("failed to parse ferrexctl Cargo.toml")?;
+    let version = manifest
+        .get("package")
+        .and_then(|package| package.get("version"))
+        .context("missing ferrexctl package version")?;
+
+    if let Some(version) = version.as_str() {
+        return Ok(version.to_owned());
     }
-}
-
-fn parse_ferrexctl_version(cargo_toml: &str) -> Option<String> {
-    let mut in_package = false;
-
-    for line in cargo_toml.lines() {
-        let trimmed = line.trim();
-
-        if trimmed == "[package]" {
-            in_package = true;
-            continue;
-        }
-
-        if in_package {
-            if trimmed.starts_with('[') && trimmed != "[package]" {
-                in_package = false;
-                continue;
-            }
-
-            if trimmed.starts_with("version")
-                && let Some(eq_pos) = trimmed.find('=')
-            {
-                let value = trimmed[eq_pos + 1..].trim();
-                if value.starts_with('"') {
-                    let version = value.trim_matches('"').trim();
-                    return Some(version.to_string());
-                }
-            }
-        }
+    if version.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+        return read_workspace_version();
     }
-
-    None
+    bail!("invalid ferrexctl package version")
 }
 
 fn get_git_repo_slug() -> Result<String> {
@@ -989,20 +955,14 @@ fn build_and_push_docker_image(
     tag_latest: bool,
     dry_run: bool,
 ) -> Result<()> {
-    let image = format!(
-        "ghcr.io/{}/ferrexctl:{}",
-        repo.split('/').next().unwrap_or(repo),
-        version
-    );
+    let owner = repo.split('/').next().unwrap_or(repo).to_ascii_lowercase();
+    let image = format!("ghcr.io/{owner}/ferrexctl:{version}");
+    let latest = format!("ghcr.io/{owner}/ferrexctl:latest");
 
     if dry_run {
         println!("[dry-run] would build/push image: {}", image);
         if tag_latest {
-            let latest_image = format!(
-                "ghcr.io/{}/ferrexctl:latest",
-                repo.split('/').next().unwrap_or(repo)
-            );
-            println!("[dry-run] would also tag as: {}", latest_image);
+            println!("[dry-run] would also tag as: {latest}");
         }
         return Ok(());
     }
@@ -1027,12 +987,8 @@ fn build_and_push_docker_image(
     ];
 
     if tag_latest {
-        let latest_image = format!(
-            "ghcr.io/{}/ferrexctl:latest",
-            repo.split('/').next().unwrap_or(repo)
-        );
         args.push("-t".to_string());
-        args.push(latest_image);
+        args.push(latest);
     }
 
     let status = Command::new("docker")
@@ -1390,6 +1346,8 @@ fn read_workspace_version() -> Result<String> {
         .with_context(|| "failed to parse version from workspace Cargo.toml")
 }
 
+/// Stage the Windows player and bundled libraries in a ZIP, or preview the
+/// build.
 pub async fn package_windows(
     target: &str,
     profile: &str,

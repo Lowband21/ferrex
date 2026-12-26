@@ -1,3 +1,5 @@
+//! Help output for the public `ferrexctl` commands.
+
 use assert_cmd::cargo::cargo_bin_cmd;
 
 #[test]

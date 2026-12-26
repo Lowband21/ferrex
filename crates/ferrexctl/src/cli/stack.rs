@@ -9,28 +9,41 @@ use std::path::PathBuf;
 /// How the stack should run the Ferrex server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerMode {
+    /// Run the server as a Compose service.
     Docker,
+    /// Run the server on the host and use Compose for its dependencies.
     Host,
 }
 
 /// Which docker-compose overlays to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackMode {
+    /// Use the local development stack.
     Local,
+    /// Include the Tailscale overlay.
     Tailscale,
 }
 
 #[derive(Debug, Clone)]
 /// Summary emitted after stack actions.
 pub struct StackOutcome {
+    /// Resolved Compose project name.
     pub project_name: String,
+    /// Compose files used for this operation, in overlay order.
     pub compose_files: Vec<PathBuf>,
+    /// Location of the server process.
     pub server_mode: ServerMode,
+    /// Whether the stack uses the Tailscale overlay.
     pub tailscale: bool,
+    /// Whether a database reset was requested.
     pub reset_db: bool,
+    /// Process ID of a server launched on the host, when tracked.
     pub host_server_pid: Option<u32>,
+    /// Location of the file used to stop the background server.
     pub host_server_pid_file: Option<PathBuf>,
+    /// Process ID stopped during shutdown, if any.
     pub stopped_host_server_pid: Option<u32>,
+    /// Whether the command ran Tailscale Serve.
     pub tailscale_serve_ran: bool,
 }
 

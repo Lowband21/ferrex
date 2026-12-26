@@ -3,15 +3,21 @@
 //! The functions here generate managed key/value pairs for `.env`, perform
 //! connectivity checks, and expose options structs consumed by the binaries.
 
+/// Database checks and migrations for the development stack.
 pub mod db;
+/// Arguments shared by the CLI and programmatic callers.
 pub mod options;
 pub mod package;
+/// Interactive setup using line-oriented prompts.
 pub mod prompt_menu;
 pub mod settings;
 pub mod specs;
 pub mod stack;
+/// Values and menu choices retained through setup.
 pub mod state;
+/// Full-screen terminal interface for setup.
 pub mod tui;
+/// Paths and project names shared by stack commands.
 pub mod utils;
 pub mod validation;
 
@@ -41,9 +47,13 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Secret-rotation scope for init runs.
 pub enum RotateTarget {
+    /// Keep existing secrets unless initialization requires a new one.
     None,
+    /// Replace database credentials.
     Db,
+    /// Replace authentication secrets.
     Auth,
+    /// Replace both database and authentication secrets.
     All,
 }
 
@@ -60,10 +70,13 @@ impl RotateTarget {
 #[derive(Debug, Clone, Default)]
 /// Result of an init run: final key/value pairs and which keys were rotated.
 pub struct InitOutcome {
+    /// Final environment entries, including credentials. Keep these private.
     pub kv: Vec<(String, String)>,
+    /// Names of the secrets replaced during initialization.
     pub rotated_keys: Vec<String>,
 }
 
+/// Print the initialized environment as `KEY=VALUE` lines, including secrets.
 pub async fn run_config_init(opts: &InitOptions) -> Result<()> {
     let InitOutcome { kv, .. } = gen_init_merge_env(opts).await?;
     for (key, value) in kv {
@@ -72,12 +85,14 @@ pub async fn run_config_init(opts: &InitOptions) -> Result<()> {
     Ok(())
 }
 
+/// Prepare environment entries without printing them.
 pub async fn generate_init_kv(
     opts: &InitOptions,
 ) -> Result<Vec<(String, String)>> {
     Ok(gen_init_merge_env(opts).await?.kv)
 }
 
+/// Merge saved values, answers and generated credentials for initialization.
 pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
     let mut kv: Vec<(String, String)> = Vec::new();
     let mut rotated_keys: Vec<String> = Vec::new();
@@ -688,6 +703,7 @@ fn read_secret_file(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Load the configuration and report warnings and service checks.
 pub async fn run_config_check(opts: &CheckOptions) -> Result<()> {
     let loader = ConfigLoader::with_options(ConfigLoaderOptions {
         home: None,

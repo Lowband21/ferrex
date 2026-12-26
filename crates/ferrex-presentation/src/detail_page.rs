@@ -93,8 +93,11 @@ pub enum WatchKnowledge {
     Unavailable,
     /// A season or series with a usable resolved count.
     Partial {
+        /// Episodes already marked watched.
         watched: u32,
+        /// Episodes included in the count for this account.
         total: u32,
+        /// Episodes with a saved position and no completion.
         in_progress: u32,
     },
     /// Read.

@@ -1,20 +1,32 @@
 //! State-dependent bulk/watch copy shared by native hosts.
 use serde::{Deserialize, Serialize};
+/// The group affected by a change to watch history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum WatchScopeKind {
+    /// Episodes in one series.
     Series,
+    /// Episodes in one season.
     Season,
+    /// Individual items the viewer selected.
     Items,
 }
+
+/// Text for confirming a bulk change before clearing progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WatchConfirmation {
+    /// Question naming the item count and requested status.
     pub title: String,
+    /// Consequences of the change, including skipped items.
     pub message: String,
+    /// Label for applying the change.
     pub confirm_label: String,
+    /// Label for keeping the current watch history.
     pub cancel_label: String,
 }
+
+/// Describe the requested watch status for a menu or button.
 pub fn action_label(scope: WatchScopeKind, watched: bool) -> String {
     let target = match scope {
         WatchScopeKind::Series => "series",
@@ -26,6 +38,8 @@ pub fn action_label(scope: WatchScopeKind, watched: bool) -> String {
         if watched { "watched" } else { "unwatched" }
     )
 }
+
+/// Explain how many items were resolved and how many would change.
 pub fn confirmation(
     scope: WatchScopeKind,
     watched: bool,
@@ -59,6 +73,8 @@ pub fn confirmation(
         cancel_label: "Cancel".into(),
     }
 }
+
+/// Summarize a completed operation, counting items already in that state.
 pub fn result_copy(watched: bool, changed: u32, unchanged: u32) -> String {
     let status = if watched { "watched" } else { "unwatched" };
     if unchanged == 0 {

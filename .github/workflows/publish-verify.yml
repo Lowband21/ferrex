@@ -21,52 +21,8 @@ jobs:
       - name: Verify tag matches version
         shell: bash
         run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          echo "tag=$tag"
-
-          workspace_version() {
-            awk '
-              $0 ~ /^\[workspace\.package\]/ {in_ws=1; next}
-              in_ws && $0 ~ /^\[/ {in_ws=0}
-              in_ws && $0 ~ /^version[[:space:]]*=/ {
-                sub(/^[^"]*"/,""); sub(/".*$/,""); print; exit
-              }
-            ' Cargo.toml
-          }
-
-          ferrexctl_version() {
-            awk '
-              $0 ~ /^\[package\]/ {in_pkg=1; next}
-              in_pkg && $0 ~ /^\[/ {in_pkg=0}
-              in_pkg && $0 ~ /^version[[:space:]]*=/ {
-                sub(/^[^"]*"/,""); sub(/".*$/,""); print; exit
-              }
-            ' crates/ferrexctl/Cargo.toml
-          }
-
-          if [[ "$tag" == v* ]]; then
-            want="${tag#v}"
-            have="$(workspace_version)"
-            [[ -n "$have" ]] || { echo "error: failed to read workspace version from Cargo.toml" >&2; exit 1; }
-            if [[ "$have" != "$want" ]]; then
-              echo "error: workspace version mismatch: Cargo.toml=$have tag=$want" >&2
-              exit 1
-            fi
-            echo "ok: workspace version $have matches tag $tag"
-          elif [[ "$tag" == ferrexctl-v* ]]; then
-            want="${tag#ferrexctl-v}"
-            have="$(ferrexctl_version)"
-            [[ -n "$have" ]] || { echo "error: failed to read ferrexctl version from crates/ferrexctl/Cargo.toml" >&2; exit 1; }
-            if [[ "$have" != "$want" ]]; then
-              echo "error: ferrexctl version mismatch: crates/ferrexctl/Cargo.toml=$have tag=$want" >&2
-              exit 1
-            fi
-            echo "ok: ferrexctl version $have matches tag $tag"
-          else
-            echo "error: unsupported tag format: $tag" >&2
-            exit 1
-          fi
+          source scripts/release/lib.sh
+          verify_release_tag "$GITHUB_REF_NAME"
 
       - name: Wait for release assets
         env:
@@ -164,20 +120,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          source scripts/release/lib.sh
+          img="$(release_image_ref "$GITHUB_REPOSITORY_OWNER" "$GITHUB_REF_NAME")"
 
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
-
-          if [[ "$tag" == v* ]]; then
-            ver="${tag#v}"
-            img="ghcr.io/${GITHUB_REPOSITORY_OWNER}/ferrex-server:${ver}"
-          elif [[ "$tag" == ferrexctl-v* ]]; then
-            ver="${tag#ferrexctl-v}"
-            img="ghcr.io/${GITHUB_REPOSITORY_OWNER}/ferrexctl:${ver}"
-          else
-            echo "no image verification required"
-            exit 0
-          fi
 
           # Building the server's image from nothing can take hours.
           echo "checking image: $img"

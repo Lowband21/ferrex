@@ -1,3 +1,5 @@
+//! Command-line entry point for Ferrex setup, administration and packaging.
+
 use std::{collections::HashSet, fs, path::PathBuf};
 
 use anyhow::{Context, Result};

@@ -40,12 +40,15 @@ pub fn derive_compose_project_name(env_file: &Path) -> String {
     }
 }
 
+/// Use the project override or derive a name from the environment file.
 pub fn resolve_project_name(opts: &options::StackOptions) -> String {
     if let Some(p) = &opts.project_name_override {
         return p.clone();
     }
     derive_compose_project_name(&opts.env_file)
 }
+
+/// Locate the project-specific server PID file beside the environment file.
 pub fn host_pid_file_path(env_file: &Path, project_name: &str) -> PathBuf {
     let dir = env_file
         .parent()
@@ -54,6 +57,7 @@ pub fn host_pid_file_path(env_file: &Path, project_name: &str) -> PathBuf {
     dir.join(format!(".{project_name}.ferrex-server.pid"))
 }
 
+/// Resolve `WORKSPACE_ROOT` or search the current directory and its ancestors.
 pub fn workspace_root() -> PathBuf {
     match std::env::var("WORKSPACE_ROOT") {
         Ok(root) => PathBuf::from(root),
@@ -81,6 +85,7 @@ fn find_workspace_root(start: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Use `FERREX_COMPOSE_ROOT` or fall back to the workspace root.
 pub fn compose_root() -> PathBuf {
     match std::env::var("FERREX_COMPOSE_ROOT") {
         Ok(root) => {

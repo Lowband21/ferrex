@@ -1,3 +1,5 @@
+//! Environment template merging, permissions and initialization behavior.
+
 use std::{
     collections::{HashMap, HashSet},
     fs,

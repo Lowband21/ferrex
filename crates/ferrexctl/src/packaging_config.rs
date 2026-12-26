@@ -216,33 +216,9 @@ impl PackagingConfig {
 }
 
 pub(crate) fn parse_workspace_version(cargo_toml: &str) -> Option<String> {
-    let mut in_workspace_package = false;
-
-    for line in cargo_toml.lines() {
-        let trimmed = line.trim();
-
-        if trimmed == "[workspace.package]" {
-            in_workspace_package = true;
-            continue;
-        }
-
-        if in_workspace_package {
-            if trimmed.starts_with('[') {
-                in_workspace_package = false;
-                continue;
-            }
-
-            if trimmed.starts_with("version")
-                && let Some(eq_pos) = trimmed.find('=')
-            {
-                let value = trimmed[eq_pos + 1..].trim();
-                let version = value.trim_matches('"').trim();
-                return Some(version.to_string());
-            }
-        }
-    }
-
-    None
+    let manifest: toml::Table = toml::from_str(cargo_toml).ok()?;
+    let version = manifest.get("workspace")?.get("package")?.get("version")?;
+    version.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
-//! Puts the server's configuration together at start.
+//! Build the server configuration at startup.
 //!
-//! The values come from the catalog in `ferrex-settings`, through the
-//! [`Store`]. Only what is needed before that, or what no one may change
-//! while the server runs, is read from the environment here.
+//! [`Store`](crate::store::Store) resolves settings from the `ferrex-settings`
+//! catalog. The loader reads the environment directly for early startup
+//! values and options that stay fixed while the server is running.
 
 /// The database address and what it may be made of.
 pub mod db_url;
@@ -55,16 +55,21 @@ pub struct ConfigLoader {
 /// The configuration, what is odd about it, and the settings behind it.
 #[derive(Debug)]
 pub struct ConfigLoad {
+    /// Resolved configuration at startup.
     pub config: Config,
+    /// Nonfatal problems found while loading the configuration.
     pub warnings: ConfigWarnings,
+    /// Settings store used to resolve values and observe subsequent changes.
     pub store: Arc<Store>,
 }
 
 impl ConfigLoader {
+    /// Use the default environment and settings locations.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Specify where to load the environment and settings.
     pub fn with_options(options: ConfigLoaderOptions) -> Self {
         Self { options }
     }
@@ -81,6 +86,7 @@ impl ConfigLoader {
         self
     }
 
+    /// Read configuration sources, initialize paths and validate the result.
     pub fn load(&self) -> Result<ConfigLoad, ConfigLoadError> {
         let env_file_loaded = self.load_env_file()?;
         let home = self.options.home.clone().unwrap_or_else(store::home);

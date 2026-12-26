@@ -16,10 +16,14 @@ fn default_video_extensions() -> Vec<String> {
 /// Source that produced the scanner configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ScannerConfigSource {
+    /// Built-in scanner defaults.
     #[default]
     Default,
+    /// File selected by `SCANNER_CONFIG_PATH`.
     EnvPath(PathBuf),
+    /// JSON read from `SCANNER_CONFIG_JSON`.
     EnvInline,
+    /// Scanner file discovered at a default location.
     File(PathBuf),
 }
 
@@ -151,7 +155,8 @@ impl ScannerConfig {
     /// Evaluation order:
     /// 1) `$SCANNER_CONFIG_PATH` (TOML or JSON file),
     /// 2) `$SCANNER_CONFIG_JSON` (inline JSON),
-    /// 3) defaults if neither is set.
+    /// 3) `scanner.toml` or `scanner.json` here or under `config/`,
+    /// 4) built-in defaults.
     pub fn load_from_env() -> anyhow::Result<(Self, ScannerConfigSource)> {
         if let Ok(path_str) = env::var("SCANNER_CONFIG_PATH")
             && !path_str.trim().is_empty()
@@ -177,6 +182,7 @@ impl ScannerConfig {
         Ok((Self::default(), ScannerConfigSource::Default))
     }
 
+    /// Read and validate the file, using its extension to choose a parser.
     pub fn load_from_file(path: &Path) -> anyhow::Result<Self> {
         let contents = fs::read_to_string(path).with_context(|| {
             format!("failed to read scanner config from {}", path.display())
@@ -200,6 +206,7 @@ impl ScannerConfig {
         }
     }
 
+    /// Try TOML and then JSON, identifying the input as `origin` in errors.
     pub fn parse_from_str(
         contents: &str,
         origin: &str,
@@ -218,12 +225,14 @@ impl ScannerConfig {
         Self::finalize(parsed)
     }
 
+    /// Parse and validate scanner options supplied as JSON.
     pub fn parse_json(raw: &str) -> anyhow::Result<Self> {
         let parsed = serde_json::from_str(raw)
             .map_err(|err| anyhow!("invalid scanner config json: {err}"))?;
         Self::finalize(parsed)
     }
 
+    /// Check timing, queue and worker limits before starting the scanner.
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure_nonzero_u64(
             "scanner.quiescence_window_ms",

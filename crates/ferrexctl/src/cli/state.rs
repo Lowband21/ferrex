@@ -9,34 +9,63 @@ use std::{collections::HashMap, path::PathBuf};
 /// Mutable draft of user-editable init fields used by the menu UI.
 #[derive(Debug, Clone)]
 pub struct PromptState {
+    /// Whether setup should enable development mode.
     pub dev_mode: bool,
+    /// Host or interface on which the server listens.
     pub server_host: String,
+    /// TCP port for the server.
     pub server_port: u16,
+    /// Media directory on the host.
     pub media_root: Option<PathBuf>,
+    /// Server URL to write to the development environment.
     pub ferrex_server_url: String,
+    /// TMDB credential for title matching and artwork.
     pub tmdb_api_key: String,
+    /// Additional origins allowed to make browser requests.
     pub cors_allowed_origins: String,
+    /// Allow credentials on cross-origin requests.
     pub cors_allow_credentials: bool,
+    /// Require HTTPS for server access.
     pub enforce_https: bool,
+    /// Honor forwarding headers from a trusted proxy.
     pub trust_proxy_headers: bool,
+    /// Lifetime of the browser's HSTS policy in seconds.
     pub hsts_max_age: u64,
+    /// Extend HSTS to subdomains.
     pub hsts_include_subdomains: bool,
+    /// Include the HSTS preload directive.
     pub hsts_preload: bool,
+    /// Oldest accepted TLS protocol version.
     pub tls_min_version: String,
+    /// Configured TLS cipher suites as entered.
     pub tls_cipher_suites: String,
+    /// Path entered for scanner configuration.
     pub scanner_config_path: String,
+    /// Inline scanner configuration in JSON.
     pub scanner_config_json: String,
+    /// Executable used for media conversion.
     pub ffmpeg_path: String,
+    /// Executable used for media inspection.
     pub ffprobe_path: String,
+    /// Whether to populate a demonstration library.
     pub demo_mode: bool,
+    /// Demo configuration as a JSON string.
     pub demo_options: String,
+    /// Account name for the demo.
     pub demo_username: String,
+    /// Password for the demo account.
     pub demo_password: String,
+    /// Raw option for variations in generated media names.
     pub demo_allow_deviations: String,
+    /// Requested fraction of generated names to vary.
     pub demo_deviation_rate: String,
+    /// Number of demo films requested, as entered.
     pub demo_movie_count: String,
+    /// Number of demo series requested, as entered.
     pub demo_series_count: String,
+    /// Raw option for skipping demo metadata retrieval.
     pub demo_skip_metadata: String,
+    /// Raw option for creating empty placeholder files.
     pub demo_zero_length: String,
 }
 
@@ -188,36 +217,67 @@ impl PromptState {
     }
 }
 
+/// A setup menu choice shared by the prompt and terminal interfaces.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MenuItem {
+    /// Accept the current settings and leave the menu.
     Finish,
+    /// Toggle development mode.
     DevMode,
+    /// Set the listen address.
     ServerHost,
+    /// Set the listen port.
     ServerPort,
+    /// Edit the URL used to reach the server.
     ServerUrl,
+    /// Choose the media folder on the host.
     MediaRoot,
+    /// Enter the TMDB API key.
     TmdbApiKey,
+    /// List permitted browser origins.
     CorsOrigins,
+    /// Toggle credentials for cross-origin requests.
     CorsAllowCredentials,
+    /// Toggle the HTTPS requirement.
     EnforceHttps,
+    /// Choose whether to trust forwarded headers.
     TrustProxy,
+    /// Set the lifetime of the HSTS policy.
     HstsMaxAge,
+    /// Apply HSTS to subdomains.
     HstsIncludeSub,
+    /// Toggle the HSTS preload directive.
     HstsPreload,
+    /// Choose the minimum TLS version.
     TlsMinVersion,
+    /// Edit the TLS cipher list.
     TlsCipherSuites,
+    /// Select a scanner configuration file.
     ScannerPath,
+    /// Enter scanner configuration as JSON.
     ScannerJson,
+    /// Choose the FFmpeg executable.
     FfmpegPath,
+    /// Choose the ffprobe executable.
     FfprobePath,
+    /// Toggle demonstration mode.
     DemoMode,
+    /// Edit demo options as JSON.
     DemoOptions,
+    /// Set the demo account name.
     DemoUsername,
+    /// Set the demo account password.
     DemoPassword,
+    /// Toggle naming variations for demo files.
     DemoAllowDeviations,
+    /// Set how often names vary.
     DemoDeviationRate,
+    /// Choose the number of demo films.
     DemoMovieCount,
+    /// Choose the number of demo series.
     DemoSeriesCount,
+    /// Toggle skipping metadata for demo titles.
     DemoSkipMetadata,
+    /// Toggle empty demo media files.
     DemoZeroLength,
 }

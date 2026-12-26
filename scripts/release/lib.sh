@@ -30,23 +30,43 @@ git_repo_slug() {
 }
 
 workspace_version() {
-  awk '
-    $0 ~ /^\[workspace\.package\]/ {in_ws=1; next}
-    in_ws && $0 ~ /^\[/ {in_ws=0}
-    in_ws && $0 ~ /^version[[:space:]]*=/ {
-      sub(/^[^"]*"/,""); sub(/".*$/,""); print; exit
-    }
-  ' Cargo.toml
+  python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])' <Cargo.toml
 }
 
 ferrexctl_version() {
-  awk '
-    $0 ~ /^\[package\]/ {in_pkg=1; next}
-    in_pkg && $0 ~ /^\[/ {in_pkg=0}
-    in_pkg && $0 ~ /^version[[:space:]]*=/ {
-      sub(/^[^"]*"/,""); sub(/".*$/,""); print; exit
-    }
-  ' crates/ferrexctl/Cargo.toml
+  # Let Cargo resolve both version.workspace = true and an explicit package version.
+  cargo metadata --locked --offline --no-deps --format-version 1 |
+    jq -er '.packages[] | select(.name == "ferrexctl") | .version'
+}
+
+verify_release_tag() {
+  local tag="$1" scope version prefix
+  case "$tag" in
+    v*)
+      scope=workspace
+      prefix=v
+      version="$(workspace_version)" || die "failed to read the workspace version"
+      ;;
+    ferrexctl-v*)
+      scope=ferrexctl
+      prefix=ferrexctl-v
+      version="$(ferrexctl_version)" || die "failed to resolve the ferrexctl version"
+      ;;
+    *) die "unsupported tag format: $tag" ;;
+  esac
+  [[ -n $version && $tag == "$prefix$version" ]] ||
+    die "$scope version mismatch: expected $prefix$version, got $tag"
+  echo "ok: $scope version $version matches tag $tag"
+}
+
+# docker/metadata-action publishes lowercase image names.
+release_image_ref() {
+  local owner="${1,,}" tag="$2"
+  case "$tag" in
+    v?*) echo "ghcr.io/$owner/ferrex-server:${tag#v}" ;;
+    ferrexctl-v?*) echo "ghcr.io/$owner/ferrexctl:${tag#ferrexctl-v}" ;;
+    *) die "unsupported tag format: $tag" ;;
+  esac
 }
 
 ensure_clean_tree() {

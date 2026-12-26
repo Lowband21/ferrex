@@ -11,15 +11,22 @@ use std::{
 /// this name in any case, and so a restore puts it into the home.
 pub const IDENTITY: &str = "remote.json";
 
+/// Listener, identity and address publication settings for direct access.
 #[derive(Clone, Debug)]
 pub struct DirectConfig {
+    /// Whether to start the direct listener.
     pub enabled: bool,
+    /// Local UDP address and port.
     pub bind: SocketAddr,
     /// Persistent private file; never a cache or generated release input.
     pub key_file: PathBuf,
+    /// Addresses clients can try, which may differ from the local binding.
     pub advertised_addresses: Vec<String>,
+    /// Request that a compatible gateway map the listener's UDP port.
     pub map_port: bool,
+    /// Optional HTTPS directory for signed address updates.
     pub directory_url: Option<String>,
+    /// Publish signed address records to the configured directory.
     pub publish: bool,
     /// Optional HTTPS relay that helps clients find a direct path to this
     /// server. It carries connection setup only, never Ferrex data.

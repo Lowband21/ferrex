@@ -1,3 +1,5 @@
+//! Command-line checks for package previews, preflight and release validation.
+
 use assert_cmd::cargo::cargo_bin_cmd;
 use std::fs;
 use tempfile::TempDir;
@@ -44,42 +46,106 @@ fn test_preflight_dry_run_with_offline() {
         .stdout(predicates::str::contains("Offline: true"));
 }
 
-#[test]
-#[ignore = "requires release GitHub metadata"]
-fn test_release_init_dry_run_shows_expected_steps() {
+// Use the actual workspace version and a local Git repository. No credentials,
+// external repository, Docker daemon or GitHub CLI are needed for a dry run.
+fn release_init(dir: &TempDir, version: &str) -> assert_cmd::Command {
+    let origin = "https://github.com/ExampleOwner/ferrex.git";
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", origin]] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     let mut cmd = cargo_bin_cmd!("ferrexctl");
-    cmd.args([
-        "package",
-        "release-init",
-        "0.1.0-alpha",
-        "--dry-run",
-        "--skip-preflight",
-    ]);
-    cmd.assert()
+    cmd.current_dir(dir.path())
+        .env(
+            "WORKSPACE_ROOT",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        )
+        .args([
+            "package",
+            "release-init",
+            version,
+            "--dry-run",
+            "--skip-preflight",
+        ]);
+    cmd
+}
+
+#[test]
+fn test_release_init_dry_run_shows_expected_steps() {
+    let dir = TempDir::new().unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let mut cmd = release_init(&dir, version);
+    cmd.arg("--tag-latest")
+        .assert()
         .success()
         .stdout(predicates::str::contains("Release init configuration"))
-        .stdout(predicates::str::contains("Tag:     ferrexctl-v0.1.0-alpha"))
-        .stdout(predicates::str::contains("Version: 0.1.0-alpha"))
+        .stdout(predicates::str::contains(format!(
+            "Tag:     ferrexctl-v{version}"
+        )))
+        .stdout(predicates::str::contains(format!("Version: {version}")))
         .stdout(predicates::str::contains("Dry run: true"))
         .stdout(predicates::str::contains("[dry-run] would build tarball"))
+        .stdout(predicates::str::contains(format!(
+            "ghcr.io/exampleowner/ferrexctl:{version}"
+        )))
+        .stdout(predicates::str::contains(
+            "ghcr.io/exampleowner/ferrexctl:latest",
+        ))
         .stdout(predicates::str::contains("[dry-run] would write:"));
 }
 
 #[test]
-#[ignore = "requires release GitHub metadata"]
 fn test_release_init_dry_run_with_no_image() {
-    let mut cmd = cargo_bin_cmd!("ferrexctl");
-    cmd.args([
-        "package",
-        "release-init",
-        "0.1.0-alpha",
-        "--dry-run",
-        "--skip-preflight",
-        "--no-image",
-    ]);
-    cmd.assert()
+    let dir = TempDir::new().unwrap();
+    release_init(&dir, env!("CARGO_PKG_VERSION"))
+        .arg("--no-image")
+        .assert()
         .success()
         .stdout(predicates::str::contains("Skipping Docker image build"));
+}
+
+#[test]
+fn release_init_resolves_literal_and_inherited_toml_versions() {
+    for (declaration, expected) in [
+        ("version = '2.0.0' # independent", "2.0.0"),
+        ("version.workspace = true", "1.2.3-alpha.1"),
+        ("version = { workspace = true }", "1.2.3-alpha.1"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let package = dir.path().join("crates/ferrexctl");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\npackage.version = '1.2.3-alpha.1' # shared\n",
+        )
+        .unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            format!("[package]\nname = 'ferrexctl'\n{declaration}\n"),
+        )
+        .unwrap();
+        release_init(&dir, expected)
+            .env("WORKSPACE_ROOT", dir.path())
+            .assert()
+            .success()
+            .stdout(predicates::str::contains(format!(
+                "ferrexctl-v{expected}"
+            )));
+    }
+}
+
+#[test]
+fn test_release_init_rejects_version_mismatch() {
+    let dir = TempDir::new().unwrap();
+    release_init(&dir, "0.0.0-mismatch")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("ferrexctl version mismatch"));
 }
 
 #[test]

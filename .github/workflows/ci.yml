@@ -164,6 +164,10 @@ jobs:
           restore-keys: |
             cargo-${{ matrix.os }}-${{ matrix.target }}-
 
+      - name: Check release tag verification
+        if: runner.os == 'Linux'
+        run: bash scripts/release/test-versions.sh
+
       - name: Refresh cached FFmpeg linkage metadata (macOS)
         if: runner.os == 'macOS'
         run: cargo clean -p ffmpeg-sys-next

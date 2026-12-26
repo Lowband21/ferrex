@@ -20,6 +20,8 @@ pub fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
+/// Read a variable using [`parse_bool`], returning `None` for missing or
+/// invalid values.
 pub fn parse_bool_var(name: &str) -> Option<bool> {
     env::var(name).ok().and_then(|raw| parse_bool(&raw))
 }

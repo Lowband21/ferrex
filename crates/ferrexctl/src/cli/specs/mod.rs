@@ -39,10 +39,15 @@ const HOST_MODE_SERVICES: [&str; 1] = ["db"];
 /// Abstract command representation so we can test without spawning processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
+    /// Executable to launch.
     pub program: String,
+    /// Arguments passed directly to the program, without a shell.
     pub args: Vec<String>,
+    /// Environment overrides for the child. These can include credentials.
     pub env: Vec<(String, String)>,
+    /// Working directory, or `None` to inherit the current directory.
     pub cwd: Option<PathBuf>,
+    /// Connect the child to the caller's standard streams.
     pub inherit_stdio: bool,
 }
 
@@ -85,11 +90,13 @@ impl CommandSpec {
         }
     }
 
+    /// Prepare a child process from a specification without starting it.
     pub fn to_command(spec: &CommandSpec) -> Command {
         to_command(spec)
     }
 }
 
+/// Build a Tokio command with the specified arguments, environment and streams.
 pub fn to_command(spec: &CommandSpec) -> Command {
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
@@ -107,6 +114,7 @@ pub fn to_command(spec: &CommandSpec) -> Command {
     cmd
 }
 
+/// Start a process and return its PID, if available, without waiting for exit.
 pub async fn spawn_spec(spec: &CommandSpec) -> Result<Option<u32>> {
     let child = to_command(spec)
         .spawn()
@@ -114,6 +122,7 @@ pub async fn spawn_spec(spec: &CommandSpec) -> Result<Option<u32>> {
     Ok(child.id())
 }
 
+/// Wait for the process and return its exit status, including nonzero exits.
 pub async fn run_spec(spec: &CommandSpec) -> Result<std::process::ExitStatus> {
     let status = to_command(spec)
         .status()
@@ -122,6 +131,7 @@ pub async fn run_spec(spec: &CommandSpec) -> Result<std::process::ExitStatus> {
     Ok(status)
 }
 
+/// Run with the caller's standard streams and wait for exit.
 pub async fn run_spec_inherit(
     spec: &CommandSpec,
 ) -> Result<std::process::ExitStatus> {
@@ -130,6 +140,7 @@ pub async fn run_spec_inherit(
     run_spec(&spec).await
 }
 
+/// Wait for the process and return its status and standard output as text.
 pub async fn run_spec_with_output(
     spec: &CommandSpec,
 ) -> Result<(std::process::ExitStatus, String)> {
@@ -141,6 +152,7 @@ pub async fn run_spec_with_output(
     Ok((output.status, stdout))
 }
 
+/// Prepare removal of the project's PostgreSQL volume, including all its data.
 pub fn reset_db_volume_spec(project_name: &str) -> CommandSpec {
     let mut spec = CommandSpec::new("docker");
     spec.args = vec![
@@ -152,6 +164,7 @@ pub fn reset_db_volume_spec(project_name: &str) -> CommandSpec {
     spec
 }
 
+/// List base, network and `FERREX_COMPOSE_FILES` overlays in application order.
 pub fn compose_files(mode: StackMode, root: &Path) -> Vec<PathBuf> {
     let mut files = vec![root.join("docker-compose.dev.yml")];
     if matches!(mode, StackMode::Tailscale) {
@@ -172,6 +185,7 @@ pub fn compose_files(mode: StackMode, root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Build the common Compose arguments and environment for one project.
 pub fn compose_base_spec(
     mode: StackMode,
     env_file: &Path,
@@ -236,6 +250,7 @@ pub fn compose_base_spec(
     spec
 }
 
+/// Prepare a Compose shutdown that also removes orphaned containers.
 pub fn compose_down_spec(
     mode: StackMode,
     env_file: &Path,
@@ -258,6 +273,7 @@ pub fn compose_down_spec(
     spec
 }
 
+/// Prepare a detached stack start with optional rebuild and recreation.
 pub fn compose_up_docker_spec(
     opts: &options::StackOptions,
     project_name: &str,
@@ -283,6 +299,7 @@ pub fn compose_up_docker_spec(
     spec
 }
 
+/// Prepare the Tailscale Serve command for this Compose project.
 pub fn tailscale_serve_spec(
     opts: &options::StackOptions,
     project_name: &str,
@@ -310,6 +327,7 @@ pub fn tailscale_serve_spec(
     spec
 }
 
+/// Prepare a Compose shutdown for the named services.
 pub fn compose_down_services_spec(
     opts: &options::StackOptions,
     project_name: &str,
@@ -332,6 +350,7 @@ pub fn compose_down_services_spec(
     spec
 }
 
+/// Prepare a detached start for the named services.
 pub fn compose_up_services_spec(
     opts: &options::StackOptions,
     project_name: &str,
@@ -355,6 +374,7 @@ pub fn compose_up_services_spec(
     spec
 }
 
+/// Prepare a query for the names of running Compose services.
 pub fn compose_running_services_spec(
     mode: StackMode,
     env_file: &Path,
@@ -382,6 +402,7 @@ pub fn compose_running_services_spec(
     spec
 }
 
+/// Poll until all named services are running or the timeout expires.
 pub async fn wait_for_services(
     opts: &options::StackOptions,
     project_name: &str,
@@ -417,6 +438,7 @@ pub async fn wait_for_services(
     }
 }
 
+/// Prepare a host server launch using the selected build and environment.
 pub fn host_server_spec(
     opts: &options::StackOptions,
     env_map: &HashMap<String, String>,
@@ -467,6 +489,7 @@ pub fn host_server_spec(
     Ok(spec)
 }
 
+/// Prepare a database subcommand for the host server.
 pub fn host_db_spec(
     opts: &options::StackOptions,
     env_map: &HashMap<String, String>,
@@ -513,6 +536,7 @@ pub fn host_db_spec(
     Ok(spec)
 }
 
+/// Request process termination and escalate if it does not exit promptly.
 pub async fn kill_pid(pid: u32) -> Result<()> {
     let status = Command::new("kill")
         .arg("-TERM")
@@ -551,6 +575,7 @@ pub async fn kill_pid(pid: u32) -> Result<()> {
     }
 }
 
+/// Read the PID file, attempt to stop the server and remove the file.
 pub async fn stop_host_server(pid_path: &Path) -> Result<Option<u32>> {
     if !pid_path.exists() {
         return Ok(None);
@@ -570,6 +595,7 @@ pub async fn stop_host_server(pid_path: &Path) -> Result<Option<u32>> {
     Ok(Some(pid))
 }
 
+/// Try to force-remove named stack containers and the default network.
 pub async fn hard_cleanup(project_name: &str, tailscale: bool) -> Result<()> {
     let mut containers = vec![
         "ferrex_media_db",
@@ -592,6 +618,7 @@ pub async fn hard_cleanup(project_name: &str, tailscale: bool) -> Result<()> {
     Ok(())
 }
 
+/// Initialize the stack, start dependencies and launch the selected server.
 pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
     // Ensure env directory exists.
     if let Some(parent) = opts.env_file.parent() {
@@ -809,6 +836,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
     })
 }
 
+/// Stop the tracked host process and bring down the Compose project.
 pub async fn stack_down(opts: &options::StackOptions) -> Result<StackOutcome> {
     let project_name = resolve_project_name(opts);
     let compose_root = &compose_root();
@@ -848,6 +876,7 @@ pub async fn stack_down(opts: &options::StackOptions) -> Result<StackOutcome> {
     })
 }
 
+/// Prepare a one-off command in the Compose server service.
 pub fn compose_run_server_spec(
     opts: &options::StackOptions,
     project_name: &str,
@@ -874,6 +903,7 @@ pub fn compose_run_server_spec(
     spec
 }
 
+/// Show the services and status of the selected Compose project.
 pub async fn stack_status(opts: &options::StackOptions) -> Result<()> {
     let project_name = resolve_project_name(opts);
     let compose_root = &compose_root();
@@ -892,6 +922,7 @@ pub async fn stack_status(opts: &options::StackOptions) -> Result<()> {
     Ok(())
 }
 
+/// Stream or print logs for the requested services.
 pub async fn stack_logs(
     opts: &options::StackOptions,
     service: Option<&str>,

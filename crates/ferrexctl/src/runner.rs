@@ -11,15 +11,20 @@ use anyhow::{Context, Result, anyhow, bail};
 /// Execution backend for the init tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runner {
+    /// Run setup on this host.
     Host,
+    /// Run setup in the configuration image.
     Docker,
 }
 
 /// Desired runner selection from CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunnerChoice {
+    /// Prefer a host installation or Cargo, falling back to a container.
     Auto,
+    /// Force setup to run on this host.
     Host,
+    /// Force setup to run in the configuration image.
     Docker,
 }
 

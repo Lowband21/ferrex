@@ -1,10 +1,9 @@
-//! Shared configuration and orchestration library for Ferrex tooling.
+//! Configuration and orchestration for Ferrex.
 //!
-//! This crate centralizes `.env` generation/rotation, config loading/validation,
-//! runner selection (host vs docker), packaging metadata, and lightweight stack
-//! orchestration. Both the `ferrexctl` binary and `ferrex-server` re-export these
-//! utilities so there is a single source of truth for config defaults, managed
-//! keys, and validation rules.
+//! The server uses [`ConfigLoader`] to read startup options and
+//! [`store::Store`] for settings that can change while it runs. The
+//! `ferrexctl` command also manages development environments, local
+//! services and release packages.
 
 /// CLI-facing init/check helpers and option structs.
 pub mod cli;

@@ -1,15 +1,22 @@
 //! One selection owner per authenticated shell, independent of tabs.
 use serde::{Deserialize, Serialize};
 
+/// Maximum number of keys a viewer can select at once.
 pub const MAX_SELECTION: usize = 500;
 
+/// A snapshot the host can use to highlight rows and report overflow.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SelectionView {
+    /// Selected item identifiers in selection order.
     pub keys: Vec<String>,
+    /// Starting point for the next range selection, if one is set.
     pub anchor: Option<String>,
+    /// The last operation tried to add an item beyond [`MAX_SELECTION`].
     pub limit_reached: bool,
 }
+
+/// Tracks the active selection across tabs in the same context.
 #[derive(Debug, Clone, Default)]
 pub struct MultiSelection {
     context: Option<String>,
@@ -25,10 +32,14 @@ impl MultiSelection {
         }
         self.view()
     }
+
+    /// Remove the selection, range anchor and limit warning.
     pub fn clear(&mut self) -> SelectionView {
         self.view = SelectionView::default();
         self.view()
     }
+
+    /// Copy the current selection for display.
     pub fn view(&self) -> SelectionView {
         self.view.clone()
     }
