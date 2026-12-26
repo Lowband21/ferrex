@@ -361,7 +361,11 @@ impl Explore<'_> {
                 w.features
                     .iter()
                     .copied()
-                    .filter(|&k| !graph.facets[k].redundant),
+                    .filter(|&k| {
+                        let facet = &graph.facets[k];
+                        !facet.redundant && !matches!(facet.kind,
+                            FacetKind::Credit(p) if r.omit.contains(&Node::Person(p)))
+                    }),
             );
             franchises.extend(w.franchise.as_deref());
             people.extend(directors(w));

@@ -61,17 +61,26 @@ SELECT v.kind AS "kind!", v.id AS "id!", v.library_id AS "library_id!",
        COALESCE(meta.collection->>'id',v.franchise) AS "franchise?",
        CASE WHEN v.kind='episode' THEN '' ELSE
            left(coalesce(meta.overview,v.overview,''),2000) END AS "overview!",
+       -- Use a stable subset even when the provider reorders more than 80 labels.
        CASE WHEN jsonb_typeof(meta.genres)='array' THEN
-           ARRAY(SELECT value->>'name' FROM jsonb_array_elements(meta.genres)
-                 WHERE value->>'name' IS NOT NULL LIMIT 80)
-           WHEN v.kind='movie' THEN ARRAY(SELECT name FROM movie_genres WHERE movie_id=v.id)
-           WHEN v.kind='series' THEN ARRAY(SELECT name FROM series_genres WHERE series_id=v.id)
+           ARRAY(SELECT DISTINCT (value->>'name') COLLATE "C" FROM jsonb_array_elements(meta.genres)
+                 WHERE value->>'name' IS NOT NULL ORDER BY 1 LIMIT 80)
+           WHEN v.kind='movie' THEN ARRAY(
+               SELECT DISTINCT name COLLATE "C" FROM movie_genres
+               WHERE movie_id=v.id ORDER BY 1 LIMIT 80)
+           WHEN v.kind='series' THEN ARRAY(
+               SELECT DISTINCT name COLLATE "C" FROM series_genres
+               WHERE series_id=v.id ORDER BY 1 LIMIT 80)
            ELSE ARRAY[]::text[] END AS "genres!",
        CASE WHEN jsonb_typeof(meta.keywords)='array' THEN
-           ARRAY(SELECT value->>'name' FROM jsonb_array_elements(meta.keywords)
-                 WHERE value->>'name' IS NOT NULL LIMIT 80)
-           WHEN v.kind='movie' THEN ARRAY(SELECT name FROM movie_keywords WHERE movie_id=v.id)
-           WHEN v.kind='series' THEN ARRAY(SELECT name FROM series_keywords WHERE series_id=v.id)
+           ARRAY(SELECT DISTINCT (value->>'name') COLLATE "C" FROM jsonb_array_elements(meta.keywords)
+                 WHERE value->>'name' IS NOT NULL ORDER BY 1 LIMIT 80)
+           WHEN v.kind='movie' THEN ARRAY(
+               SELECT DISTINCT name COLLATE "C" FROM movie_keywords
+               WHERE movie_id=v.id ORDER BY 1 LIMIT 80)
+           WHEN v.kind='series' THEN ARRAY(
+               SELECT DISTINCT name COLLATE "C" FROM series_keywords
+               WHERE series_id=v.id ORDER BY 1 LIMIT 80)
            ELSE ARRAY[]::text[] END AS "keywords!",
        credits.entries AS "entries?",
        CASE WHEN credits.entries IS NULL AND snap.media_id IS NOT NULL

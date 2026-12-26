@@ -340,8 +340,9 @@ impl Catalog {
             editions: vec![id],
             franchise: source.franchise,
         };
-        let mut seen = HashSet::new();
-        for (person, name, job, order) in source.credits {
+        let mut jobs = HashMap::new();
+        for (person, name, job, order) in &source.credits {
+            let (person, order) = (*person, *order);
             let job = job.trim();
             let name = name.trim();
             if person <= 0
@@ -359,7 +360,14 @@ impl Catalog {
             if who.works.last() != Some(&index) {
                 who.works.push(index);
             }
-            if seen.insert((person, job.to_owned())) {
+            // The same person can play several parts in a title. Keep one
+            // credit per job with the best known billing, including when an
+            // older snapshot lists a minor part first.
+            let slot = *jobs.entry((person, job)).or_insert(work.credits.len());
+            if let Some(existing) = work.credits.get_mut(slot) {
+                existing.order =
+                    [existing.order, order].into_iter().flatten().min();
+            } else {
                 work.credits.push(Credit {
                     person,
                     job: job.to_owned(),
@@ -416,11 +424,17 @@ impl Catalog {
             (FacetKind::Topic, source.keywords, "keyword", 80),
             (FacetKind::Genre, source.genres, "genre", 18),
         ] {
-            for label in labels.into_iter().take(80) {
-                let key = fold(&clean(&label, 100));
-                if key.len() < 2 || key.len() > 210 {
-                    continue;
-                }
+            // Facet IDs break ties for a limited number of visible groups.
+            // A rescan may return the same labels in another order.
+            let mut keys = labels
+                .into_iter()
+                .take(80)
+                .map(|label| fold(&clean(&label, 100)))
+                .filter(|key| (2..=210).contains(&key.len()))
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys.dedup();
+            for key in keys {
                 if kind == FacetKind::Topic {
                     if matches!(
                         key.as_str(),

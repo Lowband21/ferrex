@@ -431,6 +431,122 @@ fn stable_results_and_fail_closed_on_stale_and_oversized_queries() {
 }
 
 #[test]
+fn reordering_subjects_keeps_the_same_groups_actions_and_titles() {
+    let rows = || {
+        let tags = ["Mirror maze", "Eclipse", "Birdwatching", "Sea voyage"];
+        let mut result = vec![work(1, "A beginning", &[], &tags, 95)];
+        for (i, tag) in tags.into_iter().enumerate() {
+            result.push(work(i as u128 + 2, tag, &[], &[tag], 92));
+        }
+        result
+    };
+    let page = |input| {
+        Catalog::build(input)
+            .explore(Request::new(item(1)), &Viewer::default())
+            .unwrap()
+    };
+    let mut reordered = rows();
+    reordered[0].keywords.reverse();
+    let expected = page(rows());
+    assert_eq!(expected.groups.len(), 3);
+    assert_eq!(page(reordered), expected);
+}
+
+#[test]
+fn an_actor_with_two_parts_keeps_the_best_billing_in_either_order() {
+    let viewer = Viewer::default();
+    let mut query = Request::new(item(1));
+    query.other = Some(item(2));
+    for (first, second) in [(1, 34), (34, 1)] {
+        let mut left = work(1, "Left", &[(8, "Cast")], &[], 95);
+        left.credits[0].3 = Some(first);
+        left.credits
+            .push((8, "Person 8".into(), "Cast".into(), Some(second)));
+        let graph = Catalog::build(vec![
+            left,
+            work(2, "Right", &[(9, "Director")], &[], 94),
+            work(3, "Both", &[(8, "Cast"), (9, "Director")], &[], 97),
+        ]);
+        let actual = graph.explore(query.clone(), &viewer).unwrap();
+        assert_eq!(suggestions(&actual, Kind::Credits), ["Both"]);
+        assert_eq!(graph.people[&8].works.len(), 2);
+        let page = graph
+            .explore(step(&Request::new(item(1)), View::Credits), &viewer)
+            .unwrap();
+        assert_eq!(page.groups[0].items.len(), 1);
+        assert_eq!(page.groups[0].items[0].subtitle, "Cast");
+    }
+}
+
+#[test]
+fn changing_a_destination_does_not_offer_an_excluded_person() {
+    let graph = Catalog::build(vec![
+        work(1, "First", &[(1, "Director"), (2, "Cast")], &[], 100),
+        work(
+            2,
+            "Second",
+            &[(1, "Director"), (3, "Cast"), (2, "Writer")],
+            &[],
+            98,
+        ),
+        work(3, "Third", &[(2, "Cast"), (3, "Cast")], &[], 99),
+        work(4, "Encore", &[(2, "Cast")], &[], 90),
+    ]);
+    let viewer = Viewer::default();
+    let read = |req: &Request| graph.explore(req.clone(), &viewer).unwrap();
+    let pick = |page: &Response, label: &str| {
+        page.actions
+            .iter()
+            .find(|a| a.label == label)
+            .unwrap()
+            .request
+            .clone()
+    };
+    let skip = |page: &Response, name: &str| {
+        let step = page.groups[0]
+            .items
+            .iter()
+            .find(|i| i.title == name)
+            .unwrap();
+        step.actions
+            .iter()
+            .find(|a| a.label == "Find a path without this")
+            .unwrap()
+            .request
+            .clone()
+    };
+    let mut query = Request::new(item(1));
+    query.other = Some(Node::Person(3));
+    let alternate = read(&skip(&read(&query), "Second"));
+    let exhausted = read(&skip(&alternate, "Person 2"));
+    assert!(exhausted.groups.is_empty());
+    let mut choose = pick(&exhausted, "Change second choice");
+    let options = read(&choose);
+    let third = options.groups[0]
+        .items
+        .iter()
+        .find(|c| c.title == "Third")
+        .unwrap();
+    let pair = read(&third.actions[0].request);
+    // Person 2 is the only common credit on First, Third and Encore.
+    assert!(pair.groups.is_empty());
+    let reset = pick(&pair, "Restore skipped links");
+    assert!(reset.omit.is_empty());
+    assert_eq!(suggestions(&read(&reset), Kind::Shared), ["Encore"]);
+    choose.text = "Person".into();
+    let people = read(&choose);
+    let options = &people.groups[0].items;
+    assert_eq!(options.len(), 2);
+    for card in options {
+        assert_ne!(card.title, "Person 2");
+        assert!(!card.subtitle.contains("Second"));
+        for action in &card.actions {
+            read(&action.request);
+        }
+    }
+}
+
+#[test]
 fn a_path_beyond_the_depth_limit_is_reported_as_incomplete() {
     let graph = Catalog::build(
         (1..=7)

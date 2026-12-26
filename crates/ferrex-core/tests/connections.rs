@@ -336,6 +336,35 @@ async fn time_watch_filters_and_interests_are_scoped_and_refreshed(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_rescan_cannot_reorder_a_large_keyword_set_out_of_a_match(
+    pool: PgPool,
+) -> Result<()> {
+    let visible = library(&pool, "movies").await?;
+    let owner = account(&pool, visible).await?;
+    let a = film(&pool, visible, 101, &[]).await?;
+    let b = film(&pool, visible, 102, &[]).await?;
+    let repo = ConnectionRepository::new(pool.clone());
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(owner)
+        .await?;
+    let tag = json!({"name":"coral reef"});
+    metadata(&pool, "movie", b, 102, json!({"keywords":[tag]})).await?;
+    let mut many = (0..100)
+        .map(|i| json!({"name":format!("unrelated {i}")}))
+        .collect::<Vec<_>>();
+    many.push(tag);
+    metadata(&pool, "movie", a, 101, json!({"keywords":many})).await?;
+    let query = ConnectionRequest::new(work(a));
+    let first = repo.explore(&corpus, query.clone()).await?;
+    let link = first.groups[0].items[0].open.as_ref().unwrap();
+    assert_eq!(*link.media_id.as_uuid(), b);
+    many.reverse();
+    metadata(&pool, "movie", a, 101, json!({"keywords":many})).await?;
+    assert_eq!(repo.explore(&corpus, query).await?, first);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn private_shelf_contrasts_the_rest_without_editing_membership(
     pool: PgPool,
 ) -> Result<()> {

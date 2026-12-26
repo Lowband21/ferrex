@@ -63,11 +63,13 @@ impl Explore<'_> {
             }
             Node::Person(person) if self.request.view == View::Choose => {
                 let works = &self.catalog.people[&person].works;
-                let sample = &self.catalog.works[works[0]];
-                (
-                    format!("{} · {}", sample.jobs(person, None), sample.title),
-                    None,
-                )
+                let description = works
+                    .iter()
+                    .map(|&i| &self.catalog.works[i])
+                    .find(|w| !self.request.omit.contains(&w.node()))
+                    .map(|w| format!("{} · {}", w.jobs(person, None), w.title))
+                    .unwrap_or_default();
+                (description, None)
             }
             Node::Person(_) => (String::new(), None),
             Node::Collection(_) => unreachable!(),
@@ -162,6 +164,23 @@ impl Explore<'_> {
         Ok(response)
     }
 
+    /// Start with the original cast for a collaboration search. After a
+    /// path changes, excluded films should stay out of the picker.
+    fn starting_work(&self) -> Option<&Work> {
+        let r = self.request;
+        match (r.source, r.other, r.omit.as_slice()) {
+            (
+                Node::Person(person),
+                None | Some(Node::Person(_)),
+                [Node::Work(id)],
+            ) => {
+                let w = &self.catalog.works[self.catalog.ids[id]];
+                w.credits.iter().any(|c| c.person == person).then_some(w)
+            }
+            _ => None,
+        }
+    }
+
     fn explore(&self, out: &mut Response) -> Result<()> {
         let r = self.request;
         if r.topic.is_some() {
@@ -181,11 +200,12 @@ impl Explore<'_> {
         }
         if let Some(end) = r.other {
             out.title = format!("{} + {}", self.name(r.source), self.name(end));
-            if !matches!(
+            let mixed = matches!(
                 (r.source, end),
                 (Node::Person(_), Node::Work(_))
                     | (Node::Work(_), Node::Person(_))
-            ) {
+            );
+            if !mixed {
                 out.actions
                     .push(action("Trace credits", step(r, View::Trace)));
                 self.roles(out);
@@ -198,20 +218,26 @@ impl Explore<'_> {
             }
             // Mixed endpoints go straight to a path. Its own restore action
             // already controls omitted intermediaries.
-            if matches!((r.source, end), (Node::Person(_), Node::Person(_)))
-                && !r.omit.is_empty()
-            {
+            if !mixed && !r.omit.is_empty() {
                 let mut all = step(r, View::Explore);
                 all.omit.clear();
-                out.actions.push(action("Include starting work", all));
-                out.detail = format!(
+                let label = if self.starting_work().is_some() {
+                    "Include starting work"
+                } else {
+                    "Restore skipped links"
+                };
+                out.actions.push(action(label, all));
+                if !out.detail.is_empty() {
+                    out.detail.push(' ');
+                }
+                out.detail.push_str(&format!(
                     "Skipping {}",
                     r.omit
                         .iter()
                         .map(|&n| self.name(n))
                         .collect::<Vec<_>>()
                         .join(", ")
-                );
+                ));
             }
             self.intersections(out, end);
         } else {
@@ -317,14 +343,12 @@ impl Explore<'_> {
         out.search_hint = Some("Search titles or people".into());
         let text = fold(&r.text);
         let mut options = Vec::new();
-        let mut initial = None;
-        if let Some(Node::Work(id)) = r.omit.first() {
-            initial = Some(&self.catalog.works[self.catalog.ids[id]]);
-        }
+        let initial = self.starting_work();
+        let selectable = |n: Node| n != r.source && !r.omit.contains(&n);
         if let Some(w) = initial.filter(|_| text.is_empty()) {
             let mut seen = HashSet::new();
             for c in &w.credits {
-                if r.source != Node::Person(c.person) && seen.insert(c.person) {
+                if selectable(Node::Person(c.person)) && seen.insert(c.person) {
                     options.push(Node::Person(c.person));
                 }
             }
@@ -344,8 +368,7 @@ impl Explore<'_> {
             };
             let mut hits = Vec::new();
             for w in &self.catalog.works {
-                if w.node() != r.source
-                    && !r.omit.contains(&w.node())
+                if selectable(w.node())
                     && (!text.is_empty() || !w.episode())
                     && w.search.contains(&text)
                 {
@@ -359,8 +382,7 @@ impl Explore<'_> {
                 }
             }
             for (&p, person) in &self.catalog.people {
-                if r.source != Node::Person(p)
-                    && !r.omit.contains(&Node::Person(p))
+                if selectable(Node::Person(p))
                     && !text.is_empty()
                     && person.search.contains(&text)
                 {
