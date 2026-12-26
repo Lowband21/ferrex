@@ -75,6 +75,8 @@ pub struct Tmdb {
     /// What it was asked for, such as `/search/movie The Fall`, or in the case
     /// of a wrong key `refused /search/movie`.
     pub asked: Mutex<Vec<String>>,
+    /// Optional responses for additional metadata endpoints on this server.
+    pub extra: Mutex<HashMap<String, Value>>,
     /// The only key that it accepts.
     pub key: Mutex<&'static str>,
 }
@@ -85,6 +87,7 @@ type Here = State<Arc<Tmdb>>;
 pub async fn open(provider: &TmdbApiProvider) -> Result<Arc<Tmdb>> {
     let tmdb = Arc::new(Tmdb {
         asked: Mutex::default(),
+        extra: Mutex::default(),
         key: Mutex::new(KEY),
     });
     let router = Router::new()
@@ -94,6 +97,7 @@ pub async fn open(provider: &TmdbApiProvider) -> Result<Arc<Tmdb>> {
         .route("/tv/{id}/season/{season}", get(season))
         .route("/tv/{id}/season/{season}/episode/{number}", get(episode))
         .route("/authentication", get(StatusCode::OK))
+        .fallback(extra)
         .layer(middleware::from_fn_with_state(Arc::clone(&tmdb), key))
         .with_state(Arc::clone(&tmdb));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -105,6 +109,14 @@ pub async fn open(provider: &TmdbApiProvider) -> Result<Arc<Tmdb>> {
         ..MetadataChoice::default()
     });
     Ok(tmdb)
+}
+
+async fn extra(State(tmdb): Here, request: Request) -> Answer {
+    let path = request.uri().path();
+    let data = tmdb.extra.lock().unwrap().get(path).cloned();
+    let answer = data.ok_or(StatusCode::NOT_FOUND)?;
+    tmdb.asked.lock().unwrap().push(path.into());
+    Ok(Json(answer))
 }
 
 async fn key(

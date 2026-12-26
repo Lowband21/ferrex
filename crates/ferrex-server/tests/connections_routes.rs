@@ -13,8 +13,17 @@ use std::net::SocketAddr;
 
 mod common;
 #[allow(dead_code)]
+#[path = "fixtures/console.rs"]
+mod console;
+#[allow(dead_code)]
 #[path = "fixtures/home_rows.rs"]
 mod fixture;
+#[path = "connections_routes/scan.rs"]
+mod scan;
+#[path = "fixtures/scanned.rs"]
+mod scanned;
+#[path = "fixtures/tmdb.rs"]
+mod tmdb;
 
 async fn read(
     server: &TestServer,
