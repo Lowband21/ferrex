@@ -582,6 +582,36 @@ async fn failed_remember_persistence_keeps_login_and_warns_without_pin_setup() {
     ));
 }
 
+/// It keeps what was chosen with the password, whatever the server suggests.
+#[tokio::test]
+async fn sign_in_with_a_pin_does_not_complain_that_it_was_not_saved() {
+    let mut state = State::default();
+    let user = make_user(uuid::Uuid::now_v7(), "pin");
+    state.domains.auth.state.auth_flow =
+        AuthenticationFlow::EnteringCredentials {
+            user: user.clone(),
+            input_type: CredentialType::Pin {
+                min_length: 4,
+                max_length: 8,
+            },
+            input: SecureCredential::new("1357".to_string()),
+            show_password: false,
+            remember_device: true,
+            error: None,
+            attempts_remaining: None,
+            loading: true,
+        };
+    let _ = auth_updates::handle_auth_flow_auth_result(
+        &mut state,
+        Ok(ferrex_player_auth::PlayerAuthResult {
+            permissions: make_permissions(user.id),
+            user,
+            device_has_pin: true,
+        }),
+    );
+    assert!(state.domains.ui.state.error_message.is_none());
+}
+
 #[tokio::test]
 async fn pin_credential_update_and_submit_use_configured_policy_lengths() {
     let mut state = State::default();

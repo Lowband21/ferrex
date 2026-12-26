@@ -473,14 +473,17 @@ fn actions(state: &State) -> Vec<Action> {
             ..
         }) => {
             if !loading {
-                push(
-                    "remember".into(),
-                    format!(
-                        "Remember this device · {}",
-                        if *remember_device { "On" } else { "Off" }
-                    ),
-                    DomainMessage::Auth(AuthMessage::ToggleRememberDevice),
-                );
+                // A PIN keeps what was chosen with the password.
+                if matches!(input_type, CredentialType::Password) {
+                    push(
+                        "remember".into(),
+                        format!(
+                            "Remember this device · {}",
+                            if *remember_device { "On" } else { "Off" }
+                        ),
+                        DomainMessage::Auth(AuthMessage::ToggleRememberDevice),
+                    );
+                }
                 push(
                     "sign-in".into(),
                     "Sign in".into(),
@@ -1695,6 +1698,38 @@ mod tests {
             loading: false,
         };
         state
+    }
+
+    #[tokio::test]
+    async fn remembering_is_offered_with_a_password_only() {
+        let mut state = fixture();
+        crate::connection::testing::sign_in(&mut state);
+        let AuthenticationFlow::Authenticated { user, .. } =
+            state.domains.auth.state.auth_flow.clone()
+        else {
+            panic!("signed in");
+        };
+        let mut offered = |input_type| {
+            state.domains.auth.state.auth_flow =
+                AuthenticationFlow::EnteringCredentials {
+                    user: user.clone(),
+                    input_type,
+                    input: SecureCredential::new(String::new()),
+                    show_password: false,
+                    remember_device: false,
+                    error: None,
+                    attempts_remaining: None,
+                    loading: false,
+                };
+            let actions = actions(&state);
+            assert!(actions.iter().any(|action| action.key == "sign-in"));
+            actions.iter().any(|action| action.key == "remember")
+        };
+        assert!(offered(CredentialType::Password));
+        assert!(!offered(CredentialType::Pin {
+            min_length: 4,
+            max_length: 8,
+        }));
     }
 
     #[tokio::test]

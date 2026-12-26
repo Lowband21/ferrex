@@ -747,6 +747,7 @@ pub fn handle_auth_flow_auth_result(
                     remember_device: true,
                     ..
                 } | AuthenticationFlow::EnteringCredentials {
+                    input_type: CredentialType::Password,
                     remember_device: true,
                     ..
                 }
