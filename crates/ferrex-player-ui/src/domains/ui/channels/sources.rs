@@ -5,6 +5,7 @@ use super::{
     visual::{self, Context},
     watch,
 };
+use ferrex_player_kit::{action, dialog, label, over};
 use iced::{
     Element, Length,
     widget::{column, container, responsive, row, scrollable, text_input},
@@ -22,27 +23,63 @@ pub(super) fn view<'a>(
     if let Some(editor) = &state.episodes {
         return super::episodes::view(state, c, editor);
     }
-    if state.discard == Some((draft.id, draft.generation))
-        && !state.unresolved_save(draft.id)
-    {
+    let asks = state.discard == Some((draft.id, draft.generation))
+        && !state.unresolved_save(draft.id);
+    let couch = c.root.interface_mode.is_tenfoot();
+    let title = "Discard this draft?";
+    let copy = "You’ll lose your unsaved changes. Your saved channels and progress will stay as they are.";
+    let name = match draft.title.trim() {
+        "" => "Untitled channel",
+        name => name,
+    };
+    let keep = Message::AskDiscard(false);
+    let discard = Message::DiscardConfirmed {
+        scene: state.scene,
+        draft: draft.id,
+        generation: draft.generation,
+    };
+    if asks && couch {
         let p = c.palette;
-        return container(scrollable(column![
-            c.label("Discard this draft?",24.),
-            c.label(if draft.title.trim().is_empty(){"Untitled channel"}else{draft.title.trim()},19.),
-            c.muted("You’ll lose your unsaved changes. Your saved channels and progress will stay as they are.",16.),
+        let card = column![
+            c.label(title, 24.),
+            c.label(name, 19.),
+            c.muted(copy, 16.),
             row![
-                c.action("Keep editing",Message::AskDiscard(false),true,true),
-                c.action("Discard draft",Message::DiscardConfirmed{scene:state.scene,draft:draft.id,generation:draft.generation},true,false),
-            ].spacing(c.scale(10.)).wrap()
-        ].spacing(c.scale(16.)).max_width(c.scale(540.))).id("personal-discard"))
-            .padding(c.inset()).center(Length::Fill)
-            .style(move |_|p.panel(p.background)).into();
+                c.action("Keep editing", keep, true, true),
+                c.action("Discard draft", discard, true, false),
+            ]
+            .spacing(c.scale(10.))
+            .wrap()
+        ]
+        .spacing(c.scale(16.))
+        .max_width(c.scale(540.));
+        return container(scrollable(card).id("personal-discard"))
+            .padding(c.inset())
+            .center(Length::Fill)
+            .style(move |_| p.panel(p.background))
+            .into();
     }
-    match state.presentation.route {
+    let page = match state.presentation.route {
         Route::SourceSettings(_, id) => source_settings(state, c, draft, id),
         Route::TurnSettings(_) => turn_settings(state, c, draft),
         _ => sources(state, c, draft),
+    };
+    if couch {
+        return page;
     }
+    let kit = &c.root.domains.ui.state.size_provider.kit();
+    let question = asks.then(|| {
+        let first = super::action_id(&keep);
+        let stay = action(kit, "Keep editing").id(first.clone());
+        let go = action(kit, "Discard draft").id(super::action_id(&discard));
+        dialog(kit, title, keep.clone())
+            .push(label(kit, name).strong().fill())
+            .say(copy)
+            .action(stay.on_press(keep))
+            .action(go.danger().on_press(discard))
+            .starts_on(first)
+    });
+    over(page, question)
 }
 fn sources<'a>(
     state: &'a PersonalState,

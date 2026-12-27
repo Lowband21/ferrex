@@ -1,6 +1,7 @@
 //! Local editor state lives beside the finite draft. Confirmation never
 //! changes a channel, starts playback, or submits a save.
 use super::*;
+use ferrex_player_kit::{action, dialog, dialog::Dialog};
 use iced::widget::column;
 pub(super) mod changes;
 pub mod collection;
@@ -406,47 +407,40 @@ impl ChannelsState {
 pub(super) const ENDING: &str =
     "Skipping ends this lineup without marking the title as watched.";
 
-pub(super) fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
+/// What has to be answered before something ends or is thrown away.
+pub(super) struct Question {
+    title: String,
+    copy: &'static str,
+    /// The button that changes nothing.
+    keep: (&'static str, ChannelsMessage),
+    /// The one that goes ahead, and whether it can do so right now.
+    go: Option<(&'static str, ChannelsMessage, bool)>,
+    /// Whether going ahead throws something away.
+    danger: bool,
+}
+
+pub(super) fn question(state: &State) -> Option<Question> {
     let s = &state.domains.ui.state.channels;
     if let Some(token) = s.ending_lineup() {
-        let c = Context::new(state);
-        let actions = row![
-            control(
-                c,
-                "Cancel",
-                ChannelsMessage::GuideNext(GuideAdvance::Cancel(token)),
-                true,
-                true
-            ),
-            control(
-                c,
-                "Skip last title",
-                ChannelsMessage::GuideNext(GuideAdvance::Finish(token)),
-                !s.busy
-                    && s.commands.pending.is_none()
-                    && s.refresh_request.is_none(),
-                false
-            ),
-        ]
-        .spacing(c.scale(12.))
-        .wrap();
-        return Some(dialog(
-            c,
-            "Skip the last title?".into(),
-            ENDING,
-            actions.into(),
-        ));
+        let keep = ChannelsMessage::GuideNext(GuideAdvance::Cancel(token));
+        let skip = ChannelsMessage::GuideNext(GuideAdvance::Finish(token));
+        let can = !s.busy
+            && s.commands.pending.is_none()
+            && s.refresh_request.is_none();
+        return Some(Question {
+            title: "Skip the last title?".into(),
+            copy: ENDING,
+            keep: ("Cancel", keep),
+            go: Some(("Skip last title", skip, can)),
+            danger: false,
+        });
     }
     if let Some(change) = s.lineup.archive {
-        return Some(archive_dialog(state, change));
-    }
-    if let Some(picker) = collection::view(state) {
-        return Some(picker);
+        return Some(archive_question(s, change));
     }
     let (token, intent) = s.lineup.pending.filter(|(token, _)| {
         *token == s.draft_generation && s.draft.is_some()
     })?;
-    let c = authoring::personal::PresentationContext::new(state);
     let (title, copy, ok) = match intent {
         Intent::Discard => (
             "Discard this draft?",
@@ -466,13 +460,13 @@ pub(super) fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         || s.archive_request.is_some()
         || s.save_attempt.is_some()
         || s.preview_request.is_some();
-    let actions = row![
-        control(c, "Keep editing", keep, true, true),
-        control(c, ok, apply, !busy, false)
-    ]
-    .spacing(c.scale(12.))
-    .wrap();
-    Some(dialog(c, title.into(), copy, actions.into()))
+    Some(Question {
+        title: title.into(),
+        copy,
+        keep: ("Keep editing", keep),
+        go: Some((ok, apply, !busy)),
+        danger: intent == Intent::Discard,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,12 +550,7 @@ impl ChannelsState {
     }
 }
 
-fn archive_dialog<'a>(
-    state: &'a State,
-    choice: ArchiveChoice,
-) -> Element<'a, UiMessage> {
-    let s = &state.domains.ui.state.channels;
-    let c = Context::new(state);
+fn archive_question(s: &ChannelsState, choice: ArchiveChoice) -> Question {
     let subject = s.archive_subject(choice);
     let (title, copy, ok) = match subject {
         Some(d) if choice.archive => (
@@ -580,35 +569,56 @@ fn archive_dialog<'a>(
             "",
         ),
     };
-    let mut actions = row![control(
-        c,
-        "Cancel",
-        ChannelsMessage::Lineup(Action::Keep),
-        true,
-        true
-    )]
-    .spacing(c.scale(12.));
-    if subject.is_some() {
-        actions = actions.push(control(
-            c,
-            ok,
-            ChannelsMessage::ConfirmArchive(choice.token),
-            s.can_archive(),
-            false,
-        ));
+    let apply = ChannelsMessage::ConfirmArchive(choice.token);
+    Question {
+        title,
+        copy,
+        keep: ("Cancel", ChannelsMessage::Lineup(Action::Keep)),
+        go: subject.map(|_| (ok, apply, s.can_archive())),
+        danger: false,
     }
-    dialog(c, title, copy, actions.wrap().into())
 }
 
-fn dialog<'a>(
-    c: Context<'a>,
-    title: String,
-    copy: &'static str,
-    actions: Element<'a, UiMessage>,
-) -> Element<'a, UiMessage> {
+/// A question in front of its page, for the desktop.
+pub(super) fn ask<'a>(
+    state: &State,
+    question: Question,
+) -> Dialog<'a, UiMessage> {
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let (word, keep) = question.keep;
+    let keep = UiMessage::from(keep);
+    // One that takes the place of another starts on its own button.
+    let first = iced::widget::Id::from(format!("keep:{}", question.title));
+    let ask = dialog(kit, question.title, keep.clone())
+        .say(question.copy)
+        .action(action(kit, word).id(first.clone()).on_press(keep))
+        .starts_on(first);
+    let Some((word, send, can)) = question.go else {
+        return ask;
+    };
+    let go = action(kit, word).on_press_maybe(can.then(|| send.into()));
+    ask.action(if question.danger {
+        go.danger()
+    } else {
+        go.lead()
+    })
+}
+
+/// A question instead of its page, for television.
+fn card(c: Context<'_>, question: Question) -> Element<'_, UiMessage> {
+    let (word, keep) = question.keep;
+    let mut actions =
+        row![control(c, word, keep, true, true)].spacing(c.scale(12.));
+    if let Some((word, send, can)) = question.go {
+        actions = actions.push(control(c, word, send, can, false));
+    }
     let card = container(
-        column![c.label(title, 24.), c.muted(copy, 16.), actions]
-            .spacing(c.scale(18.)),
+        column![
+            c.label(question.title, 24.),
+            c.muted(question.copy, 16.),
+            actions.wrap()
+        ]
+        .spacing(c.scale(18.)),
     )
     .padding(c.scale(24.))
     .max_width(c.scale(560.))

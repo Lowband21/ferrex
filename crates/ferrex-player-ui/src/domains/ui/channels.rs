@@ -30,6 +30,7 @@ use crate::{
 use ferrex_core::api::types::{channels::*, collections::*};
 use ferrex_model::{LibraryId, MediaID};
 use ferrex_player_api::channels::{ChannelCommandPort, ChannelWriteError};
+use ferrex_player_kit::over;
 use iced::{
     Element, Length, Task,
     widget::{button, column, container, row, scrollable, text, text_input},
@@ -2707,13 +2708,14 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     if !lineup_ready(state) {
         return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
     }
-    if let Some(dialog) = lineup::confirmation(state) {
-        return dialog;
-    }
-    if let Some(view) = presentation::view(state) {
-        return view;
-    }
-    iced::widget::responsive(move |bounds| authoring_view(state, bounds)).into()
+    let page = lineup::collection::view(state)
+        .or_else(|| presentation::view(state))
+        .unwrap_or_else(|| {
+            let page = move |bounds| authoring_view(state, bounds);
+            iced::widget::responsive(page).into()
+        });
+    let question = lineup::question(state);
+    over(page, question.map(|question| lineup::ask(state, question)))
 }
 
 fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
@@ -4359,3 +4361,5 @@ pub(super) fn install_home_transition(
 
 #[cfg(test)]
 pub(crate) mod desktop_rework_tests;
+#[cfg(test)]
+mod question_tests;

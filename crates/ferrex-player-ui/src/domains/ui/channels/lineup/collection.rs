@@ -295,7 +295,7 @@ pub(in crate::domains::ui::channels) fn accepts(
             == source.libraries.len()
 }
 
-pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
+pub(crate) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     let s = &state.domains.ui.state.channels;
     let p = s.lineup.collections.as_ref()?;
     let c = Context::new(state);

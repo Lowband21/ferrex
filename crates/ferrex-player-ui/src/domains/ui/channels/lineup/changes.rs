@@ -17,32 +17,16 @@ pub(in crate::domains::ui::channels) fn view<'a>(
     let review = !stale && draft.is_reviewed();
     let editable = !stale && upcoming_editable(s);
     let pending = s.commands.pending.is_some();
-    if draft.discarding() && !pending && !stale {
-        let choices = row![
-            control(
-                c,
-                "Keep editing",
-                ChannelsMessage::TailDiscardPrompt(false),
-                true,
-                true
-            ),
-            control(
-                c,
-                "Discard changes",
-                ChannelsMessage::DiscardTail,
-                editable,
-                false
-            ),
-        ]
-        .spacing(c.scale(12.))
-        .wrap();
-        return dialog(
-            c,
-            "Discard upcoming changes?".into(),
-            "You’ll lose the moves and removals in this draft. Your current run will stay as it is.",
-            choices.into(),
-        );
-    }
+    let keep = draft.bind(ChannelsMessage::TailDiscardPrompt(false));
+    let discard = draft.bind(ChannelsMessage::DiscardTail);
+    let asks = draft.discarding() && !pending && !stale;
+    let question = asks.then(|| Question {
+        title: "Discard upcoming changes?".into(),
+        copy: "You’ll lose the moves and removals in this draft. Your current run will stay as it is.",
+        keep: ("Keep editing", keep),
+        go: Some(("Discard changes", discard, editable)),
+        danger: true,
+    });
     let gap = c.scale(12.);
     let mut body = column![].width(Length::Fill).spacing(gap);
     let mut controls = row![].spacing(c.scale(8.)).align_y(Alignment::Center);
@@ -228,11 +212,11 @@ pub(in crate::domains::ui::channels) fn view<'a>(
         .spacing(gap)
         .max_width(c.scale(1060.))
         .height(Length::Fill);
-    container(column)
+    let page = container(column)
         .center_x(Length::Fill)
         .height(Length::Fill)
-        .padding(c.scale(if compact { 10. } else { 22. }))
-        .into()
+        .padding(c.scale(if compact { 10. } else { 22. }));
+    over(page, question.map(|question| ask(c.root, question)))
 }
 
 fn edit_row<'a>(

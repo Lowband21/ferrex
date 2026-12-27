@@ -327,8 +327,11 @@ pub(crate) fn view(state: &State) -> Element<'_, UiMessage> {
     if !lineup_ready(state) {
         return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
     }
-    if let Some(confirmation) = super::confirmation(state) {
-        return confirmation;
+    if let Some(picker) = collection::view(state) {
+        return picker;
+    }
+    if let Some(question) = question(state) {
+        return card(Context::new(state), question);
     }
     if let Some(review) = presentation::view(state) {
         return review;
