@@ -246,6 +246,24 @@ final class LiveConnectionsTests: XCTestCase {
         }
     }
 
+    func testShortResumeMenuKeepsTheCaptionClearAndTracksOnlyTheVisibleActions() {
+        let menu = PosterMenu(shape: .landscape, rows: PosterAction.allCases)
+        let compact = CGSize(width: 208, height: 180)
+        XCTAssertEqual(menu.visibleRows(in: compact), [.save, .connections])
+        XCTAssertEqual(menu.height(in: compact), 117)
+        XCTAssertEqual(menu.action(at: 0, in: compact), .save)
+        XCTAssertEqual(menu.action(at: 59, in: compact), .connections)
+        XCTAssertNil(menu.action(at: 117, in: compact))
+        let readOnly = PosterMenu(shape: .landscape, rows: [.details, .connections])
+        XCTAssertEqual(readOnly.action(at: 0, in: compact), .details)
+        let regular = CGSize(width: 248, height: 205)
+        XCTAssertEqual(menu.visibleRows(in: regular), PosterAction.allCases)
+        XCTAssertEqual(menu.height(in: regular), 139.5)
+        XCTAssertEqual(menu.action(at: 0, in: regular), .details)
+        XCTAssertEqual(menu.action(at: 47, in: regular), .save)
+        XCTAssertEqual(menu.action(at: 93, in: regular), .connections)
+    }
+
     @MainActor
     func testPosterHoldTracksTheRowsOffEitherSideAndCancelsOutsideTheirHeight() {
         let menu = PosterMenu(shape: .portrait, rows: PosterAction.allCases)

@@ -24,16 +24,26 @@ struct PosterMenu: Equatable {
     let shape: Shape
     let rows: [PosterAction]
 
+    // On a short Continue Watching cover the duplicate Details row
+    // would overlap the caption. Tapping the front still opens Details.
+    func visibleRows(in size: CGSize) -> [PosterAction] {
+        if shape == .landscape, rows.count == 3, size.width * 9 / 16 < 44 * CGFloat(rows.count) {
+            return rows.filter { $0 != .details }
+        }
+        return rows
+    }
+
     func height(in size: CGSize) -> CGFloat {
         let art: CGFloat = switch shape {
         case .portrait: size.width * 1.5
         case .landscape: size.width * 9 / 16
         case .full: size.height
         }
-        return min(max(art, 44 * CGFloat(rows.count)), size.height)
+        return min(max(art, 44 * CGFloat(visibleRows(in: size).count)), size.height)
     }
 
     func action(at y: CGFloat, in size: CGSize) -> PosterAction? {
+        let rows = visibleRows(in: size)
         let height = height(in: size)
         guard y >= 0, y < height, !rows.isEmpty else { return nil }
         return rows[min(Int(y / height * CGFloat(rows.count)), rows.count - 1)]
@@ -144,14 +154,15 @@ struct ConnectionPosterBack: View {
 
     var body: some View {
         GeometryReader { metrics in
+            let rows = menu.visibleRows(in: metrics.size)
             let height = menu.height(in: metrics.size)
             VStack(spacing: 0) {
-                ForEach(menu.rows, id: \.self) { action in
+                ForEach(rows, id: \.self) { action in
                     row(action, width: metrics.size.width)
-                        .frame(width: metrics.size.width, height: height / CGFloat(menu.rows.count))
+                        .frame(width: metrics.size.width, height: height / CGFloat(rows.count))
                         .background(selected == action ? ShellPalette.accent.opacity(0.17) : .clear)
                         .overlay(alignment: .top) {
-                            if action != menu.rows.first {
+                            if action != rows.first {
                                 Rectangle().fill(ShellPalette.muted.opacity(0.27)).frame(height: 0.7)
                             }
                         }
