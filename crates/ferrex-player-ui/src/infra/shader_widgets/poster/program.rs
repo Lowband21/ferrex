@@ -4,9 +4,7 @@ use crate::{
         messages::UiMessage,
     },
     infra::constants::{
-        layout::poster::{
-            CONNECTIONS_SIGN, MENU_SIGN, PLAY_BUTTON_SIDE, SIGN_REACH,
-        },
+        layout::poster::{MENU_SIGN, PLAY_BUTTON_SIDE, SIGN_REACH},
         menu::DOUBLE_CLICK,
     },
     infra::shader_widgets::poster::{
@@ -96,33 +94,27 @@ pub(super) fn poster_hit_position(
 }
 
 impl PosterProgram {
-    /// Whether the front has the signs that turn it to the menu on its back.
-    fn shows_connections(&self) -> bool {
-        self.menu.connections_hint
+    /// Show the ellipsis only on a desktop cover with an available menu.
+    fn shows_menu_hint(&self) -> bool {
+        self.menu.menu_hint
             && !self.menu.controller
             && self.menu_target.is_some()
     }
 
-    /// The command under a point. A sign on the front stands for the one that
-    /// the menu begins with after a press on it.
+    /// On the front the ellipsis opens the menu at its first available row.
+    /// Only the back dispatches a row's command.
     fn hit(&self, point: Point) -> Option<MenuButton> {
         if self.face == PosterFace::Back {
             return MenuButton::from_position(point.y)
                 .filter(|b| self.menu.unavailable.allows(*b));
         }
-        if !self.shows_connections() || !self.is_hovered {
+        if !self.shows_menu_hint() || !self.is_hovered {
             return None;
         }
-        [
-            (CONNECTIONS_SIGN, MenuButton::Connections),
-            (MENU_SIGN, MenuButton::Play),
-        ]
-        .into_iter()
-        .find(|([x, y], _)| {
-            (point.x - x).abs() <= SIGN_REACH[0]
-                && (point.y - y).abs() <= SIGN_REACH[1]
-        })
-        .map(|(_, command)| command)
+        let [x, y] = MENU_SIGN;
+        ((point.x - x).abs() <= SIGN_REACH[0]
+            && (point.y - y).abs() <= SIGN_REACH[1])
+            .then_some(MenuButton::Play)
     }
 
     /// Turns a poster that shows its menu back to its front.
@@ -189,7 +181,7 @@ impl Program<UiMessage> for PosterProgram {
             face: self.face,
             menu: MenuAppearance {
                 pressed: state.pressed_action,
-                connections_hint: self.shows_connections(),
+                menu_hint: self.shows_menu_hint(),
                 ..self.menu
             },
             title: self.title.clone(),
@@ -303,7 +295,7 @@ impl Program<UiMessage> for PosterProgram {
                         return Some(iced::widget::Action::request_redraw());
                     }
                     // A collection opens a title wherever its card is pressed.
-                    // Play and the signs keep a press to themselves.
+                    // Play and the menu keep a press to themselves.
                     let plays = self.on_play.is_some()
                         && on_play_button(
                             normalized,
@@ -370,15 +362,10 @@ impl Program<UiMessage> for PosterProgram {
                             return None;
                         }
 
-                        if let Some(command) = released
+                        if released.is_some()
                             && let Some(key) = self.menu_target.clone()
                         {
-                            let turn = match command {
-                                MenuButton::Connections => {
-                                    PosterMenuMessage::ShowConnections(key)
-                                }
-                                _ => PosterMenuMessage::Open(key),
-                            };
+                            let turn = PosterMenuMessage::Open(key);
                             state.turned_at = Some(Instant::now());
                             return Some(iced::widget::Action::publish(
                                 UiMessage::PosterMenu(turn),
@@ -618,36 +605,29 @@ mod tests {
     }
 
     #[test]
-    fn connections_corner_turns_only_the_hovered_desktop_poster() {
+    fn the_upper_corner_of_a_hovered_cover_opens_the_title() {
         let (mut program, bounds, _) = fixture(1.);
         program.face = PosterFace::Front;
         program.is_hovered = true;
-        program.menu.connections_hint = true;
+        program.menu.menu_hint = true;
+        program.on_click = Some(UiMessage::NoOp);
         let (origin, size) =
             poster_position_and_size(&bounds, program.bounds.as_ref());
-        let corner =
+        let at =
             Point::new(origin[0] + size[0] * 0.85, origin[1] + size[1] * 0.15);
-        let center =
-            Point::new(origin[0] + size[0] * 0.5, origin[1] + size[1] * 0.5);
-        assert!(matches!(click(&program, bounds, corner, corner),
-            Some(UiMessage::PosterMenu(PosterMenuMessage::ShowConnections(key)))
-            if Some(&key) == program.menu_target.as_ref()));
-        assert!(click(&program, bounds, center, corner).is_none());
-        assert!(click(&program, bounds, corner, center).is_none());
+        assert!(!press(&program, bounds, at).1);
         assert!(matches!(
-            click(&program, bounds, center, center),
+            click(&program, bounds, at, at),
             Some(UiMessage::NoOp)
         ));
     }
 
     #[test]
-    fn a_poster_turns_wherever_a_sign_is_drawn() {
+    fn the_menu_opens_only_inside_the_visible_ellipsis() {
         let shader = include_str!("../../shaders/poster.wgsl");
-        for (name, [x, y]) in [
-            ("CONNECTIONS_SIGN", CONNECTIONS_SIGN),
-            ("MENU_SIGN", MENU_SIGN),
-            ("SIGN_REACH", SIGN_REACH),
-        ] {
+        for (name, [x, y]) in
+            [("MENU_SIGN", MENU_SIGN), ("SIGN_REACH", SIGN_REACH)]
+        {
             let drawn =
                 format!("const {name}: vec2<f32> = vec2<f32>({x}, {y});");
             assert!(shader.contains(&drawn), "{drawn}");
@@ -655,7 +635,7 @@ mod tests {
 
         let (mut program, bounds, _) = fixture(1.0);
         program.face = PosterFace::Front;
-        program.menu.connections_hint = true;
+        program.menu.menu_hint = true;
         program.on_click = Some(UiMessage::NoOp);
         let (origin, size) =
             poster_position_and_size(&bounds, program.bounds.as_ref());
@@ -671,33 +651,24 @@ mod tests {
             }
         };
         let [across, down] = SIGN_REACH;
-        for [x, y] in [CONNECTIONS_SIGN, MENU_SIGN] {
-            let upper = y < 0.5;
-            for (inside, beside) in [
-                (place(x - across + 0.01, y), place(x - across - 0.01, y)),
-                (place(x, y - down + 0.01), place(x, y - down - 0.01)),
-                (place(x, y + down - 0.01), place(x, y + down + 0.01)),
-            ] {
-                program.is_hovered = true;
-                match turned(&program, inside) {
-                    Some(PosterMenuMessage::ShowConnections(key)) if upper => {
-                        assert_eq!(Some(key), program.menu_target);
-                    }
-                    Some(PosterMenuMessage::Open(key)) if !upper => {
-                        assert_eq!(Some(key), program.menu_target);
-                    }
-                    other => panic!("{other:?}"),
-                }
-                assert!(press(&program, bounds, inside).1);
-                assert!(turned(&program, beside).is_none());
-                assert!(!press(&program, bounds, beside).1);
-                // The press has to end where it began.
-                assert!(click(&program, bounds, inside, beside).is_none());
-                assert!(click(&program, bounds, beside, inside).is_none());
-                // Nothing is drawn there before the pointer comes.
-                program.is_hovered = false;
-                assert!(turned(&program, inside).is_none());
-            }
+        let [x, y] = MENU_SIGN;
+        for (inside, beside) in [
+            (place(x - across + 0.01, y), place(x - across - 0.01, y)),
+            (place(x, y - down + 0.01), place(x, y - down - 0.01)),
+            (place(x, y + down - 0.01), place(x, y + down + 0.01)),
+        ] {
+            program.is_hovered = true;
+            assert!(matches!(turned(&program, inside),
+                    Some(PosterMenuMessage::Open(key)) if Some(&key) == program.menu_target.as_ref()));
+            assert!(press(&program, bounds, inside).1);
+            assert!(turned(&program, beside).is_none());
+            assert!(!press(&program, bounds, beside).1);
+            // The press has to end where it began.
+            assert!(click(&program, bounds, inside, beside).is_none());
+            assert!(click(&program, bounds, beside, inside).is_none());
+            // Nothing is drawn there before the pointer comes.
+            program.is_hovered = false;
+            assert!(turned(&program, inside).is_none());
         }
     }
 
@@ -728,30 +699,26 @@ mod tests {
     fn a_double_click_on_a_sign_does_nothing_but_turn_the_poster() {
         let (mut program, bounds, _) = fixture(1.0);
         program.is_hovered = true;
-        program.menu.connections_hint = true;
+        program.menu.menu_hint = true;
         let (origin, size) =
             poster_position_and_size(&bounds, program.bounds.as_ref());
-        for [x, y] in [CONNECTIONS_SIGN, MENU_SIGN] {
-            let at =
-                Point::new(origin[0] + size[0] * x, origin[1] + size[1] * y);
-            let mut state = PosterState::default();
-            program.face = PosterFace::Front;
-            let first = click_again(&program, &mut state, bounds, at, at);
-            assert!(first.is_some());
-            // The menu lies there by the time of the second click.
-            program.face = PosterFace::Back;
-            let second = click_again(&program, &mut state, bounds, at, at);
-            assert!(second.is_none());
-            // Later on a click means the row that can be seen.
-            state.turned_at = Instant::now().checked_sub(DOUBLE_CLICK);
-            let later = click_again(&program, &mut state, bounds, at, at);
-            assert!(matches!(
-                later,
-                Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(
-                    ..
-                )))
-            ));
-        }
+        let [x, y] = MENU_SIGN;
+        let at = Point::new(origin[0] + size[0] * x, origin[1] + size[1] * y);
+        let mut state = PosterState::default();
+        program.face = PosterFace::Front;
+        let first = click_again(&program, &mut state, bounds, at, at);
+        assert!(first.is_some());
+        // The menu lies there by the time of the second click.
+        program.face = PosterFace::Back;
+        let second = click_again(&program, &mut state, bounds, at, at);
+        assert!(second.is_none());
+        // Later on a click means the row that can be seen.
+        state.turned_at = Instant::now().checked_sub(DOUBLE_CLICK);
+        let later = click_again(&program, &mut state, bounds, at, at);
+        assert!(matches!(
+            later,
+            Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(..)))
+        ));
     }
 
     #[test]

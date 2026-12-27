@@ -134,15 +134,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connections_corner_opens_the_same_menu_with_the_right_command_selected()
-     {
+    async fn keyboard_can_open_connections_from_the_back_of_the_cover() {
         let mut state = State::default();
         state.domains.settings.display.reduce_poster_motion = true;
         let key = PosterInstanceKey::standalone(uuid::Uuid::from_u128(8));
         drop(poster_menu_update(
             &mut state,
-            PosterMenuMessage::ShowConnections(key.clone()),
+            PosterMenuMessage::Open(key.clone()),
         ));
+        let menu = DesktopMenu::new(&state, key.clone());
+        assert_eq!(menu.selected, Some(MenuButton::Play));
+        let Some(UiMessage::PosterMenu(up)) =
+            menu.on_key(&Named::ArrowUp, &Modifiers::empty(), false)
+        else {
+            panic!("Up selects the last available row");
+        };
+        drop(poster_menu_update(&mut state, up));
         let menu = DesktopMenu::new(&state, key.clone());
         assert_eq!(menu.selected, Some(MenuButton::Connections));
         assert!(matches!(

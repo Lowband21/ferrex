@@ -117,7 +117,7 @@ async fn a_double_click_on_the_sign_of_a_wide_card_leaves_it_open() {
     };
     drop(poster_menu_update(
         &mut state,
-        PosterMenuMessage::ShowConnections(key.clone()),
+        PosterMenuMessage::Open(key.clone()),
     ));
     assert!(!closes(&state));
     let menu = state.domains.ui.state.poster_menu_states.get_mut(&key);

@@ -657,6 +657,103 @@ fn two_pick_titles_end_at_the_full_action_label() {
 }
 
 #[tokio::test]
+async fn only_the_cover_turns_and_keyboard_focus_follows_the_visible_order() {
+    use crate::{
+        domains::ui::windows::WindowKind, state::InterfaceMode,
+        testing::stage::Stage,
+    };
+    let (mut state, server) =
+        fixture_transport(|_| {}, vec![route(request(), cinema())]).await;
+    state.interface_mode = InterfaceMode::Desktop;
+    state.window_size = iced::Size::new(1440., 900.);
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    state.domains.settings.display.reduce_poster_motion = true;
+    seed_art(&state);
+    shelf(&mut state);
+    let loaded = output(update(&mut state, Message::Start).task).await;
+    drop(update(&mut state, loaded));
+    let panel_ref = panel(&state);
+    let nonce = panel_ref.nonce;
+    let films = &panel_ref.page.sections[0].cards;
+    let (turn, details, other) = (
+        films[0].turn.unwrap(),
+        films[0].front.start,
+        films[1].turn.unwrap(),
+    );
+    let reverse = films[0].reverse.start;
+    assert_eq!(panel_ref.trail.focus, turn);
+    assert_eq!(
+        panel_ref.navigation(&state).rows[0],
+        [turn, details, other, films[1].front.start]
+    );
+    let mut stage =
+        Stage::new(state.window_size.width, state.window_size.height);
+    let cover = stage.find(review_frame(&state), control_id(turn)).unwrap();
+    let label = stage
+        .find(review_frame(&state), control_id(details))
+        .unwrap();
+    let neighbor = stage.find(review_frame(&state), control_id(other)).unwrap();
+    assert!(cover.height > cover.width && cover.y + cover.height <= label.y);
+    assert!(neighbor.x > cover.x + cover.width);
+    assert!((cover.x - label.x).abs() <= 10.);
+    let click = |stage: &mut Stage, state: &State, x: f32, y: f32| {
+        let mut messages = stage.point(review_frame(state), x, y);
+        messages.extend(stage.press(review_frame(state)));
+        messages.extend(stage.release(review_frame(state)));
+        messages
+            .into_iter()
+            .filter_map(|m| match m {
+                DomainMessage::Ui(UiMessage::Connections(Message::Press(
+                    id,
+                    target,
+                ))) => {
+                    assert_eq!(id, nonce);
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let y = cover.center_y();
+    assert!(
+        click(&mut stage, &state, cover.x + cover.width + 8., y).is_empty()
+    );
+    assert_eq!(click(&mut stage, &state, neighbor.center_x(), y), [other]);
+    assert_eq!(
+        click(&mut stage, &state, label.center_x(), label.center_y()),
+        [details]
+    );
+    assert_eq!(click(&mut stage, &state, cover.center_x(), y), [turn]);
+    drop(update(&mut state, Message::Press(nonce, turn)));
+    assert_eq!(panel(&state).trail.focus, reverse);
+    drop(update(&mut state, Message::Back));
+    assert_eq!(panel(&state).trail.focus, turn);
+    assert!(panel(&state).action(&state, nonce, reverse).is_none());
+    drop(update(&mut state, Message::Tab(true)));
+    assert_eq!(panel(&state).trail.focus, details);
+    drop(update(&mut state, Message::Tab(true)));
+    assert_eq!(panel(&state).trail.focus, other);
+
+    state.window_size = iced::Size::new(390., 720.);
+    drop(synchronize(&mut state));
+    let mut small = Stage::new(390., 720.);
+    let mut at = |id| {
+        small
+            .find(review_frame(&state), control_id(id))
+            .expect("film on a narrow screen")
+    };
+    let cover = at(turn);
+    let caption = at(details);
+    let next = at(other);
+    assert!(caption.x >= cover.x + cover.width);
+    assert!(caption.y < cover.y + cover.height);
+    assert!(next.y + next.height <= state.window_size.height);
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn a_poster_turned_in_a_narrow_window_stays_reachable_after_a_resize() {
     let (mut state, server) =
         fixture_transport(|_| {}, vec![route(request(), cinema())]).await;
@@ -681,7 +778,12 @@ async fn a_poster_turned_in_a_narrow_window_stays_reachable_after_a_resize() {
     drop(update(&mut state, Message::Frame(nonce, pending)));
     assert!(panel(&state).turned.is_none());
     assert_eq!(panel(&state).trail.focus, turn);
+    // The poster is now the first target in the row. One step left
+    // returns to the credit, one right comes back to this same film.
     drop(update(&mut state, Message::Move(SpatialDirection::Left)));
+    assert_eq!(panel(&state).trail.focus, selector);
+    drop(update(&mut state, Message::Move(SpatialDirection::Right)));
+    assert_eq!(panel(&state).trail.focus, turn);
     drop(update(&mut state, Message::Move(SpatialDirection::Left)));
     assert_eq!(panel(&state).trail.focus, selector);
     state.window_size = iced::Size::new(390., 720.);
@@ -714,13 +816,18 @@ async fn turn_expands_only_this_films_actions_and_back_retraces_its_chapter() {
     let title = &group.cards[0];
     let turn = title.turn.unwrap();
     let explore = title.reverse.start;
-    let inactive = p.page.sections[0].cards[0].front.start;
+    let inactive = p.page.sections[0].cards[0].turn.unwrap();
+    let details = title.front.start;
+    assert_eq!(title.front.len(), 1);
+    assert!(matches!(p.page.choices[details].1, Command::Open(_)));
     assert_eq!(p.trail.focus, inactive);
     assert!(p.action(&state, nonce, turn).is_none());
     drop(update(&mut state, Message::Press(nonce, choose)));
     assert!(panel(&state).action(&state, nonce, inactive).is_none());
-    assert_eq!(panel(&state).trail.focus, turn - 1);
+    assert_eq!(panel(&state).trail.focus, turn);
     drop(update(&mut state, Message::Move(SpatialDirection::Right)));
+    assert_eq!(panel(&state).trail.focus, details);
+    drop(update(&mut state, Message::Move(SpatialDirection::Left)));
     assert_eq!(panel(&state).trail.focus, turn);
     drop(update(&mut state, Message::Activate));
     assert_eq!(panel(&state).turned, Some(turn));
@@ -1168,7 +1275,7 @@ fn review_posters(state: &State) -> iced::Element<'static, DomainMessage> {
     let action = Some(MenuButton::Connections);
     let posters: iced::Element<'_, UiMessage> = iced::widget::row![
         make(3, 300.).is_hovered(true).desktop_menu(None),
-        detail_art(make(0, 360.).into(), 1.),
+        detail_art(make(0, 360.).into()),
         make(1, 300.)
             .face(PosterFace::Back)
             .rotation_y(std::f32::consts::PI)
@@ -1408,6 +1515,7 @@ async fn connections_native_layout() {
         if name == "couch" || name == "couch-hd" {
             visible.push(p.page.sections[1].selector.unwrap());
             for card in &p.page.sections[0].cards {
+                visible.extend(card.turn);
                 visible.extend(card.front.clone());
             }
         } else if path {

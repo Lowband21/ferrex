@@ -285,8 +285,26 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
         state.domains.ui.state.hovered_media_id = None;
         drop(menu::update::poster_menu_update(
             &mut state,
-            PosterMenuMessage::ShowConnections(key.clone()),
+            PosterMenuMessage::Open(key.clone()),
         ));
+        // Open the regular menu and move to its last row, just like a viewer.
+        if state.interface_mode.is_tenfoot() {
+            use crate::domains::ui::views::tenfoot::home::{
+                TenFootHomeMessage, menu_selection, update_tenfoot_home,
+            };
+            for _ in 1..MenuButton::TENFOOT_ACTIONS.len() {
+                drop(update_tenfoot_home(
+                    &mut state,
+                    TenFootHomeMessage::Move(SpatialDirection::Down),
+                ));
+            }
+            assert_eq!(menu_selection(&state), MenuButton::Connections);
+        } else {
+            drop(menu::update::poster_menu_update(
+                &mut state,
+                PosterMenuMessage::Select(key.clone(), MenuButton::Connections),
+            ));
+        }
         assert_eq!(
             state.domains.ui.state.poster_menu_open.as_ref(),
             Some(&key)
@@ -306,17 +324,17 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
         assert_eq!(panel(&state).trail.backdrop, Some(Uuid::from_u128(801)));
         let first = panel(&state).page.sections[0].cards[0].front.start;
         let nonce = panel(&state).nonce;
-        assert_eq!(panel(&state).trail.focus, first);
+        let turn = panel(&state).page.sections[0].cards[0].turn.unwrap();
+        assert_eq!(panel(&state).trail.focus, turn);
         cache = draw_frame(
             &mut renderer,
             root(&state),
             size,
             cache,
             &format!("root-{name}-films"),
-            &[first],
+            &[turn, first],
         );
-        let turn = panel(&state).page.sections[0].cards[0].turn.unwrap();
-        drop(update(&mut state, Message::Press(nonce, turn)));
+        drop(update(&mut state, Message::Activate));
         let reverse = panel(&state).trail.focus;
         cache = draw_frame(
             &mut renderer,

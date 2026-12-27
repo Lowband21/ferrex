@@ -4,7 +4,7 @@ use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
 use ferrex_player_kit::picture;
 use iced::{
     Size,
-    widget::{column, image, mouse_area, stack},
+    widget::{column, image, stack},
 };
 
 fn image_size(state: &State, id: MediaID) -> ImageSize {
@@ -268,19 +268,49 @@ fn poster<'a>(
         .style(move |_| cover_plate(false, corner))
         .into()
     };
-    let centered = container(face).center_x(width).center_y(height);
-    let frame: Element<'_, UiMessage> = if layout == Layout::Pair {
-        container(centered).center_x(Length::Fill).into()
-    } else {
-        centered.into()
-    };
-    if let Some(target) = item.turn.or_else(|| item.front.clone().next()) {
-        mouse_area(frame)
-            .interaction(iced::mouse::Interaction::Pointer)
-            .on_release(Message::Press(p.nonce, target).into())
+    let cover = container(face).center_x(width).center_y(height);
+    let art: Element<'_, UiMessage> = if let Some(turn) = item.turn {
+        // The focus target follows the artwork. Padding between two films
+        // belongs to neither of them, even when the row is much wider.
+        let focused = p.trail.focus == turn;
+        let target = button(Space::new().width(width).height(height))
+            .padding(0)
+            .on_press(Message::Press(p.nonce, turn).into())
+            .style(move |_, status| {
+                let hovered = matches!(
+                    status,
+                    button::Status::Hovered | button::Status::Pressed
+                );
+                let show = (focused || hovered) && (t == 0. || t == 1.);
+                let kit = Kit::new(s);
+                button::Style {
+                    border: Border {
+                        color: kit.mark(),
+                        radius: corner.into(),
+                        width: if show {
+                            kit.px(if focused { 3. } else { 2. })
+                        } else {
+                            0.
+                        },
+                    },
+                    ..Default::default()
+                }
+            });
+        container(stack![cover, target]).id(control_id(turn)).into()
+    } else if let Some(details) = item.front.clone().next() {
+        // A step in a path keeps the same destination as its Details label.
+        button(cover)
+            .padding(0)
+            .on_press(Message::Press(p.nonce, details).into())
+            .style(|_, _| button::Style::default())
             .into()
     } else {
-        frame
+        cover.into()
+    };
+    if layout == Layout::Pair {
+        container(art).center_x(Length::Fill).into()
+    } else {
+        art
     }
 }
 
@@ -331,7 +361,13 @@ fn film<'a>(
         Some(link) => poster(state, p, item, link, layout, s),
         None => monogram(item, s),
     };
-    if layout == Layout::Feature {
+    // With a single action, keep it next to the name even on a phone-sized
+    // window. Stacking it below the artwork costs a row on every film.
+    let beside = layout == Layout::Row
+        && item.turn.is_some()
+        && item.front.len() == 1
+        && state.window_size.width >= 320. * s;
+    if layout == Layout::Feature || beside {
         caption = caption.push(Space::new().height(5. * s)).push(buttons(
             state,
             p,
@@ -340,7 +376,7 @@ fn film<'a>(
         ));
         return row![visual, caption]
             .padding(12. * s)
-            .spacing(22. * s)
+            .spacing(if beside { 14. } else { 22. } * s)
             .align_y(Alignment::Center)
             .into();
     }
@@ -359,6 +395,13 @@ fn film<'a>(
             container(buttons(state, p, item.front.clone(), s))
                 .padding([6. * s, 9. * s]),
         );
+    }
+    if layout == Layout::Pair {
+        // Keep the caption and action under their own poster. The turn
+        // still pivots over the centre of the line drawn below this tile.
+        return container(container(tile).max_width(220. * s))
+            .center_x(Length::Fill)
+            .into();
     }
     tile.into()
 }

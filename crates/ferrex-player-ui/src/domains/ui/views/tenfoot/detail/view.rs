@@ -440,7 +440,7 @@ fn art<'a>(
         .hover_scale_enabled(false)
         .tight_bounds()
         .into();
-    crate::domains::ui::connections::detail_art(art, draw.m.px(0.9))
+    crate::domains::ui::connections::detail_art(art)
 }
 
 /// The page's watch controls in one row: what Play does first, `⋯` last. A

@@ -615,7 +615,7 @@ impl PosterBatchState {
     ) {
         // The pointer vector's last component carries the front's hover
         // shortcut or, on the reverse, the desktop/controller press state.
-        if pending.face == PosterFace::Front && pending.menu.connections_hint {
+        if pending.face == PosterFace::Front && pending.menu.menu_hint {
             instance.mouse_pos_and_padding[3] = 1.;
         }
         if pending.face == PosterFace::Back {

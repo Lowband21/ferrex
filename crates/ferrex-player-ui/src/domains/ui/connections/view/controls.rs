@@ -17,8 +17,7 @@ fn action_icon(command: &Command) -> Option<Icon> {
         },
         Command::Change(v) if v.follow => Icon::Bookmark,
         Command::Change(_) => Icon::Check,
-        Command::Turn => Icon::FlipHorizontal,
-        Command::Open(_) | Command::Section(_) => return None,
+        Command::Turn | Command::Open(_) | Command::Section(_) => return None,
     })
 }
 
@@ -115,14 +114,9 @@ fn action<'a>(
     } else if let Some(icon) = action_icon(command) {
         contents = contents.push(icon_text_with_size(icon, 16. * s));
     }
-    let title = if p.turned == Some(i) {
-        "Show poster"
-    } else {
-        label.as_str()
-    };
     let width = if fill { Length::Fill } else { Length::Shrink };
     contents =
-        contents.push(body(title, 15. * s).font(role.font()).width(width));
+        contents.push(body(label, 15. * s).font(role.font()).width(width));
     if selected {
         let sign = icon_text_with_size(Icon::ChevronRight, 16. * s);
         contents = contents.push(sign.color(live()));

@@ -318,7 +318,8 @@ impl Panel {
             && let Some(section) = self.page.sections.iter().position(|g| {
                 g.controls.contains(&focus)
                     || g.cards.iter().any(|card| {
-                        card.front.contains(&focus)
+                        card.turn == Some(focus)
+                            || card.front.contains(&focus)
                             || card.reverse.contains(&focus)
                     })
             })
@@ -837,7 +838,7 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 p.trail.section.min(p.page.sections.len().saturating_sub(1));
             let nav = p.navigation(state);
             let back = std::mem::take(&mut p.returning);
-            // The first OK on a new, wide film page opens the first match.
+            // Start a wide film page on the first match, using its cover when it turns.
             // A return, refresh after following, or search preserves its own focus.
             if !back
                 && !saving
@@ -845,7 +846,10 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 && p.page.related()
                 && view::wide(state, &p)
                 && let Some(first) = nav.first_card()
-                && matches!(p.page.choices[first].1, Command::Open(_))
+                && matches!(
+                    p.page.choices[first].1,
+                    Command::Turn | Command::Open(_)
+                )
             {
                 p.trail.focus = first;
             } else if p.trail.focus < 2 || !nav.contains(p.trail.focus) {

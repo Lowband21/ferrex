@@ -227,13 +227,7 @@ pub fn poster_menu_update(
     state: &mut State,
     menu_msg: PosterMenuMessage,
 ) -> DomainUpdateResult {
-    let initial = if matches!(menu_msg, PosterMenuMessage::ShowConnections(_)) {
-        MenuButton::Connections
-    } else {
-        MenuButton::Play
-    };
     if let PosterMenuMessage::Open(ref key)
-    | PosterMenuMessage::ShowConnections(ref key)
     | PosterMenuMessage::Start(ref key) = menu_msg
     {
         super::super::home_rows::actions::capture_layout_menu(state, key);
@@ -256,8 +250,7 @@ pub fn poster_menu_update(
             }
             ui_state.tenfoot_home.clear_poster_menu_state();
         }
-        PosterMenuMessage::Open(instance_key)
-        | PosterMenuMessage::ShowConnections(instance_key) => {
+        PosterMenuMessage::Open(instance_key) => {
             // Close previous open poster if exists
             if let Some(ref open_key) = ui_state.poster_menu_open
                 && open_key != &instance_key
@@ -281,8 +274,8 @@ pub fn poster_menu_update(
             }
             let unavailable =
                 ui_state.home_rows.actions.unavailable(&instance_key);
-            let initial = if unavailable.allows(initial) {
-                initial
+            let initial = if unavailable.allows(MenuButton::Play) {
+                MenuButton::Play
             } else {
                 MenuButton::Details
             };
@@ -445,21 +438,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_connections_keeps_the_selected_action_without_motion() {
+    async fn remote_menu_keeps_the_first_action_without_motion() {
         let mut state = State::default();
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
         state.domains.settings.display.reduce_poster_motion = true;
         let key = PosterInstanceKey::standalone(Uuid::from_u128(1));
         drop(poster_menu_update(
             &mut state,
-            PosterMenuMessage::ShowConnections(key.clone()),
+            PosterMenuMessage::Open(key.clone()),
         ));
         let menu = &state.domains.ui.state.poster_menu_states[&key];
         assert_eq!(menu.face_from_angle(), PosterFace::Back);
         assert!(menu.is_settled());
         assert_eq!(
             crate::domains::ui::views::tenfoot::home::menu_selection(&state),
-            MenuButton::Connections
+            MenuButton::Play
         );
         drop(poster_menu_update(
             &mut state,

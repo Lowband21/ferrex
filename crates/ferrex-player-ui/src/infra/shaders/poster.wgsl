@@ -235,10 +235,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 const PLAY_BUTTON_SIDE: f32 = 0.16;
 // The triangle in it, as half of one of its sides.
 const PLAY_SIGN: f32 = 0.047;
-// The two signs that turn a poster to the menu on its back, as shares of its
-// width and height, and how far around each of them a press counts. program.rs
-// takes presses in the same squares.
-const CONNECTIONS_SIGN: vec2<f32> = vec2<f32>(0.85, 0.15);
+// The ellipsis opens the poster menu. program.rs tests the same rectangle.
 const MENU_SIGN: vec2<f32> = vec2<f32>(0.85, 0.85);
 const SIGN_REACH: vec2<f32> = vec2<f32>(0.09, 0.06);
 // The copper of a leading action, in linear light like the colors below.
@@ -270,7 +267,7 @@ fn accent_over_art(accent: vec3<f32>) -> vec3<f32> {
 
 // The signs over a poster under the pointer, premultiplied. Without a pointer
 // it is at (-1, -1), away from all of them.
-fn signs_over_art(pos: vec2<f32>, mouse_pos: vec2<f32>, corners: bool, progress_color: vec3<f32>, aspect_ratio: f32, px: f32) -> vec4<f32> {
+fn signs_over_art(pos: vec2<f32>, mouse_pos: vec2<f32>, show_menu: bool, progress_color: vec3<f32>, aspect_ratio: f32, px: f32) -> vec4<f32> {
     // A sign keeps its shape on a poster of any shape.
     let shape = vec2<f32>(aspect_ratio, 1.0);
     let white = vec3<f32>(1.0);
@@ -284,18 +281,15 @@ fn signs_over_art(pos: vec2<f32>, mouse_pos: vec2<f32>, corners: bool, progress_
         select(SHADE, SHADE_POINTED, plays),
         px,
     );
-    if !corners {
+    if !show_menu {
         return play;
     }
 
-    // One is in the upper corner on the right, one in the lower.
-    let upper = pos.y < 0.5;
-    let center = select(MENU_SIGN, CONNECTIONS_SIGN, upper);
-    let turns = all(abs(mouse_pos - center) <= SIGN_REACH);
+    let turns = all(abs(mouse_pos - MENU_SIGN) <= SIGN_REACH);
     let size = 0.032;
-    let place = (pos - center) * shape / size;
+    let place = (pos - MENU_SIGN) * shape / size;
     let corner = sign_over_art(
-        select(dots_distance(place), connections_path_distance(place), upper) * size,
+        dots_distance(place) * size,
         select(white, accent_over_art(progress_color), turns),
         select(SHADE, SHADE_POINTED, turns),
         px,

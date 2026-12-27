@@ -490,7 +490,7 @@ pub fn view_stage_hero(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
-    let art = view_hero_art(&model.hero_art, plan, sizes);
+    let art = view_hero_art(&model.hero_art, plan);
     let actions_below = stage_actions_below_hero(model, plan, sizes);
     let summary = view_stage_summary(model, plan, sizes, !actions_below);
 
@@ -1651,7 +1651,7 @@ pub fn view_detail_hero(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
-    let art = view_hero_art(&model.hero_art, plan, sizes);
+    let art = view_hero_art(&model.hero_art, plan);
     let summary = view_title_block(model, plan, sizes);
 
     let hero: Element<'static, UiMessage> = match plan.composition {
@@ -1676,7 +1676,6 @@ pub fn view_detail_hero(
 pub fn view_hero_art(
     artwork: &DetailArtwork,
     plan: &DetailLayoutPlan,
-    sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
     let art = view_artwork(
         artwork,
@@ -1702,7 +1701,7 @@ pub fn view_hero_art(
         _ => false,
     };
     if front {
-        crate::domains::ui::connections::detail_art(art, sizes.scale)
+        crate::domains::ui::connections::detail_art(art)
     } else {
         art
     }

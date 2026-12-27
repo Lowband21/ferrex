@@ -22,6 +22,7 @@ pub(super) struct Card {
     pub subtitle: String,
     pub reasons: Vec<String>,
     pub art: Option<ConnectionLink>,
+    /// Buttons alongside the cover. The cover has its own target when it turns.
     pub front: Range<usize>,
     pub turn: Option<usize>,
     pub reverse: Range<usize>,
@@ -239,7 +240,7 @@ impl Page {
                     && group.kind != ConnectionKind::Path
                 {
                     let turn = page.choices.len();
-                    page.choices.push(("Turn over".into(), Command::Turn));
+                    page.choices.push((item.title.clone(), Command::Turn));
                     Some(turn)
                 } else {
                     None
@@ -273,7 +274,7 @@ impl Page {
                     subtitle: item.subtitle,
                     reasons: item.reasons,
                     art: item.open,
-                    front: start..middle,
+                    front: start..turn.unwrap_or(middle),
                     turn,
                     reverse: middle..page.choices.len(),
                     work,
@@ -330,8 +331,12 @@ impl Navigation {
                 nav.return_to = Some(selector);
             }
             for pair in group.cards.chunks(group.columns(wide)) {
-                let front: Vec<_> =
-                    pair.iter().flat_map(|item| item.front.clone()).collect();
+                let front: Vec<_> = pair
+                    .iter()
+                    .flat_map(|item| {
+                        item.turn.into_iter().chain(item.front.clone())
+                    })
+                    .collect();
                 if !front.is_empty() {
                     nav.rows.push(front);
                 }

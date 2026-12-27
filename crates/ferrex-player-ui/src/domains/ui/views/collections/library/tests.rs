@@ -312,7 +312,11 @@ async fn a_mark_on_a_poster_does_what_it_shows_and_nothing_else() {
     let place = |x: f32, y: f32| {
         Point::new(card.x + size.width * x, card.y + size.height * y)
     };
-    for (at, starts) in [(place(0.5, 0.5), true), (place(0.3, 0.85), false)] {
+    for (at, starts) in [
+        (place(0.5, 0.5), true),
+        (place(0.3, 0.85), false),
+        (place(0.85, 0.15), false),
+    ] {
         let said = click(&mut stage, &mut state, id, at);
         assert!(
             matches!(
@@ -325,30 +329,29 @@ async fn a_mark_on_a_poster_does_what_it_shows_and_nothing_else() {
             "{said:?}"
         );
     }
-    for (at, upper) in [(place(0.85, 0.15), true), (place(0.85, 0.85), false)] {
-        for escape in [true, false] {
-            let mut said = click(&mut stage, &mut state, id, at);
-            let turn = said.pop();
-            assert!(said.is_empty(), "{said:?}");
-            match &turn {
-                Some(UiMessage::PosterMenu(one)) => assert_eq!(
-                    matches!(one, PosterMenuMessage::ShowConnections(_)),
-                    upper
-                ),
-                other => panic!("{other:?}"),
-            }
-            drop(update_ui(&mut state, turn.unwrap()));
-            assert!(state.domains.ui.state.poster_menu_open.is_some());
-            // The press gave the card the keyboard.
-            let said = if escape {
-                press(&mut stage, &state, id, Named::Escape)
-            } else {
-                click(&mut stage, &mut state, id, place(3.0, 0.5))
-            };
-            for one in said {
-                drop(update_ui(&mut state, one));
-            }
-            assert!(state.domains.ui.state.poster_menu_open.is_none());
+    let at = place(0.85, 0.85);
+    for escape in [true, false] {
+        let mut said = click(&mut stage, &mut state, id, at);
+        let turn = said.pop();
+        assert!(said.is_empty(), "{said:?}");
+        assert!(
+            matches!(
+                &turn,
+                Some(UiMessage::PosterMenu(PosterMenuMessage::Open(_)))
+            ),
+            "{turn:?}"
+        );
+        drop(update_ui(&mut state, turn.unwrap()));
+        assert!(state.domains.ui.state.poster_menu_open.is_some());
+        // The press gave the card the keyboard.
+        let said = if escape {
+            press(&mut stage, &state, id, Named::Escape)
+        } else {
+            click(&mut stage, &mut state, id, place(3.0, 0.5))
+        };
+        for one in said {
+            drop(update_ui(&mut state, one));
         }
+        assert!(state.domains.ui.state.poster_menu_open.is_none());
     }
 }

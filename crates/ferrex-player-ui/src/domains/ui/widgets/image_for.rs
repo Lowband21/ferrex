@@ -486,7 +486,7 @@ impl ImageFor {
 
     pub(crate) fn desktop_menu(mut self, selected: Option<MenuButton>) -> Self {
         self.menu.selected = selected;
-        self.menu.connections_hint = self.context_menu;
+        self.menu.menu_hint = self.context_menu;
         self
     }
 

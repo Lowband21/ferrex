@@ -154,9 +154,9 @@ pub(crate) fn turnable_wide<'a>(
         )
     } else {
         (
-            Icon::Waypoints,
-            "Turn over for Connections",
-            PosterMenuMessage::ShowConnections(key.clone()),
+            Icon::Ellipsis,
+            "Title actions",
+            PosterMenuMessage::Open(key.clone()),
         )
     };
     let action = UiMessage::PosterMenu(action);

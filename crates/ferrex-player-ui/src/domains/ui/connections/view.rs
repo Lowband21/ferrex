@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use ferrex_player_kit::{
-    Ink, Kit, attention, field, height, loading, on_picture,
+    Ink, Kit, attention, field, height, loading,
     paint::{Mark, Paint, Side},
     space, surface, tone, word,
 };
@@ -447,15 +447,12 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
     stage(state, p, page.into())
 }
 
-/// Keep the native poster and its original right-click actions. Make the
-/// connection glyph part of the artwork and the entire front a direct target,
-/// on a television too.
+/// Keep the cover clear. A primary press on the art and a context click
+/// still have their separate actions.
 pub(crate) fn detail_art(
     art: Element<'static, UiMessage>,
-    s: f32,
 ) -> Element<'static, UiMessage> {
-    let sign = on_picture(&Kit::new(s), Icon::Waypoints, "Connections");
-    button(iced::widget::stack![art, sign.whole()])
+    button(art)
         .padding(0)
         .on_press(Message::Start.into())
         .style(|_, _| button::Style {

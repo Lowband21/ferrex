@@ -16,11 +16,10 @@ pub mod poster {
     /// a share of the poster's height. `poster.wgsl` draws the sign in it.
     pub const PLAY_BUTTON_SIDE: f32 = 0.16;
 
-    /// Where the two signs are that turn a poster to the menu on its back,
-    /// as shares of its width and height. `poster.wgsl` draws them there.
-    pub const CONNECTIONS_SIGN: [f32; 2] = [0.85, 0.15];
+    /// The poster menu's center as fractions of the visible cover. Keep its
+    /// hit area in sync with the ellipsis drawn by `poster.wgsl`.
     pub const MENU_SIGN: [f32; 2] = [0.85, 0.85];
-    /// How far around each of them a press counts, to every side.
+    /// Half the width and height of the menu target.
     pub const SIGN_REACH: [f32; 2] = [0.09, 0.06];
 
     /// Shader-rendered title/meta zone reserved below a poster.
