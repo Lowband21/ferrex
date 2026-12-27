@@ -4,6 +4,7 @@
 use super::*;
 use std::cmp::Reverse;
 
+mod evidence;
 mod patterns;
 use patterns::Pattern;
 
@@ -395,19 +396,6 @@ impl Explore<'_> {
         }
     }
 
-    fn suggestion(&self, i: usize, keys: &[usize]) -> Card {
-        let mut card = self.card(self.catalog.works[i].node());
-        for &k in keys.iter().take(3) {
-            let f = &self.catalog.facets[k];
-            if f.kind == FacetKind::Motif {
-                card.reasons.push(format!("Possible theme · {}", f.label));
-            } else {
-                card.reasons.push(f.label.clone());
-            }
-        }
-        card
-    }
-
     fn suggestions(&self, pattern: Pattern, detail: String) -> Group {
         let key = pattern.key(self.catalog);
         let kind = if self.catalog.facets[pattern.first].credit() {
@@ -443,29 +431,32 @@ impl Explore<'_> {
         let Some(pattern) = self.catalog.pattern(key) else {
             return;
         };
-        out.title = pattern.label(self.catalog);
-        out.detail = "Keeping this connection as you explore.".into();
+        // The group carries the full credit (also as a fallback for older
+        // clients). Don't repeat a flattened list of names above its label.
+        out.title = "Matching titles".into();
         let mut g = self
             .suggestions(pattern, "Other titles with this connection".into());
         let choices = s.sorted(pattern);
         if choices.is_empty() {
             g.detail = "No other matching titles with these filters.".into();
+            g.shared.push(
+                pattern.explain(self.catalog, "Selected connection".into()),
+            );
             out.groups.push(g);
             return;
         }
+        let index = out.groups.len();
         self.page(out, g, &choices, |&i| {
-            let other = s
-                .shared(i)
-                .into_iter()
-                .filter(|&id| !pattern.contains(id))
-                .collect::<Vec<_>>();
-            let mut card = self.suggestion(i, &other);
+            let mut card = self.card(self.catalog.works[i].node());
             let mut next = Request::new(self.catalog.works[i].node());
             next.topic = Some(key.clone());
             next.filters = self.request.filters.clone();
             card.actions.push(action("Keep this reason", next));
             card
         });
+        if let Some(group) = out.groups.get_mut(index) {
+            self.explain_matches(&s, pattern, group);
+        }
     }
 
     pub(super) fn related(&self, out: &mut Response, id: MediaID) {
@@ -575,15 +566,10 @@ impl Explore<'_> {
                 if let Some(series) = &self.catalog.works[i].franchise {
                     franchises.insert(series);
                 }
-                let other = s
-                    .shared(i)
-                    .into_iter()
-                    .filter(|&key| key != k)
-                    .take(2)
-                    .collect::<Vec<_>>();
-                g.items.push(self.suggestion(i, &other));
+                g.items.push(self.card(self.catalog.works[i].node()));
             }
             if !g.items.is_empty() {
+                self.explain_matches(&s, Pattern::single(k), &mut g);
                 count[category] += 1;
                 out.groups.push(g);
             }
@@ -656,8 +642,12 @@ impl Explore<'_> {
                 if !shown.insert(i) {
                     continue;
                 }
-                let mut card = self.suggestion(i, &[]);
+                let mut card = self.card(self.catalog.works[i].node());
                 if at == 3 {
+                    card.evidence.push(left.explain(
+                        self.catalog,
+                        "Shared by all three titles".into(),
+                    ));
                     card.reasons.push(left.label(self.catalog));
                     card.actions.push(self.keep(
                         &left.key(self.catalog),
@@ -665,6 +655,10 @@ impl Explore<'_> {
                     ));
                 } else {
                     for (seed, pattern) in [(first, left), (second, right)] {
+                        card.evidence.push(pattern.explain(
+                            self.catalog,
+                            format!("With {}", self.pick_title(seed)),
+                        ));
                         let label = pattern.label(self.catalog);
                         card.reasons.push(format!("{} · {label}", seed.title));
                         card.actions.push(
@@ -752,18 +746,13 @@ impl Explore<'_> {
                 if !used.insert(i) {
                     continue;
                 }
-                let other = s
-                    .shared(i)
-                    .into_iter()
-                    .filter(|&key| key != k)
-                    .take(2)
-                    .collect::<Vec<_>>();
-                g.items.push(self.suggestion(i, &other));
+                g.items.push(self.card(self.catalog.works[i].node()));
                 if g.items.len() == 2 {
                     break;
                 }
             }
             if !g.items.is_empty() {
+                self.explain_matches(&s, pattern, &mut g);
                 out.groups.push(g);
             }
             if out.groups.len() == 5 {

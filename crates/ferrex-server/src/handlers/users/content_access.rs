@@ -117,6 +117,7 @@ fn snapshot_response(
 /// This route remains behind the existing authenticated AuthorizedCorpus middleware.
 /// The nonce binds a fresh sample to this request; it does not authenticate HTTP transport.
 pub async fn current_snapshot(
+    State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<CurrentSnapshotEnvelope>), (StatusCode, HeaderMap)>
@@ -124,7 +125,12 @@ pub async fn current_snapshot(
     let nonce = lease_nonce(&headers).map_err(|status| (status, no_store()))?;
     let snapshot = corpus.verification_snapshot(Utc::now());
     // A separate sample after snapshot construction; never derive this from verified_at.
-    Ok(snapshot_response(snapshot, nonce, Utc::now(), &headers))
+    let player = nonce.is_some();
+    let response = snapshot_response(snapshot, nonce, Utc::now(), &headers);
+    if player {
+        crate::handlers::connections::prepare(&state, corpus);
+    }
+    Ok(response)
 }
 
 pub async fn verify_snapshot(

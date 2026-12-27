@@ -16,14 +16,27 @@ use crate::{
 use ferrex_model::{EpisodeID, MovieID, SeriesID};
 use futures::TryStreamExt;
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool};
-use std::{collections::VecDeque, sync::Arc};
+use sqlx::{PgConnection, PgPool, types::Json};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 const MAX_INTERESTS: i64 = 64;
 const MAX_WORKS: usize = 150_000;
 const MAX_CREDITS: usize = 3_000_000;
+const MAX_CATALOGS: usize = 3;
+const HINT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Only one full graph is constructed at a time. Hints contain library IDs
+/// and times only. They grant no access and cannot satisfy a request.
+#[derive(Default)]
+struct Builder {
+    hints: VecDeque<(Vec<Uuid>, Instant)>,
+}
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -48,6 +61,7 @@ struct Entry {
 pub struct ConnectionRepository {
     pool: PgPool,
     cache: Arc<Mutex<VecDeque<Entry>>>,
+    builder: Arc<Mutex<Builder>>,
     slots: Arc<Semaphore>,
 }
 
@@ -110,7 +124,7 @@ struct Row {
     overview: String,
     genres: Vec<String>,
     keywords: Vec<String>,
-    entries: Option<Value>,
+    entries: Option<Json<Vec<catalog::CreditInput>>>,
     previous: Option<Value>,
 }
 
@@ -146,8 +160,8 @@ impl Row {
             "episode" => MediaID::Episode(EpisodeID(self.id)),
             _ => return Err(invalid()),
         };
-        let credits = if let Some(entries) = self.entries {
-            serde_json::from_value(entries)?
+        let credits = if let Some(Json(entries)) = self.entries {
+            entries
         } else {
             self.previous
                 .as_ref()
@@ -206,14 +220,74 @@ impl ConnectionRepository {
         Self {
             pool,
             cache: Arc::default(),
+            builder: Arc::default(),
             slots: Arc::new(Semaphore::new(4)),
         }
     }
 
+    /// A content lease is a useful head start. Never queue speculative work
+    /// behind another build or take one of the four interactive permits.
+    /// A skipped or failed hint always leaves the ordinary read path usable.
+    pub async fn prepare(&self, corpus: &AuthorizedCorpus) -> Result<bool> {
+        let Ok(mut builder) = self.builder.try_lock() else {
+            return Ok(false);
+        };
+        if corpus.library_ids().is_empty()
+            || self.pool.options().get_max_connections() < 2
+        {
+            return Ok(false);
+        }
+        let ids: Vec<_> = corpus.library_ids().iter().map(|id| id.0).collect();
+        // Verification can also run on resume and during a reconnect loop.
+        // Debounce only these hints, never the revision checks on a read.
+        builder
+            .hints
+            .retain(|(_, time)| time.elapsed() < HINT_INTERVAL);
+        if builder.hints.iter().any(|(scope, _)| *scope == ids) {
+            return Ok(false);
+        }
+        if builder.hints.len() >= MAX_CATALOGS {
+            builder.hints.pop_front();
+        }
+        builder.hints.push_back((ids, Instant::now()));
+        Ok(self.populate(corpus, true).await?.is_some())
+    }
+
+    async fn cached(&self, revision: &Stamp) -> Option<Entry> {
+        self.cache
+            .lock()
+            .await
+            .iter()
+            .find(|e| *e.revision == *revision)
+            .cloned()
+    }
+
     async fn catalog(&self, corpus: &AuthorizedCorpus) -> Result<Entry> {
-        // Coalesce concurrent cold reads. No connection is held waiting to
-        // enter the cache, during CPU work or while querying a collection.
-        let mut cache = self.cache.lock().await;
+        // An unrelated, large library may still be loading. A hit needs only
+        // the single-statement stamp and never waits for that build.
+        if !self.cache.lock().await.is_empty() {
+            let revision = {
+                let mut db = self.pool.acquire().await?;
+                stamp(&mut db, corpus).await?
+            };
+            if let Some(entry) = self.cached(&revision).await {
+                return Ok(entry);
+            }
+        }
+        // No pool connection is held while waiting. If a launch hint or
+        // another reader got here first, reuse its result only after reading
+        // a fresh stamp in the same snapshot we would use for a rebuild.
+        let _builder = self.builder.lock().await;
+        self.populate(corpus, false).await?.ok_or_else(changed)
+    }
+
+    /// Only the builder calls this. Return None when an optional fill would
+    /// displace another library's index. A foreground miss always gets space.
+    async fn populate(
+        &self,
+        corpus: &AuthorizedCorpus,
+        optional: bool,
+    ) -> Result<Option<Entry>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query!(
             "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
@@ -221,9 +295,20 @@ impl ConnectionRepository {
         .execute(&mut *tx)
         .await?;
         let revision = stamp(&mut tx, corpus).await?;
-        if let Some(entry) = cache.iter().find(|e| *e.revision == revision) {
+        if let Some(entry) = self.cached(&revision).await {
             tx.commit().await?;
-            return Ok(entry.clone());
+            return Ok(Some(entry));
+        }
+        if optional {
+            let cache = self.cache.lock().await;
+            if revision.libraries.is_empty()
+                || cache.len() >= MAX_CATALOGS
+                    && !cache
+                        .iter()
+                        .any(|e| e.revision.libraries == revision.libraries)
+            {
+                return Ok(None);
+            }
         }
         sqlx::query!(
             "SELECT set_config('statement_timeout', $1, true)",
@@ -233,27 +318,47 @@ impl ConnectionRepository {
         .await?;
         let (rows, credits) = sources(&mut tx, &revision.libraries).await?;
         tx.commit().await?;
-        cache.retain(|e| e.revision.libraries != revision.libraries);
-        while cache.len() >= 3
-            || credits + cache.iter().map(|e| e.credits).sum::<usize>()
-                > MAX_CREDITS
+        let mut retired = vec![];
         {
-            cache.pop_front();
+            let mut cache = self.cache.lock().await;
+            let mut total = credits
+                + cache
+                    .iter()
+                    .filter(|e| e.revision.libraries != revision.libraries)
+                    .map(|e| e.credits)
+                    .sum::<usize>();
+            if optional && total > MAX_CREDITS {
+                return Ok(None);
+            }
+            if let Some(i) = cache
+                .iter()
+                .position(|e| e.revision.libraries == revision.libraries)
+                && let Some(old) = cache.remove(i)
+            {
+                retired.push(old);
+            }
+            while cache.len() >= MAX_CATALOGS || total > MAX_CREDITS {
+                let Some(old) = cache.pop_front() else { break };
+                total -= old.credits;
+                retired.push(old);
+            }
         }
-        let graph = tokio::task::spawn_blocking(move || Catalog::build(rows))
-            .await
-            .map_err(|_| {
-                MediaError::Internal(
-                    "Could not build the connection index".into(),
-                )
-            })?;
+        let graph = tokio::task::spawn_blocking(move || {
+            // Destruction of a large graph can itself take appreciable time.
+            drop(retired);
+            Catalog::build(rows)
+        })
+        .await
+        .map_err(|_| {
+            MediaError::Internal("Could not build the connection index".into())
+        })?;
         let entry = Entry {
             revision: Arc::new(revision),
             graph: Arc::new(graph),
             credits,
         };
-        cache.push_back(entry.clone());
-        Ok(entry)
+        self.cache.lock().await.push_back(entry.clone());
+        Ok(Some(entry))
     }
 
     async fn verify(

@@ -93,6 +93,7 @@ async fn hidden_shortcuts_corrected_credits_and_revocations_do_not_leak(
     let access = PostgresContentAccessRepository::new(pool.clone());
     let first = access.resolve_corpus(owner).await?;
     let second = access.resolve_corpus(other).await?;
+    assert!(repo.prepare(&first).await?);
     let path = repo.explore(&first, trace()).await?;
     let mut stale = trace();
     stale.expected = Some(path.authority.clone());
@@ -452,6 +453,112 @@ async fn private_shelf_contrasts_the_rest_without_editing_membership(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn speculative_loads_do_not_displace_active_libraries(
+    pool: PgPool,
+) -> Result<()> {
+    let repo = ConnectionRepository::new(pool.clone());
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let mut accounts = vec![];
+    for id in 1..=4 {
+        let scope = library(&pool, "movies").await?;
+        let viewer = account(&pool, scope).await?;
+        let film = film(&pool, scope, 200 + id, &[id]).await?;
+        accounts.push((viewer, ConnectionRequest::new(work(film))));
+    }
+    // Creating another library advances the server-wide corpus revision.
+    // Take all four access snapshots after the catalog is complete.
+    let mut viewers = vec![];
+    for (account, query) in accounts {
+        viewers.push((access.resolve_corpus(account).await?, query));
+    }
+    for (viewer, query) in &viewers[..3] {
+        repo.explore(viewer, query.clone()).await?;
+    }
+    let (last, next) = &viewers[3];
+    assert!(!repo.prepare(last).await?);
+    let mut block = pool.begin().await?;
+    sqlx::query("LOCK TABLE media_credit_entries IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *block)
+        .await?;
+    for (viewer, query) in &viewers[..3] {
+        let hit = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            repo.explore(viewer, query.clone()),
+        )
+        .await??;
+        assert_eq!(hit.coverage.movies, 1);
+    }
+    block.commit().await?;
+    let answer = repo.explore(last, next.clone()).await?;
+    assert_eq!(answer.title, "Film 204");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn preparing_another_scope_never_stalls_a_ready_library(
+    pool: PgPool,
+) -> Result<()> {
+    let a = library(&pool, "movies").await?;
+    let b = library(&pool, "movies").await?;
+    let first = account(&pool, a).await?;
+    let second = account(&pool, b).await?;
+    let visible = film(&pool, a, 101, &[8, 9]).await?;
+    film(&pool, a, 102, &[8, 10]).await?;
+    let hidden = film(&pool, b, 201, &[8, 11]).await?;
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let one = access.resolve_corpus(first).await?;
+    let two = access.resolve_corpus(second).await?;
+    let repo = ConnectionRepository::new(pool.clone());
+    let query = ConnectionRequest::new(work(visible));
+    let before = repo.explore(&one, query.clone()).await?;
+    assert_eq!(before.coverage.movies, 2);
+
+    // Hold only the cold source read. An unrelated hot request must complete
+    // while that read is demonstrably blocked in the disposable database.
+    let mut block = pool.begin().await?;
+    sqlx::query("LOCK TABLE media_credit_entries IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *block)
+        .await?;
+    let other = tokio::spawn({
+        let repo = repo.clone();
+        let two = two.clone();
+        async move { repo.prepare(&two).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            if sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='media_credit_entries'::regclass
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    AND mode='AccessShareLock' AND NOT granted)"
+            ).fetch_one(&mut *block).await? {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await??;
+    assert!(!repo.prepare(&two).await?);
+    let hot = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        repo.explore(&one, query),
+    )
+    .await??;
+    assert_eq!(hot, before);
+    block.commit().await?;
+    assert!(other.await??);
+    assert!(!repo.prepare(&two).await?);
+    let separate = repo
+        .explore(&two, ConnectionRequest::new(work(hidden)))
+        .await?;
+    assert_eq!(separate.coverage.movies, 1);
+    assert!(matches!(
+        repo.explore(&one, ConnectionRequest::new(work(hidden)))
+            .await,
+        Err(MediaError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 #[ignore = "bulk PostgreSQL fixture with 5,000 films and 40,000 credits"]
 async fn bulk_catalog_reuses_evidence_but_never_the_viewers_answer(
     pool: PgPool,
@@ -482,7 +589,7 @@ async fn bulk_catalog_reuses_evidence_but_never_the_viewers_answer(
     let ids=sqlx::query_scalar::<_,Uuid>("SELECT id FROM movie_references WHERE library_id=$1 ORDER BY tmdb_id LIMIT 50")
         .bind(library).fetch_all(&pool).await?;
     let repo = ConnectionRepository::new(pool.clone());
-    let corpus = PostgresContentAccessRepository::new(pool)
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
         .resolve_corpus(viewer)
         .await?;
     let query = |i: usize| ConnectionRequest::new(work(ids[i]));
@@ -490,6 +597,20 @@ async fn bulk_catalog_reuses_evidence_but_never_the_viewers_answer(
     let result = repo.explore(&corpus, query(0)).await?;
     let cold = start.elapsed();
     assert_eq!(result.coverage.movies_with_credits, 5000);
+    drop(repo);
+    // A new server starts empty. Compare the same first query with preparation
+    // after a launch lease and confirm that the entire response is identical.
+    let repo = ConnectionRepository::new(pool);
+    let start = Instant::now();
+    assert!(repo.prepare(&corpus).await?);
+    let preparation = start.elapsed();
+    let start = Instant::now();
+    let first = repo.explore(&corpus, query(0)).await?;
+    let elapsed = start.elapsed();
+    assert_eq!(result, first);
+    eprintln!(
+        "5000 films / 40000 credits. Launch preparation {preparation:?}, first selection {elapsed:?}"
+    );
     let mut warm = vec![];
     for i in 1..ids.len() {
         let mut q = query(i);
@@ -501,6 +622,62 @@ async fn bulk_catalog_reuses_evidence_but_never_the_viewers_answer(
         warm.push(start.elapsed());
         assert_eq!(page.title, format!("Film {}", i + 1));
         assert!(!page.groups.is_empty());
+        // Recompute each claim from the fixture itself, independently of
+        // the index, including matches promoted after filtering.
+        let includes = |title: &str, label: &str, value: &str| {
+            let id = title
+                .strip_prefix("Film ")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            match label {
+                "Cast" => (0..8).any(|slot| {
+                    value == format!("Person {}", 1 + (id + 157 * slot) % 1200)
+                }),
+                "Genre" => value == format!("Genre {}", id % 9),
+                "Subject" => value == format!("Topic {}", id % 79),
+                _ => false,
+            }
+        };
+        for group in &page.groups {
+            assert!(!group.shared.is_empty());
+            for fact in group.shared.iter().flat_map(|b| &b.facts) {
+                assert!(
+                    includes(&page.title, &fact.label, &fact.value),
+                    "{fact:?}"
+                );
+                assert!(
+                    group.items.iter().all(|card| includes(
+                        &card.title,
+                        &fact.label,
+                        &fact.value
+                    )),
+                    "{fact:?}"
+                );
+            }
+            for card in &group.items {
+                for fact in card.evidence.iter().flat_map(|b| &b.facts) {
+                    assert!(
+                        includes(&page.title, &fact.label, &fact.value),
+                        "{fact:?}"
+                    );
+                    assert!(
+                        includes(&card.title, &fact.label, &fact.value),
+                        "{fact:?}"
+                    );
+                    if group.items.len() > 1 {
+                        assert!(
+                            group.items.iter().any(|other| !includes(
+                                &other.title,
+                                &fact.label,
+                                &fact.value
+                            )),
+                            "{fact:?}"
+                        );
+                    }
+                }
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         for title in page.groups.iter().flat_map(|g| g.items.iter()) {
             assert!(seen.insert(title.title.clone()));

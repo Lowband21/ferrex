@@ -82,7 +82,7 @@ SELECT v.kind AS "kind!", v.id AS "id!", v.library_id AS "library_id!",
                SELECT DISTINCT name COLLATE "C" FROM series_keywords
                WHERE series_id=v.id ORDER BY 1 LIMIT 80)
            ELSE ARRAY[]::text[] END AS "keywords!",
-       credits.entries AS "entries?",
+       credits.entries AS "entries?: Json<Vec<catalog::CreditInput>>",
        CASE WHEN credits.entries IS NULL AND snap.media_id IS NOT NULL
             THEN jsonb_build_array(snap.payload->'cast',snap.payload->'crew',snap.payload->'guest_stars')
        END AS "previous?"
@@ -93,7 +93,9 @@ LEFT JOIN LATERAL jsonb_to_record(snap.payload) AS meta(
     collection jsonb,overview text,genres jsonb,keywords jsonb
 ) ON true
 LEFT JOIN LATERAL (
-    SELECT jsonb_agg(jsonb_build_array(p.tmdb_id,left(p.name,120),c.job,c.billing)
+    -- These ordered tuples are consumed once. Avoid normalizing two
+    -- intermediate JSONB values before sending each credit to the index.
+    SELECT json_agg(json_build_array(p.tmdb_id,left(p.name,120),c.job,c.billing)
            ORDER BY c.billing NULLS LAST,p.tmdb_id,c.job) entries
     FROM (
         SELECT person_id,person_tmdb_id,

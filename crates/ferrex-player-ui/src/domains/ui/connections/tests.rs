@@ -42,6 +42,7 @@ fn reply() -> ConnectionResponse {
         }],
         groups: vec![ConnectionGroup {
             kind: ConnectionKind::Similarity,
+            shared: vec![],
             title: "Director".into(),
             detail: "Two of five".into(),
             actions: vec![],
@@ -54,6 +55,7 @@ fn reply() -> ConnectionResponse {
                 title: "A local movie".into(),
                 subtitle: String::new(),
                 reasons: vec!["Same director".into()],
+                evidence: vec![],
                 open: Some(ConnectionLink {
                     media_id: movie(),
                     library_id: Uuid::from_u128(5),
@@ -920,6 +922,7 @@ fn trace() -> ConnectionResponse {
         title: "Amy Adams".into(),
         subtitle: "Cast".into(),
         reasons: vec![],
+        evidence: vec![],
         open: None,
         actions: vec![],
     };
@@ -927,6 +930,7 @@ fn trace() -> ConnectionResponse {
         title: "Denis Villeneuve".into(),
         subtitle: "Director".into(),
         reasons: vec![],
+        evidence: vec![],
         open: None,
         actions: vec![ConnectionAction {
             label: "See credits".into(),
@@ -935,6 +939,7 @@ fn trace() -> ConnectionResponse {
     };
     page.groups = vec![ConnectionGroup {
         kind: ConnectionKind::Path,
+        shared: vec![],
         title: "Shortest credit path".into(),
         detail: "Only credits on available films or individual episodes can connect two people.".into(),
         items: vec![first, work, last], interest: None, actions: vec![],

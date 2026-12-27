@@ -127,11 +127,32 @@ pub enum ConnectionKind {
     Interest,
 }
 
+/// A role and person, or a category and its value. These are display
+/// strings. Identities and credit membership are resolved by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionFact {
+    pub label: String,
+    pub value: String,
+}
+
+/// Facts with exactly the same scope. A comparison can have one block
+/// per starting title, or a single block for all three titles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionEvidence {
+    pub scope: String,
+    pub facts: Vec<ConnectionFact>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionCard {
     pub title: String,
     pub subtitle: String,
+    /// Flat fallback for players without structured evidence. Only draw
+    /// these lines if both the group and the card lack structured facts.
     pub reasons: Vec<String>,
+    /// Facts specific to this result, beyond the group heading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<ConnectionEvidence>,
     pub open: Option<ConnectionLink>,
     pub actions: Vec<ConnectionAction>,
 }
@@ -141,6 +162,10 @@ pub struct ConnectionGroup {
     pub kind: ConnectionKind,
     pub title: String,
     pub detail: String,
+    /// Applies to every displayed result. First comes the selected
+    /// connection, then any additional overlap on this page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<ConnectionEvidence>,
     pub items: Vec<ConnectionCard>,
     pub actions: Vec<ConnectionAction>,
     /// Proposed change for a dedicated follow/unfollow control, never

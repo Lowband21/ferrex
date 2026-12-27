@@ -55,6 +55,25 @@ impl Explore<'_> {
         self.catalog.name(node).unwrap_or_default()
     }
 
+    /// Names can coincide across remakes or different library entries.
+    pub(super) fn pick_title(&self, work: &Work) -> String {
+        if let (Node::Work(a), Some(Node::Work(b))) =
+            (self.request.source, self.request.other)
+        {
+            let first = &self.catalog.works[self.catalog.ids[&a]];
+            let second = &self.catalog.works[self.catalog.ids[&b]];
+            if first.title == second.title {
+                let order = if work.id() == a {
+                    "first pick"
+                } else {
+                    "second pick"
+                };
+                return format!("{} ({order})", work.title);
+            }
+        }
+        work.title.clone()
+    }
+
     pub(super) fn card(&self, node: Node) -> Card {
         let (subtitle, open) = match node {
             Node::Work(id) => {
@@ -93,6 +112,7 @@ impl Explore<'_> {
             title: self.name(node).into(),
             subtitle,
             reasons: vec![],
+            evidence: vec![],
             open,
             actions,
         }
@@ -272,7 +292,15 @@ impl Explore<'_> {
                         |&i| {
                             let w = &self.catalog.works[i];
                             let mut item = self.card(w.node());
-                            item.reasons.push(w.jobs(p, self.role(p)));
+                            let jobs = w.jobs(p, self.role(p));
+                            item.evidence.push(Evidence {
+                                scope: String::new(),
+                                facts: vec![Fact {
+                                    label: jobs.clone(),
+                                    value: self.catalog.people[&p].name.clone(),
+                                }],
+                            });
+                            item.reasons.push(jobs);
                             item
                         },
                     );
@@ -592,6 +620,8 @@ impl Explore<'_> {
                 continue;
             };
             let mut g = group(Kind::Interest, pattern.label(self.catalog), "");
+            g.shared
+                .push(pattern.explain(self.catalog, "Saved connection".into()));
             let mut explore = self.keep(key, "Find titles");
             explore.request.filters = Filters::default();
             g.actions.push(explore);

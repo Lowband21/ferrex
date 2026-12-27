@@ -80,7 +80,51 @@ async fn title_to_other_collaborations_and_explicit_interest_round_trip(
         .json(&json!({"source":work}))
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
-    let root = read(&server, &bearer, json!({"source":work})).await?;
+    // A real launch may arrive before any Connections request. The lease
+    // must return while the index read is blocked, even on a second device.
+    let mut block = pool.begin().await?;
+    sqlx::query("LOCK TABLE media_credit_entries IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *block)
+        .await?;
+    let lease = || async {
+        server
+            .get("/api/v1/users/me/content-access")
+            .add_header("authorization", bearer.as_str())
+            .add_header("x-ferrex-content-lease", "2")
+            .add_header(
+                "x-ferrex-verification-nonce",
+                uuid::Uuid::new_v4().simple().to_string(),
+            )
+            .await
+            .assert_status_ok();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(4), lease()).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            if sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='media_credit_entries'::regclass
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    AND mode='AccessShareLock' AND NOT granted)"
+            ).fetch_one(&mut *block).await? {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await??;
+    tokio::time::timeout(std::time::Duration::from_secs(4), lease()).await?;
+    block.commit().await?;
+    // PostgreSQL queues this fence behind the waiting reader. Once we
+    // acquire it, that read has finished. A second source query would hang.
+    let mut block = pool.begin().await?;
+    sqlx::query("LOCK TABLE media_credit_entries IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *block)
+        .await?;
+    let root = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read(&server, &bearer, json!({"source":work})),
+    )
+    .await??;
+    block.commit().await?;
     assert_eq!(root.coverage.movies, 4);
     assert_eq!(root.coverage.series, 1);
     assert_eq!(root.coverage.episodes, 3);
@@ -110,6 +154,22 @@ async fn title_to_other_collaborations_and_explicit_interest_round_trip(
     let matching = &both.groups[0].items[0];
     assert!(matching.reasons.iter().any(|r| r.contains("Director")));
     assert!(matching.reasons.iter().any(|r| r.contains("Cast")));
+    let facts = &matching.evidence[0].facts;
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.label == "Director" && f.value == "The Filmmaker")
+    );
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.label == "Cast" && f.value == "The Performer")
+    );
+    assert!(root.groups.iter().flat_map(|g| &g.shared).any(|b| {
+        b.facts
+            .iter()
+            .any(|f| f.label == "Director" && f.value == "The Filmmaker")
+    }));
     assert_eq!(
         serde_json::to_value(matching.open.as_ref().unwrap().media_id)?,
         json!({"Movie":fixture::id(3)})

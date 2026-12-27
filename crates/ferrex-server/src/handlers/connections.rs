@@ -34,6 +34,29 @@ fn check_scope(
     Ok(())
 }
 
+/// The same verified snapshot opens the desktop, TV and phone players.
+/// Keep index work off that response path and leave personal data (history,
+/// interests and collection membership) to explicit Connections requests.
+pub(crate) fn prepare(state: &AppState, corpus: AuthorizedCorpus) {
+    if corpus.library_ids().is_empty() || check_scope(state, &corpus).is_err() {
+        return;
+    }
+    let repository = state.media_connections.clone();
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        match repository.prepare(&corpus).await {
+            Ok(true) => tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis(),
+                "Connections index ready"
+            ),
+            Ok(false) => {}
+            Err(_) => tracing::warn!(
+                "Could not prepare the Connections index. The next request will retry."
+            ),
+        }
+    });
+}
+
 pub async fn explore(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,

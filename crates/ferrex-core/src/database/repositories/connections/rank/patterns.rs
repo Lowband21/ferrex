@@ -211,21 +211,15 @@ impl Explore<'_> {
                 s.examples(pair)
             )
         } else if graph.facets[x].credit() {
-            format!(
-                "Recurring team · Both credits appear on {support} titles across your library"
-            )
+            format!("Recurring team · {support} titles in your library")
         } else {
             format!("Overlapping subjects · {support} titles share both themes")
         };
         let mut g = self.suggestions(pair, detail);
         for i in s.sorted(pair).into_iter().take(2) {
-            let other = s
-                .shared(i)
-                .into_iter()
-                .filter(|&k| !pair.contains(k))
-                .collect::<Vec<_>>();
-            g.items.push(self.suggestion(i, &other));
+            g.items.push(self.card(graph.works[i].node()));
         }
+        self.explain_matches(s, pair, &mut g);
         Some(g)
     }
 }

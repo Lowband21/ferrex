@@ -108,6 +108,7 @@ impl Explore<'_> {
         let node = path[index];
         let mut card = self.card(node);
         let mut roles = vec![];
+        let mut facts = vec![];
         // Every label is evidence for this route. A general example from
         // someone's filmography might be the very work the viewer skipped.
         for &neighbor in
@@ -125,7 +126,17 @@ impl Explore<'_> {
             } else {
                 let name = &self.catalog.people[&person].name;
                 card.reasons.push(format!("{name} · {jobs}"));
+                facts.push(Fact {
+                    label: jobs,
+                    value: name.clone(),
+                });
             }
+        }
+        if !facts.is_empty() {
+            card.evidence.push(Evidence {
+                scope: String::new(),
+                facts,
+            });
         }
         if !roles.is_empty() {
             roles.dedup();
@@ -186,6 +197,106 @@ impl Explore<'_> {
         }
     }
 
+    /// Compare the actual jobs of the same two person IDs on this page.
+    /// A person can both act and direct on one film and only act on another.
+    /// Keep the old complete captions for clients without scoped evidence.
+    fn collaborations(&self, g: &mut Group, people: [i64; 2]) {
+        let works: Vec<_> = g
+            .items
+            .iter()
+            .filter_map(|card| card.open.as_ref())
+            .map(|link| &self.catalog.works[self.catalog.ids[&link.media_id]])
+            .collect();
+        let size = works.len();
+        if size == 0 || size != g.items.len() {
+            return;
+        }
+
+        let mut shared = Vec::new();
+        let names =
+            people.map(|person| self.catalog.people[&person].name.as_str());
+        for (position, person) in people.into_iter().enumerate() {
+            let mut name = names[position].to_owned();
+            if names[0] == names[1] {
+                name.push_str(if position == 0 {
+                    " (first pick)"
+                } else {
+                    " (second pick)"
+                });
+            }
+            let role = self.role(person);
+            let jobs: Vec<Vec<_>> = works
+                .iter()
+                .map(|work| work.job_names(person, role).collect())
+                .collect();
+
+            // Use exact jobs for the overlap, keeping first-title credit
+            // order for display. The four-job limit is for rendering only.
+            let mut common = HashSet::new();
+            if size > 1 {
+                common.extend(jobs[0].iter().copied());
+                for list in &jobs[1..] {
+                    let present = list.iter().copied().collect::<HashSet<_>>();
+                    common.retain(|job| present.contains(job));
+                }
+                let label = if common.is_empty() {
+                    "Role varies".into()
+                } else {
+                    jobs[0]
+                        .iter()
+                        .copied()
+                        .filter(|job| common.contains(job))
+                        .take(4)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                shared.push(Fact {
+                    label,
+                    value: name.clone(),
+                });
+            }
+            for (card, roles) in g.items.iter_mut().zip(jobs) {
+                let legacy = roles[..roles.len().min(4)].join(", ");
+                card.reasons.push(format!("{name} · {legacy}"));
+                let other = roles
+                    .into_iter()
+                    .filter(|job| !common.contains(job))
+                    .take(4)
+                    .collect::<Vec<_>>();
+                if other.is_empty() {
+                    continue;
+                }
+                if card.evidence.is_empty() {
+                    let scope = if size > 1 { "On this title" } else { "" };
+                    card.evidence.push(Evidence {
+                        scope: scope.into(),
+                        facts: Vec::new(),
+                    });
+                }
+                card.evidence[0].facts.push(Fact {
+                    label: other.join(", "),
+                    value: name.clone(),
+                });
+            }
+        }
+        if !shared.is_empty() {
+            let series = works.iter().all(|w| w.series());
+            let noun = if series { "series" } else { "titles" };
+            let scope = if size == 2 {
+                format!("Credited on both {noun}")
+            } else {
+                format!("Credited on all {size} {noun} here")
+            };
+            g.shared.push(Evidence {
+                scope,
+                facts: shared,
+            });
+            if !series {
+                g.detail.clear();
+            }
+        }
+    }
+
     pub(super) fn intersections(&self, response: &mut Response, end: Node) {
         let r = self.request;
         match (r.source, end) {
@@ -209,18 +320,8 @@ impl Explore<'_> {
                         shared.push(i);
                     }
                 }
-                let make = |i: &usize| {
-                    let mut card = self.card(self.catalog.works[*i].node());
-                    let w = &self.catalog.works[*i];
-                    for p in [a, b] {
-                        card.reasons.push(format!(
-                            "{} · {}",
-                            self.catalog.people[&p].name,
-                            w.jobs(p, self.role(p))
-                        ));
-                    }
-                    card
-                };
+                let at = response.groups.len();
+                let make = |i: &usize| self.card(self.catalog.works[*i].node());
                 self.page(
                     response,
                     group(
@@ -233,6 +334,9 @@ impl Explore<'_> {
                 );
                 self.page(response,group(Kind::Credits,"On the same series",
                     "Series credits alone do not establish a shared episode."),&series,make);
+                for g in &mut response.groups[at..] {
+                    self.collaborations(g, [a, b]);
+                }
             }
             (Node::Work(a), Node::Work(b)) => {
                 let first = &self.catalog.works[self.catalog.ids[&a]];
@@ -263,13 +367,19 @@ impl Explore<'_> {
                     &shared,
                     |&person| {
                         let mut card = self.card(Node::Person(person));
+                        let mut facts = Vec::new();
                         for w in [first, second] {
-                            card.reasons.push(format!(
-                                "{} · {}",
-                                w.title,
-                                w.jobs(person, None)
-                            ));
+                            let jobs = w.jobs(person, None);
+                            card.reasons.push(format!("{} · {jobs}", w.title));
+                            facts.push(Fact {
+                                label: self.pick_title(w),
+                                value: jobs,
+                            });
                         }
+                        card.evidence.push(Evidence {
+                            scope: "Roles by title".into(),
+                            facts,
+                        });
                         card
                     },
                 );

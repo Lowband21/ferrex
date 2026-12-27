@@ -103,11 +103,19 @@ impl Work {
         fields.join(" · ")
     }
 
-    pub fn jobs(&self, person: i64, role: Option<&str>) -> String {
+    pub(super) fn job_names<'a>(
+        &'a self,
+        person: i64,
+        role: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a str> {
         self.credits
             .iter()
-            .filter(|c| c.person == person && c.matches(role))
+            .filter(move |c| c.person == person && c.matches(role))
             .map(|c| c.job.as_str())
+    }
+
+    pub fn jobs(&self, person: i64, role: Option<&str>) -> String {
+        self.job_names(person, role)
             .take(4)
             .collect::<Vec<_>>()
             .join(", ")
@@ -304,10 +312,9 @@ impl Catalog {
         weight: u32,
     ) -> usize {
         let at = self.facets.len();
-        let id = *self.topics.entry(key.clone()).or_insert(at);
-        if id == at {
+        let id = *self.topics.entry(key).or_insert_with_key(|key| {
             self.facets.push(Facet {
-                key,
+                key: key.clone(),
                 label,
                 kind,
                 weight,
@@ -315,7 +322,8 @@ impl Catalog {
                 redundant: false,
                 works: vec![],
             });
-        }
+            at
+        });
         let facet = &mut self.facets[id];
         if facet.works.last() != Some(&self.works.len()) {
             facet.works.push(self.works.len());
@@ -327,6 +335,9 @@ impl Catalog {
         let index = self.works.len();
         let id = source.link.media_id;
         self.ids.insert(id, index);
+        // Most credits name distinct jobs. Reserve once for ordinary casts,
+        // but keep a long list of repeated parts from inflating the cache.
+        let capacity = source.credits.len().min(256);
         let mut work = Work {
             link: source.link,
             title: clean(&source.title, 200),
@@ -336,11 +347,11 @@ impl Catalog {
                 .minutes
                 .filter(|&m| m > 0 && !matches!(id, MediaID::Series(_))),
             features: vec![],
-            credits: vec![],
+            credits: Vec::with_capacity(capacity),
             editions: vec![id],
             franchise: source.franchise,
         };
-        let mut jobs = HashMap::new();
+        let mut jobs = HashMap::with_capacity(capacity);
         for (person, name, job, order) in &source.credits {
             let (person, order) = (*person, *order);
             let job = job.trim();
@@ -403,7 +414,8 @@ impl Catalog {
             }
         }
         for c in &work.credits {
-            if c.priority() == 0 {
+            let priority = c.priority();
+            if priority == 0 {
                 continue;
             }
             let role = c.role();
@@ -411,7 +423,7 @@ impl Catalog {
             let key = format!("person:{}:{role}", c.person);
             // Cast order varies between films. Its contribution is weighted
             // per pair when ranking, never by the first film to enter the index.
-            let weight = if role == "Cast" { 84 } else { c.priority() };
+            let weight = if role == "Cast" { 84 } else { priority };
             work.features.push(self.add(
                 key,
                 label,

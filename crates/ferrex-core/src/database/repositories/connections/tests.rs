@@ -262,6 +262,21 @@ fn rerouting_replaces_example_credits_and_preserves_a_job_change() {
         .unwrap();
     assert!(people.items[0].subtitle.is_empty());
     assert_eq!(people.items[0].reasons, ["Left · Director", "Right · Cast"]);
+    assert_eq!(
+        people.items[0].evidence[0].facts,
+        [
+            Fact {
+                label: "Left".into(),
+                value: "Director".into()
+            },
+            Fact {
+                label: "Right".into(),
+                value: "Cast".into()
+            },
+        ]
+    );
+    assert_eq!(cards[1].evidence[0].facts[1].label, "Director");
+    assert_eq!(cards[3].evidence[0].facts[0].label, "Cast");
 
     // Pairing a person and a title goes straight to a trace. Its single
     // restore action should work even after changing a role.
@@ -393,12 +408,16 @@ fn pattern_uses_multiple_works_and_keeps_a_cross_genre_departure() {
     assert!(g.detail.starts_with("2 of 3 here · 1 of 6 elsewhere"));
     assert!(g.detail.contains("Radio") && g.detail.contains("Signal"));
     assert_eq!(g.items[0].title, "Outside");
+    assert_eq!(g.shared[0].scope, "Shared with titles in this collection");
+    assert_eq!(g.shared[0].facts[0].label, "Suggested theme");
     let mut viewer = viewer;
     viewer
         .following
         .insert(g.interest.as_ref().unwrap().topic.clone());
     let following = graph.explore(step(&r, View::Following), &viewer).unwrap();
     assert!(!following.groups[0].interest.as_ref().unwrap().follow);
+    assert_eq!(following.groups[0].shared[0].scope, "Saved connection");
+    assert_eq!(following.groups[0].shared[0].facts, g.shared[0].facts);
     let more = graph
         .explore(following.groups[0].actions[0].request.clone(), &viewer)
         .unwrap();
@@ -751,6 +770,336 @@ fn broad_similarity_alone_is_never_a_two_film_choice() {
     assert!(result.groups.is_empty());
 }
 
+#[test]
+fn a_selected_credit_is_distinct_from_other_links_to_each_title() {
+    let mut rows = vec![
+        work(
+            1,
+            "Origin · Part I",
+            &[(1, "Director"), (2, "Cast"), (3, "Writer")],
+            &[],
+            90,
+        ),
+        work(
+            2,
+            "First",
+            &[(1, "Director"), (2, "Cast"), (3, "Writer")],
+            &[],
+            90,
+        ),
+        work(
+            3,
+            "Second",
+            &[(1, "Director"), (2, "Cast"), (4, "Writer")],
+            &[],
+            110,
+        ),
+        work(4, "Other", &[], &[], 90),
+    ];
+    // Two different writers have the same display name. A name that
+    // contains UI separators is still one name.
+    for row in &mut rows {
+        for (id, name, ..) in &mut row.credits {
+            *name = match *id {
+                1 => "A. Lee · Jr. + Co.".into(),
+                2 => "Robin".into(),
+                _ => "Alex".into(),
+            };
+        }
+    }
+    let graph = Catalog::build(rows);
+    let viewer = Viewer::default();
+    let mut q = Request::new(item(1));
+    q.topic = Some("person:1:Director".into());
+    let page = graph.explore(q.clone(), &viewer).unwrap();
+    let group = &page.groups[0];
+    assert_eq!(group.items.len(), 2);
+    assert_eq!(page.title, "Matching titles");
+    assert!(group.title.contains("A. Lee · Jr. + Co."));
+    assert_eq!(group.shared.len(), 2);
+    assert_eq!(
+        group.shared[0].scope,
+        "Shared by Origin · Part I and both matches"
+    );
+    assert_eq!(
+        group.shared[0].facts,
+        [Fact {
+            label: "Director".into(),
+            value: "A. Lee · Jr. + Co.".into()
+        }]
+    );
+    assert_eq!(
+        group.shared[1].facts,
+        [Fact {
+            label: "Cast".into(),
+            value: "Robin".into()
+        }]
+    );
+    let first = group.items.iter().find(|c| c.title == "First").unwrap();
+    let second = group.items.iter().find(|c| c.title == "Second").unwrap();
+    assert_eq!(first.evidence[0].scope, "Also with Origin · Part I");
+    assert_eq!(
+        first.evidence[0].facts[0],
+        Fact {
+            label: "Writer".into(),
+            value: "Alex".into()
+        }
+    );
+    assert!(second.evidence.is_empty());
+    assert!(
+        !serde_json::to_string(&second.evidence)
+            .unwrap()
+            .contains("Alex")
+    );
+    assert!(
+        !serde_json::to_string(&first.evidence)
+            .unwrap()
+            .contains("Robin")
+    );
+    q.filters.max_minutes = Some(100);
+    let one = graph.explore(q.clone(), &viewer).unwrap();
+    assert_eq!(one.groups[0].shared.len(), 1);
+    assert_eq!(one.groups[0].shared[0].scope, "Shared with Origin · Part I");
+    assert!(
+        one.groups[0].items[0].evidence[0]
+            .facts
+            .iter()
+            .any(|f| f.value == "Robin")
+    );
+    q.source = item(4);
+    let saved = graph.explore(q, &viewer).unwrap();
+    assert_eq!(saved.groups[0].shared[0].scope, "In both matches");
+    assert!(
+        saved.groups[0]
+            .shared
+            .iter()
+            .all(|b| !b.scope.contains("Other"))
+    );
+}
+
+#[test]
+fn the_two_sides_of_a_pick_cannot_be_confused_with_all_three_titles() {
+    let rows = vec![
+        work(1, "Twin", &[(1, "Director"), (3, "Editor")], &[], 90),
+        work(2, "Twin", &[(2, "Cast"), (3, "Editor")], &[], 90),
+        work(3, "Bridge", &[(1, "Director"), (2, "Cast")], &[], 90),
+        work(4, "Together", &[(3, "Editor")], &[], 90),
+    ];
+    let graph = Catalog::build(rows);
+    let viewer = Viewer::default();
+    let mut q = Request::new(item(1));
+    q.other = Some(item(2));
+    let page = graph.explore(q, &viewer).unwrap();
+    let card = |s: &str| {
+        page.groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .find(|c| c.title == s)
+            .unwrap()
+    };
+    let bridge = card("Bridge");
+    assert_eq!(bridge.evidence.len(), 2);
+    assert_eq!(bridge.evidence[0].scope, "With Twin (first pick)");
+    assert_eq!(bridge.evidence[1].scope, "With Twin (second pick)");
+    assert_eq!(bridge.evidence[0].facts[0].label, "Director");
+    assert_eq!(bridge.evidence[1].facts[0].label, "Cast");
+    let joint = card("Together");
+    assert_eq!(joint.evidence[0].scope, "Shared by all three titles");
+    assert_eq!(joint.evidence[0].facts[0].label, "Editor");
+    let keep = bridge
+        .actions
+        .iter()
+        .find(|a| a.request.topic.as_deref() == Some("person:1:Director"))
+        .unwrap();
+    let kept = graph.explore(keep.request.clone(), &viewer).unwrap();
+    assert_eq!(
+        kept.groups[0].shared[0].scope,
+        "Shared with Twin (first pick)"
+    );
+    assert!(
+        kept.groups[0].items[0]
+            .evidence
+            .iter()
+            .any(|b| b.scope == "Also with Twin (second pick)")
+    );
+}
+
+#[test]
+fn a_second_job_belongs_only_to_the_film_where_it_was_credited() {
+    let mut works = vec![
+        work(
+            1,
+            "First",
+            &[(1, "Cast"), (1, "Director"), (2, "Writer")],
+            &[],
+            101,
+        ),
+        work(2, "Second", &[(1, "Cast"), (2, "Director")], &[], 98),
+    ];
+    for w in &mut works {
+        for (_, name, ..) in &mut w.credits {
+            *name = "Robin".into();
+        }
+    }
+    let graph = Catalog::build(works);
+    let viewer = Viewer::default();
+    let mut request = Request::new(Node::Person(1));
+    request.other = Some(Node::Person(2));
+    let page = graph.explore(request.clone(), &viewer).unwrap();
+    let g = &page.groups[0];
+    assert_eq!(g.shared[0].scope, "Credited on both titles");
+    assert_eq!(
+        g.shared[0].facts,
+        [
+            Fact {
+                label: "Cast".into(),
+                value: "Robin (first pick)".into()
+            },
+            Fact {
+                label: "Role varies".into(),
+                value: "Robin (second pick)".into()
+            },
+        ]
+    );
+    let first = g.items.iter().find(|i| i.title == "First").unwrap();
+    assert_eq!(
+        first.evidence[0].facts,
+        [
+            Fact {
+                label: "Director".into(),
+                value: "Robin (first pick)".into()
+            },
+            Fact {
+                label: "Writer".into(),
+                value: "Robin (second pick)".into()
+            },
+        ]
+    );
+    let second = g.items.iter().find(|i| i.title == "Second").unwrap();
+    assert_eq!(
+        second.evidence[0].facts,
+        [Fact {
+            label: "Director".into(),
+            value: "Robin (second pick)".into()
+        },]
+    );
+    assert!(first.reasons[0].contains("Cast"));
+    request.filters.first_role = Some("Cast".into());
+    let scoped = graph.explore(request, &viewer).unwrap();
+    assert!(
+        scoped.groups[0]
+            .items
+            .iter()
+            .all(|c| c.evidence[0].facts.len() == 1)
+    );
+}
+
+#[test]
+fn repeated_collaborations_name_the_roles_once_per_page() {
+    let graph = Catalog::build(
+        (1..=17)
+            .map(|i| {
+                work(
+                    i,
+                    &format!("Film {i:02}"),
+                    &[(1, "Cast"), (2, "Director")],
+                    &[],
+                    90,
+                )
+            })
+            .collect(),
+    );
+    let mut q = Request::new(Node::Person(1));
+    q.other = Some(Node::Person(2));
+    let first = graph.explore(q.clone(), &Viewer::default()).unwrap();
+    let g = &first.groups[0];
+    assert_eq!(g.items.len(), PAGE);
+    assert_eq!(
+        g.shared[0].scope,
+        format!("Credited on all {PAGE} titles here")
+    );
+    assert_eq!(g.shared[0].facts[1].label, "Director");
+    assert!(
+        g.items
+            .iter()
+            .all(|c| c.evidence.is_empty() && c.reasons.len() == 2)
+    );
+    q.page = 1;
+    let last = graph.explore(q, &Viewer::default()).unwrap();
+    let g = &last.groups[0];
+    assert_eq!(g.items.len(), 1);
+    assert!(g.shared.is_empty());
+    assert_eq!(g.items[0].evidence[0].facts[0].label, "Cast");
+    assert_eq!(g.items[0].evidence[0].facts[1].label, "Director");
+}
+
+#[test]
+fn a_kept_link_distinguishes_the_other_pick_from_both_picks() {
+    let graph = Catalog::build(vec![
+        work(1, "First", &[(1, "Director"), (3, "Editor")], &[], 92),
+        work(2, "Second", &[(2, "Cast"), (3, "Editor")], &[], 99),
+        work(
+            3,
+            "One match",
+            &[(1, "Director"), (2, "Cast"), (3, "Editor")],
+            &[],
+            102,
+        ),
+        work(
+            4,
+            "Another match",
+            &[(1, "Director"), (2, "Cast"), (3, "Editor")],
+            &[],
+            112,
+        ),
+    ]);
+    let mut q = Request::new(item(1));
+    q.other = Some(item(2));
+    q.topic = Some("person:1:Director".into());
+    let page = graph.explore(q, &Viewer::default()).unwrap();
+    let group = &page.groups[0];
+    assert_eq!(group.shared[0].scope, "Shared by First and both matches");
+    assert!(
+        group
+            .shared
+            .iter()
+            .any(|b| b.scope == "Also in Second and every match here"
+                && b.facts[0].label == "Cast")
+    );
+    assert!(
+        group
+            .shared
+            .iter()
+            .any(|b| b.scope == "Also in both picks and every match here"
+                && b.facts[0].label == "Editor")
+    );
+    assert!(
+        group
+            .items
+            .iter()
+            .all(|c| c.evidence.is_empty() && !c.reasons.is_empty())
+    );
+}
+
+#[test]
+fn connection_evidence_is_optional_on_older_pages() {
+    let graph = Catalog::build(team_fixture());
+    let page = graph
+        .explore(Request::new(item(1)), &Viewer::default())
+        .unwrap();
+    let mut old = serde_json::to_value(&page).unwrap();
+    for g in old["groups"].as_array_mut().unwrap() {
+        g.as_object_mut().unwrap().remove("shared");
+        for card in g["items"].as_array_mut().unwrap() {
+            card.as_object_mut().unwrap().remove("evidence");
+        }
+    }
+    let decoded: Response = serde_json::from_value(old.clone()).unwrap();
+    assert!(decoded.groups.iter().all(|g| g.shared.is_empty()
+        && g.items.iter().all(|c| c.evidence.is_empty())));
+    assert_eq!(serde_json::to_value(decoded).unwrap(), old);
+}
+
 fn team_fixture() -> Vec<Source> {
     let mut works = vec![
         work(1, "First", &[(1, "Director"), (2, "Cast")], &[], 92),
@@ -774,6 +1123,19 @@ fn a_recurring_pair_is_selectable_skippable_and_resolves_after_a_rescan() {
     let pair = &display.groups[0];
     assert!(pair.detail.starts_with("Recurring team"));
     assert_eq!(pair.items.len(), 2);
+    assert_eq!(
+        pair.shared[0].facts,
+        [
+            Fact {
+                label: "Director".into(),
+                value: "Person 1".into()
+            },
+            Fact {
+                label: "Cast".into(),
+                value: "Person 2".into()
+            },
+        ]
+    );
     let key = pair.interest.as_ref().unwrap().topic.clone();
     let skip = pair
         .actions

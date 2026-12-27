@@ -11,7 +11,8 @@ mod store;
 use crate::{
     api::types::connections::{
         ConnectionAction as Action, ConnectionAuthority,
-        ConnectionCard as Card, ConnectionFilters as Filters,
+        ConnectionCard as Card, ConnectionEvidence as Evidence,
+        ConnectionFact as Fact, ConnectionFilters as Filters,
         ConnectionGroup as Group, ConnectionKind as Kind,
         ConnectionLink as Link, ConnectionNode as Node,
         ConnectionRequest as Request, ConnectionResponse as Response,
@@ -123,6 +124,7 @@ fn group(
         kind,
         title: title.into(),
         detail: detail.into(),
+        shared: vec![],
         items: vec![],
         actions: vec![],
         interest: None,
