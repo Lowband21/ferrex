@@ -8,15 +8,18 @@ pub mod poster_reveal;
 use crate::{
     domains::ui::{
         messages::UiMessage,
-        widgets::{image_for, keyboard_action::couch_action},
+        widgets::{
+            image_for,
+            keyboard_action::{couch_action, couch_cover},
+        },
     },
     infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
-use ferrex_player_kit::tone;
+use ferrex_player_kit::{picture, tone};
 use iced::{
-    Border, Color, Element, Length,
+    Border, Color, Element, Length, Size,
     widget::{button, column, container, text},
 };
 
@@ -122,11 +125,18 @@ pub fn label<'a>(
         .color(PRIMARY)
 }
 
+/// How round a [`frame`] around a cover of this size is.
+pub fn frame_corner(cover: Size, scale: f32) -> f32 {
+    picture::corner(cover) + 4.0 * scale
+}
+
 /// Focus is a sharp neutral outline. It does not change the artwork or the
-/// selected/saved paint supplied by an existing component.
+/// selected/saved paint supplied by an existing component. It lies around a
+/// cover, so it has a [corner](frame_corner) as well.
 pub fn frame<'a>(
     content: Element<'a, UiMessage>,
     focused: bool,
+    corner: f32,
     scale: f32,
 ) -> Element<'a, UiMessage> {
     container(content)
@@ -135,7 +145,7 @@ pub fn frame<'a>(
             border: Border {
                 color: if focused { PRIMARY } else { Color::TRANSPARENT },
                 width: 3.0 * scale,
-                ..Default::default()
+                radius: corner.into(),
             },
             ..Default::default()
         })
@@ -143,30 +153,31 @@ pub fn frame<'a>(
 }
 
 /// Wide cards keep their own caption/actions while the primary native target
-/// and focus outline remain bounded to the leading artwork plane.
+/// and focus outline remain bounded to the leading artwork plane, whose
+/// corners are those of the card.
 pub fn artwork_action_overlay<'a>(
     content: Element<'a, UiMessage>,
-    width: f32,
-    art_height: f32,
+    art: Size,
+    corner: f32,
     message: UiMessage,
     id: String,
     focused: bool,
     scale: f32,
 ) -> Element<'a, UiMessage> {
     let outline = container(iced::widget::Space::new())
-        .width(width)
-        .height(art_height)
+        .width(art.width)
+        .height(art.height)
         .style(move |_| container::Style {
             border: Border {
                 color: if focused { PRIMARY } else { Color::TRANSPARENT },
                 width: 3.0 * scale,
-                ..Default::default()
+                radius: corner.into(),
             },
             ..Default::default()
         });
     container(iced::widget::stack![
         content,
-        couch_action(outline, message, scale, id),
+        couch_cover(outline, message, scale, id, corner),
     ])
     .padding(4.0 * scale)
     .into()
@@ -386,8 +397,9 @@ fn poster_presentation<'a>(
         .into();
     let image = poster_reveal::observe(state, image, menu_key, open);
     let (image, width, caption) = if let Some((id, focused)) = focus {
-        let image =
-            couch_action(frame(image, focused, scale), primary, scale, id);
+        let corner = frame_corner(Size::new(card.width, card.height), scale);
+        let image = frame(image, focused, corner, scale);
+        let image = couch_cover(image, primary, scale, id, corner);
         (
             image,
             card.width + 8.0 * scale,

@@ -2396,6 +2396,7 @@ fn view_layout_card<'a>(
     if wide {
         let art_height = (geometry.card_width * 0.41)
             .clamp(130.0 * layout.scale, 220.0 * layout.scale);
+        let corner = library_surface::view::corner(state);
         let outline = container(Space::new())
             .width(geometry.card_width)
             .height(art_height)
@@ -2407,7 +2408,7 @@ fn view_layout_card<'a>(
                         iced::Color::TRANSPARENT
                     },
                     width: 3.0 * layout.scale,
-                    ..Default::default()
+                    radius: corner.into(),
                 },
                 ..Default::default()
             });
@@ -2469,6 +2470,7 @@ fn view_channel_card<'a>(
         } else {
             channel_card::Focus::None
         },
+        corner: library_surface::view::corner(state),
     };
     let sizes = &state.domains.ui.state.size_provider;
     let surfaces =

@@ -152,7 +152,7 @@ fn watching(app: &Gallery, wide: bool) -> Element<'_, Message> {
         let selected = app.stream == Some(index);
         let kit = &kit.lit(selected);
         let (how, ink) = how;
-        let size = Size::new(kit.px(32.0).into(), kit.px(48.0).into());
+        let size = Size::new(kit.px(32.0), kit.px(48.0));
         let poster = artwork(kit, Some(poster.clone()), "", size);
         let film = column![
             label(kit, name).strong().ink(Ink::Text).fill(),

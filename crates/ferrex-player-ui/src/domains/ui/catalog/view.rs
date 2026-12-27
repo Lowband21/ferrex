@@ -1,9 +1,10 @@
 //! Desktop controls for a single checked visit. Only in-memory cover handles
 //! enter Iced and no item fields are written to the shell's saved routes.
 use super::*;
-use crate::domains::ui::theme::{Button, Container, MediaServerTheme};
+use crate::domains::ui::theme::{Button, MediaServerTheme, cover};
+use ferrex_player_kit::picture;
 use iced::{
-    ContentFit, Element, Length,
+    ContentFit, Element, Length, Size,
     widget::{Space, button, column, container, row, scrollable, text},
 };
 
@@ -17,7 +18,9 @@ use crate::domains::ui::{
             components::{self, navigation as nav},
         },
     },
-    widgets::keyboard_action::keyboard_action_with_id,
+    widgets::keyboard_action::{
+        Ring, keyboard_action_with_id, keyboard_action_with_ring,
+    },
 };
 
 fn kind(code: &str) -> &str {
@@ -52,27 +55,32 @@ impl Surface {
     fn art_view(
         &self,
         title: &CatalogTitle,
-        width: f32,
-        height: f32,
+        size: Size,
     ) -> Element<'static, UiMessage> {
+        let corner = picture::corner(size);
         if let Some(handle) = title
             .cover_path
             .as_ref()
             .and_then(|path| self.covers.get(path))
         {
-            image(handle.clone())
-                .width(width)
-                .height(height)
+            // It keeps its shape and leaves some of its place empty, so that
+            // the corners are its own.
+            let picture = image(handle.clone())
                 .content_fit(ContentFit::Contain)
+                .expand(true)
+                .border_radius(corner);
+            container(picture)
+                .center_x(size.width)
+                .center_y(size.height)
                 .into()
         } else {
             container(crate::common::ui_utils::icon_text_with_size(
                 lucide_icons::Icon::Video,
                 32.,
             ))
-            .center_x(width)
-            .center_y(height)
-            .style(Container::Card.style())
+            .center_x(size.width)
+            .center_y(size.height)
+            .style(cover(corner))
             .into()
         }
     }
@@ -130,6 +138,7 @@ fn card<'a>(
     } else {
         (height - (if tv { 88.0 } else { 64.0 }) * scale).max(1.)
     };
+    let place = Size::new(width, art_height);
     let title_size = if tv {
         22.0
     } else if wide {
@@ -144,7 +153,7 @@ fn card<'a>(
     };
     let mut content = column![].spacing(4.0 * scale).width(width);
     if !short {
-        content = content.push(s.art_view(title, width, art_height));
+        content = content.push(s.art_view(title, place));
     }
     content = content
         .push(
@@ -190,7 +199,7 @@ fn card<'a>(
             .style(Button::Text.style());
         return container(column![art, actions.wrap()].spacing(16. * scale))
             .width(width)
-            .style(Container::Card.style())
+            .style(cover(library_surface::view::corner(state)))
             .into();
     }
     let primary =
@@ -198,10 +207,18 @@ fn card<'a>(
             .padding(0)
             .on_press(message.clone())
             .style(Button::Text.style());
-    let result =
-        keyboard_action_with_id(primary, message, scale, nav::widget_id(&key));
+    let id = nav::widget_id(&key);
+    let corner = picture::corner(place);
+    // Television has a frame of its own around the card.
+    let ring = if tv {
+        Ring::Inside { corner }
+    } else {
+        Ring::Around { corner }
+    };
+    let result = keyboard_action_with_ring(primary, message, scale, id, ring);
     if tv {
-        components::frame(result, nav::focused(state, &key), scale)
+        let corner = components::frame_corner(place, scale);
+        components::frame(result, nav::focused(state, &key), corner, scale)
     } else {
         container(result).padding(4.0 * scale).into()
     }
@@ -479,7 +496,8 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
         }
         let width = state.window_size.width.min(1280. * scale);
         let art_width = (width - 2. * inset).clamp(1., 300. * scale);
-        let art = s.art_view(title, art_width, art_width * 1.15);
+        let place = Size::new(art_width, art_width * 1.15);
+        let art = s.art_view(title, place);
         let section: Element<UiMessage> = if width < 720. * scale {
             column![art, facts].spacing(16. * scale).into()
         } else {

@@ -33,6 +33,9 @@ pub(crate) struct Cards {
     pub columns: usize,
     pub size: Size,
     pub cover: Size,
+    /// How far from the edges of its card the cover lies. Its round corners
+    /// need some of the card around them.
+    pub inset: f32,
     pub gap: f32,
 }
 
@@ -44,11 +47,13 @@ impl Cards {
         // A narrow card needs more of its width for the words.
         let cover = if width < kit.px(340.0) { 72.0 } else { 96.0 };
         let cover = Size::new(kit.px(cover), kit.px(cover * 1.5));
+        // The lines of the card lie around all of it.
+        let inset = kit.px(space::SMALL) + 1.0;
         Self {
             columns: columns as usize,
-            // Its edges lie around the cover.
-            size: Size::new(width, cover.height + 2.0),
+            size: Size::new(width, cover.height + 2.0 * inset),
             cover,
+            inset,
             gap,
         }
     }
@@ -185,7 +190,7 @@ fn card<'a>(
     summary: &'a CollectionSummary,
 ) -> Element<'a, UiMessage> {
     let narrow = cards.cover.width < kit.px(96.0);
-    let (around, between) = if narrow {
+    let (beside, between) = if narrow {
         (space::SMALL, 2.0)
     } else {
         (space::GAP, space::TINY)
@@ -219,7 +224,7 @@ fn card<'a>(
         .push(told.map(|words| small(words).ink(Ink::Dim).lines(lines)))
         .push(remark.map(|(words, ink)| small(words).ink(ink)))
         .spacing(kit.px(between))
-        .padding(kit.px(around))
+        .padding(Padding::ZERO.left(kit.px(beside)))
         .width(Length::Fill);
     let id = summary.identity.id;
     // The keyboard comes back to this card from the page of the collection.
@@ -233,7 +238,7 @@ fn card<'a>(
         };
         Paint::fill(fill).edges(Edges::all(tone::SEAM))
     })
-    .padding(1.0)
+    .padding(cards.inset)
     .width(cards.size.width)
     .height(cards.size.height)
     .align_y(Alignment::Start)

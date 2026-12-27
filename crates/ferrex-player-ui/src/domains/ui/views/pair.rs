@@ -204,6 +204,7 @@ fn work<'a>(
             sizes.design.as_deref(),
         ),
         caption: false,
+        chosen: false,
     };
     let card = match work.id {
         MediaID::Movie(id) => movie_reference_card_with_layout(

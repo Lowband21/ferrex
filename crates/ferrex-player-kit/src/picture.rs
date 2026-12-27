@@ -1,4 +1,5 @@
-//! Pictures: posters, stills that carry words, and the frame of a chosen one.
+//! Pictures: covers and portraits with their round corners, stills that carry
+//! words, and the frame of a chosen one.
 
 use crate::color::veil;
 use crate::label::label;
@@ -17,19 +18,36 @@ use iced::{
 };
 use std::f32::consts::PI;
 
-/// A picture that fills its place, or an empty well with a few words when
-/// there is none.
+/// How round the corners of a picture are.
+///
+/// Pictures of titles and people are round, and nothing else is: posters, the
+/// wide cards and stills that stand for a title in the same lists, and
+/// portraits. A corner has the same share of its picture in every size. On a
+/// small one it would soon look like a fault instead of a corner, so it stays
+/// large enough to be seen.
+pub fn corner(picture: Size) -> f32 {
+    /// On a poster of the usual width.
+    const CORNER: f32 = 6.0;
+    const WIDTH: f32 = 200.0;
+    const LEAST: f32 = 3.0;
+    (picture.width.min(picture.height) * CORNER / WIDTH).max(LEAST)
+}
+
+/// A cover that fills its place, or an empty one with a few words when there
+/// is no picture.
 pub fn artwork<'a, Message: 'a>(
     kit: &Kit,
     picture: Option<Handle>,
     words: &'a str,
-    size: Size<Length>,
+    size: Size,
 ) -> Element<'a, Message> {
+    let corner = corner(size);
     let content: Element<'a, Message> = match picture {
         Some(picture) => iced::widget::image(picture)
             .content_fit(ContentFit::Cover)
             .width(Length::Fill)
             .height(Length::Fill)
+            .border_radius(corner)
             .into(),
         None => surface(
             Paint::none(),
@@ -39,7 +57,7 @@ pub fn artwork<'a, Message: 'a>(
         .center()
         .into(),
     };
-    surface(Paint::well(), content)
+    surface(Paint::well().round(corner), content)
         .width(size.width)
         .height(size.height)
         .into()
@@ -306,16 +324,22 @@ impl<'a, Message: 'a> From<Backdrop<'a, Message>> for Element<'a, Message> {
 /// Marks a card that is chosen with a frame above everything on it.
 ///
 /// The frame takes no room, and the card keeps its state and the keyboard
-/// when it is chosen and let go. Say it in words as well, because a color
-/// alone does not reach everybody.
+/// when it is chosen and let go. It follows the [`corner`] of a cover, and
+/// everything else has none. Say it in words as well, because a color alone
+/// does not reach everybody.
 pub fn framed<'a, Message: 'a>(
     kit: &Kit,
     chosen: bool,
+    corner: f32,
     card: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let card = card.into();
     if chosen {
-        Element::new(Framed { kit: *kit, card })
+        Element::new(Framed {
+            kit: *kit,
+            corner,
+            card,
+        })
     } else {
         card
     }
@@ -324,6 +348,7 @@ pub fn framed<'a, Message: 'a>(
 /// It has no state of its own. In the tree there is only the card.
 struct Framed<'a, Message> {
     kit: Kit,
+    corner: f32,
     card: Element<'a, Message>,
 }
 
@@ -416,8 +441,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Framed<'_, Message> {
         if let Some(visible) = bounds.intersection(viewport) {
             // Pictures lie above the lines of their own layer.
             renderer.with_layer(visible, |renderer| {
-                let width = self.kit.px(3.0);
-                paint::outline(renderer, bounds, width, self.kit.mark());
+                let (width, color) = (self.kit.px(3.0), self.kit.mark());
+                let corner = self.corner;
+                paint::outline_round(renderer, bounds, width, color, corner);
             });
         }
     }

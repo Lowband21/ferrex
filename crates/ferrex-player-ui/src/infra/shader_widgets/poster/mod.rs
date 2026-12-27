@@ -49,7 +49,7 @@ pub struct Poster {
     id: u64,
     menu_target: Option<PosterInstanceKey>,
     handle: Handle,
-    radius: f32,
+    radius: Option<f32>,
     width: Length,
     height: Length,
     animation: PosterAnimationType,
@@ -120,7 +120,7 @@ impl Poster {
             id: id.unwrap_or(0),
             menu_target: None,
             handle,
-            radius: poster::CORNER_RADIUS,
+            radius: None,
             width: Length::Fixed(poster::BASE_WIDTH),
             height: Length::Fixed(poster::BASE_HEIGHT),
             animation: PosterAnimationType::None,
@@ -143,9 +143,10 @@ impl Poster {
         }
     }
 
-    /// Sets the corner radius
-    pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
+    /// Sets the corner radius. Without one it is as round as a cover of its
+    /// size.
+    pub fn radius(mut self, radius: impl Into<Option<f32>>) -> Self {
+        self.radius = radius.into();
         self
     }
 

@@ -1,6 +1,7 @@
 use super::library_filter_panel::library_filter_panel;
 use crate::{
     domains::ui::{
+        bulk_watch::is_selected,
         feedback_ui::FeedbackMessage,
         interaction_ui::InteractionMessage,
         messages::UiMessage,
@@ -15,7 +16,7 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_kit::{Icon, action, attention, empty, failed};
+use ferrex_player_kit::{Icon, action, attention, empty, failed, framed};
 use iced::{
     Element, Length,
     widget::{Space, column, container, row},
@@ -405,11 +406,9 @@ pub(crate) fn card_with_priority<'a>(
         poster,
         geometry,
     );
-    crate::domains::ui::bulk_watch::selected_border(
-        state,
-        media.media_id,
-        content,
-    )
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let chosen = is_selected(state, media.media_id);
+    framed(kit, chosen, view::corner(state), content)
 }
 
 fn library_results(state: &State) -> Element<'_, UiMessage> {

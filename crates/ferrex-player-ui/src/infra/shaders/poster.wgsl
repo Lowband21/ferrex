@@ -415,7 +415,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         // Watch status corner indicator (top-right) after animation completes
         if input.progress >= 0.0 && dist < 0.0 && input.animation_progress >= 0.99 {
             let aspect_ratio = input.aspect_ratio;
-            let fold_size_x = fold_corner(input.corner_radius_normalized) * 2.5;
+            let fold_size_x = input.corner_radius_normalized * 2.5;
             let fold_size_y = fold_size_x * aspect_ratio;
             let corner_origin = vec2<f32>(1.0, 0.0);
             let rel_pos = input.local_pos - corner_origin;
@@ -551,7 +551,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let aspect_ratio = input.aspect_ratio;
 
         // Create a triangular indicator shaped like a folded corner
-        let fold_size_x = fold_corner(input.corner_radius_normalized) * 3.0;
+        let fold_size_x = input.corner_radius_normalized * 3.0;
         let fold_size_y = fold_size_x * aspect_ratio;
 
         // Top-right corner origin

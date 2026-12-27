@@ -360,6 +360,7 @@ fn source_channel_card<'a>(
             ChannelAction::PlayOrResume,
         ),
         focus,
+        corner: library_surface::view::corner(state),
     };
     if continue_watching {
         channel_card::view_continue(
@@ -561,6 +562,7 @@ fn source_media_card<'a>(
                 layout.scale,
                 target(),
                 Some(menu()),
+                layout.corner_radius,
             )
         } else {
             card

@@ -6,6 +6,7 @@
 
 use crate::{
     domains::ui::{
+        bulk_watch::is_selected,
         interaction_ui::InteractionMessage,
         messages::UiMessage,
         playback_ui::PlaybackMessage,
@@ -29,18 +30,22 @@ use ferrex_core::player_prelude::{
     SeriesID, SeriesLike, WatchProgress,
 };
 
+use ferrex_player_kit::framed;
 use iced::{
     Element,
     widget::{container, mouse_area},
 };
 
-/// Layout-only caller adaptation. Poster rendering, hover/menu identity and
-/// actions stay on the same production path. Adjacent title layouts may omit
-/// duplicate captions without changing flip behavior.
+/// What callers adapt. Poster rendering, hover/menu identity and actions stay
+/// on the same production path. Adjacent title layouts may omit duplicate
+/// captions without changing flip behavior.
 #[derive(Debug, Clone, Copy)]
 pub struct PosterCardLayout {
     pub geometry: crate::infra::constants::layout::calculations::ScaledLayout,
     pub caption: bool,
+    /// Whether it is one of the titles that are chosen together. In a grid
+    /// its cover has a frame then.
+    pub chosen: bool,
 }
 
 use rkyv::option::ArchivedOption;
@@ -69,18 +74,19 @@ pub fn create_movie_card<'a>(
         .map(|key| key == &instance_key)
         .unwrap_or(false);
 
-    let content = movie_reference_card_with_state(
+    let movie_id = MovieID(movie_id);
+    movie_reference_card_with_layout(
         state,
-        MovieID(movie_id),
+        movie_id,
         is_hovered,
         is_visible,
         watch_progress,
         carousel_key,
-    );
-    crate::domains::ui::bulk_watch::selected_border(
-        state,
-        MediaID::Movie(MovieID(movie_id)),
-        content,
+        PosterCardLayout {
+            geometry: state.domains.ui.state.scaled_layout,
+            caption: true,
+            chosen: is_selected(state, MediaID::Movie(movie_id)),
+        },
     )
 }
 
@@ -106,18 +112,19 @@ pub fn create_series_card<'a>(
         .map(|key| key == &instance_key)
         .unwrap_or(false);
 
-    let content = series_reference_card_with_state(
+    let series_id = SeriesID(series_id);
+    series_reference_card_with_layout(
         state,
-        SeriesID(series_id),
+        series_id,
         is_hovered,
         is_visible,
         watch_progress,
         carousel_key,
-    );
-    crate::domains::ui::bulk_watch::selected_border(
-        state,
-        MediaID::Series(SeriesID(series_id)),
-        content,
+        PosterCardLayout {
+            geometry: state.domains.ui.state.scaled_layout,
+            caption: true,
+            chosen: is_selected(state, MediaID::Series(series_id)),
+        },
     )
 }
 
@@ -163,6 +170,7 @@ pub fn movie_reference_card_with_state<'a>(
         PosterCardLayout {
             geometry: state.domains.ui.state.scaled_layout,
             caption: true,
+            chosen: false,
         },
     )
 }
@@ -362,36 +370,6 @@ pub fn movie_reference_card_with_layout<'a>(
                     .release_year()
                     .map_or_else(String::new, |year| year.to_string()),
             )
-        },
-    )
-}
-
-#[cfg_attr(
-    any(
-        feature = "profile-with-puffin",
-        feature = "profile-with-tracy",
-        feature = "profile-with-tracing"
-    ),
-    profiling::function
-)]
-pub fn series_reference_card_with_state<'a>(
-    state: &'a State,
-    series_id: SeriesID,
-    is_hovered: bool,
-    is_visible: bool,
-    _watch_status: Option<WatchProgress>, // Number of remaining episodes equal to integer from watch_status, individual episode watch progress can be passed with the decimal part
-    carousel_key: Option<&CarouselKey>,
-) -> Element<'a, UiMessage> {
-    series_reference_card_with_layout(
-        state,
-        series_id,
-        is_hovered,
-        is_visible,
-        _watch_status,
-        carousel_key,
-        PosterCardLayout {
-            geometry: state.domains.ui.state.scaled_layout,
-            caption: true,
         },
     )
 }
@@ -725,7 +703,6 @@ pub(crate) fn summary_poster<'a>(
     priority: Priority,
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::{
-        bulk_watch,
         library_ui::{
             LibraryUiMessage,
             browse_actions::{Action, Message},
@@ -797,18 +774,18 @@ pub(crate) fn summary_poster<'a>(
     {
         image = image.progress(progress.as_percentage());
     }
-    let content = poster_card(
+    poster_card(
         state,
         PosterCardLayout {
             geometry: grid,
             caption: true,
+            chosen: is_selected(state, media.media_id),
         },
         menu_face(state, &key, image),
         key,
         action(Action::Details),
         || (summary.title, metadata),
-    );
-    bulk_watch::selected_border(state, media.media_id, content)
+    )
 }
 
 /// The virtual grid owns a fixed stride. The native caption remains
@@ -846,6 +823,8 @@ fn poster_card<'a>(
             .with_animation_config(&state.runtime_config.animation_config())
             .reduce_motion(state.domains.settings.display.reduce_poster_motion),
     );
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let art = framed(kit, layout.chosen, grid.corner_radius, art);
     // Movie and series IDs can coincide on an All grid. Indexed cards
     // already carry the library and typed media ID used for menu actions.
     let target =

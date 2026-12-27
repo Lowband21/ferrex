@@ -7,6 +7,7 @@ use crate::{
         ui::{
             collection_save::{CollectionSaveMessage, search_media_id},
             exploration::{self, view as draft_view},
+            views::library_surface,
             widgets::image_for,
         },
     },
@@ -22,12 +23,13 @@ use crate::{
 use ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis;
 use ferrex_model::{BackdropSize, ImageRequest, MediaID};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, framed, icon, label, paint::Paint, prose,
-    scroll, space, surface, tip::Place, tone,
+    Icon, Ink, Kit, Type, action, framed, icon, label, paint::Paint,
+    picture::corner, prose, scroll, space, surface, tip::Place, tone,
 };
 use iced::{
     Alignment, Background, Element, Font, Length, Padding, Radians, Size,
     advanced::text::{LineHeight, Shaping},
+    border,
     font::Weight,
     gradient,
     widget::{
@@ -104,13 +106,14 @@ impl<'a> Card<'a> {
                 .push(container(poster(state, kit, result, 1.0)).padding(over))
                 .into()
         };
+        let corner = library_surface::view::corner(state);
         let paint = Paint::fill(tone::CANVAS).text(kit.ink(Ink::Text));
-        let card = surface(paint, content)
+        let card = surface(paint.round(corner), content)
             .width(Length::Fill)
             .height(shape.height)
             .padding(1.0)
             .outline(tone::SEAM_STRONG);
-        let card = framed(kit, self.is_selected(state), card);
+        let card = framed(kit, self.is_selected(state), corner, card);
         // An artwork does not keep a press from what lies below the page.
         opaque(self.explained(state, kit, card))
     }
@@ -375,7 +378,7 @@ impl<'a> Card<'a> {
             let here = self.is_selected(state) && search.save_focused;
             named(
                 format!("search-save:{}", media.as_uuid()),
-                framed(kit, here, save),
+                framed(kit, here, 0.0, save),
             )
         });
         let why = can_explain.then(|| {
@@ -666,7 +669,7 @@ fn episode<'a>(
         .width(Length::Fill)
         .padding(kit.px(space::SMALL))
         .outline(tone::SEAM_STRONG);
-    framed(kit, selected, line)
+    framed(kit, selected, 0.0, line)
 }
 
 /// Which picture stands for a title, and in which size it is asked for.
@@ -734,7 +737,7 @@ fn sharp<'a>(
 ) -> Element<'a, Message> {
     let Some(media) = &result.media_ref else {
         let sign = icon(kit, Icon::Film).size(24.0).ink(Ink::Dim);
-        return surface(Paint::fill(tone::SELECTED), sign)
+        return surface(Paint::fill(tone::SELECTED).round(corner(size)), sign)
             .width(size.width)
             .height(size.height)
             .center()
@@ -776,6 +779,7 @@ fn backdrop<'a>(
     shape: &Shape,
     sideways: bool,
 ) -> Element<'a, Message> {
+    let corner = library_surface::view::corner(state);
     let media = result.media_ref.as_ref();
     let service = &state.image_service;
     let loaded = |request: &ImageRequest| {
@@ -817,6 +821,7 @@ fn backdrop<'a>(
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(fill),
+                border: border::rounded(corner),
                 ..container::Style::default()
             })
             .into();
@@ -835,6 +840,7 @@ fn backdrop<'a>(
         extent: shape.artwork,
         // As soft as on the wide cards of a library.
         blur_radius: side * (52.0 / 313.76),
+        corner,
         fallback: tone::CANVAS,
     })
     .width(Length::Fill)

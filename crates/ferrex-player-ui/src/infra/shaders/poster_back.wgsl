@@ -361,9 +361,13 @@ fn poster_menu(input: VertexOutput, art: vec3<f32>) -> vec3<f32> {
     let quiet = vec3<f32>(0.13, 0.17, 0.19);
     let dark = vec3<f32>(0.0030, 0.0056, 0.0086);
     let px = max(fwidth(pos.y), 0.0001);
-    // The rows reach the edges of the card, with a line between them.
+    // The rows reach the edges of the card, with a line between them. The
+    // first and the last one share its round corners.
     let local = vec2<f32>((pos.x - 0.5) * aspect, pos.y - (f32(row) + 0.5) * BUTTON_HEIGHT);
-    let edge = icon_box_sdf(local, vec2<f32>(0.5 * aspect, BUTTON_HEIGHT * 0.5), 0.0);
+    let edge = max(
+        icon_box_sdf(local, vec2<f32>(0.5 * aspect, BUTTON_HEIGHT * 0.5), 0.0),
+        rounded_rect_sdf_aspect(pos, input.corner_radius_normalized, aspect),
+    );
     var color = mix(vec3<f32>(0.005, 0.012, 0.016), art, 0.024);
     // The tones of the square controls, in linear light. From the couch the
     // row that the remote is on has to stand out more, so it is filled.

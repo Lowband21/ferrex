@@ -13,7 +13,8 @@ use ferrex_player_kit::{
     color::mix,
     decision, empty, entry, failed, field, footer, icon, label, loading,
     paint::{Edges, Mark, Paint, Side},
-    panel, press, prose, ruled, scroll, space, split, statement, surface, tone,
+    panel, picture, press, prose, ruled, scroll, space, split, statement,
+    surface, tone,
     workbench::{companion_seam, list_seam},
 };
 use iced::{
@@ -145,7 +146,7 @@ fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
 fn file<'a>(desk: &'a Window, kit: &Kit, item: &'a Item) -> Element<'a, Do> {
     let on = desk.console.review.is_picked(&item.id);
     let kit = &kit.lit(on);
-    let size = Size::new(kit.px(32.0).into(), kit.px(48.0).into());
+    let size = Size::new(kit.px(32.0), kit.px(48.0));
     let poster = desk.picture(item.poster.as_deref());
     let why = if on { Ink::Attention } else { Ink::Dim };
     let words = column![
@@ -326,11 +327,12 @@ fn names<'a>(kit: &Kit, lines: &[Line]) -> Element<'a, Do> {
 
 /// What the file says about itself.
 fn own<'a>(kit: &Kit, file: &'a File, lines: &[Line]) -> Element<'a, Do> {
-    let (width, height) = (kit.px(118.0), kit.px(176.0));
+    // It stands beside the posters of the candidates.
+    let size = Size::new(kit.px(118.0), kit.px(176.0));
     let sign = icon(kit, Icon::SquarePlay).ink(Ink::Dim);
-    let picture = surface(Paint::well(), sign)
-        .width(width)
-        .height(height)
+    let picture = surface(Paint::well().round(picture::corner(size)), sign)
+        .width(size.width)
+        .height(size.height)
         .center();
     let yours = if file.holds.is_some() {
         "Your folder"
@@ -362,7 +364,7 @@ fn candidate<'a>(
     let chosen = desk.console.review.chosen();
     let chosen = chosen.is_some_and(|one| one.tmdb == title.tmdb);
     let kit = &kit.lit(chosen);
-    let size = Size::new(kit.px(118.0).into(), kit.px(176.0).into());
+    let size = Size::new(kit.px(118.0), kit.px(176.0));
     let picture = desk.picture(title.poster.as_deref());
     let picture: Element<'a, Do> = artwork(kit, picture, "No artwork", size);
     let by = title.by.as_deref().unwrap_or("");
@@ -507,7 +509,7 @@ fn other<'a>(
     kit: &Kit,
     title: &'a Candidate,
 ) -> Element<'a, Do> {
-    let size = Size::new(kit.px(32.0).into(), kit.px(48.0).into());
+    let size = Size::new(kit.px(32.0), kit.px(48.0));
     let picture = desk.picture(title.poster.as_deref());
     entry(kit, title.name())
         .lead(artwork(kit, picture, "", size))
@@ -523,7 +525,7 @@ fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
     let head = statement(kit, format!("{picked} files"))
         .note("What you decide goes for all of them", Ink::Soft);
     let rows = review.picked().map(|item| {
-        let size = Size::new(kit.px(32.0).into(), kit.px(48.0).into());
+        let size = Size::new(kit.px(32.0), kit.px(48.0));
         let poster = desk.picture(item.poster.as_deref());
         let best = match &item.best {
             Some(best) => format!("Fits best: {best}"),

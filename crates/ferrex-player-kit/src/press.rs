@@ -552,7 +552,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer>
         if state.focus == Focus::Shown {
             // Above everything inside, artwork included.
             renderer.with_layer(*viewport, |renderer| {
-                paint::ring(renderer, bounds, &self.kit);
+                paint::ring_round(renderer, bounds, &self.kit, paint.corner);
             });
         }
     }

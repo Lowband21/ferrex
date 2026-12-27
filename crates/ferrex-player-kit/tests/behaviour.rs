@@ -15,10 +15,11 @@ use ferrex_player_kit::workbench::{
     Room, inspector_seam, list_seam, workbench,
 };
 use ferrex_player_kit::{
-    Icon, Kit, above, action, alone, attention, bar, cell, changes, choice,
-    decision, dialog, ends, focus, framed, item, label, menu, notice::News,
-    over, pin, popup, press, ruled, scroll, segments, setting, slider, split,
-    statement, surface, switch, table, tabs, toast, tone,
+    Icon, Kit, above, action, alone, artwork, attention, bar, cell, changes,
+    choice, decision, dialog, ends, focus, framed, item, label, menu,
+    notice::News, over, picture, pin, popup, press, ruled, scroll, segments,
+    setting, slider, split, statement, surface, switch, table, tabs, toast,
+    tone,
 };
 use iced::advanced::input_method;
 use iced::advanced::widget::{Id, Operation};
@@ -2053,7 +2054,7 @@ fn a_chosen_card_keeps_the_keyboard_and_has_its_frame_above_it() {
         let kit = kit();
         let name = field::text(&kit, "A").id("name").on_input(Said::Text);
         let card = surface(Paint::fill(tone::RAISED), name).fill();
-        framed(&kit, chosen, card)
+        framed(&kit, chosen, 0.0, card)
     };
     let mut stage = Stage::new(200.0, 80.0);
     let corner = |pixels: Vec<u8>| [pixels[0], pixels[1], pixels[2]];
@@ -2066,6 +2067,38 @@ fn a_chosen_card_keeps_the_keyboard_and_has_its_frame_above_it() {
         let typed = stage.letter(view(chosen), "b");
         assert_eq!(typed, [Said::Text("Ab".into())]);
     }
+}
+
+#[test]
+fn covers_of_every_size_have_a_corner_that_can_be_seen() {
+    let corner = |width, height| picture::corner(Size::new(width, height));
+    // The usual poster, the one on the page of a title, and a still.
+    assert_eq!(corner(200.0, 300.0), 6.0);
+    assert_eq!(corner(300.0, 450.0), 9.0);
+    assert_eq!(corner(320.0, 180.0), 5.4);
+    // A share of these would hardly be a pixel.
+    assert_eq!(corner(32.0, 48.0), 3.0);
+    assert_eq!(corner(85.0, 48.0), 3.0);
+}
+
+#[test]
+fn a_cover_is_round_and_so_is_the_frame_of_a_chosen_one() {
+    const SIZE: Size = Size::new(200.0, 300.0);
+    let mut stage = Stage::new(SIZE.width, SIZE.height);
+    let mut draw = |view: Element<'static, Said>| {
+        let pixels = stage.draw(view);
+        // Its corner, and the middle of its upper edge.
+        [0, 100].map(|x: usize| pixels[4 * x..4 * x + 3].to_vec())
+    };
+    let cover = || artwork(&kit(), None, "", SIZE);
+    let corner = picture::corner(SIZE);
+    let nothing = draw(Space::new().into());
+    let plain = draw(cover());
+    assert_eq!(plain[0], nothing[0], "the cover is square");
+    assert_ne!(plain[1], nothing[1]);
+    let chosen = draw(framed(&kit(), true, corner, cover()));
+    assert_eq!(chosen[0], nothing[0], "the frame is square");
+    assert_ne!(chosen[1], plain[1]);
 }
 
 #[test]

@@ -659,8 +659,9 @@ impl<'a> Page<'a> {
                         priority,
                         actions.into(),
                     );
-                let card = framed(&self.kit(), chosen == Some(true), card);
-                container(card)
+                let corner = library_surface::view::corner(self.state);
+                let chosen = chosen == Some(true);
+                container(framed(&self.kit(), chosen, corner, card))
                     .id(collections::collection_occurrence_focus_id(
                         id,
                         &member.item_key,
@@ -807,7 +808,12 @@ impl<'a> Page<'a> {
             .push(opens.map(|word| label(kit, word).size(Type::Small).medium()))
             .spacing(kit.px(space::SMALL))
             .align_x(Alignment::Center);
-        let paint = |fill| Paint::fill(fill).edges(Edges::all(tone::SEAM));
+        let corner = layout.corner_radius;
+        let paint = move |fill| {
+            Paint::fill(fill)
+                .edges(Edges::all(tone::SEAM))
+                .round(corner)
+        };
         let around = kit.px(space::SMALL);
         let (width, height) = (layout.poster_width, layout.poster_height);
         let cover: Element<'a, UiMessage> = if let Some(word) = opens {
@@ -849,7 +855,7 @@ impl<'a> Page<'a> {
             None => self.actions(member, false, preview),
         };
         column![
-            framed(kit, chosen == Some(true), cover),
+            framed(kit, chosen == Some(true), corner, cover),
             self.name(member),
             below,
         ]
@@ -948,8 +954,9 @@ impl<'a> Page<'a> {
                 .ink(Ink::Dim)
                 .width(layout.poster_width)
         });
+        let corner = layout.corner_radius;
         let body = Column::new()
-            .push(framed(kit, chosen == Some(true), artwork))
+            .push(framed(kit, chosen == Some(true), corner, artwork))
             .push(self.name(member))
             .push(words)
             .spacing(kit.px(space::SMALL))
@@ -964,7 +971,9 @@ impl<'a> Page<'a> {
             let key = &member.item_key;
             let target = collections::collection_occurrence_focus_id(id, key);
             let scale = ui.size_provider.scale;
-            container(media_card(card, opens(false), scale, target, menu))
+            let message = opens(false);
+            let card = media_card(card, message, scale, target, menu, corner);
+            container(card)
                 .id(collections::collection_action_focus_id(id, key, false))
                 .into()
         } else {

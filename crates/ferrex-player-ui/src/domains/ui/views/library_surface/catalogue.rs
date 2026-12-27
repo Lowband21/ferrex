@@ -43,7 +43,7 @@ fn unavailable_card(
         .center_x(geometry.card_width)
         .center_y(geometry.card_height)
         .clip(true)
-        .style(theme::Container::Card.style())
+        .style(theme::cover(super::view::corner(state)))
         .into()
 }
 

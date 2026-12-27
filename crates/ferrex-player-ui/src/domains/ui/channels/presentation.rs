@@ -11,7 +11,7 @@ use super::{
 use crate::{
     domains::ui::theme, infra::design_tokens::surfaces::SurfaceTokens,
 };
-use ferrex_player_kit::{item, menu, popup, tone, word};
+use ferrex_player_kit::{item, menu, picture, popup, tone, word};
 pub use finite_tenfoot::{finite_tenfoot_preferred_focus, finite_tenfoot_view};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Size, Theme,
@@ -837,7 +837,8 @@ fn surface<'a>(
                     .into()
             })
         } else {
-            super::mark::mark(title, c.scale(126.), c.scale(84.))
+            let size = Size::new(c.scale(126.), c.scale(84.));
+            super::mark::mark(title, size, picture::corner(size))
         };
         header = header.push(cover);
     }

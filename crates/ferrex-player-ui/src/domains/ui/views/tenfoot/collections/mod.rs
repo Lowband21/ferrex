@@ -6,7 +6,7 @@ pub(crate) use layout::{layout_ready, revealed, title_measured};
 use super::{
     browse,
     components::{
-        self, Poster, action, frame, label,
+        self, Poster, action, frame, frame_corner, label,
         navigation::{self as nav, MenuActions, Scene, Subject, Target},
     },
     content_width,
@@ -40,7 +40,7 @@ use crate::{
             },
             tenfoot::EditorTarget,
         },
-        widgets::keyboard_action::couch_action,
+        widgets::keyboard_action::couch_cover,
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -53,7 +53,7 @@ use ferrex_core::{
     player_prelude::{MediaID, Priority},
 };
 use iced::{
-    Element, Length,
+    Element, Length, Size,
     widget::{Space, column, container, mouse_area, row, scrollable},
 };
 
@@ -262,18 +262,21 @@ fn directory_card<'a>(
     // Mount only in the existing virtualized card cohort. Channel/collection
     // identity uses its authorized presentation revision/crop, independently
     // of the programme images used by member cards below.
+    let cover = Size::new(art_height * 2.0 / 3.0, art_height);
     let image = crate::domains::ui::artwork::collection_cover(
         state,
         summary,
         summary.artwork.poster_iid,
-        art_height * 2.0 / 3.0,
-        art_height,
+        cover.width,
+        cover.height,
     );
-    let image = couch_action(
-        frame(image, nav::focused(state, &key), scale),
+    let corner = frame_corner(cover, scale);
+    let image = couch_cover(
+        frame(image, nav::focused(state, &key), corner, scale),
         message.clone(),
         scale,
         nav::widget_id(&key),
+        corner,
     );
     let copy = if compact {
         // The card remains the existing Open action. Full title reading is in
@@ -854,10 +857,12 @@ fn member_card<'a>(
     } else if mode == ViewMode::Posters {
         body
     } else {
+        let art_height =
+            (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale);
         components::artwork_action_overlay(
             body,
-            geometry.card_width,
-            (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale),
+            Size::new(geometry.card_width, art_height),
+            library_surface::view::corner(state),
             details,
             nav::widget_id(&primary_key),
             focused,

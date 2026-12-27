@@ -8,11 +8,17 @@ use ferrex_core::{
     api::types::discovery::DiscoveryItem,
     player_prelude::{MediaID, Priority},
 };
-use ferrex_player_kit::{Ink, tone, word};
+use ferrex_player_kit::{Ink, picture, tone, word};
 use iced::{
-    Element, Length,
+    Element, Length, Size,
     widget::{Space, Stack, button, column, container, row, scrollable},
 };
+
+/// How round a wide card is. It has the corner of the posters that stand in
+/// its place in the other view.
+pub(crate) fn corner(state: &State) -> f32 {
+    state.domains.ui.state.scaled_layout.corner_radius
+}
 
 /// Home and Browse share hierarchy, spacing and keyboard targets. Each
 /// surface still supplies its qualified action and presentation identity.
@@ -128,11 +134,13 @@ pub(crate) fn turnable_wide<'a>(
         if let Some(carousel) = key.carousel_key.clone() {
             art = art.carousel_key(carousel);
         }
+        let corner = corner(state);
         let scrim = container(Space::new())
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_| container::Style {
+            .style(move |_| container::Style {
                 background: Some(tone::CANVAS.scale_alpha(0.8).into()),
+                border: iced::border::rounded(corner),
                 ..Default::default()
             });
         stack = stack
@@ -478,6 +486,7 @@ fn wide_card_content<'a>(
     use ferrex_core::player_prelude::{ImageRequest, ImageSize, MediaIDLike};
     use std::hash::{Hash, Hasher};
     let scale = state.domains.ui.state.size_provider.scale;
+    let corner = corner(state);
     let plane = tone::CANVAS;
     let primary = word::TEXT;
     let muted = word::SOFT;
@@ -559,6 +568,7 @@ fn wide_card_content<'a>(
                     .height(Length::Fill)
                     .style(move |_| container::Style {
                         background: Some(fallback),
+                        border: iced::border::rounded(corner),
                         ..Default::default()
                     })
                     .into()
@@ -572,6 +582,7 @@ fn wide_card_content<'a>(
                     axis: ReflectionAxis::Below,
                     extent: art_height,
                     blur_radius: art_height * (52.0 / 313.76),
+                    corner,
                     fallback: plane,
                 })
                 .width(Length::Fill)
@@ -663,6 +674,7 @@ fn wide_card_content<'a>(
         // Missing local metadata/artwork gets the native film placeholder;
         // an empty shader face is not an availability verdict.
         // The caller's metadata and actions carry that presentation policy.
+        let corner = picture::corner(Size::new(poster_width, poster_height));
         container(crate::common::ui_utils::icon_text_with_size(
             lucide_icons::Icon::Film,
             24.0 * scale,
@@ -677,7 +689,7 @@ fn wide_card_content<'a>(
                     border: iced::Border {
                         color: tone::SEAM_STRONG,
                         width: 1.0,
-                        ..Default::default()
+                        radius: corner.into(),
                     },
                     ..Default::default()
                 }
@@ -703,7 +715,7 @@ fn wide_card_content<'a>(
             Length::Fixed(geometry.card_height)
         })
         .style(move |theme| {
-            let mut style = theme::Container::Card.style()(theme);
+            let mut style = theme::cover(corner)(theme);
             style.text_color = Some(primary);
             style.background = Some(plane.into());
             style.border.color = tone::SEAM_STRONG;

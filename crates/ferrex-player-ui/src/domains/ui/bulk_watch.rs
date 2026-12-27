@@ -15,7 +15,7 @@ use ferrex_core::domain::watch::*;
 use ferrex_model::{MediaID, SeasonID};
 use ferrex_player_api::channels::{PersonalDelivery, PersonalResult};
 use ferrex_player_kit::{
-    Kit, action, attention, decision, dialog, dialog::Dialog, framed, over,
+    Kit, action, attention, decision, dialog, dialog::Dialog, over,
 };
 use ferrex_presentation::{
     selection::MultiSelection,
@@ -1237,15 +1237,8 @@ pub fn compose<'a>(
         },
     )
 }
-/// A card with a frame around it while it is chosen.
-pub fn selected_border<'a>(
-    state: &State,
-    media: MediaID,
-    content: Element<'a, UiMessage>,
-) -> Element<'a, UiMessage> {
-    let kit = &state.domains.ui.state.size_provider.kit();
-    framed(kit, is_selected(state, media), content)
-}
+/// Whether it is one of the titles that are chosen together. A card shows it
+/// with a frame.
 pub fn is_selected(state: &State, media: MediaID) -> bool {
     state
         .domains

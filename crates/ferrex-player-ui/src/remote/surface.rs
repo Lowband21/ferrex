@@ -233,6 +233,7 @@ pub(super) fn action<'a>(
         color,
         width: 3.5,
         inset: 1.,
+        corner: 0.,
     });
     keyboard_action_with_ring(content, message, sizes.scale, id, ring)
 }

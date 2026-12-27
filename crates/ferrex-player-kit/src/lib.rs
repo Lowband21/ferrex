@@ -1,8 +1,9 @@
 //! Square parts for the server console and the desktop app.
 //!
-//! Everything here speaks one language. Corners are square. Depth comes from
-//! tones and shadows: what is cut into a surface is darker than it, what lies
-//! above is lighter. Color means something:
+//! Everything here speaks one language. Pictures of titles and people have
+//! [round corners](picture::corner), everything else is square. Depth comes
+//! from tones and shadows: what is cut into a surface is darker than it, what
+//! lies above is lighter. Color means something:
 //!
 //! - **Copper** marks the one leading action on a surface.
 //! - **The user's accent** marks what is selected, where the keyboard is, and

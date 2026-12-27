@@ -8,7 +8,7 @@ use crate::{
     domains::ui::theme::MediaServerTheme,
     infra::design_tokens::surfaces::SurfaceTokens, state::State,
 };
-use ferrex_player_kit::{Kit, space, tone};
+use ferrex_player_kit::{Kit, picture, space, tone};
 use iced::{
     Color, Element, Length, Point, Size,
     widget::{canvas, column, container, text},
@@ -101,7 +101,8 @@ struct Preview {
     fill: Color,
     ink: Color,
     rails: Option<(SurfaceGeometry, SurfaceGeometry)>,
-    radius: f32,
+    /// How round the posters and the wide cards are.
+    corner: f32,
 }
 
 impl Preview {
@@ -134,7 +135,7 @@ impl Preview {
                     layout_card_geometry(state, false),
                 )
             }),
-            radius: tokens.card_radius(layout.corner_radius),
+            corner: tokens.card_radius(layout.corner_radius),
         }
     }
 }
@@ -155,7 +156,9 @@ impl<M> canvas::Program<M> for Preview {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let scale = self.scale;
         let gap = 16. * scale;
-        let mut block = |x: f32, y: f32, w: f32, h: f32, color| {
+        // Only what stands for a cover is round.
+        let corner = |width, height| picture::corner(Size::new(width, height));
+        let mut block = |x: f32, y: f32, w: f32, h: f32, corner: f32, color| {
             let w = w.min(bounds.width - x);
             let h = h.min(bounds.height - y);
             if w > 0. && h > 0. {
@@ -163,7 +166,7 @@ impl<M> canvas::Program<M> for Preview {
                     &canvas::Path::rounded_rectangle(
                         Point::new(x, y),
                         Size::new(w, h),
-                        self.radius.min(w * 0.5).min(h * 0.5).into(),
+                        corner.min(w * 0.5).min(h * 0.5).into(),
                     ),
                     color,
                 );
@@ -185,13 +188,15 @@ impl<M> canvas::Program<M> for Preview {
                     {
                         break;
                     }
-                    block(pad, y, cover, height, self.fill);
+                    let round = corner(cover, height);
+                    block(pad, y, cover, height, round, self.fill);
                     let start = y + ((height - 36. * scale) * 0.5).max(0.);
                     block(
                         x,
                         start,
                         w * [0.5, 0.66, 0.41][i % 3],
                         13. * scale,
+                        0.,
                         self.ink,
                     );
                     block(
@@ -199,6 +204,7 @@ impl<M> canvas::Program<M> for Preview {
                         start + 25. * scale,
                         w * 0.36,
                         9. * scale,
+                        0.,
                         self.fill,
                     );
                 }
@@ -206,23 +212,25 @@ impl<M> canvas::Program<M> for Preview {
             Page::Collections => {
                 let cards = Cards::new(&self.kit, bounds.width);
                 let (size, cover) = (cards.size, cards.cover);
-                let pad = self.kit.px(space::GAP);
-                let words = size.width - cover.width - 2. * pad;
+                let (inset, pad) = (cards.inset, self.kit.px(space::GAP));
+                let words = size.width - cover.width - 2. * inset - pad;
                 let across = size.width + cards.gap;
                 let down = size.height + cards.gap;
                 let rows = (bounds.height / down).ceil().min(12.) as usize;
                 for i in 0..rows * cards.columns {
                     let x = (i % cards.columns) as f32 * across;
                     let y = (i / cards.columns) as f32 * down;
-                    block(x, y, size.width, size.height, tone::PANEL);
-                    block(x, y, cover.width, size.height, self.fill);
+                    block(x, y, size.width, size.height, 0., tone::PANEL);
+                    let (x, y) = (x + inset, y + inset);
+                    let round = picture::corner(cover);
+                    block(x, y, cover.width, cover.height, round, self.fill);
                     let x = x + cover.width + pad;
                     // The name, and below it how many titles there are.
                     let name = words * [0.62, 0.48, 0.7][i % 3];
-                    let (top, line) = (y + pad + 5. * scale, 13. * scale);
-                    block(x, top, name, line, self.ink);
+                    let (top, line) = (y + 5. * scale, 13. * scale);
+                    block(x, top, name, line, 0., self.ink);
                     let (top, line) = (top + 26. * scale, 9. * scale);
-                    block(x, top, words * 0.36, line, self.fill);
+                    block(x, top, words * 0.36, line, 0., self.fill);
                 }
             }
             Page::Home | Page::Browse(_) => {
@@ -269,7 +277,8 @@ impl<M> canvas::Program<M> for Preview {
                         break;
                     }
                     if home {
-                        block(0., top, 165. * scale, 14. * scale, self.ink);
+                        let (width, line) = (165. * scale, 14. * scale);
+                        block(0., top, width, line, 0., self.ink);
                     }
                     // Browse centers the full row, including the poster effect
                     // margins. The first Home poster aligns with the heading.
@@ -289,12 +298,13 @@ impl<M> canvas::Program<M> for Preview {
                             let poster = (76. * scale).min(width * 0.25);
                             let label = x + pad + poster + 14. * scale;
                             let available = (x + width - pad - label).max(0.);
-                            block(x, y, width, art, self.fill);
+                            block(x, y, width, art, self.corner, self.fill);
                             block(
                                 x + pad,
                                 y + art - 30. * scale,
                                 poster,
                                 poster * 1.5,
+                                corner(poster, poster * 1.5),
                                 self.ink,
                             );
                             block(
@@ -302,6 +312,7 @@ impl<M> canvas::Program<M> for Preview {
                                 y + art + 20. * scale,
                                 available * title_width,
                                 15. * scale,
+                                0.,
                                 self.ink,
                             );
                             block(
@@ -309,6 +320,7 @@ impl<M> canvas::Program<M> for Preview {
                                 y + art + 50. * scale,
                                 available * 0.56,
                                 10. * scale,
+                                0.,
                                 self.fill,
                             );
                             if !first {
@@ -322,6 +334,7 @@ impl<M> canvas::Program<M> for Preview {
                                                 * scale,
                                         (width - 2. * pad) * fraction,
                                         10. * scale,
+                                        0.,
                                         self.fill,
                                     );
                                 }
@@ -335,12 +348,13 @@ impl<M> canvas::Program<M> for Preview {
                             } else {
                                 self.poster_top
                             };
-                            block(x, y, w, art, self.fill);
+                            block(x, y, w, art, self.corner, self.fill);
                             block(
                                 x,
                                 y + art + 12. * scale,
                                 w * title_width,
                                 12. * scale,
+                                0.,
                                 self.ink,
                             );
                             block(
@@ -348,6 +362,7 @@ impl<M> canvas::Program<M> for Preview {
                                 y + art + 35. * scale,
                                 w * 0.42,
                                 9. * scale,
+                                0.,
                                 self.fill,
                             );
                         }

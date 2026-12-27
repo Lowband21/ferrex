@@ -12,10 +12,6 @@ pub mod poster {
     /// Base height of a poster/media card in pixels
     pub const BASE_HEIGHT: f32 = 300.0;
 
-    /// Corner radius for poster/media card corners in pixels. Artwork is
-    /// square like everything on the desktop.
-    pub const CORNER_RADIUS: f32 = 0.0;
-
     /// Side of the play button in the middle of a poster, as a share of the
     /// poster's height. `poster.wgsl` draws it in the same size.
     pub const PLAY_BUTTON_SIDE: f32 = 0.16;
@@ -292,6 +288,8 @@ pub mod header {
 /// Helper functions for layout calculations
 pub mod calculations {
     use super::{animation, grid, poster};
+    use ferrex_player_kit::picture;
+    use iced::Size;
 
     /// Runtime-computed layout values for current scale
     ///
@@ -333,7 +331,8 @@ pub mod calculations {
         pub h_animation_padding: f32,
         /// Vertical animation padding (for hover effects)
         pub v_animation_padding: f32,
-        /// Scaled corner radius for poster cards
+        /// How round a cover is in the grids and rows, posters and wide cards
+        /// alike
         pub corner_radius: f32,
         /// Gap between poster columns (scaled)
         pub poster_gap: f32,
@@ -364,10 +363,11 @@ pub mod calculations {
             let corner_radius = design
                 .filter(|d| d.platform == ferrex_design::Platform::Desktop)
                 .and_then(|d| d.dimension("media.poster.cornerRadius"))
-                .unwrap_or_else(|| {
-                    dimension("poster.corner_radius", poster::CORNER_RADIUS)
-                })
-                * scale;
+                .or_else(|| design?.dimension("poster.corner_radius"))
+                .map_or_else(
+                    || picture::corner(Size::new(poster_width, poster_height)),
+                    |corner| corner * scale,
+                );
             let poster_gap = dimension("poster.gap", poster_gap) * scale;
 
             // Match the TOTAL_CARD_HEIGHT calculation: BASE_HEIGHT + TEXT_AREA_HEIGHT + 5.0
@@ -568,6 +568,17 @@ mod tests {
             extract_f32_const(shader_src, "TEXT_ZONE_HEIGHT"),
             poster::SHADER_TEXT_ZONE_HEIGHT
         );
+    }
+
+    #[test]
+    fn covers_are_round_in_proportion_to_their_size() {
+        let corner = |scale| {
+            ScaledLayout::new(scale, grid::EFFECTIVE_SPACING).corner_radius
+        };
+        assert_eq!(corner(1.0), 6.0);
+        assert_eq!(corner(1.5), 9.0);
+        // Small ones stay round for the eye.
+        assert_eq!(corner(0.4), 3.0);
     }
 
     #[test]

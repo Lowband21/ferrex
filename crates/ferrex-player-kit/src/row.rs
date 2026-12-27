@@ -175,7 +175,7 @@ impl<'a, Message: Clone + 'static> From<Ruled<'a, Message>>
                 .then(|| Mark::new(Side::Left, kit.px(3.0), kit.mark())),
             progress,
             text: Some(kit.ink(Ink::Text)),
-            sunk: false,
+            ..Paint::default()
         };
         let padding = row.padding.unwrap_or_else(|| kit.pad(0.0, space::EDGE));
         let least = kit.px(row.height);

@@ -1,8 +1,10 @@
 use super::*;
 use crate::domains::ui::theme;
 use ferrex_model::{ImageRequest, ImageSize};
+use ferrex_player_kit::picture;
 use iced::{
-    ContentFit, Element, Rectangle,
+    ContentFit, Element, Rectangle, Size,
+    border::Radius,
     widget::{button, column, container, image, text},
 };
 
@@ -197,15 +199,16 @@ fn dimensions(handle: &Handle) -> Option<(u32, u32)> {
 pub(crate) fn card_image<'a>(
     handle: Handle,
     crop: Option<ArtworkCrop>,
-    width: f32,
-    height: f32,
+    size: Size,
+    corners: impl Into<Radius>,
 ) -> Element<'a, UiMessage> {
     let pixels =
         crop.and_then(|crop| dimensions(&handle).map(|size| (crop, size)));
     let mut widget = image(handle)
-        .width(width)
-        .height(height)
-        .content_fit(ContentFit::Cover);
+        .width(size.width)
+        .height(size.height)
+        .content_fit(ContentFit::Cover)
+        .border_radius(corners);
     if let Some((crop, (w, h))) = pixels {
         widget = widget.crop(Rectangle {
             x: u32::from(crop.x) * w / 10000,
@@ -227,8 +230,10 @@ pub(super) fn artwork_image<'a>(
     let handle = preview.or_else(|| {
         iid.zip(size).and_then(|(iid, size)| handle_for(iid, size))
     });
+    let place = Size::new(width, height);
+    let corner = picture::corner(place);
     if let Some(handle) = handle {
-        return card_image(handle, Some(crop), width, height);
+        return card_image(handle, Some(crop), place, corner);
     }
     let placeholder: Element<'a, UiMessage> = if width < 80.0 || iid.is_none() {
         text(lucide_icons::Icon::Image.unicode())
@@ -249,7 +254,7 @@ pub(super) fn artwork_image<'a>(
     container(placeholder)
         .center_x(width)
         .center_y(height)
-        .style(theme::Container::HeaderAccent.style())
+        .style(theme::cover(corner))
         .into()
 }
 pub(super) struct Preview {

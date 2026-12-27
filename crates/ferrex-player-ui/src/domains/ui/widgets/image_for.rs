@@ -115,7 +115,8 @@ pub struct ImageFor {
     /// `None` means "no known image" and will render only a placeholder.
     iid: Option<Uuid>,
     request_size: ImageSize,
-    radius: f32,
+    /// Without one it has the corner of a cover of its size.
+    radius: Option<f32>,
     width: Length,
     height: Length,
     placeholder_icon: Icon,
@@ -221,7 +222,7 @@ impl ImageFor {
             media_id,
             iid: None,
             request_size: ImageSize::poster(),
-            radius: poster::CORNER_RADIUS,
+            radius: None,
             width: Length::Fixed(poster::BASE_WIDTH),
             height: Length::Fixed(poster::BASE_HEIGHT),
             // Might want to use a different default icon
@@ -326,9 +327,9 @@ impl ImageFor {
         self
     }
 
-    /// Set the corner radius
+    /// Set the corner radius. A cover follows its size without it.
     pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
+        self.radius = Some(radius);
         self
     }
 
@@ -706,7 +707,7 @@ mod tests {
         let build = |hash: u64| {
             loading_placeholder_poster(
                 AnimatedPosterBounds::new(120.0, 180.0),
-                4.0,
+                None,
                 None,
                 hash,
                 None,
@@ -1223,7 +1224,7 @@ fn create_shader_from_cached<'a>(
 )]
 fn create_loading_placeholder<'a>(
     bounds: AnimatedPosterBounds,
-    radius: f32,
+    radius: Option<f32>,
     theme_color: Option<Color>,
     instance_hash: u64,
     instance_key: Option<PosterInstanceKey>,
@@ -1263,7 +1264,7 @@ fn create_loading_placeholder<'a>(
 #[allow(clippy::too_many_arguments)]
 fn loading_placeholder_poster(
     bounds: AnimatedPosterBounds,
-    radius: f32,
+    radius: Option<f32>,
     theme_color: Option<Color>,
     instance_hash: u64,
     instance_key: Option<PosterInstanceKey>,

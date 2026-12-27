@@ -4,6 +4,7 @@ use crate::domains::ui::{
     messages::UiMessage, theme::MediaServerTheme,
     widgets::keyboard_action::media_card,
 };
+use ferrex_player_kit::picture;
 use iced::{
     Color, Element, Font, Length, Rectangle, Size,
     advanced::{
@@ -168,7 +169,8 @@ pub(crate) fn poster<'a>(
             },
             ..Default::default()
         });
-    media_card(card(caption.into()), open, scale, id, Some(menu))
+    let corner = picture::corner(Size::new(width, width * 1.5));
+    media_card(card(caption.into()), open, scale, id, Some(menu), corner)
 }
 
 /// Visible lines never exceed the caller's budget. The outer card reserves

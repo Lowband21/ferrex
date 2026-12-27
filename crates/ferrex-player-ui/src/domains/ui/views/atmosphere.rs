@@ -139,6 +139,7 @@ fn poster<'a>(
             sizes.design.as_deref(),
         ),
         caption: false,
+        chosen: false,
     };
     match work.id {
         MediaID::Movie(id) => movie_reference_card_with_layout(

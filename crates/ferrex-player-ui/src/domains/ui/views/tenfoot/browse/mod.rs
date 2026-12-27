@@ -878,10 +878,12 @@ fn media_card<'a>(
     if mode == ViewMode::Posters {
         content
     } else {
+        let art_height =
+            library_surface::view::wide_art_height(geometry, scale);
         components::artwork_action_overlay(
             content,
-            geometry.card_width,
-            library_surface::view::wide_art_height(geometry, scale),
+            iced::Size::new(geometry.card_width, art_height),
+            library_surface::view::corner(state),
             details,
             nav::widget_id(&primary_key),
             focused,

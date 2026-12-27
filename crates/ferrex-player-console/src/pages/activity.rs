@@ -69,8 +69,7 @@ fn stream<'a>(
     kit: &Kit,
     one: &'a Watching,
 ) -> Element<'a, Message> {
-    let size =
-        Size::new(Length::Fixed(kit.px(85.0)), Length::Fixed(kit.px(48.0)));
+    let size = Size::new(kit.px(85.0), kit.px(48.0));
     let picture = artwork(kit, desk.still(one), "", size);
     let ink = if one.converted { Ink::Live } else { Ink::Dim };
     let row = entry(kit, one.title.as_str())

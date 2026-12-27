@@ -8,8 +8,8 @@ use ferrex_player_kit::seam::Seam;
 use ferrex_player_kit::workbench::{inspector_seam, list_seam};
 use ferrex_player_kit::{
     Elide, Icon, Ink, Kit, Type, above, action, artwork, backdrop, bar,
-    decision, entry, footer, icon, label, press, prose, ruled, scroll, space,
-    split, statement, surface, tone,
+    decision, entry, footer, icon, label, picture, press, prose, ruled, scroll,
+    space, split, statement, surface, tone,
 };
 use iced::widget::{Column, Row, column, row};
 use iced::{Alignment, Element, Length, Size};
@@ -100,7 +100,7 @@ fn doubts(app: &Gallery) -> Element<'_, Message> {
         let (name, why) = file;
         let on = app.doubt == index;
         let poster = (index == 0).then(|| app.art.fall[0].clone());
-        let size = Size::new(kit.px(32.0).into(), kit.px(48.0).into());
+        let size = Size::new(kit.px(32.0), kit.px(48.0));
         let row = entry(kit, name)
             .lead(artwork(kit, poster, "", size))
             .detail(why, if on { Ink::Attention } else { Ink::Dim })
@@ -206,9 +206,10 @@ fn compared(app: &Gallery) -> Element<'_, Message> {
             edges: edges.with(Side::Left, tone::SEAM),
             ..Paint::default()
         };
-        let size = Size::new(kit.px(118.0).into(), kit.px(176.0).into());
+        let size = Size::new(kit.px(118.0), kit.px(176.0));
         let poster: Element<'_, Message> = if index == 0 {
-            surface(Paint::well(), icon(kit, Icon::SquarePlay).ink(Ink::Dim))
+            let sign = icon(kit, Icon::SquarePlay).ink(Ink::Dim);
+            surface(Paint::well().round(picture::corner(size)), sign)
                 .width(size.width)
                 .height(size.height)
                 .center()

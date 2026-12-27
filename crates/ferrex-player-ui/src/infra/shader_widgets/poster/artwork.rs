@@ -27,6 +27,8 @@ pub struct ReflectedArtwork {
     /// Height of sharp artwork for Below, width for Beside, in logical pixels.
     pub extent: f32,
     pub blur_radius: f32,
+    /// How round the card is that it fills.
+    pub corner: f32,
     pub fallback: Color,
 }
 
@@ -54,7 +56,7 @@ impl Program<UiMessage> for ReflectedArtwork {
                 self.blur_radius / self.extent.min(cross).max(1.0),
                 0.0,
             ],
-            radius: 0.0,
+            radius: self.corner,
             animation: PosterAnimationType::None,
             load_time: None,
             opacity: 1.0,

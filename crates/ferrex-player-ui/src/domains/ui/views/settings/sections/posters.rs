@@ -12,10 +12,10 @@ use ferrex_model::PosterSize;
 use ferrex_player_kit::{
     Ink, Kit, choice,
     paint::{Edges, Paint},
-    setting, slider, space, statement, surface, switch, tone,
+    picture, setting, slider, space, statement, surface, switch, tone,
 };
 use iced::{
-    Alignment, Element, Length, Padding,
+    Alignment, Element, Length, Size,
     widget::{Column, Row, Space, responsive},
 };
 
@@ -124,22 +124,19 @@ fn quality<'a>(
     changed(row, (now != usual).then(|| choose(usual))).into()
 }
 
-/// Some posters with the space between them, half as large as life. They run
-/// out of the strip on the right, as in a list that goes on.
+/// Some posters with the space between them, half as large as life.
 fn shelf<'a>(kit: &Kit, gap: f32) -> Element<'a, UiMessage> {
-    let (wide, high) = (kit.px(44.0), kit.px(66.0));
+    let poster = Size::new(kit.px(44.0), kit.px(66.0));
     let gap = kit.px(gap / 2.0);
+    let paint = Paint::fill(tone::RAISED)
+        .edges(Edges::all(tone::SEAM_STRONG))
+        .round(picture::corner(poster));
     let posters = responsive(move |room| {
-        let count = (room.width / (wide + gap)).ceil() as usize;
-        let posters = (0..count).map(|at| {
-            let end = at as f32 * (wide + gap) + wide;
-            let mut edges = Edges::all(tone::SEAM_STRONG);
-            if end > room.width {
-                edges.right = None;
-            }
-            surface(Paint::fill(tone::RAISED).edges(edges), Space::new())
-                .width(wide)
-                .height(high)
+        let count = ((room.width + gap) / (poster.width + gap)).floor();
+        let posters = (0..count as usize).map(|_| {
+            surface(paint, Space::new())
+                .width(poster.width)
+                .height(poster.height)
                 .into()
         });
         Row::with_children(posters).spacing(gap).into()
@@ -147,8 +144,7 @@ fn shelf<'a>(kit: &Kit, gap: f32) -> Element<'a, UiMessage> {
     surface(Paint::fill(tone::CANVAS), posters)
         .width(Length::Fill)
         .height(kit.px(82.0))
-        .padding(Padding::new(kit.px(space::SMALL)).right(0.0))
-        .clip()
+        .padding(kit.px(space::SMALL))
         .into()
 }
 

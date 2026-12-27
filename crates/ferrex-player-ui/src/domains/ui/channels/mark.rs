@@ -2,7 +2,8 @@
 //! title-based colour assignment as Android and iOS, including non-ASCII titles.
 use ferrex_player_kit::Kit;
 use iced::{
-    Color, Element, Length, Point, Theme,
+    Color, Element, Length, Point, Size, Theme,
+    border::{self, Radius},
     font::Weight,
     widget::{canvas, container, stack, text},
 };
@@ -57,11 +58,14 @@ fn initials(title: &str) -> String {
         .collect()
 }
 
+/// It stands for the cover of a channel, with the corners of one.
 pub(crate) fn mark<'a, M: 'a>(
     title: &str,
-    width: f32,
-    height: f32,
+    size: Size,
+    corners: impl Into<Radius>,
 ) -> Element<'a, M> {
+    let Size { width, height } = size;
+    let corners = corners.into();
     let ink = tint(title);
     let edge = width.min(height);
     let base = Color::from_rgb8(17, 33, 42);
@@ -87,6 +91,7 @@ pub(crate) fn mark<'a, M: 'a>(
     .height(height)
     .clip(true)
     .style(move |_| container::Style {
+        border: border::rounded(corners),
         background: Some(
             iced::gradient::Linear::new(iced::Radians::PI * 0.72)
                 .add_stop(0.0, base)

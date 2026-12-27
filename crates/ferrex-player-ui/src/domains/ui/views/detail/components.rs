@@ -32,9 +32,9 @@ use super::{
 };
 use ferrex_core::player_prelude::Priority;
 use ferrex_model::ImageSize;
-use ferrex_player_kit::tone;
+use ferrex_player_kit::{picture, tone};
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Shadow, Theme,
+    Alignment, Background, Border, Color, Element, Length, Shadow, Size, Theme,
     Vector, alignment,
     widget::{
         Column, Row, Space, Stack, button, column, container, mouse_area, row,
@@ -2848,6 +2848,11 @@ fn rail_art_layout(
     }
 }
 
+/// How round the picture of a card is.
+fn rail_art_corner(metrics: DetailRailMetrics) -> f32 {
+    picture::corner(Size::new(metrics.art_width, metrics.art_height))
+}
+
 fn media_rail_item_meta(item: &DetailMediaRailItem) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(meta) = item
@@ -2962,6 +2967,7 @@ fn media_rail_card_content(
             // Mark the selected artwork itself. A border around the whole
             // card would run through the caption and progress track.
             let width = sizes.scale(2.);
+            let corner = rail_art_corner(metrics);
             iced::widget::stack![
                 image,
                 container(Space::new())
@@ -2971,7 +2977,7 @@ fn media_rail_card_content(
                         border: Border {
                             color: theme.palette().primary,
                             width,
-                            ..Default::default()
+                            radius: corner.into(),
                         },
                         ..Default::default()
                     })
@@ -3103,6 +3109,7 @@ fn view_media_rail_item(
             plan.scale,
             format!("rail-{}-{}", rail.stable_key, item.stable_id),
             None,
+            rail_art_corner(metrics),
         )
     } else {
         content

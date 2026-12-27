@@ -1,6 +1,6 @@
-//! What a square surface draws: a tone, lines along its edges, a mark in the
-//! accent and the shadow of a well. Corners are square everywhere, so nothing
-//! here takes a radius.
+//! What a surface draws: a tone, lines along its edges, a mark in the accent
+//! and the shadow of a well. Its corners are square, unless it holds the
+//! picture of a title or a person, see [`crate::picture::corner`].
 
 use crate::color::{mix, veil};
 use crate::tokens::{Kit, tone};
@@ -149,6 +149,8 @@ pub struct Paint {
     pub sunk: bool,
     /// The color of text and signs that name none themselves.
     pub text: Option<Color>,
+    /// How round it is, see [`crate::picture::corner`].
+    pub corner: f32,
 }
 
 impl Paint {
@@ -207,7 +209,16 @@ impl Paint {
         }
     }
 
+    /// Gives it the corners of a cover, see [`crate::picture::corner`].
+    #[must_use]
+    pub fn round(self, corner: f32) -> Self {
+        Self { corner, ..self }
+    }
+
     pub(crate) fn draw(&self, renderer: &mut Renderer, bounds: Rectangle) {
+        if self.corner > 0.0 {
+            return self.draw_round(renderer, bounds);
+        }
         if let Some(color) = self.fill {
             quad(renderer, bounds, color);
         }
@@ -233,6 +244,26 @@ impl Paint {
         for mark in [self.progress, self.mark].into_iter().flatten() {
             mark.draw(renderer, bounds);
         }
+    }
+
+    /// One shape with a line all around. Strips along its sides, which make
+    /// up the lines, marks and shadows of a square surface, would stick out
+    /// of its corners.
+    fn draw_round(&self, renderer: &mut Renderer, bounds: Rectangle) {
+        let line = self.edges.top;
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds,
+                border: Border {
+                    color: line.unwrap_or(Color::TRANSPARENT),
+                    width: if line.is_some() { 1.0 } else { 0.0 },
+                    radius: self.corner.into(),
+                },
+                snap: true,
+                ..renderer::Quad::default()
+            },
+            self.fill.unwrap_or(Color::TRANSPARENT),
+        );
     }
 }
 
@@ -263,13 +294,24 @@ pub(crate) fn outline(
     width: f32,
     color: Color,
 ) {
+    outline_round(renderer, bounds, width, color, 0.0);
+}
+
+/// The same around a cover, whose corners it follows.
+pub(crate) fn outline_round(
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    width: f32,
+    color: Color,
+    corner: f32,
+) {
     renderer.fill_quad(
         renderer::Quad {
             bounds,
             border: Border {
                 color,
                 width,
-                ..Border::default()
+                radius: corner.into(),
             },
             snap: true,
             ..renderer::Quad::default()
@@ -308,9 +350,20 @@ pub(crate) fn strip(bounds: Rectangle, side: Side, width: f32) -> Rectangle {
 /// Where the keyboard is. The line is drawn inside the bounds, because square
 /// neighbours touch, and a dark line within it keeps it visible on any fill.
 pub(crate) fn ring(renderer: &mut Renderer, bounds: Rectangle, kit: &Kit) {
+    ring_round(renderer, bounds, kit, 0.0);
+}
+
+/// The same around a cover, whose corners it follows.
+pub(crate) fn ring_round(
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    kit: &Kit,
+    corner: f32,
+) {
     let width = kit.px(2.0);
-    outline(renderer, bounds, width, kit.mark());
-    outline(renderer, bounds.shrink(width), 1.0, tone::CANVAS);
+    outline_round(renderer, bounds, width, kit.mark(), corner);
+    let (bounds, corner) = (bounds.shrink(width), (corner - width).max(0.0));
+    outline_round(renderer, bounds, 1.0, tone::CANVAS, corner);
 }
 
 /// The shadow that falls into a well, strongest below its upper edge.

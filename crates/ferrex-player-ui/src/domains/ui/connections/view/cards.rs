@@ -1,7 +1,11 @@
 use super::*;
 use crate::domains::ui::widgets::image_for;
 use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
-use iced::widget::{column, image, mouse_area, stack};
+use ferrex_player_kit::picture;
+use iced::{
+    Size,
+    widget::{column, image, mouse_area, stack},
+};
 
 fn image_size(state: &State, id: MediaID) -> ImageSize {
     if matches!(id, MediaID::Episode(_)) {
@@ -95,6 +99,13 @@ fn monogram<'a>(item: &Card, s: f32) -> Element<'a, UiMessage> {
         .into()
 }
 
+/// A cover without a picture, or the back of one.
+fn cover_plate(selected: bool, corner: f32) -> container::Style {
+    let mut style = plate(selected);
+    style.border.radius = corner.into();
+    style
+}
+
 fn fraction(p: &Panel, item: &Card) -> f32 {
     if let Some((time, Motion::Turn { control, opening })) = p.motion
         && item.turn == Some(control)
@@ -163,6 +174,7 @@ fn poster<'a>(
     let episode = matches!(link.media_id, MediaID::Episode(_));
     let width = layout.width(state, link, s) * s;
     let height = width * if episode { 9. / 16. } else { 1.5 };
+    let corner = picture::corner(Size::new(width, height));
     let t = fraction(p, item);
     let panel_width = width * (std::f32::consts::PI * t).cos().abs().max(0.015);
     let size = image_size(state, link.media_id);
@@ -206,7 +218,8 @@ fn poster<'a>(
                 image(handle)
                     .width(panel_width)
                     .height(height)
-                    .content_fit(iced::ContentFit::Fill),
+                    .content_fit(iced::ContentFit::Fill)
+                    .border_radius(corner),
                 container(mark)
                     .center_x(panel_width)
                     .height(height)
@@ -228,6 +241,7 @@ fn poster<'a>(
                                 .add_stop(1., tone::CANVAS)
                                 .into()
                         ),
+                        border: iced::border::rounded(corner),
                         ..Default::default()
                     }),
             ]
@@ -237,7 +251,7 @@ fn poster<'a>(
                 .center_x(panel_width)
                 .center_y(height)
                 .clip(true)
-                .style(|_| plate(true))
+                .style(move |_| cover_plate(true, corner))
                 .into()
         }
     } else {
@@ -251,7 +265,7 @@ fn poster<'a>(
         .center_x(panel_width)
         .center_y(height)
         .clip(true)
-        .style(|_| plate(false))
+        .style(move |_| cover_plate(false, corner))
         .into()
     };
     let centered = container(face).center_x(width).center_y(height);

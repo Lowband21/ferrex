@@ -486,8 +486,10 @@ impl<'a> Desk<'a> {
         let (kit, editor) = (&self.kit, self.editor);
         let iid = choice.iid;
         let chosen = self.source() == Some(&ArtworkSelection::Existing { iid });
-        // Its edges lie around the picture.
-        let inside = (width - 2.0).max(0.0);
+        // The round corners of the picture need some of the card around them,
+        // and the lines of the card lie around all of it.
+        let inset = kit.px(space::SMALL) + 1.0;
+        let inside = (width - 2.0 * inset).max(0.0);
         let picture = artwork_image(
             Some(iid),
             Some(choice.category.image_size()),
@@ -503,16 +505,16 @@ impl<'a> Desk<'a> {
             .push(check)
             .push(name.lines(2).fill())
             .spacing(kit.px(space::TINY))
-            .padding(kit.px(space::SMALL))
             // As high as two lines, so that all cards are alike.
-            .height(kit.px(2.0 * 18.0 + 2.0 * space::SMALL));
+            .height(kit.px(2.0 * 18.0));
+        let content = column![picture, name].spacing(kit.px(space::SMALL));
         let select = Message::Select(CandidateSelection {
             request,
             visit: editor.visit,
             variant: editor.variant,
             iid,
         });
-        let card = press(kit, column![picture, name], |status| {
+        let card = press(kit, content, |status| {
             let fill = if status.pressed {
                 tone::PRESSED
             } else if status.hovered {
@@ -522,12 +524,12 @@ impl<'a> Desk<'a> {
             };
             Paint::fill(fill).edges(Edges::all(tone::SEAM))
         })
-        .padding(1.0)
+        .padding(inset)
         .width(width)
         .align_y(Alignment::Start)
         .named(choice.title.as_str())
         .id(Id::from(format!("artwork-candidate:{request}:{iid}")))
         .on_press(select.into());
-        framed(kit, chosen, card)
+        framed(kit, chosen, 0.0, card)
     }
 }

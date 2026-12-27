@@ -27,7 +27,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, Priority};
-use ferrex_player_kit::word;
+use ferrex_player_kit::{picture::corner, word};
 use ferrex_presentation::{
     couch_detail::{CouchFocus, CouchRow},
     detail_page::SectionKind,
@@ -811,6 +811,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
 }
 
 /// A picture with its focus ring over it, so the text under it never shifts.
+/// The ring is as round as the picture.
 fn picture<'a>(
     draw: &Draw<'a>,
     image: Element<'a, UiMessage>,
@@ -820,6 +821,7 @@ fn picture<'a>(
     size: (f32, f32),
 ) -> Element<'a, UiMessage> {
     let mut border = draw.ring(focused);
+    border.radius = corner(size.into()).into();
     if selected && !focused {
         border.color = SIGNAL.scale_alpha(0.55);
         border.width = draw.m.px(1.0);
@@ -876,9 +878,11 @@ fn episode<'a>(
         )
     } else if card.progress > 0.0 {
         Some(
+            // It ends where the round corners begin.
             container(line(card.progress, m.px(3.0), PRIMARY, SIGNAL))
                 .width(size.0)
                 .align_bottom(size.1)
+                .padding([0.0, corner(size.into())])
                 .into(),
         )
     } else {

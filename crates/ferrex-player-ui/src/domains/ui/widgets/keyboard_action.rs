@@ -23,19 +23,23 @@ pub(crate) fn media_action<'a>(
     id: impl Into<Id>,
     menu: Option<DesktopMenu>,
 ) -> Element<'a, UiMessage> {
-    artwork_action(content, message, scale, id, Ring::Inside, binding(menu))
+    let ring = Ring::Inside { corner: 0.0 };
+    artwork_action(content, message, scale, id, ring, binding(menu))
 }
 
 /// A card of the desktop, remembered in the same way. Its caption lies flush
-/// with its artwork, so the ring goes around both.
+/// with its artwork, so the ring goes around both and follows the corner of
+/// the cover.
 pub(crate) fn media_card<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     message: UiMessage,
     scale: f32,
     id: impl Into<Id>,
     menu: Option<DesktopMenu>,
+    corner: f32,
 ) -> Element<'a, UiMessage> {
-    artwork_action(content, message, scale, id, Ring::Around, binding(menu))
+    let ring = Ring::Around { corner };
+    artwork_action(content, message, scale, id, ring, binding(menu))
 }
 
 fn binding(menu: Option<DesktopMenu>) -> ArtworkBinding<UiMessage> {
@@ -56,7 +60,18 @@ pub(crate) fn couch_action<'a, Message: Clone + 'a + 'static>(
     scale: f32,
     id: impl Into<Id>,
 ) -> Element<'a, Message> {
-    let ring = couch_ring(crate::infra::theme::accent(), 0.0);
+    couch_cover(content, message, scale, id, 0.0)
+}
+
+/// The same on the frame of a cover, which is as round as it says.
+pub(crate) fn couch_cover<'a, Message: Clone + 'a + 'static>(
+    content: impl Into<Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: impl Into<Id>,
+    corner: f32,
+) -> Element<'a, Message> {
+    let ring = couch_ring(crate::infra::theme::accent(), 0.0, corner);
     keyboard_action_with_ring(content, message, scale, id, ring)
 }
 
@@ -68,14 +83,15 @@ pub(crate) fn couch_action_with_ring<'a, Message: Clone + 'a + 'static>(
     id: impl Into<Id>,
     color: Color,
 ) -> Element<'a, Message> {
-    let ring = couch_ring(color, 1.0);
+    let ring = couch_ring(color, 1.0, 0.0);
     keyboard_action_with_ring(content, message, scale, id, ring)
 }
 
-fn couch_ring(color: Color, inset: f32) -> Ring {
+fn couch_ring(color: Color, inset: f32, corner: f32) -> Ring {
     Ring::Outline(FocusOutline {
         color,
         width: 2.0,
         inset,
+        corner,
     })
 }

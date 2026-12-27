@@ -9,12 +9,16 @@ use crate::{
     domains::ui::{
         messages::UiMessage,
         theme,
-        widgets::keyboard_action::{couch_action, keyboard_action_with_id},
+        widgets::keyboard_action::{
+            Ring, couch_cover, keyboard_action_with_ring,
+        },
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
+use ferrex_player_kit::picture;
 use iced::{
-    Alignment, Border, Color, Element, Font, Length, Padding,
+    Alignment, Border, Color, Element, Font, Length, Padding, Size,
+    border::Radius,
     font::Weight,
     widget::{
         Id, Space, button, column, container, pin, progress_bar, row, stack,
@@ -37,27 +41,30 @@ pub enum Layout {
 
 impl Layout {
     /// Approved logical baseline, scaled by the app's existing SizeProvider.
-    pub fn size(self, sizes: &SizeProvider) -> iced::Size {
+    pub fn size(self, sizes: &SizeProvider) -> Size {
         let (width, height) = match self {
             Self::Desktop => (424.0, 190.0),
             Self::TenFoot => (180.0, 328.0),
         };
-        iced::Size::new(sizes.scale(width), sizes.scale(height))
+        Size::new(sizes.scale(width), sizes.scale(height))
     }
 
-    /// Gives a part of the card its place for the keyboard.
+    /// Gives a part of the card its place for the keyboard. Its ring is as
+    /// round as that part.
     fn action<'a>(
         self,
         content: impl Into<Element<'a, UiMessage>>,
         message: UiMessage,
         scale: f32,
         id: Id,
+        corner: f32,
     ) -> Element<'a, UiMessage> {
         match self {
             Self::Desktop => {
-                keyboard_action_with_id(content, message, scale, id)
+                let ring = Ring::Inside { corner };
+                keyboard_action_with_ring(content, message, scale, id, ring)
             }
-            Self::TenFoot => couch_action(content, message, scale, id),
+            Self::TenFoot => couch_cover(content, message, scale, id, corner),
         }
     }
 }
@@ -84,12 +91,16 @@ pub struct Artwork {
 }
 
 impl Artwork {
-    fn image<'a>(&self, width: f32, height: f32) -> Element<'a, UiMessage> {
+    fn image<'a>(
+        &self,
+        size: Size,
+        corners: impl Into<Radius>,
+    ) -> Element<'a, UiMessage> {
         super::super::artwork::card_image(
             self.handle.clone(),
             self.crop,
-            width,
-            height,
+            size,
+            corners,
         )
     }
 }
@@ -194,6 +205,8 @@ pub struct Props<'a> {
     pub open: Option<UiMessage>,
     pub playback: Option<UiMessage>,
     pub focus: Focus,
+    /// How round the card is, as the cards beside it.
+    pub corner: f32,
 }
 
 /// The current episode keeps its series and episode coordinates even before
@@ -299,11 +312,12 @@ fn caption<'a>(
 pub fn view_continue<'a>(
     props: Props<'a>,
     artwork: Vec<Artwork>,
-    size: iced::Size,
+    size: Size,
     sizes: &SizeProvider,
     surfaces: SurfaceTokens,
 ) -> Element<'a, UiMessage> {
     let scale = sizes.scale;
+    let corner = surfaces.card_radius(props.corner);
     let ink = surfaces.background(INK);
     let wide_height = (size.width * 0.41).clamp(130.0 * scale, 220.0 * scale);
     let body_height = (size.height - 48.0 * scale).max(1.0);
@@ -332,8 +346,8 @@ pub fn view_continue<'a>(
     let mut art = stack![collage(
         artwork,
         props.content.title,
-        size.width,
-        art_height,
+        Size::new(size.width, art_height),
+        corner,
         ink,
         scale
     )];
@@ -350,7 +364,7 @@ pub fn view_continue<'a>(
                     border: Border {
                         color: surfaces.focus(FOCUS),
                         width: if focused { 3.0 * scale } else { 0.0 },
-                        radius: surfaces.card_radius(0.0).into(),
+                        radius: corner.into(),
                     },
                     ..Default::default()
                 }),
@@ -359,9 +373,8 @@ pub fn view_continue<'a>(
         .height(art_height);
     let art: Element<'a, UiMessage> = match props.open.clone() {
         Some(message) => {
-            props
-                .layout
-                .action(art, message, scale, props.ids.body.clone())
+            let id = props.ids.body.clone();
+            props.layout.action(art, message, scale, id, corner)
         }
         None => container(art).id(props.ids.body.clone()).into(),
     };
@@ -441,21 +454,42 @@ fn caption_line<'a>(
         .into()
 }
 
+/// The corners that the upper part of a card shares with it.
+fn upper(corner: f32) -> Radius {
+    Radius {
+        top_left: corner,
+        top_right: corner,
+        ..Radius::default()
+    }
+}
+
+/// The pictures touch each other and what is below them. Only together they
+/// have the upper corners of the card.
 fn collage<'a>(
     artwork: Vec<Artwork>,
     title: &str,
-    width: f32,
-    height: f32,
+    size: Size,
+    corner: f32,
     ink: Color,
     scale: f32,
 ) -> Element<'a, UiMessage> {
+    let Size { width, height } = size;
+    let upper = upper(corner);
     let count = artwork.len();
     if count == 0 {
-        return crate::domains::ui::channels::mark::mark(title, width, height);
+        return crate::domains::ui::channels::mark::mark(title, size, upper);
     }
     let mut tiles = row![];
-    for art in artwork {
-        tiles = tiles.push(art.image(width / count as f32, height));
+    for (index, art) in artwork.into_iter().enumerate() {
+        let mut corners = Radius::default();
+        if index == 0 {
+            corners.top_left = corner;
+        }
+        if index + 1 == count {
+            corners.top_right = corner;
+        }
+        let size = Size::new(width / count as f32, height);
+        tiles = tiles.push(art.image(size, corners));
     }
     let mut layers = stack![
         container(tiles)
@@ -463,6 +497,10 @@ fn collage<'a>(
             .height(height)
             .style(move |_| container::Style {
                 background: Some(ink.into()),
+                border: Border {
+                    radius: upper,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
     ];
@@ -519,13 +557,15 @@ pub fn view<'a>(
     let s = sizes.scale;
     let body_height = size.height - 48.0 * s;
     let portrait = |width: f32, height: f32| -> Element<'a, UiMessage> {
+        let size = Size::new(width, height);
+        let corner = picture::corner(size);
         if let Some(art) = &artwork {
-            art.image(width, height)
+            art.image(size, corner)
         } else {
             crate::domains::ui::channels::mark::mark(
                 props.content.title,
-                width,
-                height,
+                size,
+                corner,
             )
         }
     };
@@ -565,7 +605,7 @@ pub fn view<'a>(
 fn frame<'a>(
     props: Props<'a>,
     body: Element<'a, UiMessage>,
-    size: iced::Size,
+    size: Size,
     wide: bool,
     sizes: &SizeProvider,
     surfaces: SurfaceTokens,
@@ -575,6 +615,7 @@ fn frame<'a>(
     let primary = surfaces.primary(PRIMARY);
     let focus = props.focus;
     let focus_color = surfaces.focus(FOCUS);
+    let corner = surfaces.card_radius(props.corner);
     let button = button(body)
         .width(size.width)
         .height(body_height)
@@ -585,12 +626,13 @@ fn frame<'a>(
             text_color: primary,
             background: matches!(status, button::Status::Hovered)
                 .then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.06).into()),
+            border: iced::border::rounded(upper(corner)),
             ..Default::default()
         });
     let body: Element<'a, UiMessage> = if wide {
         button.into()
     } else if let Some(open) = props.open {
-        props.layout.action(button, open, s, props.ids.body)
+        props.layout.action(button, open, s, props.ids.body, corner)
     } else {
         container(button).id(props.ids.body).into()
     };
@@ -634,7 +676,7 @@ fn frame<'a>(
                 } else {
                     s
                 },
-                radius: surfaces.card_radius(0.0).into(),
+                radius: corner.into(),
             },
             ..Default::default()
         })
@@ -726,7 +768,7 @@ fn playback<'a>(
             container(control).height(height).center_y(height).into()
         }
     };
-    let control = layout.action(control, playback, scale, id);
+    let control = layout.action(control, playback, scale, id, 0.0);
     container(control)
         .width(Length::Fill)
         .height(height)

@@ -922,6 +922,7 @@ fn native_alignment_and_poster_radius_preview() {
                 PosterCardLayout {
                     geometry: layout,
                     caption: false,
+                    chosen: false,
                 },
             );
             specimens = specimens.push(

@@ -17,7 +17,8 @@ pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, id, Ring::Inside, None)
+    let ring = Ring::Inside { corner: 0.0 };
+    keyboard_action_inner(content, message, scale, id, ring, None)
 }
 
 /// A ring that a control chooses itself, as on television.
@@ -29,6 +30,8 @@ pub struct FocusOutline {
     pub width: f32,
     /// How far inside the control it lies, in logical pixels.
     pub inset: f32,
+    /// How round it is, see [`crate::picture::corner`].
+    pub corner: f32,
 }
 
 impl FocusOutline {
@@ -45,7 +48,7 @@ impl FocusOutline {
                 border: iced::Border {
                     color: self.color,
                     width: self.width * scale,
-                    ..Default::default()
+                    radius: self.corner.into(),
                 },
                 ..Default::default()
             },
@@ -58,9 +61,15 @@ impl FocusOutline {
 #[derive(Debug, Clone, Copy)]
 pub enum Ring {
     /// Inside the control, as everywhere in this crate.
-    Inside,
+    Inside {
+        /// How round the control is, see [`FocusOutline::corner`].
+        corner: f32,
+    },
     /// In the gutter around it, for artwork whose caption lies flush with it.
-    Around,
+    Around {
+        /// How round the artwork is.
+        corner: f32,
+    },
     /// As the control itself wants it.
     Outline(FocusOutline),
 }
@@ -392,9 +401,14 @@ impl<Message: Clone + 'static>
         let kit = Kit::new(self.scale);
         let bounds = layout.bounds();
         match self.ring {
-            Ring::Inside => paint::ring(renderer, bounds, &kit),
-            Ring::Around => {
-                paint::ring(renderer, bounds.expand(kit.px(4.0)), &kit);
+            Ring::Inside { corner } => {
+                paint::ring_round(renderer, bounds, &kit, corner);
+            }
+            Ring::Around { corner } => {
+                let gap = kit.px(4.0);
+                // Around a square it stays square.
+                let corner = if corner > 0.0 { corner + gap } else { 0.0 };
+                paint::ring_round(renderer, bounds.expand(gap), &kit, corner);
             }
             Ring::Outline(outline) => {
                 outline.draw(renderer, bounds, self.scale)

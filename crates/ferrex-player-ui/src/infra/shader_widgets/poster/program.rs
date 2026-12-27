@@ -19,8 +19,9 @@ use crate::{
     },
 };
 
+use ferrex_player_kit::picture;
 use iced::{
-    Color, Event, Point, Rectangle,
+    Color, Event, Point, Rectangle, Size,
     advanced::mouse,
     widget::{image::Handle, shader::Program},
 };
@@ -33,7 +34,8 @@ pub struct PosterProgram {
     pub id: u64,
     pub menu_target: Option<PosterInstanceKey>,
     pub handle: Handle,
-    pub radius: f32,
+    /// How round it is. Without a radius it follows its size, as every cover.
+    pub radius: Option<f32>,
     pub animation: PosterAnimationType,
     pub load_time: Option<Instant>,
     pub opacity: f32,
@@ -149,12 +151,17 @@ impl Program<UiMessage> for PosterProgram {
         &self,
         state: &Self::State,
         _cursor: mouse::Cursor,
-        _bounds: Rectangle,
+        bounds: Rectangle,
     ) -> Self::Primitive {
         ensure_batch_registration();
 
         // Use mouse position from state instead of cursor
         let mouse_position = state.mouse_position;
+        let radius = self.radius.unwrap_or_else(|| {
+            let (_, [width, height]) =
+                poster_position_and_size(&bounds, self.bounds.as_ref());
+            picture::corner(Size::new(width, height))
+        });
 
         /*
         log::trace!(
@@ -167,7 +174,7 @@ impl Program<UiMessage> for PosterProgram {
             id: self.id,
             handle: self.handle.clone(),
             artwork: [0.0; 4],
-            radius: self.radius,
+            radius,
             animation: self.animation,
             load_time: self.load_time,
             opacity: self.opacity,
@@ -497,7 +504,7 @@ mod tests {
                 uuid::Uuid::from_u128(1),
             )),
             handle: Handle::from_rgba(1, 1, vec![255; 4]),
-            radius: 8.0,
+            radius: None,
             animation: PosterAnimationType::None,
             load_time: None,
             opacity: 1.0,
@@ -572,6 +579,27 @@ mod tests {
             let (said, _, status) = action.into_inner();
             (said, status == iced::event::Status::Captured)
         })
+    }
+
+    #[test]
+    fn a_poster_is_as_round_as_what_can_be_seen_of_it() {
+        let corner = |width: f32, radius| {
+            let (mut program, _, _) = fixture(1.0);
+            let animated = AnimatedPosterBounds::new(width, width * 1.5);
+            // The room for effects around it does not count.
+            let (width, height) = animated.layout_bounds();
+            let bounds = Rectangle::with_size(Size::new(width, height));
+            program.bounds = Some(animated);
+            program.radius = radius;
+            let state = PosterState::default();
+            program
+                .draw(&state, mouse::Cursor::Unavailable, bounds)
+                .radius
+        };
+        assert_eq!(corner(200.0, None), 6.0);
+        assert_eq!(corner(300.0, None), 9.0);
+        assert_eq!(corner(32.0, None), 3.0);
+        assert_eq!(corner(200.0, Some(0.0)), 0.0);
     }
 
     #[test]

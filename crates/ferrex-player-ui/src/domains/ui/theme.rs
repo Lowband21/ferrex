@@ -322,6 +322,7 @@ fn falling(strength: f32, down: f32, blur_radius: f32) -> Shadow {
 }
 
 /// What a surface is for. All of them are square, and tones set them apart.
+/// Only a [`cover`] is round.
 #[derive(Debug)]
 pub enum Container {
     Default,
@@ -357,6 +358,15 @@ impl Container {
                 |_| surface(Color::WHITE.scale_alpha(0.02), None)
             }
         }
+    }
+}
+
+/// A card that stands for a title, as round as a cover.
+pub fn cover(corner: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let mut style = surface(tone::PANEL, Some(tone::SEAM));
+        style.border.radius = corner.into();
+        style
     }
 }
 

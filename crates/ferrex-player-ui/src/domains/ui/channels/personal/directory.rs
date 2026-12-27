@@ -13,9 +13,9 @@ use crate::domains::ui::{
     widgets::keyboard_action::keyboard_action_with_id,
 };
 use ferrex_player_api::channels::ChannelPresetV1;
-use ferrex_player_kit::Kit;
+use ferrex_player_kit::{Kit, picture};
 use iced::{
-    Alignment, Element, Length, Theme,
+    Alignment, Element, Length, Size, Theme,
     font::Weight,
     widget::{
         button, column, container, progress_bar, row, scrollable, text_input,
@@ -65,7 +65,10 @@ pub(crate) fn cover<'a>(
             .center_y(height)
             .into()
         }
-        None => mark::mark(title, width, height),
+        None => {
+            let size = Size::new(width, height);
+            mark::mark(title, size, picture::corner(size))
+        }
     }
 }
 

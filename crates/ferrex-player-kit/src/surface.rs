@@ -1,4 +1,4 @@
-//! A square surface around some content, and the frame it is laid out in.
+//! A surface around some content, and the frame it is laid out in.
 
 use crate::paint::{self, Edges, Paint, Side};
 use crate::tokens::{Kit, space, tone};
