@@ -105,4 +105,4 @@ impl std::fmt::Debug for PlaybackMessage {
 }
 
 #[cfg(test)]
-mod origin_tests;
+pub(crate) mod origin_tests;

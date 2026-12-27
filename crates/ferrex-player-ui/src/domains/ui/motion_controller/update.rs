@@ -1,15 +1,20 @@
 use std::time::Instant;
 
 use iced::Task;
-use iced::widget::{operation::scroll_by, scrollable::AbsoluteOffset};
+use iced::widget::{Id, operation::scroll_to, scrollable::AbsoluteOffset};
 
 use super::messages::{Direction, MotionMessage};
-use crate::domains::ui::messages::UiMessage;
+use crate::domains::ui::library_ui::scoped_indices;
+use crate::domains::ui::messages::{UiMessage, subscriptions};
 use crate::domains::ui::shell_ui::Scope;
 use crate::domains::ui::tabs::TabState;
 use crate::domains::ui::types::ViewState;
-use crate::domains::ui::update_handlers::scroll_prefetch;
 use crate::domains::ui::utils::bump_keep_alive;
+use crate::domains::ui::views::library;
+use crate::domains::ui::views::library_surface::{
+    SurfaceGeometry, SurfaceId, ViewMode, card_summaries, retained,
+};
+use crate::infra::constants::layout::grid;
 use crate::state::State;
 
 #[cfg_attr(
@@ -29,17 +34,65 @@ pub fn update(state: &mut State, msg: MotionMessage) -> Task<UiMessage> {
     }
 }
 
+/// The titles of the open library, as far as the arrow keys care.
+struct Titles {
+    list: Id,
+    /// How tall a row of them is.
+    row: f32,
+    /// How far they are scrolled, and how far they can be.
+    y: f32,
+    end: f32,
+}
+
+/// None while the arrow keys belong to something else.
+fn titles(state: &State) -> Option<Titles> {
+    let ui = &state.domains.ui.state;
+    let (Scope::Library(library), ViewState::Library) = (ui.scope, &ui.view)
+    else {
+        return None;
+    };
+    let TabState::Library(tab) = state.tab_manager.active_tab() else {
+        return None;
+    };
+    let menu = ui.poster_menu_open.is_some()
+        || retained(state).browse_controls.menu.is_some();
+    if menu || subscriptions::covered(state) {
+        return None;
+    }
+    let id = SurfaceId::Library(library);
+    let mode = retained(state).preferences.mode(id);
+    // A server from before the shared index has a list of its own.
+    if mode == ViewMode::Posters && !card_summaries::indexed_browse(state) {
+        let list = &tab.grid_state;
+        let row = list.row_height.max(1.0);
+        let rows = list.total_items.div_ceil(list.columns.max(1));
+        let long = rows as f32 * row + grid::TOP_PADDING + grid::BOTTOM_PADDING;
+        return Some(Titles {
+            list: list.scrollable_id.clone(),
+            row,
+            y: list.scroll_position,
+            end: (long - list.viewport_height).max(0.0),
+        });
+    }
+    let list = retained(state).surfaces.get(&id)?;
+    let geometry = library::geometry(state, mode, state.window_size.width);
+    let count = scoped_indices::keys(state, library)
+        .map_or(tab.cached_index_ids.len(), <[_]>::len);
+    let rows = count.div_ceil(geometry.columns);
+    let long =
+        rows as f32 * geometry.row_height + 2.0 * SurfaceGeometry::PADDING;
+    Some(Titles {
+        list: list.scroll_id.clone(),
+        row: geometry.row_height,
+        y: list.scroll_y,
+        end: (long - list.viewport_height).max(0.0),
+    })
+}
+
 fn handle_start(state: &mut State, dir: Direction) -> Task<UiMessage> {
-    // Limit to library grid context
-    if !matches!(state.domains.ui.state.view, ViewState::Library) {
+    let Some(titles) = titles(state) else {
         return Task::none();
-    }
-    if !matches!(state.domains.ui.state.scope, Scope::Library(_)) {
-        return Task::none();
-    }
-    if !matches!(state.tab_manager.active_tab(), TabState::Library(_)) {
-        return Task::none();
-    }
+    };
 
     // Apply current runtime config for grid scrolling
     let cfg = super::config::MotionControllerConfig::from_runtime_config(
@@ -51,7 +104,8 @@ fn handle_start(state: &mut State, dir: Direction) -> Task<UiMessage> {
         Direction::Up => -1,
         Direction::Down => 1,
     };
-    state.domains.ui.state.motion_controller.start(d);
+    let motion = &mut state.domains.ui.state.motion_controller;
+    motion.start_rows(d, titles.y);
     Task::none()
 }
 
@@ -70,101 +124,17 @@ fn handle_boost(state: &mut State, active: bool) -> Task<UiMessage> {
 }
 
 fn handle_tick(state: &mut State, now: Instant) -> Task<UiMessage> {
-    // Only operate in Library tab with a grid
-    let active_tab_id = state.tab_manager.active_tab_id();
-    let Some(delta_y) = ({
-        // Borrow the active library tab just long enough to read the row height.
-        let Some(TabState::Library(lib_state)) =
-            state.tab_manager.get_tab_mut(active_tab_id)
-        else {
-            return Task::none();
-        };
-
-        let grid = &lib_state.grid_state;
-
-        if grid.columns == 0 || grid.row_height <= 0.0 {
-            return Task::none();
-        }
-
-        state
-            .domains
-            .ui
-            .state
-            .motion_controller
-            .tick_delta_at(now, grid.row_height.max(1.0))
-    }) else {
+    let titles = titles(state);
+    let still = state.domains.settings.display.reduce_poster_motion;
+    let motion = &mut state.domains.ui.state.motion_controller;
+    let Some(titles) = titles.filter(|_| motion.is_active()) else {
+        motion.abort();
         return Task::none();
     };
-
-    let (scroll_id, applied_delta_y, new_y, hit_bound) = {
-        let Some(TabState::Library(lib_state)) =
-            state.tab_manager.get_tab_mut(active_tab_id)
-        else {
-            return Task::none();
-        };
-
-        let grid = &mut lib_state.grid_state;
-
-        // Compute scroll bounds based on the last known viewport height.
-        let total_rows = grid.total_items.div_ceil(grid.columns.max(1));
-        let content_height = total_rows as f32 * grid.row_height;
-        let viewport_h = grid.viewport_height.max(1.0);
-        let max_scroll = if content_height > viewport_h {
-            content_height - viewport_h
-        } else {
-            0.0
-        };
-
-        let old_y = grid.scroll_position;
-        let new_y = (old_y + delta_y).clamp(0.0, max_scroll);
-        let applied_delta_y = new_y - old_y;
-
-        if applied_delta_y.abs() > f32::EPSILON {
-            grid.scroll_position = new_y;
-            grid.calculate_visible_range();
-        }
-
-        (
-            grid.scrollable_id.clone(),
-            applied_delta_y,
-            new_y,
-            applied_delta_y.abs() <= f32::EPSILON,
-        )
-    };
-
-    if hit_bound {
-        state.domains.ui.state.motion_controller.abort();
-        return Task::none();
-    }
-
-    // Keep the app rendering during keyboard-driven scrolling, and keep the background shader
-    // deterministically anchored to the same scroll position we apply to the scrollable widget.
-    //
-    // Note: Iced scroll operations (`scroll_by`/`scroll_to`) do not publish `on_scroll` viewports,
-    // so without updating our own state we would end up with a “static wallpaper” effect.
+    let y = motion.tick_rows(now, titles.row, titles.end, still);
+    // Posters that come into view fade in for a while.
     bump_keep_alive(state);
-    state
-        .domains
-        .ui
-        .state
-        .background_shader_state
-        .set_horizontal_scroll_px(0.0);
-    state
-        .domains
-        .ui
-        .state
-        .background_shader_state
-        .set_vertical_scroll_px(new_y);
-
-    // Programmatic scroll operations do not emit `on_scroll` viewports in Iced.
-    // Run the same debounced prefetch/snapshot logic used by pointer-driven scroll.
-    scroll_prefetch::maybe_run_grid_scroll_prefetch(state, now);
-
-    scroll_by::<UiMessage>(
-        scroll_id,
-        AbsoluteOffset {
-            x: 0.0,
-            y: applied_delta_y,
-        },
-    )
+    // With the next frame the list reports where it is, as it does after the
+    // wheel. Then the rows there load.
+    scroll_to(titles.list, AbsoluteOffset { x: 0.0, y })
 }

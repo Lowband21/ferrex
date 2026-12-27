@@ -55,18 +55,22 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     subscription_with_keyboard(state, true)
 }
 
+/// Whether something over the page has all the keys.
+pub(crate) fn covered(state: &State) -> bool {
+    use crate::domains::ui::collections::authoring::browse_save_visible;
+    let ui = &state.domains.ui.state;
+    ui.connections.active()
+        || ui.collection_save.visible
+        || browse_save_visible(state)
+}
+
 /// Preview scopes can own keyboard input without dropping window or animation events.
 pub fn subscription_with_keyboard(
     state: &State,
     keyboard_enabled: bool,
 ) -> Subscription<DomainMessage> {
     // The modal widget owns input while preserving window/animation events.
-    let keyboard_enabled = keyboard_enabled
-        && !state.domains.ui.state.connections.active()
-        && !(state.domains.ui.state.collection_save.visible
-            || crate::domains::ui::collections::authoring::browse_save_visible(
-                state,
-            ));
+    let keyboard_enabled = keyboard_enabled && !covered(state);
     let mut subscriptions = vec![];
     if !state.interface_mode.is_tenfoot() {
         subscriptions.push(event::listen_with(|event, _, _| match event {
@@ -627,10 +631,6 @@ fn main_window_grid_key_handler(
 ) -> Option<DomainMessage> {
     use iced::keyboard::key::Named;
 
-    if !matches!(status, EventStatus::Ignored) {
-        return None;
-    }
-
     match event {
         RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
             key,
@@ -638,7 +638,11 @@ fn main_window_grid_key_handler(
             repeat,
             ..
         }) => {
-            if modifiers.control() || modifiers.alt() || modifiers.logo() {
+            if !matches!(status, EventStatus::Ignored)
+                || modifiers.control()
+                || modifiers.alt()
+                || modifiers.logo()
+            {
                 return None;
             }
             // Ignore OS auto-repeat; motion controller handles continuous motion
@@ -662,7 +666,8 @@ fn main_window_grid_key_handler(
             }
         }
         // A release only ends motion, so it is not gated on modifiers: an
-        // arrow let go while Ctrl/Alt is held must still stop the hold.
+        // arrow let go while Ctrl/Alt is held must still stop the hold. So
+        // must one that goes to a menu which opened in the meantime.
         RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
             key, ..
         }) => match key {
@@ -677,6 +682,12 @@ fn main_window_grid_key_handler(
             )),
             _ => None,
         },
+        // Another window hears of the release then, and this one does not.
+        RuntimeEvent::Window(window::Event::Unfocused) => {
+            Some(DomainMessage::Ui(
+                InteractionMessage::KineticScroll(KM::Stop(Dir::Down)).into(),
+            ))
+        }
         _ => None,
     }
 }
@@ -871,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn grid_releases_stop_motion_even_with_modifiers_held() {
+    fn grid_releases_stop_motion_whatever_else_has_the_keys() {
         let window = window::Id::unique();
         let handle = |event, status| {
             interaction(main_window_grid_key_handler(event, status, window))
@@ -912,13 +923,24 @@ mod tests {
             ),
             Some(InteractionMessage::KineticScroll(KM::Start(Dir::Down)))
         ));
+        // A menu that opened over the grid took the key. It must not start
+        // anything, but its release still ends what it had started.
         assert!(
             handle(
-                release(Key::Named(Named::ArrowDown), Modifiers::CTRL),
+                press(Key::Named(Named::ArrowDown), Modifiers::empty()),
                 EventStatus::Captured
             )
             .is_none()
         );
+        for ended in [
+            release(Key::Named(Named::ArrowDown), Modifiers::empty()),
+            RuntimeEvent::Window(window::Event::Unfocused),
+        ] {
+            assert!(matches!(
+                handle(ended, EventStatus::Captured),
+                Some(InteractionMessage::KineticScroll(KM::Stop(Dir::Down)))
+            ));
+        }
     }
 
     #[test]

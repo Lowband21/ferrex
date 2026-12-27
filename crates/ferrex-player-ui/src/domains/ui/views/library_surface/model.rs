@@ -171,6 +171,8 @@ impl SurfaceGeometry {
     /// One heading or empty-row slot. Shared by layout, scroll anchors,
     /// image demand and visibility checks for All libraries.
     pub const SECTION_HEIGHT: f32 = 48.0;
+    /// What stays free above the first row and below the last one.
+    pub const PADDING: f32 = 8.0;
 
     pub fn new(
         mode: ViewMode,

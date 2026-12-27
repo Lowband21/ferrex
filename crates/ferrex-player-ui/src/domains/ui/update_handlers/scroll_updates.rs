@@ -108,34 +108,6 @@ pub fn handle_tab_grid_scrolled(
         }
     }
 
-    // Abort kinetic motion when reaching scroll bounds
-    if state.domains.ui.state.motion_controller.is_active()
-        && let Some(TabState::Library(lib_state)) =
-            state.tab_manager.get_tab(active_tab_id)
-    {
-        let grid = &lib_state.grid_state;
-        let scroll_y = viewport.absolute_offset().y;
-
-        // Compute max scroll
-        let total_rows = grid.total_items.div_ceil(grid.columns.max(1));
-        let content_height = total_rows as f32 * grid.row_height;
-        let viewport_h = viewport.bounds().height.max(1.0);
-        let max_scroll = if content_height > viewport_h {
-            content_height - viewport_h
-        } else {
-            0.0
-        };
-
-        let at_top = scroll_y <= 0.5;
-        let at_bottom = scroll_y >= max_scroll - 0.5;
-        let dir = state.domains.ui.state.motion_controller.direction();
-
-        // Stop motion if scrolling into a bound
-        if (at_top && dir < 0) || (at_bottom && dir > 0) {
-            state.domains.ui.state.motion_controller.abort();
-        }
-    }
-
     // Save scroll position to ScrollPositionManager for persistence
     let scroll_state =
         crate::domains::ui::scroll_manager::ScrollState::from_viewport(

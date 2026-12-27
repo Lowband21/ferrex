@@ -12,7 +12,8 @@ pub struct MotionControllerConfig {
     pub accel_tau_ms: u64,
     /// When accel_tau_ms == 0, tau = ramp_ms * accel_tau_to_ramp_ratio.
     pub accel_tau_to_ramp_ratio: f32,
-    /// Decay time constant after key release (ms).
+    /// After key release (ms): decay time constant of a carousel, time until
+    /// a list of rows rests on one of them.
     pub decay_tau_ms: u64,
     /// Baseline units per second at hold start.
     pub base_units_per_s: f32,

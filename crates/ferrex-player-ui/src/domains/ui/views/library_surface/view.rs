@@ -296,7 +296,11 @@ pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
     scrollable(
         container(content)
             .padding(iced::Padding::from([
-                if window.is_some() { 0.0 } else { 8.0 },
+                if window.is_some() {
+                    0.0
+                } else {
+                    SurfaceGeometry::PADDING
+                },
                 inset,
             ]))
             .width(Length::Fill),
@@ -852,7 +856,7 @@ pub(crate) fn aligned_sections<'a, Message: Clone + 'a>(
     }
     scrollable(
         container(content)
-            .padding(iced::Padding::from([8.0, inset]))
+            .padding(iced::Padding::from([SurfaceGeometry::PADDING, inset]))
             .width(Length::Fill),
     )
     .direction(scrollable::Direction::Vertical(

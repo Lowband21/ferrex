@@ -19,7 +19,7 @@ pub mod scrolling {
     /// When KINETIC_ACCEL_TAU_MS == 0, tau = KINETIC_RAMP_MS × this ratio.
     /// Reasonable: 0.3–0.6. Lower = snappier than the ramp; higher = heavier than the ramp.
     pub const ACCEL_TAU_TO_RAMP_RATIO: f32 = 0.4; // Default: 0.4
-    /// Decay time constant (ms) for gliding after release (exponential decay toward zero).
+    /// Time (ms) after release until the grid rests on a row.
     /// Reasonable: 180–320. Valid: 1–3000. Larger = longer glide.
     pub const DECAY_TAU_MS: u64 = 240;
     /// Baseline rows per second at the start of a hold (gentle start).

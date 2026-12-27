@@ -392,6 +392,51 @@ async fn only_the_current_window_can_preload_after_a_distant_poster_jump() {
 }
 
 #[tokio::test]
+async fn an_arrow_key_moves_the_titles_on_the_page_by_a_row() {
+    use super::super::{ViewMode, retained, retained_mut};
+    use crate::domains::ui::{
+        motion_controller::{Direction, MotionMessage, update::update as key},
+        playback_ui::origin_tests::scrolls_by_id,
+        views::{browse_controls::Menu, library},
+    };
+    use std::time::{Duration, Instant};
+    let mut state = fixture(400).await;
+    capability(&mut state, true);
+    let id = LibraryId(Uuid::from_u128(5));
+    let index = retained(&state).browse_all.applied.clone().unwrap();
+    retained_mut(&mut state).scoped_indices.insert(id, index);
+    state
+        .tab_manager
+        .register_library(id, ferrex_model::LibraryType::Movies);
+    assert!(state.tab_manager.set_active_tab(TabId::Library(id)));
+    state.domains.ui.state.scope = Scope::Library(id);
+    let surface = SurfaceId::Library(id);
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        let surfaces = retained_mut(&mut state);
+        surfaces.preferences.set(surface, mode);
+        let list = [surfaces.surface_mut(surface).scroll_id.clone()];
+        let width = state.window_size.width;
+        let row = library::geometry(&state, mode, width).row_height;
+        drop(key(&mut state, MotionMessage::Start(Direction::Down)));
+        drop(key(&mut state, MotionMessage::Stop(Direction::Down)));
+        let now = Instant::now();
+        drop(key(&mut state, MotionMessage::Tick(now)));
+        let later = MotionMessage::Tick(now + Duration::from_secs(1));
+        let task = key(&mut state, later).map(DomainMessage::Ui);
+        let scrolls = scrolls_by_id(task, &list).await;
+        assert_eq!(scrolls[0].last().unwrap().y, Some(row));
+        assert!(!state.domains.ui.state.motion_controller.is_active());
+    }
+    // A menu has the keys for itself, and ends what they had started.
+    drop(key(&mut state, MotionMessage::Start(Direction::Down)));
+    retained_mut(&mut state).browse_controls.menu = Some(Menu::Sort);
+    drop(key(&mut state, MotionMessage::Tick(Instant::now())));
+    assert!(!state.domains.ui.state.motion_controller.is_active());
+    drop(key(&mut state, MotionMessage::Start(Direction::Down)));
+    assert!(!state.domains.ui.state.motion_controller.is_active());
+}
+
+#[tokio::test]
 async fn disconnected_scrolling_stops_until_explicit_retry_and_bounds_failure_state()
  {
     let mut state = fixture(400).await;

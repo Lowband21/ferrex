@@ -257,7 +257,7 @@ async fn finished_playback_returns_exact_episode_history_and_nonzero_scroll() {
 }
 
 /// The scroll offsets a task applies to each of `ids`, in order.
-async fn scrolls_by_id(
+pub(crate) async fn scrolls_by_id(
     task: Task<DomainMessage>,
     ids: &[iced::widget::Id],
 ) -> Vec<Vec<AbsoluteOffset<Option<f32>>>> {
