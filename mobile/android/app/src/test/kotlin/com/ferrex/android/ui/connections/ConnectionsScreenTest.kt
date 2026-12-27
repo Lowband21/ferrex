@@ -3,6 +3,7 @@ package com.ferrex.android.ui.connections
 import android.app.Application
 import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +17,7 @@ import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.verifiedTestScope
+import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.RenderedScreen
@@ -49,6 +51,7 @@ internal abstract class ConnectionsScreenFixture {
     protected fun show(
         tv: Boolean, cinema: Boolean = false, path: Boolean = false, pair: Boolean = false,
         narrow: Boolean = false, fromPoster: Boolean = false,
+        tvDetails: (@Composable (ConnectionPosters, ConnectionEntry, DetailLoadResult.Movie, () -> Unit) -> Unit)? = null,
     ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val grant = ContentAccessAuthority.snapshot(scope)!!.connectionAuthority()
@@ -175,7 +178,8 @@ internal abstract class ConnectionsScreenFixture {
                 return ApiResult.Success(change)
             }
         }
-        entry = ConnectionEntry(scope, ConnectionReader(backend), 1uL, root.takeUnless { fromPoster }, mutableStateMapOf()) { admitted }
+        val trails = mutableStateMapOf<ULong, ConnectionTrail>()
+        entry = ConnectionEntry(scope, ConnectionReader(backend), 1uL, root.takeUnless { fromPoster }, trails) { admitted }
         if (!fromPoster) entry.open() else if (tv) {
             val card = requireNotNull(posters).cards.first()
             entry.openPoster(card.route, card.imageKey, card.backdropKey)
@@ -194,14 +198,17 @@ internal abstract class ConnectionsScreenFixture {
                             true
                         }
                     }
-                } else if (fromPoster && !tv) {
+                } else if (fromPoster) {
                     val art = requireNotNull(posters)
                     val movie = remember { art.bladeRunner(opened.single()) }
                     val details = remember {
-                        ConnectionEntry(scope, entry.reader, 2uL, connectionOrigin(movie.route, null),
-                            mutableStateMapOf()) { inDetails.value && admitted }
+                        ConnectionEntry(scope, entry.reader, 2uL, connectionOrigin(movie.route, null), trails) { inDetails.value && admitted }
                     }
-                    art.Details(details, movie) { inDetails.value = false }
+                    val back = { inDetails.value = false }
+                    if (tv) {
+                        val titleScreen = requireNotNull(tvDetails)
+                        titleScreen(art, details, movie, back)
+                    } else art.Details(details, movie, entry.frame, back)
                 }
             }
         }

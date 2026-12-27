@@ -6,9 +6,19 @@ import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
 import android.view.KeyEvent.KEYCODE_DPAD_LEFT
 import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+import android.view.KeyEvent.KEYCODE_MENU
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.search.*
+import com.ferrex.android.core.watch.WatchRepositoryState
+import com.ferrex.android.tv.ui.TvMediaDetailScreen
+import com.ferrex.android.tv.ui.TvNavigationShell
+import com.ferrex.android.tv.ui.TvSidebarBack
+import com.ferrex.android.tv.ui.TvUiScaled
+import com.ferrex.android.tv.ui.detail.TvCouchPage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -140,6 +150,72 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
     }
 
     @Test
+    @Config(qualifiers = "w640dp-h360dp-land-xxhdpi")
+    fun enlargedSystemTextKeepsTheSingleColumnNavigable() {
+        show(true, cinema = true, narrow = true, fromPoster = true).use { screen ->
+            assertEquals("Back", screen.focused())
+            val turn = "Turn over, Blade Runner 2049"
+            repeat(10) {
+                if (turn !in screen.focused().orEmpty()) screen.press(KEYCODE_DPAD_DOWN)
+            }
+            screen.picture("design-tv-large-type")
+            assertTrue(screen.focused().orEmpty().contains(turn))
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-large-type-turn")
+            assertTrue(screen.focused().orEmpty().contains("Start from Blade Runner 2049"))
+            assertTrue(screen.visible("Start from Blade Runner 2049"))
+            screen.press(KEYCODE_BACK)
+            assertTrue(screen.focused().orEmpty().contains(turn))
+            assertTrue(screen.visible("Turn over"))
+            assertEquals(1, reads)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun aFilmOpenedFromAMatchNamesTheWayBackEvenAfterAnotherSearch() {
+        show(true, cinema = true, fromPoster = true) { art, details, movie, back ->
+            TvUiScaled(3) {
+                val sidebar = remember { FocusRequester() }
+                val caller = details.callerLabel(entry.frame) ?: "Home"
+                TvNavigationShell("home", "Home", enabled = true, modalVisible = details.visible,
+                    headerFocus = remember { FocusRequester() }, onDestination = {}, onDiagnostics = {},
+                    back = TvSidebarBack("Back to $caller", sidebar, back), visit = details.frame,
+                    onConnections = details::open) {
+                    TvMediaDetailScreen(movie, WatchRepositoryState(), LibraryFreshness.Fresh(26, 0L),
+                        art.images, art.loader, details.scope, null, art.health, onBack = back,
+                        onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {},
+                        onChangeServer = {}, onResetConnection = {}, onRetryWatch = {}, onClearProgress = {},
+                        onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> },
+                        onPlaybackContract = { error("Unexpected Play") }, onOpenDetail = { error("Unexpected title") },
+                        onOpenDiagnostics = {}, onSave = { error("Unexpected Save") }, onConnections = details::open,
+                        onLeaveToSidebar = { sidebar.requestFocus() }, retainedCouch = remember { TvCouchPage() })
+                }
+                ConnectionDialog(details, true, art.images, art.loader, movie) { error("Unexpected Details") }
+            }
+        }.use { screen ->
+            assertTrue(screen.focused().orEmpty().contains("Details, Blade Runner 2049"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-title")
+            assertTrue(screen.visible("Blade Runner 2049"))
+            screen.press(KEYCODE_MENU)
+            screen.picture("design-tv-title-credits")
+            assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
+            assertEquals(connectionOrigin(opened.single(), null)?.get("source"), requests.last()["source"])
+            screen.press(KEYCODE_BACK, KEYCODE_DPAD_LEFT)
+            screen.picture("design-tv-title-back")
+            assertTrue(screen.focused().orEmpty().contains("Back to Connections"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-title-return")
+            assertTrue(screen.focused().orEmpty().contains("Details, Blade Runner 2049"))
+            assertEquals(3, reads)
+            assertEquals(requests.first(), requests.last())
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
     @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
     fun theTelevisionUsesOnlyTheStartingFilmsArt() {
         show(true, cinema = true, fromPoster = true).use { screen ->
@@ -151,7 +227,11 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
             screen.press(KEYCODE_DPAD_CENTER)
             assertNull(entry.trail!!.current.backdrop)
             assertEquals("00000000-0000-4000-8000-000000000011", entry.trail!!.current.cover?.iid)
+            screen.picture("design-tv-direct")
+            assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
             screen.press(KEYCODE_BACK)
+            screen.picture("design-tv-direct-back")
+            assertTrue(screen.focused().orEmpty().contains("Turn over, Blade Runner 2049"))
             assertEquals(start.current.backdrop, entry.trail!!.current.backdrop)
             assertEquals(0, writes)
         }

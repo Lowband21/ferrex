@@ -4,6 +4,7 @@ import android.app.Application
 import android.view.KeyEvent.KEYCODE_BACK
 import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
+import android.view.KeyEvent.KEYCODE_DPAD_LEFT
 import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
 import android.view.KeyEvent.KEYCODE_MENU
 import androidx.compose.foundation.background
@@ -180,17 +181,19 @@ class TvPosterConnectionsTest {
             assertTrue(screen.focused().orEmpty().contains("Blade Runner 2049"))
             screen.picture("design-home-tv-return")
 
-            // The largest TV setting leaves room for a single scrolling column.
+            // A large poster should not push either film off screen.
             rows.intValue = 2
             screen.press(KEYCODE_MENU, KEYCODE_DPAD_CENTER)
-            assertEquals("Back", screen.focused())
-            assertTrue(screen.visible("Blade Runner 2049"))
             screen.picture("design-tv-two-rows")
-            repeat(8) {
-                if (!screen.focused().orEmpty().contains("Details, Arrival")) screen.press(KEYCODE_DPAD_DOWN)
-            }
             assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
+            assertTrue(screen.visible("Blade Runner 2049"))
+            assertTrue(screen.visible("Arrival"))
+            screen.press(KEYCODE_DPAD_LEFT)
             screen.picture("design-tv-two-rows-focused")
+            assertTrue(screen.focused().orEmpty().contains("Following"))
+            screen.press(KEYCODE_DPAD_RIGHT)
+            assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
+            assertTrue("Keep the starting film in view", screen.visible("Blade Runner 2049"))
             assertTrue("Keep the film in view", screen.visible("Arrival"))
             assertTrue("Keep the director in view", screen.visible("Denis Villeneuve"))
             screen.press(KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER)
@@ -202,10 +205,35 @@ class TvPosterConnectionsTest {
             assertTrue(screen.focused().orEmpty().contains("Turn over, Arrival"))
             screen.picture("design-tv-two-rows-restored")
             assertTrue("Restore the shared credit", screen.visible("Denis Villeneuve"))
+            assertTrue(screen.visible("Blade Runner 2049"))
             assertTrue(screen.visible("Arrival"))
             screen.press(KEYCODE_BACK)
             assertFalse(entry.visible)
             assertEquals(2, requests.size)
+
+            // A second connection stays reachable in the independent source column.
+            screen.press(KEYCODE_DPAD_LEFT, KEYCODE_MENU, KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-two-rows-options")
+            assertTrue(screen.visible("Arrival"))
+            assertTrue(screen.visible("First contact"))
+            assertTrue(screen.focused().orEmpty().contains("Details, Blade Runner 2049"))
+            screen.press(KEYCODE_DPAD_LEFT)
+            assertTrue(screen.focused().orEmpty().contains("Denis Villeneuve"))
+            screen.press(KEYCODE_DPAD_DOWN)
+            screen.picture("design-tv-two-rows-choose")
+            assertTrue(screen.focused().orEmpty().contains("First contact"))
+            assertTrue("Keep both films visible while picking a connection", screen.visible("Arrival"))
+            assertTrue(screen.visible("Blade Runner 2049"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-two-rows-subject")
+            assertTrue(screen.focused().orEmpty().contains("Details, Annihilation"))
+            assertTrue(screen.visible("Annihilation"))
+            assertTrue("Keep the starting title after changing the connection", screen.visible("Arrival"))
+            screen.press(KEYCODE_DPAD_LEFT)
+            assertTrue(screen.focused().orEmpty().contains("First contact"))
+            screen.press(KEYCODE_DPAD_RIGHT)
+            assertTrue(screen.focused().orEmpty().contains("Details, Annihilation"))
+            assertEquals(3, requests.size)
             assertEquals(1, details.size)
         }
     }

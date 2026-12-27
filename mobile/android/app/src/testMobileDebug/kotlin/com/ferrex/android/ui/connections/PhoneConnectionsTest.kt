@@ -120,6 +120,7 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             assertEquals(1, reads)
             screen.select("Details, Blade Runner 2049")
             screen.picture("design-phone-blade-runner")
+            assertTrue(screen.visible("Back to Connections"))
             assertEquals("00000000-0000-4000-8000-000000000011", opened.single().mediaId)
             screen.tap("phone-detail-connection-art")
             screen.picture("design-phone-credits")
@@ -129,8 +130,8 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             screen.select("Back")
             assertTrue(screen.visible("Blade Runner 2049"))
             assertFalse(screen.visible("Arrival"))
-            inDetails.value = false
-            screen.settle()
+            screen.tap("phone-detail-back")
+            assertFalse(inDetails.value)
             screen.picture("design-phone-return")
             assertEquals(3, reads)
             assertEquals(requests.first(), requests.last())
@@ -202,8 +203,24 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             admitted = true
             home.openPoster(route)
             assertEquals(connectionOrigin(route, null), home.trail?.root)
+            val child = ConnectionEntry(entry.scope, entry.reader, 3uL, home.trail!!.root, trails) { admitted }
+            assertNull(child.callerLabel(home.frame))
+            val selected = SearchMediaId(SearchMediaType.Movie, film)
+            home.replace(home.trail!!, home.trail!!.select(0, selected.copy(type = SearchMediaType.Series)))
+            assertNull(child.callerLabel(home.frame))
+            home.replace(home.trail!!, home.trail!!.select(0, selected))
+            assertEquals("Connections", child.callerLabel(home.frame))
+            assertNull(child.callerLabel(1uL))
+            val direct = home.trail!!.advance(buildJsonObject { put("view", "choose") }, 0, turnedTitle = selected)
+            home.replace(home.trail!!, direct.back()!!)
+            assertNull(child.callerLabel(home.frame))
+            home.replace(home.trail!!, home.trail!!.select(0, selected))
+            admitted = false
+            assertNull(child.callerLabel(home.frame))
+            admitted = true
             val lost = home.trail!!
             home.replace(lost, null)
+            assertNull(child.callerLabel(home.frame))
             home.openPoster(route)
             home.replace(lost, null)
             assertTrue(home.visible)

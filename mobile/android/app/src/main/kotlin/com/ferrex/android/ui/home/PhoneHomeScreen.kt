@@ -1601,7 +1601,7 @@ internal fun PhoneHomeScreen(
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { routes.openDetail(it) },
                 onConnections = connections?.takeIf { it.source != null }?.let { it::open },
-                callerLabel = callerRoute?.takeIf { parent ->
+                callerLabel = connections?.callerLabel(routes.navigation.view.below?.id) ?: callerRoute?.takeIf { parent ->
                     parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
                 }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
                 seriesFollow = loadedSeriesFollow,

@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -60,6 +61,16 @@ internal class ConnectionEntry(
     val visible get() = trail != null
     fun current() = !retired && admitted() && ContentAccessAuthority.isCurrent(scope)
     fun open() { source?.let { start(it, null) } }
+
+    /** Details sits above its original route. Back will first reopen the
+     * matches only when that exact frame still holds this selection. */
+    fun callerLabel(below: ULong?): String? {
+        if (below == null || below == frame || !current()) return null
+        val step = trails[below]?.current ?: return null
+        val selected = step.selection?.takeUnless { step.turn } ?: return null
+        val work = (source?.get("source") as? JsonObject)?.get("work") as? JsonObject
+        return "Connections".takeIf { work?.get(selected.type.jsonVariant) == JsonPrimitive(selected.id) }
+    }
 
     fun openPoster(route: MediaRouteArgs, cover: ImageRequestKey? = null, backdrop: ImageRequestKey? = null) {
         if (source != null || route.libraryId?.let { ContentAccessAuthority.permits(scope, it) } != true) return
@@ -281,31 +292,39 @@ private fun ConnectionResults(
     LaunchedEffect(data) { entryProgress.animateTo(1f, tween(200)) }
     val distance = if (trail.returning) (-32).dp else 32.dp
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().offset(x = distance * (1f - entryProgress.value))) {
-        val wide = maxWidth >= 740.dp && LocalDensity.current.fontScale < 1.5f && maxHeight >= 300.dp
+        val scale = LocalDensity.current.fontScale
+        val wide = maxWidth >= 740.dp && scale < 1.5f && maxHeight >= 300.dp
+        // At the largest TV poster setting there is room for the source and
+        // one match side by side, but not for a second match in the same row.
+        val split = wide || (tv && maxWidth >= 640.dp && maxHeight >= 300.dp && scale < 1.3f)
         val roomBesidePoster = wide || (tv && maxWidth >= 560.dp)
-        val indexed = wide && data.groups.size > 1 && data.groups.any { it.items.isNotEmpty() }
+        val indexed = split && data.groups.size > 1 && data.groups.any { it.items.isNotEmpty() }
         val returning = trail.current.selection?.let { id ->
             val index = trail.current.section
             data.groups.getOrNull(index)?.items?.indexOfFirst { it.open?.id == id }
                 ?.takeIf { it >= 0 && (!indexed || section == index) }?.let { index to it }
         }
-        var jump by remember(data, wide) { mutableStateOf<Pair<Int, Int>?>(null) }
-        val landing = if (tv && wide && data.detail == RelatedTitleDetail &&
+        var jump by remember(data, split, wide) { mutableStateOf<Pair<Int, Int>?>(null) }
+        val landing = if (tv && split && data.detail == RelatedTitleDetail &&
             data.groups.getOrNull(section)?.items?.firstOrNull()?.open != null) section to 0 else null
         val target = jump ?: returning ?: landing
         val returnTarget = remember(target) { FocusRequester() }
         RemoteDialogFocus(tv, if (target != null) returnTarget else first)
-        val navigationPane: @Composable () -> Unit = {
-            Origin(data, wide, cover, images, loader, query, { query = it }, { read(connectionSearch(request, query)) }, ::read)
-            val path = data.groups.singleOrNull()?.takeIf { it.kind == "path" }
-            if (wide && path != null && path.detail.isNotBlank()) {
-                HorizontalDivider(color = Colors.Muted.copy(alpha = .25f), modifier = Modifier.padding(vertical = 14.dp))
-                Text(path.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
-            }
-            if (indexed) {
-                Eyebrow("Connections · ${data.groups.size}", Modifier.padding(top = 16.dp, bottom = 6.dp))
+        // A featured poster pushes Details inward. Otherwise Left can jump
+        // diagonally down to See all matches in the same scroll container.
+        val sourceTarget = remember { FocusRequester() }
+        val cross = landing != null && (indexed || data.actions.isNotEmpty())
+        val sourceFocus = if (cross) Modifier.focusRequester(sourceTarget)
+            .focusProperties { end = returnTarget } else Modifier
+        // Put the choices next to the starting film on short TVs. After a
+        // group change both film titles should still be visible together.
+        val compactIndex = indexed && !wide && data.detail == RelatedTitleDetail
+        val groupLinks: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth()) {
+                Eyebrow("Connections · ${data.groups.size}",
+                    Modifier.padding(top = if (compactIndex) 0.dp else 16.dp, bottom = 6.dp))
                 data.groups.forEachIndexed { index, group ->
-                    GroupLink(group.title, index, section == index) {
+                    GroupLink(group.title, index, section == index, if (section == index) sourceFocus else Modifier) {
                         turn(null)
                         section = index
                         val position = group.items.indexOfFirst { it.open != null || it.actions.isNotEmpty() }
@@ -319,6 +338,17 @@ private fun ConnectionResults(
                 }
             }
         }
+        val navigationPane: @Composable () -> Unit = {
+            Origin(data, wide, cover, images, loader, if (indexed) Modifier else sourceFocus,
+                query, { query = it }, { read(connectionSearch(request, query)) }, ::read,
+                if (compactIndex) groupLinks else null)
+            val path = data.groups.singleOrNull()?.takeIf { it.kind == "path" }
+            if (wide && path != null && path.detail.isNotBlank()) {
+                HorizontalDivider(color = Colors.Muted.copy(alpha = .25f), modifier = Modifier.padding(vertical = 14.dp))
+                Text(path.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (indexed && !compactIndex) groupLinks()
+        }
         val artwork = remember(images, loader) { ConnectionArtwork(images, loader) }
         val results: @Composable () -> Unit = {
             data.groups.forEachIndexed { index, group ->
@@ -329,7 +359,10 @@ private fun ConnectionResults(
                         val slot = index to position
                         val restoreTurn = jump == null && trail.current.turn && group.kind != "path" &&
                             item.open != null && item.actions.isNotEmpty()
-                        ResultCard(item, group, pair, wide, roomBesidePoster, artwork, focus, restoreTurn, flipFocus,
+                        val primary = if (restoreTurn) Modifier else focus
+                        val detailsFocus = if (cross && !pair) primary.focusProperties { start = sourceTarget } else primary
+                        val turnFocus = (if (restoreTurn) focus else Modifier).focusRequester(flipFocus)
+                        ResultCard(item, group, pair, wide, roomBesidePoster, artwork, detailsFocus, turnFocus,
                             turned == slot, { turn(if (turned == slot) null else slot) }, ::read) { link ->
                             val route = link.route()
                             if (!busy && route != null && active() && ContentAccessAuthority.permits(entry.scope, link.library)) {
@@ -347,22 +380,23 @@ private fun ConnectionResults(
             }
             Coverage(data.coverage)
         }
-        if (wide && data.groups.isNotEmpty()) {
-            Row(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxHeight().fillMaxWidth(.35f)
-                    .verticalScroll(navigation).padding(horizontal = 18.dp, vertical = 12.dp)) { navigationPane() }
-                CompositionLocalProvider(LocalBringIntoViewSpec provides KeepPosterInView) {
-                    Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 22.dp, vertical = 16.dp),
+        // Use the same minimal scroll on both sides. Moving to an already
+        // visible connection on TV should not push the starting film away.
+        val spec = if (tv) KeepPosterInView else LocalBringIntoViewSpec.current
+        CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+            if (split && data.groups.isNotEmpty()) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxHeight().fillMaxWidth(if (wide) .35f else .4f)
+                        .verticalScroll(navigation).padding(horizontal = if (wide) 18.dp else 12.dp, vertical = 12.dp)) {
+                        navigationPane()
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(scroll)
+                        .padding(horizontal = if (wide) 22.dp else 12.dp, vertical = if (wide) 16.dp else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp)) { results() }
                 }
-            }
-        } else {
-            // Keep the scroll layer inside the page gutters. On older Android
-            // renderers an edge-to-edge layer can clip the trailing actions.
-            // Large TV layouts use one column. Scroll just enough to reveal
-            // the selected action so the shared credit stays above it.
-            val spec = if (tv) KeepPosterInView else LocalBringIntoViewSpec.current
-            CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+            } else {
+                // Keep the scroll layer inside the page gutters. On older Android
+                // renderers an edge-to-edge layer can clip the trailing actions.
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) { navigationPane() }
@@ -381,10 +415,12 @@ private fun Origin(
     cover: ImageRequestKey?,
     images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?,
+    lastAction: Modifier,
     query: String,
     update: (String) -> Unit,
     submit: () -> Unit,
     read: (JsonObject) -> Unit,
+    choices: (@Composable () -> Unit)?,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -403,6 +439,7 @@ private fun Origin(
             }
         }
         page.notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Colors.Teal) }
+        choices?.invoke()
         page.searchHint?.let { hint ->
             OutlinedTextField(query, { if (it.codePointCount(0, it.length) <= 96) update(it) },
                 modifier = Modifier.fillMaxWidth().testTag("connections-search"), label = { Text(hint) },
@@ -412,7 +449,7 @@ private fun Origin(
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            page.actions.forEach { action ->
+            page.actions.forEachIndexed { index, action ->
                 val view = (action.request["view"] as? JsonPrimitive)?.content
                 val icon = when (view) {
                     "choose" -> "search"
@@ -422,7 +459,8 @@ private fun Origin(
                     "filters" -> "sort-filter"
                     else -> "forward"
                 }
-                Choice(action.caption(), icon = icon) { read(action.request) }
+                val focus = if (index == page.actions.lastIndex) lastAction else Modifier
+                Choice(action.caption(), focus, icon = icon) { read(action.request) }
             }
         }
     }

@@ -1121,7 +1121,7 @@ internal fun TvHomeScreen(
         collectionSaveController?.open(CollectionSaveTarget(media,title,CollectionCaller(screen.route,"tv-detail:${screen.frame}")))
     }
     /** Names the page Back returns to: a title, a collection, or a destination. */
-    fun detailBackLabel(): String = "Back to " + (nav.belowRoute?.let { route -> repositoryState?.let { DetailCache.resolve(it, route) } }?.let { result ->
+    fun detailBackLabel(): String = "Back to " + (connections?.callerLabel(nav.view.below?.id) ?: nav.belowRoute?.let { route -> repositoryState?.let { DetailCache.resolve(it, route) } }?.let { result ->
         when (result) {
             is DetailLoadResult.Series -> result.detail.series.title
             is DetailLoadResult.Movie -> result.detail.title

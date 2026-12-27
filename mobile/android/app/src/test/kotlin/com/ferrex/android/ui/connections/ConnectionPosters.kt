@@ -179,7 +179,7 @@ internal class ConnectionPosters(private val library: String) {
     }
 
     @Composable
-    fun Details(entry: ConnectionEntry, movie: DetailLoadResult.Movie, back: () -> Unit) {
+    fun Details(entry: ConnectionEntry, movie: DetailLoadResult.Movie, parentFrame: ULong, back: () -> Unit) {
         CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text) {
             PhoneDetailScreen(
                 movie, WatchRepositoryState(), images, true, loader, entry.scope, null, health, null, back,
@@ -187,7 +187,7 @@ internal class ConnectionPosters(private val library: String) {
                 onChangeServer = {}, onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {},
                 onClearProgress = {}, onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> },
                 onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { error("Unexpected Play") },
-                onSave = { error("Unexpected Save") }, callerLabel = "connections", onConnections = entry::open,
+                onSave = { error("Unexpected Save") }, callerLabel = entry.callerLabel(parentFrame), onConnections = entry::open,
             )
             ConnectionDialog(entry, false, images, loader, movie) { error("Unexpected Details") }
         }

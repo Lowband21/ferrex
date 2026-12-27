@@ -110,8 +110,8 @@ internal fun Eyebrow(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun GroupLink(title: String, index: Int, current: Boolean, press: () -> Unit) {
-    Control(Modifier.fillMaxWidth().semantics { selected = current }, selected = current, press = press) { ink ->
+internal fun GroupLink(title: String, index: Int, current: Boolean, modifier: Modifier, press: () -> Unit) {
+    Control(modifier.fillMaxWidth().semantics { selected = current }, selected = current, press = press) { ink ->
         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(number(index), color = ink, style = MaterialTheme.typography.labelMedium)
@@ -205,7 +205,7 @@ internal fun Chapter(
         if (group.actions.isNotEmpty() || group.interest != null) {
             if (group.items.isNotEmpty()) HorizontalDivider(color = Outline)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                verticalArrangement = Arrangement.spacedBy(if (!wide && remoteScroll != null) 8.dp else 4.dp)) {
                 group.actions.forEach { choice ->
                     Choice(choice.caption(), context = group.title, prominent = group.kind == "choice") {
                         read(choice.request)
@@ -326,8 +326,7 @@ internal fun ResultCard(
     roomBesidePoster: Boolean,
     artwork: ConnectionArtwork,
     focus: Modifier,
-    restoreTurn: Boolean,
-    flipFocus: FocusRequester,
+    turnFocus: Modifier,
     turned: Boolean,
     turn: () -> Unit,
     read: (JsonObject) -> Unit,
@@ -350,10 +349,10 @@ internal fun ResultCard(
             val feature = roomBesidePoster && group.items.size == 1 && scale < 1.3f && !captionsBelow
             val controls: @Composable () -> Unit = {
                 FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (scale >= 1.45f) 1 else 2) {
-                    Choice("Details", (if (restoreTurn) Modifier else focus).weight(1f),
+                    Choice("Details", focus.weight(1f),
                         context = item.title, prominent = true) { details(link) }
-                    Choice(if (turned) "Show poster" else "Turn over", (if (restoreTurn) focus else Modifier).weight(1.3f)
-                        .focusRequester(flipFocus).semantics { stateDescription = if (turned) "Expanded" else "Collapsed" },
+                    Choice(if (turned) "Show poster" else "Turn over", turnFocus.weight(1.3f)
+                        .semantics { stateDescription = if (turned) "Expanded" else "Collapsed" },
                         context = item.title, icon = "convert", press = turn)
                 }
             }
