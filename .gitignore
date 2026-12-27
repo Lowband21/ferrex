@@ -116,9 +116,6 @@ vendor/
 /vendor/*
 !/vendor/iroh/
 
-# release-please
-version.txt
-
 # Kept outside this repository: agent instructions, work records and design studies.
 /AGENTS.md
 /goals/

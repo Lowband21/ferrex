@@ -10,31 +10,18 @@ Looking for a download? See [Choose a player](/start/players/) or [Install a ser
 
 ## Identify the build
 
-Record the source revision, package version and target. A local Nix package can report `unversioned`. The [build information input](https://github.com/Lowband21/ferrex/tree/main/nix/build-info) supplies release identity independently of the Rust workspace version.
+Every change that lands on main has a version of its own, such as `0.304.0`. The [changelog](/release/changelog/) lists them. The version, the source revision and the target identify a build. The Rust workspace keeps a separate version, and a local Nix package can report `unversioned`. The [build information input](https://github.com/Lowband21/ferrex/tree/main/nix/build-info) supplies the release identity.
 
-[Release verification](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/publish-verify.yml) compares `v*` tags with `workspace.package.version` in [Cargo.toml](https://github.com/Lowband21/ferrex/blob/main/Cargo.toml). For `ferrexctl-v*` tags it checks the version Cargo resolves for [ferrexctl](https://github.com/Lowband21/ferrex/blob/main/crates/ferrexctl/Cargo.toml), including an inherited workspace version. The verifier expects the matching image tag without the prefix, under `ghcr.io/<owner>/ferrex-server` or `ghcr.io/<owner>/ferrexctl`.
+## Nightly and weekly releases
 
-From the repository root, check a tag locally with Bash 4 or later, Python 3.11 or later, Cargo and `jq`. This only reads the checkout.
+| Release | Contents | Server image |
+| --- | --- | --- |
+| `nightly` | The version that passed the last daily checks. Its files are replaced each day. | `ghcr.io/lowband21/ferrex-server:nightly` |
+| `v0.304.0` | One of the nightlies, unchanged, about once a week. | `ghcr.io/lowband21/ferrex-server:0.304.0` and `latest` |
 
-```bash
-read -r -p "Tag to verify: " tag
-( source scripts/release/lib.sh && verify_release_tag "$tag" )
-```
+A player is only built again when something it is made of has changed. Its file can therefore have a lower version than the release. The release notes list the version of each file, and `SHA256SUMS` its checksum.
 
-Use `bash scripts/release/test-versions.sh` to test version inheritance, independently versioned packages and image names without contacting a registry.
-
-### Preview a ferrexctl release
-
-The [workspace workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/release.yml) runs on `v*` tags. For a standalone CLI release, `ferrexctl package release-init` prepares the draft and its assets. With a GitHub `origin`, preview the tag, image, tarball and checksums from your checkout.
-
-```bash
-(
-  source scripts/release/lib.sh
-  cargo run --locked -p ferrexctl --bin ferrexctl -- package release-init "$(ferrexctl_version)" --dry-run
-)
-```
-
-Keep `--dry-run` for a preview. A live run can push an image and create a draft release. Check the [verification workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/publish-verify.yml) after a tag push.
+The [image workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/docker-images.yml) builds the server for both. A release publishes nothing to crates.io. The [crate workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/crates-publish.yml) is started by hand.
 
 ## Build and verify
 
@@ -49,4 +36,4 @@ Keep `--dry-run` for a preview. A live run can push an image and create a draft 
 
 ## Before announcing a release
 
-Check [CI](https://github.com/Lowband21/ferrex/actions), [release artifacts](https://github.com/Lowband21/ferrex/releases) and any [crate publication](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/crates-publish.yml) separately. Verify filenames, checksums, supported platforms and upgrade notes against what a reader can actually download.
+Check [CI](https://github.com/Lowband21/ferrex/actions) and the [release files](https://github.com/Lowband21/ferrex/releases). Compare file names, checksums, supported platforms and upgrade notes with what a reader can download.

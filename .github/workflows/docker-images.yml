@@ -1,56 +1,58 @@
 name: Docker Images
 
+# The nightly and the weekly release start this for the commit they publish.
+# `latest` is the newest weekly release.
 on:
-  # Every night, not on every push: `latest` is the newest nightly build of main.
-  schedule:
-    - cron: "47 6 * * *"
-  push:
-    tags:
-      - "v*"
-      - "ferrexctl-v*"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version of this commit, such as 0.304.0
+        required: true
+        type: string
+      channel:
+        description: Which tags the images get
+        required: true
+        type: choice
+        options: [nightly, release]
 
 permissions:
   contents: read
   packages: write
 
 env:
-  REGISTRY: ghcr.io
-  SERVER_IMAGE: ${{ github.repository_owner }}/ferrex-server
-  FERREXCTL_IMAGE: ${{ github.repository_owner }}/ferrexctl
+  VERSION: ${{ inputs.version }}
+  CHANNEL: ${{ inputs.channel }}
 
 concurrency:
-  group: docker-images-${{ github.ref }}
+  group: docker-images-${{ inputs.channel }}
   cancel-in-progress: false
 
 jobs:
-  changed:
-    name: Changes
-    permissions:
-      actions: read
-    uses: ./.github/workflows/changed.yml
+  names:
+    name: Names
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.names.outputs.server }}
+      ferrexctl: ${{ steps.names.outputs.ferrexctl }}
+    steps:
+      - id: names
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
+          if [[ "$CHANNEL" == release ]]; then tags=("$VERSION" latest); else tags=(nightly); fi
+          for image in server:ferrex-server ferrexctl:ferrexctl; do
+            printf -v names "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${image#*:}:%s," "${tags[@]}"
+            echo "${image%%:*}=${names%,}" >> "$GITHUB_OUTPUT"
+          done
 
   build-and-push-server:
     name: Build & Push (ferrex-server)
-    needs: changed
-    if: needs.changed.outputs.run == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'v'))
+    needs: names
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.SERVER_IMAGE }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha
 
       # The runner has 14 GB left, and building the server and FFmpeg needs
       # more. Nothing here uses these.
@@ -65,14 +67,9 @@ jobs:
       - name: Build
         run: |
           set -euo pipefail
-          version=""
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          fi
           mkdir "$RUNNER_TEMP/build-info"
-          jq -n --arg version "$version" --arg revision "$GITHUB_SHA" \
-            '{schema: "ferrex-build-info/1", code: null, revision: $revision,
-              version: (if $version == "" then null else $version end)}' \
+          jq -n --arg version "$VERSION" --arg revision "$GITHUB_SHA" \
+            '{schema: "ferrex-build-info/1", code: null, revision: $revision, version: $version}' \
             > "$RUNNER_TEMP/build-info/build-info.json"
           nix build .#ferrex-image --print-build-logs \
             --override-input build-info "path:$RUNNER_TEMP/build-info"
@@ -80,27 +77,23 @@ jobs:
 
       - name: Push
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          NAMES: ${{ needs.names.outputs.server }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          skopeo login "$REGISTRY" --username "$GITHUB_ACTOR" \
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" \
             --password-stdin <<< "$TOKEN"
-          for tag in $TAGS; do
-            skopeo copy "docker-archive:$RUNNER_TEMP/image.tar" "docker://$tag"
+          for name in ${NAMES//,/ }; do
+            skopeo copy "docker-archive:$RUNNER_TEMP/image.tar" "docker://$name"
           done
 
   build-and-push-ferrexctl:
     name: Build & Push (ferrexctl)
-    needs: changed
-    if: needs.changed.outputs.run == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'ferrexctl-v'))
+    needs: names
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -108,20 +101,9 @@ jobs:
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.FERREXCTL_IMAGE }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=tag
-            type=match,pattern=ferrexctl-v(.*),group=1
-            type=sha
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -130,7 +112,10 @@ jobs:
           file: docker/Dockerfile.init
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ needs.names.outputs.ferrexctl }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

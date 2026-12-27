@@ -4,9 +4,6 @@ on:
   # Every Sunday, not on every push. Pull requests still run it.
   schedule:
     - cron: "11 10 * * 0"
-  push:
-    tags:
-      - "v*"
   pull_request:
     branches: [main]
     paths:
@@ -80,38 +77,3 @@ jobs:
           name: ferrex-player-flatpak
           path: ferrex-player.flatpak
           retention-days: 7
-
-  release:
-    name: Attach Flatpak to Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-      - name: Download Flatpak artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ferrex-player-flatpak
-
-      - name: Rename for release
-        id: prepare
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          filename="ferrex-player_linux_x86_64_${version}.flatpak"
-          mv ferrex-player.flatpak "${filename}"
-          echo "filename=${filename}" >> "${GITHUB_OUTPUT}"
-
-      - name: Attach Flatpak bundle to GitHub Release
-        uses: ncipollo/release-action@v1
-        with:
-          allowUpdates: true
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          omitDraftDuringUpdate: true
-          omitPrereleaseDuringUpdate: true
-          artifacts: "${{ steps.prepare.outputs.filename }}"
-          artifactErrorsFailBuild: true
