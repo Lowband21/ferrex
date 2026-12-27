@@ -332,6 +332,69 @@ mod tests {
         }))
     }
     #[test]
+    fn story_uses_the_observed_tracks_for_the_current_file() {
+        use crate::{
+            contract::{
+                PlaybackCapabilities, PlaybackSnapshot, PlaybackSource,
+                PlaybackTarget,
+            },
+            state::PlayerDomainState,
+            story::ReturnPoint,
+        };
+        let mut policy = policy().with_native_controls();
+        let mut c = catalog();
+        let (sound, text) =
+            policy.decide(&c, Some(6), Some("stereo".into())).unwrap();
+        c.selected_audio = sound;
+        c.selected_subtitle = text;
+        assert_eq!(c.selected_audio, Some(TrackId::new("surround")));
+        assert!(policy.intent().unwrap().audio_language.is_none());
+
+        let mut state = PlayerDomainState::default();
+        state.set_playback_source(
+            PlaybackSource::new("file:///automatic.mkv".parse().unwrap())
+                .with_track_intent(policy.intent()),
+        );
+        let mut snapshot = PlaybackSnapshot::new(
+            state.playback_generation,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            PlaybackCapabilities::default(),
+        );
+        snapshot.tracks = c;
+        state.test_snapshot = Some(snapshot);
+        let en = Some("en".to_owned());
+        let ja = Some("ja".to_owned());
+        assert_eq!(
+            ReturnPoint::track_languages(&state),
+            (en.clone(), en.clone())
+        );
+
+        let s = state.test_snapshot.as_mut().unwrap();
+        s.tracks.selected_audio = Some(TrackId::new("ja"));
+        s.tracks.selected_subtitle = Some(TrackId::new("sub"));
+        assert_eq!(ReturnPoint::track_languages(&state), (ja, en.clone()));
+
+        let s = state.test_snapshot.as_mut().unwrap();
+        s.tracks.audio[0].language = Some("und".into());
+        assert_eq!(ReturnPoint::track_languages(&state), (None, en));
+
+        state.set_playback_source(
+            PlaybackSource::new("file:///manual.mkv".parse().unwrap())
+                .with_track_intent(Some(TrackPreferenceIntent {
+                    audio_language: Some("fra".into()),
+                    ..Default::default()
+                })),
+        );
+        let s = state.test_snapshot.as_mut().unwrap();
+        s.generation = state.playback_generation.next().unwrap();
+        s.tracks.selected_audio = Some(TrackId::new("stereo"));
+        assert_eq!(
+            ReturnPoint::track_languages(&state),
+            (Some("fr".into()), Some("fr".into()))
+        );
+    }
+
+    #[test]
     fn route_changes_reselect_automatic_renditions_but_keep_manual_tracks() {
         let mut policy = policy().with_native_controls();
         let mut catalog = catalog();

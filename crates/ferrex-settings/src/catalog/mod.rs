@@ -81,6 +81,7 @@ pub mod backup;
 pub mod conversion;
 pub mod database;
 pub mod discovery;
+pub mod experimental;
 pub mod folders;
 pub mod history;
 pub mod log;
@@ -103,6 +104,7 @@ pub static SECTIONS: &[&Section] = &[
     &history::SECTION,
     &subtitles::SECTION,
     &discovery::SECTION,
+    &experimental::SECTION,
     &backup::SECTION,
     &database::SECTION,
     &log::SECTION,
@@ -450,6 +452,7 @@ mod tests {
         history::read_every_default();
         subtitles::read_every_default();
         discovery::read_every_default();
+        experimental::read_every_default();
         backup::read_every_default();
         database::read_every_default();
         log::read_every_default();

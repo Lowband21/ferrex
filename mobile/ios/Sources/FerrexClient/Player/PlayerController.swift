@@ -201,6 +201,18 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         return true
     }
 
+    // Ask only for the eligible detail target. This is a read of the source,
+    // never enrollment, a pause lookup or playback preparation.
+    func storyAvailable(for file: String) async -> Bool {
+        guard let id = UUID(uuidString: file), let storyData, let session = storyData.featureSession,
+              let authority, Self.sameSession(authority, session.scope.authority) else { return false }
+        let connection = StoryConnection(data: storyData, session: session)
+        guard let source = try? await connection.source(id), !Task.isCancelled,
+              storyData.featureSession == session, let current = self.authority,
+              Self.sameSession(current, authority) else { return false }
+        return source.enabled || (session.fullAccess && source.can_manage == true)
+    }
+
     var catchUpBlocker: String? {
         if party?.room != nil || party?.checking == true || party?.showing == true {
             return "Catch me up is available when you’re watching on your own."

@@ -198,6 +198,12 @@ impl Visit {
             .lookup
             .as_ref()
             .filter(|lookup| lookup.request == request);
+        // One automatic offer per visit. Stop the background reads after
+        // the playhead moves on. Opening Story still runs a fresh lookup.
+        if self.suggested && !p.story.open && same.is_none() {
+            self.forget_pause(&mut p.story);
+            return Task::none();
+        }
         if let Some(existing) = same {
             if existing.operation.is_some()
                 || existing.started.elapsed() < EXPIRE
@@ -282,10 +288,16 @@ impl Visit {
         lookup.operation = None;
         let pause = &mut p.story.pause;
         pause.loading = false;
-        pause.shown_at.get_or_insert_with(Instant::now);
         match result {
             Ok(context) if context.valid_for(&lookup.request) => {
                 pause.context = Some(Box::new(Arc::unwrap_or_clone(context)));
+                if !p.story.open && pause.shortcut(p.story.can_manage).is_some()
+                {
+                    self.suggested = true;
+                    pause.shown_at.get_or_insert_with(Instant::now);
+                } else {
+                    pause.shown_at = None;
+                }
                 if p.story.status == Some(guidance(StoryMiss::NoCoverage))
                     || p.story.status == Some(guidance(StoryMiss::NoDialogue))
                 {
@@ -327,6 +339,17 @@ impl Visit {
         {
             return Task::none();
         }
+        if shortcut == OnPause::ReadLine {
+            if pause.follow_phrase().is_some() {
+                let pause = &mut state.domains.player.state.story.pause;
+                pause.line_revealed = true;
+                pause.shown_at = Some(Instant::now());
+            }
+            return Task::none();
+        }
+        if shortcut == OnPause::Follow && !pause.line_revealed {
+            return Task::none();
+        }
         if shortcut == OnPause::Dismiss {
             state.domains.player.state.story.pause.dismissed = true;
             return Task::none();
@@ -341,8 +364,6 @@ impl Visit {
         }
         let action = match shortcut {
             OnPause::Callback => Action::Callback,
-            OnPause::Recent => Action::Recent,
-            OnPause::Recap => Action::Recap,
             OnPause::Earlier => Action::Earlier,
             OnPause::Movie => Action::Movie,
             OnPause::Follow => {

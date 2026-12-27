@@ -208,6 +208,14 @@ final class DetailPageModel {
         return DetailCatchUp(shown: actions, hint: hint, blocker: primary.disabledReason ?? services.playback.catchUpBlocker)
     }
 
+    func canOfferStory(in shown: DetailShownActions) async -> Bool {
+        guard catchUp?.shown == shown, let primary = shown.layout.primary,
+              case .play(let subject, _, false) = primary.effect,
+              let target = shown.targets[subject] else { return false }
+        let available = await services.playback.storyAvailable(for: target.subject.file.id)
+        return available && !Task.isCancelled && catchUp?.shown == shown
+    }
+
     func openStory(in shown: DetailShownActions) async {
         guard let current = catchUp, current.shown == shown, current.blocker == nil,
               let primary = shown.layout.primary, primary.isEnabled else { return }

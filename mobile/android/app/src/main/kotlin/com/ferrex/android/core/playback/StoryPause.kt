@@ -16,8 +16,12 @@ internal class StoryPause(
     val includeEarlier: Boolean,
 ) {
     var context by mutableStateOf<StoryContext?>(null)
+    var suggestion by mutableStateOf<StoryShortcut?>(null)
     var failed by mutableStateOf(false)
     var dismissed by mutableStateOf(false)
+    var lineRevealed by mutableStateOf(false)
+    val canRead get() = !lineRevealed && suggestion == StoryShortcut.Callback && context?.pausePhrase != null
+    val visiblePhrase get() = if (lineRevealed) context?.pausePhrase else null
     var read: Job? = null
 }
 

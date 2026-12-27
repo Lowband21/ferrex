@@ -42,7 +42,7 @@ struct StoryPauseView: View {
             Button { story.choose(card) } label: {
                 if compact {
                     HStack(spacing: 12) {
-                        Text(verbatim: card.message)
+                        Text(verbatim: card.canRead ? card.heading : card.message)
                             .font(.subheadline)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -55,7 +55,9 @@ struct StoryPauseView: View {
                         Text(verbatim: card.heading)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.84))
-                        Text(verbatim: card.message).font(.body).lineLimit(3)
+                        if !card.message.isEmpty {
+                            Text(verbatim: card.message).font(.body).lineLimit(4)
+                        }
                         shortcut
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,7 +66,8 @@ struct StoryPauseView: View {
                 }
             }
             .multilineTextAlignment(.leading)
-            .accessibilityLabel(Text(verbatim: "\(card.heading). \(card.message). \(card.label)"))
+            .accessibilityLabel(Text(verbatim: [card.heading, card.message, card.label]
+                .filter { !$0.isEmpty }.joined(separator: ". ")))
             .accessibilityIdentifier("story-pause-action")
             Menu {
                 if compact, let alternate = card.alternateLabel {

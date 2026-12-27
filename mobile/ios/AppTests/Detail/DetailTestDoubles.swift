@@ -61,6 +61,8 @@ final class FakeDetailWatch: DetailWatchSource {
 @MainActor
 final class FakeDetailPlayback: DetailPlaybackRequesting {
     var catchUpBlocker: String?
+    var supportsStory = true
+    func storyAvailable(for file: String) async -> Bool { supportsStory }
     private(set) var requests: [DetailPlayRequest] = []
 
     func play(_ request: DetailPlayRequest) {

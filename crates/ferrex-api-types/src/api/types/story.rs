@@ -86,7 +86,7 @@ pub struct StoryPreview {
     pub offset: u32,
     /// Preferred dialogue and caption language.
     pub language: Option<String>,
-    /// Prefer the ordinary soundtrack language independently of subtitles.
+    /// Require a matching program soundtrack for every personal clip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_language: Option<String>,
     /// Personal request only. Never a change to recorded history.
@@ -164,6 +164,7 @@ pub enum StoryMiss {
     NoDialogue,
     NoRecentLine,
     NoMatch,
+    AudioUnavailable,
     #[serde(other)]
     Unknown,
 }
@@ -251,6 +252,7 @@ mod tests {
             ("no_dialogue", StoryMiss::NoDialogue),
             ("no_recent_line", StoryMiss::NoRecentLine),
             ("no_match", StoryMiss::NoMatch),
+            ("audio_unavailable", StoryMiss::AudioUnavailable),
             ("future hint", StoryMiss::Unknown),
         ] {
             let wire = serde_json::json!({"reel":null,"reason":reason});

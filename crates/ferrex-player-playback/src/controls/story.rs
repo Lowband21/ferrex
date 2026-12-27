@@ -274,19 +274,10 @@ fn shorten(value: &str, max: usize) -> String {
     }
 }
 
-fn origin(quote: &StoryQuote, earlier: bool) -> String {
+fn origin(quote: &StoryQuote) -> Option<String> {
     let at = crate::view::format_time(quote.source_ms as f64 / 1_000.);
-    let mut origin = if earlier {
-        if let Some((season, episode)) = quote.season.zip(quote.episode) {
-            format!("Earlier in S{season} E{episode}")
-        } else {
-            "Earlier".into()
-        }
-    } else {
-        "Just said".into()
-    };
-    origin.push_str(&format!("  ·  {at}"));
-    origin
+    let (season, episode) = quote.season.zip(quote.episode)?;
+    Some(format!("Earlier in S{season} E{episode}  ·  {at}"))
 }
 
 struct Card {
@@ -311,109 +302,55 @@ fn suggestion(story: &Controls) -> Option<Card> {
     }
     let pause = &story.pause;
     let context = pause.context.as_deref()?;
-    let recent =
-        (context.recent_ms > 0).then(|| story.label(&StoryAction::Recent, ""));
-    let can_add_earlier = story.can_manage
-        && context.can_include_earlier
-        && !pause.include_earlier;
-    if let Some(phrase) = pause.recurring_phrase() {
-        return Some(Card {
-            heading: "In scenes you’ve seen".into(),
-            message: format!(
-                "“{}” came up in more than one scene.",
-                shorten(phrase, 48)
-            ),
-            action: Follow,
-            label: "Follow this thread".into(),
-            secondary: Some(recent.map_or_else(
-                || (Open, "Explore Story".into()),
-                |label| (Recent, label),
-            )),
-        });
-    }
-    let follow = pause
-        .follow_phrase()
-        .map(|p| (Follow, format!("Follow “{}”", shorten(p, 16))));
-    let (heading, message, action, label) =
-        if let Some(quote) = &context.earlier {
-            (
-                origin(quote, true),
-                format!("“{}”", shorten(&quote.text, 95)),
-                Callback,
-                "Replay connection".into(),
-            )
-        } else if context.authored {
-            (
-                "Earlier".into(),
-                "You’ve seen the setup for this moment.".into(),
-                Callback,
-                "Show me why".into(),
-            )
-        } else if let Some(quote) = &context.line {
-            let (action, label) = if context.callback.is_none() {
-                (Callback, "Show me why".into())
-            } else if let Some(label) = recent {
-                (Recent, label)
-            } else {
-                (Open, "Explore Story".into())
-            };
-            (
-                origin(quote, false),
-                format!("“{}”", shorten(&quote.text, 95)),
+    let action = pause.shortcut(story.can_manage)?;
+    let card = match action {
+        Callback if context.authored => Card {
+            heading: "Story".into(),
+            message: "A saved link starts here.".into(),
+            action,
+            label: "Replay linked scene".into(),
+            secondary: Some((Open, "Open Story".into())),
+        },
+        Callback => {
+            let quote = context.earlier.as_ref()?;
+            let phrase = pause.follow_phrase()?;
+            // A quotation or even one highlighted word could give away
+            // a connection. Leave the choice to read or watch to the viewer.
+            if !pause.line_revealed {
+                return Some(Card {
+                    heading: origin(quote)?,
+                    message: String::new(),
+                    action,
+                    label: "Replay earlier line".into(),
+                    secondary: Some((ReadLine, "Read line".into())),
+                });
+            }
+            Card {
+                heading: origin(quote)?,
+                message: format!("“{}”", shorten(&quote.text, 95)),
                 action,
-                label,
-            )
-        } else if let Some(label) = recent {
-            (
-                "Just played".into(),
-                "Replay this moment and come right back here.".into(),
-                Recent,
-                label,
-            )
-        } else if context.recap.is_none() {
-            (
-                "While you’re paused".into(),
-                "Revisit a few scenes that led here.".into(),
-                Recap,
-                "Catch me up".into(),
-            )
-        } else if can_add_earlier {
-            (
-                "Know this series?".into(),
-                "Catch up using earlier episodes you’ve already seen.".into(),
-                Earlier,
-                "Recap earlier episodes…".into(),
-            )
-        } else if pause.offer_movie() {
-            (
-                "Returning to this movie?".into(),
-                "Get a one-time recap up to this point.".into(),
-                Movie,
-                "Recap from the start…".into(),
-            )
-        } else {
-            return None;
-        };
-    // Partial history is common. Offer a way to fill in the gap right
-    // beside Replay instead of burying it below the dialogue controls.
-    let secondary = if let Some(phrase) = follow {
-        Some(phrase)
-    } else if action == Recent && can_add_earlier {
-        Some((Earlier, "Earlier episodes…".into()))
-    } else if action == Recent && pause.offer_movie() {
-        Some((Movie, "Movie so far…".into()))
-    } else if action != Open {
-        Some((Open, "Explore Story".into()))
-    } else {
-        None
+                label: "Replay earlier line".into(),
+                secondary: Some((
+                    Follow,
+                    format!("Follow “{}”", shorten(phrase, 16)),
+                )),
+            }
+        }
+        Earlier | Movie => Card {
+            heading: "Catch me up".into(),
+            message: "Choose what to include for this visit.".into(),
+            action,
+            label: if action == Earlier {
+                "Recap earlier episodes…"
+            } else {
+                "Recap from the start…"
+            }
+            .into(),
+            secondary: None,
+        },
+        _ => return None,
     };
-    Some(Card {
-        heading,
-        message,
-        action,
-        label,
-        secondary,
-    })
+    Some(card)
 }
 
 impl Card {
@@ -575,7 +512,7 @@ impl PlayerDomainState {
                 .push(dismiss);
         }
         let mut body = column![title].spacing(8.0 * s);
-        if !brief {
+        if !brief && !card.message.is_empty() {
             body = body.push(
                 text(card.message)
                     .size(18.0 * s)

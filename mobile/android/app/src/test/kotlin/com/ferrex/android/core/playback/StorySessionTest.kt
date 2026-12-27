@@ -106,6 +106,11 @@ class StorySessionTest {
     private val show = """{"season":1,"episode":4,"dialogue":"no_coverage","authored":false,"callback":"no_coverage",
         "recap":"no_coverage","thread":"no_coverage","can_search":false,"threads":{"phrases":[]},"recent_ms":0,
         "can_include_earlier":true,"includes_earlier":false}"""
+    private val linked = """{"season":1,"episode":4,"dialogue":"available","authored":false,
+        "line":{"season":1,"episode":4,"source_ms":29000,"text":"Where is the brass compass from the lighthouse?"},
+        "earlier":{"season":1,"episode":2,"source_ms":51200,"text":"Dad hid the brass compass in the lighthouse wall."},
+        "can_search":true,"threads":{"phrases":["brass compass"]},"pause_thread":0,"recent_ms":8000,
+        "can_include_earlier":true,"includes_earlier":false}"""
     private val clue = """{"season":1,"episode":4,"dialogue":"available","authored":false,
         "line":{"season":1,"episode":4,"source_ms":29000,"text":"Find the compass"},
         "earlier":{"season":1,"episode":2,"source_ms":51200,"text":"Where is the compass?"},
@@ -838,7 +843,7 @@ class StorySessionTest {
     @Test fun acknowledgedEraseConfirmsOnceAndReturnsToTheSamePauseWithoutOfferingSetup() = runBlocking {
         playing = false
         source(pause = true)
-        ok(clue)
+        ok(linked)
         val notices = mutableListOf<String>()
         val story = StorySession(connection, parent, this, { admitted }, { true }, { intent },
             { samples++; time }, playerNotice = { notices.add(it) })
@@ -912,7 +917,7 @@ class StorySessionTest {
             until { samples > before }
             assertEquals(1, server.requestCount)
             source(pause = true)
-            ok(recent)
+            ok(linked)
             parent.pause()
             until { story.card != null }
             val coverage = request()
@@ -1051,8 +1056,10 @@ class StorySessionTest {
     @Test fun pauseFollowsTheDisplayedWholePhraseWhileBrowseKeepsTheFullList() = runBlocking {
         source(pause = true)
         playing = false
-        ok("""{"dialogue":"available","authored":false,"callback":"no_match",
-            "line":{"source_ms":29000,"text":"Board the train. Get the brass key."},"can_search":true,
+        ok("""{"season":1,"episode":4,"dialogue":"available","authored":false,
+            "line":{"season":1,"episode":4,"source_ms":29000,"text":"Which safe does the brass key open on the train?"},
+            "earlier":{"season":1,"episode":2,"source_ms":12040,"text":"The brass key unlocks the station safe."},
+            "can_search":true,"pause_thread":2,
             "threads":{"phrases":["rain","train ticket","brass key"]},"recent_ms":8000,
             "can_include_earlier":false,"includes_earlier":false}""")
         val story = session()
@@ -1061,6 +1068,21 @@ class StorySessionTest {
             until { story.card != null }
             val token = requireNotNull(story.card)
             assertEquals("brass key", token.context?.phrase)
+            assertTrue(token.canRead)
+            assertFalse(token.lineRevealed)
+            assertNull(token.visiblePhrase)
+            story.shortcut(token, StoryShortcut.Follow)
+            assertFalse(story.open)
+            position += 100
+            story.readLine(token)
+            assertFalse(token.lineRevealed)
+            position -= 100
+            story.readLine(token)
+            assertTrue(token.lineRevealed)
+            assertFalse(token.canRead)
+            assertEquals("brass key", token.visiblePhrase)
+            assertFalse(story.open)
+            assertEquals(2, server.requestCount)
             ok("""{"reel":null,"reason":"no_match"}""")
             story.shortcut(token, StoryShortcut.Follow)
             until { !story.busy }
@@ -1331,7 +1353,7 @@ class StorySessionTest {
     @Config(qualifiers = "w480dp-h720dp-port-mdpi")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @LooperMode(LooperMode.Mode.PAUSED)
-    fun phoneCardNamesAPriorThreadSeparatelyAndRetainsAnIndependentRecentReplay() = runBlocking {
+    fun quietPauseKeepsThreadsAndRecentReplayInsideTheManualMenu() = runBlocking {
         source(pause = true)
         playing = false
         ok("""{"dialogue":"no_track","authored":false,"callback":"no_dialogue","thread":"no_dialogue",
@@ -1340,30 +1362,29 @@ class StorySessionTest {
         val story = session()
         val observation = launch { story.observe() }
         try {
-            until { story.card != null }
-            RenderedScreen(480, 720, television = false) { StoryPauseCard(story, tv = false) }.use { screen ->
-                assertTrue(screen.visible("Story · In scenes you’ve seen"))
-                assertTrue(screen.visible("“brass key” came up in more than one scene."))
-                assertTrue(screen.visible("Replay 12s"))
-                ok("""{"reel":null,"reason":"no_match"}""")
-                screen.tap("story:seed")
-                until { !story.busy }
-                request()
-                request()
-                val thread = request().body.readUtf8()
-                assertTrue(thread.contains("\"mode\":\"thread\""))
-                assertTrue(thread.contains("\"query\":\"brass key\""))
-                story.back()
-                screen.settle()
-                ok("""{"reel":null}""")
-                screen.tap("story:quick-replay")
-                until { !story.busy }
-                val replay = request().body.readUtf8()
-                assertTrue(replay.contains("\"mode\":\"recent\""))
-                assertTrue(replay.contains("\"query\":null"))
-                assertFalse(playing)
-                assertEquals(0L, intent)
-            }
+            until { story.moment?.context != null }
+            assertNull(story.card)
+            assertEquals(2, server.requestCount)
+            val token = requireNotNull(story.moment)
+            story.show()
+            assertEquals("brass key", token.context?.recurring)
+            assertEquals("Replay last 12 seconds", token.context?.replayLabel)
+            ok("""{"reel":null,"reason":"no_match"}""")
+            story.act(token, StoryShortcut.Follow)
+            until { !story.busy }
+            request()
+            request()
+            val thread = request().body.readUtf8()
+            assertTrue(thread.contains("\"mode\":\"thread\""))
+            assertTrue(thread.contains("\"query\":\"brass key\""))
+            ok("""{"reel":null}""")
+            story.act(token, StoryShortcut.Recent)
+            until { !story.busy }
+            val replay = request().body.readUtf8()
+            assertTrue(replay.contains("\"mode\":\"recent\""))
+            assertTrue(replay.contains("\"query\":null"))
+            assertFalse(playing)
+            assertEquals(0L, intent)
         } finally { story.stop(); observation.cancelAndJoin() }
     }
 
@@ -1378,7 +1399,8 @@ class StorySessionTest {
         val story = session()
         val observation = launch { story.observe() }
         try {
-            until { story.card != null }
+            until { story.moment?.context != null }
+            assertNull(story.card)
             story.show()
             assertTrue(story.moment?.context?.earlierUnavailable == true)
             ok("""{"phrases":["compass"]}""")
@@ -1403,18 +1425,29 @@ class StorySessionTest {
     @Config(qualifiers = "w480dp-h720dp-port-mdpi")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @LooperMode(LooperMode.Mode.PAUSED)
-    fun phoneCardShowsExactCueAndOpensOnlyTheRequestedReplay() = runBlocking {
+    fun phoneCardWithholdsTheQuoteUntilRequestedAndOnlyReplaysOnTap() = runBlocking {
         source(pause = true)
         playing = false
-        ok(clue)
+        ok(linked)
         val story = session()
         val observation = launch { story.observe() }
         try {
             until { story.card != null }
             RenderedScreen(480, 720, television = false) { StoryPauseCard(story, tv = false) }.use { screen ->
                 assertTrue(screen.visible("Story · S1 E2 · 0:51"))
-                assertTrue(screen.visible("“Where is the compass?”"))
-                assertTrue(screen.visible("Show me why"))
+                val line = "“Dad hid the brass compass in the lighthouse wall.”"
+                assertFalse(screen.visible(line))
+                assertNull(screen.says("story:quick-follow"))
+                assertTrue(screen.visible("Replay earlier line"))
+                assertTrue(screen.visible("Read line"))
+                assertEquals(2, server.requestCount)
+                screen.tap("story:read-line")
+                assertTrue(screen.visible(line))
+                assertNull(screen.says("story:read-line"))
+                assertTrue(screen.visible("Follow “brass compass”"))
+                assertFalse(story.open)
+                assertFalse(playing)
+                assertNull(screen.says("story:quick-replay"))
                 assertEquals(2, server.requestCount)
                 ok("""{"reel":null,"reason":"no_match"}""")
                 screen.tap("story:seed")
@@ -1440,7 +1473,8 @@ class StorySessionTest {
         val story = session()
         val observation = launch { story.observe() }
         try {
-            until { story.card != null }
+            until { story.moment?.context != null }
+            assertNull(story.card)
             story.show()
             RenderedScreen(960, 540) { StoryPanel(story, tv = true, parent = parent) }.use { screen ->
                 assertEquals("Back to video", screen.focused())

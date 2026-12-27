@@ -29,7 +29,7 @@ async fn manual_indexed_lines_obey_current_redaction_and_stay_private(
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("story.mkv");
     film(&path)?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let file = add_film(&pool, &path).await?;
     lines(
         &pool,
@@ -74,7 +74,7 @@ async fn first_pause_no_subtitles_still_has_a_safe_replay(
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("story.mkv");
     film(&path)?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let file = add_film(&pool, &path).await?;
     let endpoint = format!("/api/v1/story/source/{file}");
     let off: StorySource = c.get(&endpoint).await;
@@ -142,7 +142,7 @@ async fn recap_needs_a_scene_and_confirmation_needs_a_real_gap(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [first, second, third] = episodes(&pool, folder.path()).await?;
     settings(&c, true).await;
     let current: StorySource =
@@ -173,12 +173,12 @@ async fn recap_needs_a_scene_and_confirmation_needs_a_real_gap(
     let complete = context(&c, &current, 650).await;
     assert!(!complete.can_include_earlier && !complete.earlier_unavailable);
     let reel = preview(&c, &current, "recap", 650).await.reel.unwrap();
-    assert_eq!(reel.moments.len(), 2);
-    assert!(
-        reel.moments
-            .iter()
-            .all(|m| matches!(m.episode, Some(1 | 2)))
-    );
+    // Neither episode has dialogue. A complete viewing record alone
+    // does not justify splicing two unrelated endings together.
+    assert_eq!(reel.moments.len(), 1);
+    assert_eq!(reel.moments[0].episode, Some(2));
+    assert_eq!(reel.moments[0].source_ms, 12_900);
+    assert_eq!(reel.duration_ms, 12_000);
     assert_eq!(
         preview(&c, &current, "recent", 650).await.reason,
         Some(StoryMiss::NoCoverage)
@@ -191,7 +191,7 @@ async fn pause_shows_a_real_connection_only_after_both_lines_were_played(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [first, current, _] = episodes(&pool, folder.path()).await?;
     dialogue::embed(
         folder.path(),

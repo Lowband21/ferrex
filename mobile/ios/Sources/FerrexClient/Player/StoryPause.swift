@@ -24,6 +24,7 @@ struct StoryPauseCard: Identifiable, CustomDebugStringConvertible {
     let message: String
     let label: String
     let choice: Choice
+    private(set) var canRead = false
     private(set) var alternate: Choice?
     private(set) var alternateLabel: String?
     var debugDescription: String { "StoryPauseCard" }
@@ -33,61 +34,35 @@ struct StoryPauseCard: Identifiable, CustomDebugStringConvertible {
              label: "Try Story", choice: .open)
     }
 
-    static func make(_ context: StoryContext, canManage: Bool, includeEarlier: Bool) -> Self? {
-        guard var card = primary(context, canManage: canManage, includeEarlier: includeEarlier) else { return nil }
-        if case .follow = card.choice, context.recent_ms > 0 {
-            card.alternate = .recent
-        } else if let phrase = context.followPhrase, card.choice != .follow(phrase) {
-            card.alternate = .follow(phrase)
-        } else if card.choice == .recent, canManage {
-            if context.can_include_earlier, !includeEarlier { card.alternate = .earlier }
-            else if context.can_recap_movie == true { card.alternate = .movie }
-        }
-        card.alternateLabel = switch card.alternate {
-        case .follow(let phrase): "Follow “\(phrase)”"
-        case .recent: context.replayTitle
-        case .earlier: "Recap earlier episodes…"
-        case .movie: "Movie so far…"
-        default: nil
-        }
-        return card
-    }
-
-    private static func primary(_ context: StoryContext, canManage: Bool, includeEarlier: Bool) -> Self? {
-        if let earlier = context.earlier {
-            return Self(heading: earlier.moment.label, message: "“\(earlier.text)”",
-                        label: "Replay connection", choice: .callback)
-        }
+    static func make(_ context: StoryContext, canManage: Bool, includeEarlier: Bool,
+                     reveal: Bool = false) -> Self? {
         if context.authored {
-            return Self(heading: "Story connection", message: context.line.map { "“\($0.text)”" }
-                ?? "There’s an earlier scene connected to this moment.", label: "Show me why", choice: .callback)
+            return Self(heading: "Story", message: "A saved link starts here.",
+                        label: "Replay linked scene", choice: .callback)
         }
-        if let line = context.line {
-            let match = context.callback == nil
-            let replay = context.recent_ms > 0
-            return Self(heading: "Just said", message: "“\(line.text)”",
-                        label: match ? "Show me why" : replay ? context.replayTitle : "Open Story",
-                        choice: match ? .callback : replay ? .recent : .open)
+        guard !includeEarlier, !context.includes_earlier, !context.canRetry else { return nil }
+        if let earlier = context.earlier, let phrase = context.pausePhrase {
+            // Drawing attention to a name can give away a connection.
+            // Before the tap only the source and actions leave this method.
+            var card = Self(heading: earlier.moment.label, message: reveal ? "“\(earlier.text)”" : "",
+                            label: "Replay earlier line", choice: .callback)
+            if !reveal {
+                card.canRead = true
+                card.alternateLabel = "Read line"
+                return card
+            }
+            card.alternate = .follow(phrase)
+            card.alternateLabel = "Follow “\(phrase)”"
+            return card
         }
-        if let phrase = context.recurringPhrase {
-            return Self(heading: "In scenes you’ve seen", message: "“\(phrase)” came up in more than one scene.",
-                        label: "Follow this thread", choice: .follow(phrase))
-        }
-        if context.recent_ms > 0 {
-            return Self(heading: "Story", message: "Missed a few words?",
-                        label: context.replayTitle, choice: .recent)
-        }
-        if context.recap == nil {
-            return Self(heading: "Story", message: "Revisit scenes that led up to this moment.",
-                        label: "Catch me up", choice: .recap)
-        }
-        if canManage, context.can_include_earlier, !includeEarlier {
-            return Self(heading: "Story", message: "Already seen the earlier episodes?",
+        guard canManage, context.recent_ms == 0, context.recap == "no_coverage" else { return nil }
+        if context.can_include_earlier {
+            return Self(heading: "Catch me up", message: "Choose what to include for this visit.",
                         label: "Recap earlier episodes…", choice: .earlier)
         }
-        if canManage, context.can_recap_movie == true {
-            return Self(heading: "Story", message: "Already seen the movie up to here?",
-                        label: "Recap the movie so far…", choice: .movie)
+        if context.can_recap_movie == true {
+            return Self(heading: "Catch me up", message: "Choose what to include for this visit.",
+                        label: "Recap from the start…", choice: .movie)
         }
         return nil
     }

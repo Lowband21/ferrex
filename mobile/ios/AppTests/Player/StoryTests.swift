@@ -47,6 +47,7 @@ final class StoryTests: XCTestCase {
             (#"{"reel":null,"reason":"no_coverage"}"#, "Watch for a while with Story on, then try again."),
             (#"{"reel":null,"reason":"no_dialogue"}"#, "No timed dialogue was found in the parts you’ve watched. Try Catch me up."),
             (#"{"reel":null,"reason":"no_recent_line"}"#, "Play through the line, then try again within 15 seconds."),
+            (#"{"reel":null,"reason":"audio_unavailable"}"#, "Story couldn’t match your audio language in every clip. Choose another audio track to try again."),
             (#"{"reel":null,"reason":"no_match"}"#, fallback),
             (#"{"reel":null,"reason":"untrusted detail"}"#, fallback),
             (#"{"reel":null}"#, fallback),

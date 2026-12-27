@@ -5,6 +5,18 @@ async fn story_pin_can_view_but_cannot_consent_erase_or_manage_edits(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, folder) = spawn(pool.clone()).await?;
+    let store = state.settings_store();
+    std::fs::create_dir_all(store.home())?;
+    std::fs::write(
+        store.home().join("ferrex.toml"),
+        "experimental.story = true\n",
+    )?;
+    store.refresh();
+    assert!(
+        state
+            .settings()
+            .get(&ferrex_settings::catalog::experimental::STORY)
+    );
     let viewer = create_user(&state, "story_pin", "Secret#123").await?;
     state
         .unit_of_work()

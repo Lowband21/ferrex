@@ -4,6 +4,9 @@ use super::{
     StoryThreads, Uuid, fmt, miss, page, played, prepare, selection, topics,
 };
 
+use super::selection::details;
+use crate::api::types::story::{StoryContext, StoryDialogue};
+
 const MIN_RECENT_MS: u64 = 1_000;
 const REPORT_LAG_MS: u64 = 1_500;
 const MAX_CHARS: usize = 120;
@@ -30,6 +33,9 @@ impl fmt::Debug for Quote {
 pub struct Pause {
     pub line: Option<Quote>,
     pub earlier: Option<Quote>,
+    /// The earlier line adds something beyond the last few lines here.
+    /// This only affects unsolicited offers. It never restricts search.
+    pub earlier_adds_detail: bool,
     pub callback: Option<StoryMiss>,
     pub recap: Option<StoryMiss>,
     pub thread: Option<StoryMiss>,
@@ -44,6 +50,7 @@ impl Pause {
         Self {
             line: None,
             earlier: None,
+            earlier_adds_detail: false,
             callback: Some(reason),
             recap: Some(reason),
             thread: Some(reason),
@@ -92,9 +99,22 @@ pub fn pause(spans: &[Span], current: Uuid, position_ms: u64) -> Pause {
     } else {
         None
     };
+    // Look at the rest of the exchange too. An earlier episode may
+    // answer the question perfectly, but so did the previous speaker.
+    // Use the same bounded, fully watched lines as the callback lookup.
+    let earlier_adds_detail = earlier.as_ref().is_some_and(|q| {
+        let old = super::text::dialogue_words(&q.text).0;
+        let previous =
+            details(&old.split_ascii_whitespace().collect::<Vec<_>>());
+        let heard: Vec<_> = selection::recent(&last.lines, position_ms)
+            .flat_map(|(_, line)| line.text.split_ascii_whitespace())
+            .collect();
+        previous.difference(&details(&heard)).nth(1).is_some()
+    });
     Pause {
         line,
         earlier,
+        earlier_adds_detail,
         callback,
         recap: (!selection::can_recap(&seen)).then_some(StoryMiss::NoCoverage),
         thread,
@@ -105,6 +125,64 @@ pub fn pause(spans: &[Span], current: Uuid, position_ms: u64) -> Pause {
         },
         recent_ms,
     }
+}
+
+/// Only invite a lookup when the last line actually leaves a question.
+/// The punctuation is a reason to look for context, never evidence that
+/// the earlier line answers it. Require a separate shared detail and
+/// information missing from the current line. Searches stay independent.
+pub fn recommended_thread(context: &StoryContext) -> Option<u8> {
+    if !context.can_search
+        || context.authored
+        || context.earlier_unavailable
+        || context.includes_earlier
+        || context.suggestions.is_some()
+        || context.callback.is_some()
+        || context.dialogue != StoryDialogue::Available
+    {
+        return None;
+    }
+    let earlier = context.earlier.as_ref()?;
+    let line = context.line.as_ref()?;
+    // "Who? The ferryman." has already moved on. A caption with no
+    // question punctuation can still be used in the explicit menu.
+    let question = ['?', '？', '؟', '‽'];
+    let ending = line.text.trim_end_matches([
+        ' ', '"', '”', '’', '\'', '»', '」', '』', ')', '!', '！',
+    ]);
+    if !ending.ends_with(question)
+        || earlier.text.contains(question)
+        || earlier.text.chars().nth(95).is_some()
+        || earlier.text.ends_with('…')
+        || line.text.ends_with('…')
+        || earlier.season.zip(earlier.episode)?
+            >= line.season.zip(line.episode)?
+    {
+        return None;
+    }
+    let old = super::text::dialogue_words(&earlier.text).0;
+    let now = super::text::dialogue_words(&line.text).0;
+    let old: Vec<_> = old.split_ascii_whitespace().collect();
+    let now: Vec<_> = now.split_ascii_whitespace().collect();
+    if now.is_empty() || old.windows(now.len()).any(|w| w == now.as_slice()) {
+        return None;
+    }
+    let previous = details(&old);
+    let current = details(&now);
+    if previous.difference(&current).nth(1).is_none()
+        || previous.intersection(&current).nth(2).is_none()
+    {
+        return None;
+    }
+    let index = context.threads.phrases.iter().position(|phrase| {
+        let label = super::text::normalize(phrase).0;
+        let words: Vec<_> = label.split_ascii_whitespace().collect();
+        words.len() == 2
+            && details(&words).len() == 2
+            && old.windows(2).any(|w| w == words.as_slice())
+            && now.windows(2).any(|w| w == words.as_slice())
+    })?;
+    u8::try_from(index).ok()
 }
 
 /// Explicit replay needs only coverage. Avoid normalizing or retaining

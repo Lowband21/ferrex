@@ -27,9 +27,9 @@ final class StoryPauseFixture {
 
     static let quote = #"""
     {"season":1,"episode":3,"dialogue":"available","authored":false,
-     "line":{"season":1,"episode":3,"source_ms":52000,"text":"The map is gone"},
-     "earlier":{"season":1,"episode":1,"source_ms":86000,"text":"Hide the map"},
-     "can_search":true,"threads":{"phrases":["the map"]},"recent_ms":12000,
+     "line":{"season":1,"episode":3,"source_ms":52000,"text":"The harbor map is gone"},
+     "earlier":{"season":1,"episode":1,"source_ms":86000,"text":"Hide the harbor map under the desk"},
+     "can_search":true,"threads":{"phrases":["harbor map"]},"pause_thread":0,"recent_ms":12000,
      "can_include_earlier":true,"includes_earlier":false}
     """#
     static let silent = #"""
@@ -166,13 +166,19 @@ final class StoryPauseTests: XCTestCase {
         let card = try XCTUnwrap(StoryPauseCard.make(context, canManage: true, includeEarlier: false))
         XCTAssertEqual(card.choice, .callback)
         XCTAssertTrue(card.heading.contains("S1 E1"))
+        for hint in ["", #""pause_thread":9,"#] {
+            let literal = try decode(Fixture.quote.replacingOccurrences(of: #""pause_thread":0,"#, with: hint))
+            XCTAssertNil(StoryPauseCard.make(literal, canManage: true, includeEarlier: false))
+            XCTAssertNotNil(literal.followPhrase)
+        }
+        XCTAssertNil(StoryPauseCard.make(context, canManage: true, includeEarlier: true))
         XCTAssertFalse(String(reflecting: context).contains("map"))
         XCTAssertFalse(String(reflecting: card).contains("map"))
         XCTAssertFalse(String(reflecting: context.line).contains("map"))
         for invalid in [
             Fixture.quote.replacingOccurrences(of: #""episode":1"#, with: #""episode":4"#),
-            Fixture.quote.replacingOccurrences(of: "Hide the map", with: String(repeating: "x", count: 121)),
-            Fixture.quote.replacingOccurrences(of: "Hide the map", with: #"map\u202Ename"#),
+            Fixture.quote.replacingOccurrences(of: "Hide the harbor map", with: String(repeating: "x", count: 121)),
+            Fixture.quote.replacingOccurrences(of: "Hide the harbor map", with: #"map\u202Ename"#),
             Fixture.quote.replacingOccurrences(of: "12000", with: "12001"),
             Fixture.added
         ] {
@@ -183,44 +189,66 @@ final class StoryPauseTests: XCTestCase {
     func testCardFollowsOnlyAnExactRelatedPhraseAndRefreshMustAgreeOnTheSameChoice() async throws {
         let server = Fixture()
         server.response = Fixture.quote.replacingOccurrences(
-            of: #"["the map"]"#, with: #"["maple","the map room","the map"]"#)
+            of: #"["harbor map"]"#, with: #"["maple","harbor map room","harbor map"]"#)
+            .replacingOccurrences(of: #""pause_thread":0"#, with: #""pause_thread":2"#)
         let story = try await server.follow()
         defer { story.retire() }
         story.observePause()
         try await playerEventually { story.suggestion != nil }
         let card = try XCTUnwrap(story.suggestion)
-        XCTAssertEqual(card.alternate, .follow("the map"))
+        XCTAssertTrue(card.message.isEmpty)
+        XCTAssertNil(card.alternate)
+        XCTAssertEqual(card.alternateLabel, "Read line")
         story.choose(card, alternate: true)
+        let revealed = try XCTUnwrap(story.suggestion)
+        XCTAssertNotEqual(revealed.id, card.id)
+        XCTAssertTrue(revealed.message.contains("Hide the harbor map"))
+        XCTAssertEqual(revealed.alternate, .follow("harbor map"))
+        XCTAssertFalse(story.showing)
+        XCTAssertEqual(server.contexts.count, 1)
+        XCTAssertTrue(server.previews.isEmpty)
+        story.choose(card, alternate: true)
+        XCTAssertEqual(story.suggestion?.id, revealed.id)
+        story.choose(revealed, alternate: true)
         try await playerEventually { server.previews.count == 1 && !story.busy }
         XCTAssertEqual(server.previews.first?["mode"] as? String, "thread")
-        XCTAssertEqual(server.previews.first?["query"] as? String, "the map")
+        XCTAssertEqual(server.previews.first?["query"] as? String, "harbor map")
         story.leave()
         server.owner.positionMS += 1_000
         story.observePause()
-        try await playerEventually { story.suggestion != nil }
-        let next = try XCTUnwrap(story.suggestion)
-        server.response = Fixture.missed
-        story.choose(next, alternate: true)
-        try await playerEventually { story.notice != nil && !story.busy }
-        XCTAssertEqual(server.previews.count, 1)
-        XCTAssertTrue(story.showing)
+        XCTAssertNil(story.suggestion)
+        XCTAssertFalse(story.loadingContext)
+        let fresh = Fixture()
+        let another = try await fresh.follow()
+        defer { another.retire() }
+        another.observePause()
+        try await playerEventually { another.suggestion != nil }
+        let next = try XCTUnwrap(another.suggestion)
+        another.choose(next, alternate: true)
+        let read = try XCTUnwrap(another.suggestion)
+        fresh.response = Fixture.missed
+        another.choose(read, alternate: true)
+        try await playerEventually { another.notice != nil && !another.busy }
+        XCTAssertTrue(fresh.previews.isEmpty)
+        XCTAssertTrue(another.showing)
     }
 
-    func testQuietSceneOffersARealRecurringPhraseWithoutImplyingACallback() async throws {
+    func testQuietSceneKeepsRecurringPhrasesAndRecentReplayInThePanel() async throws {
         let server = Fixture()
         server.response = Fixture.recurring
         let story = try await server.follow()
         defer { story.retire() }
         story.observePause()
-        try await playerEventually { story.suggestion != nil }
-        let card = try XCTUnwrap(story.suggestion)
-        XCTAssertEqual(card.heading, "In scenes you’ve seen")
-        XCTAssertEqual(card.message, "“copper bell” came up in more than one scene.")
-        XCTAssertEqual(card.choice, .follow("copper bell"))
-        XCTAssertEqual(card.alternate, .recent)
-        XCTAssertEqual(card.alternateLabel, "Replay last 5 seconds")
-        XCTAssertFalse(String(reflecting: card.choice).contains("copper"))
-        story.choose(card)
+        try await playerEventually { story.context != nil }
+        XCTAssertNil(story.suggestion)
+        XCTAssertNil(server.owner.active)
+        let quiet = try XCTUnwrap(story.context)
+        XCTAssertEqual(quiet.recurringPhrase, "copper bell")
+        XCTAssertEqual(quiet.replayTitle, "Replay last 5 seconds")
+        story.present()
+        try await playerEventually { story.context != nil && !story.busy }
+        story.query = "copper bell"
+        story.preview(.thread)
         try await playerEventually { server.previews.count == 1 && !story.busy }
         XCTAssertEqual(server.previews.first?["query"] as? String, "copper bell")
         XCTAssertEqual(server.previews.first?["mode"] as? String, "thread")
@@ -305,8 +333,11 @@ final class StoryPauseTests: XCTestCase {
         XCTAssertNil(server.owner.active)
         XCTAssertTrue(server.previews.isEmpty)
         let card = try XCTUnwrap(story.suggestion)
-        XCTAssertTrue(card.message.contains("Hide the map"))
+        XCTAssertTrue(card.message.isEmpty)
+        XCTAssertTrue(card.canRead)
         story.dismiss(card)
+        story.choose(card, alternate: true)
+        XCTAssertNil(story.suggestion)
         story.stopPause()
         story.observePause()
         XCTAssertFalse(story.loadingContext)
@@ -337,15 +368,22 @@ final class StoryPauseTests: XCTestCase {
         XCTAssertFalse(story.showing)
         story.observePause()
         XCTAssertNil(story.suggestion)
-        try await playerEventually { story.suggestion != nil }
-        let next = try XCTUnwrap(story.suggestion)
-        server.owner.positionMS = 4_000
-        story.choose(next)
-        XCTAssertFalse(story.showing)
-        server.current = false
-        story.observePause()
-        XCTAssertNil(story.suggestion)
-        XCTAssertNil(story.context)
+        XCTAssertFalse(story.loadingContext)
+        let fresh = Fixture()
+        let another = try await fresh.follow()
+        defer { another.retire() }
+        another.observePause()
+        try await playerEventually { another.suggestion != nil }
+        let next = try XCTUnwrap(another.suggestion)
+        fresh.owner.positionMS = 4_000
+        another.choose(next)
+        XCTAssertFalse(another.showing)
+        fresh.current = false
+        another.observePause()
+        XCTAssertNil(another.suggestion)
+        XCTAssertNil(another.context)
+        XCTAssertNil(fresh.owner.active)
+        XCTAssertTrue(fresh.previews.isEmpty)
         XCTAssertNil(server.owner.active)
         XCTAssertTrue(server.previews.isEmpty)
     }
@@ -409,11 +447,12 @@ final class StoryPauseTests: XCTestCase {
         let story = try await server.follow()
         defer { story.retire() }
         story.observePause()
-        try await playerEventually { story.suggestion != nil }
-        let card = try XCTUnwrap(story.suggestion)
-        XCTAssertEqual(card.choice, .recent)
-        XCTAssertEqual(card.label, "Replay last 5 seconds")
-        story.choose(card)
+        try await playerEventually { story.context != nil }
+        XCTAssertNil(story.suggestion)
+        XCTAssertEqual(story.context?.replayTitle, "Replay last 5 seconds")
+        story.present()
+        try await playerEventually { story.context != nil && !story.busy }
+        story.preview(.recent)
         try await playerEventually { server.previews.count == 1 && !story.busy }
         XCTAssertTrue(story.showing)
         XCTAssertEqual(server.previews.first?["mode"] as? String, "recent")

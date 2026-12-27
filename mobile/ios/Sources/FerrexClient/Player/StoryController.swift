@@ -70,6 +70,7 @@ final class StoryController {
     @ObservationIgnored private var pausePoint: StoryPausePoint?
     @ObservationIgnored private var dismissedPause: StoryPausePoint?
     @ObservationIgnored private var invited = false
+    @ObservationIgnored private var offered = false
     @ObservationIgnored private var canRememberReplay = false
     private(set) var engine: AVPlayer?
     private(set) var replayOverlay: StoryReplayOverlay?
@@ -1192,6 +1193,7 @@ extension StoryController {
         guard point != pausePoint, point != dismissedPause else { return }
         dismissedPause = nil
         clearMoment()
+        guard !offered else { return }
         load(point, shortcut: .open)
     }
 
@@ -1208,8 +1210,14 @@ extension StoryController {
 
     func choose(_ card: StoryPauseCard, explore: Bool = false, alternate: Bool = false) {
         guard let suggestion, suggestion.id == card.id, let pausePoint, snapshot() == pausePoint else { return }
-        if alternate, let shortcut = suggestion.alternate { present(shortcut: shortcut) }
-        else { present(shortcut: explore ? .open : suggestion.choice) }
+        if alternate, suggestion.canRead {
+            guard let context else { return }
+            self.suggestion = .make(context, canManage: canManage, includeEarlier: includeEarlier, reveal: true)
+        } else if alternate {
+            if let shortcut = suggestion.alternate { present(shortcut: shortcut) }
+        } else {
+            present(shortcut: explore ? .open : suggestion.choice)
+        }
     }
 
     /// Context is advisory. After the consent check, an explicit action
@@ -1239,6 +1247,7 @@ extension StoryController {
         includeEarlier = false
         dismissedPause = nil
         invited = false
+        offered = false
     }
 
     /// A details tap asks for a recap. It does not grant enrollment or
@@ -1306,7 +1315,10 @@ extension StoryController {
                     self.requestReplay(.thread, phrase: phrase)
                 }
             } else if let answer {
-                self.suggestion = .make(answer, canManage: self.canManage, includeEarlier: self.includeEarlier)
+                if !self.reportFailed {
+                    self.suggestion = .make(answer, canManage: self.canManage, includeEarlier: self.includeEarlier)
+                    self.offered = self.suggestion != nil
+                }
             }
         }
     }

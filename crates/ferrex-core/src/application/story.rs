@@ -28,7 +28,7 @@ mod selection;
 mod tests;
 mod text;
 mod topics;
-pub use pause::{Pause, Quote, pause, recent};
+pub use pause::{Pause, Quote, pause, recent, recommended_thread};
 pub use topics::threads;
 
 /// Maximum number of distinct files with playback evidence.

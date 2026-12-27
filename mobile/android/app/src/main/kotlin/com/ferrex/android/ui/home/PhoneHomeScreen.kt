@@ -966,7 +966,8 @@ internal fun PhoneHomeScreen(
         }
     }
 
-    fun soloStory() = ordinaryPlayback != null && playbackSession != null &&
+    fun soloStory() = indexAuthority.snapshot?.storySupported == true &&
+        ordinaryPlayback != null && playbackSession != null &&
         !playbackSession.host.remoteControlSelected && !playbackSession.host.sharedPlayback() &&
         connectedPlayback?.remote?.party?.active != true && companionRoot.playbackDestinationCurrent()
 

@@ -224,6 +224,7 @@ class StoryConnectionTest {
         assertTrue(message("""{"reel":null,"reason":"no_coverage"}""").contains("with Story on"))
         assertTrue(message("""{"reel":null,"reason":"no_dialogue"}""").contains("Catch me up"))
         assertTrue(message("""{"reel":null,"reason":"no_recent_line"}""").contains("15 seconds"))
+        assertTrue(message("""{"reel":null,"reason":"audio_unavailable"}""").contains("audio language"))
         for (mode in listOf(StoryMode.Callback, StoryMode.Recap, StoryMode.Thread)) {
             val fallback = message("""{"reel":null}""", mode)
             assertTrue(fallback.isNotBlank())

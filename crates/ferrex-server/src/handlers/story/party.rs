@@ -242,7 +242,10 @@ async fn assemble(
         return Ok(None);
     }
 
-    let RenderInput { clips, .. } = clips(state, &played, &plan, None).await?;
+    let RenderInput { clips, .. } =
+        clips(state, &played, &plan, None)
+            .await?
+            .ok_or_else(|| error(StoryError::Invalid))?;
     group.insert(
         viewers.first().ok_or_else(unavailable)?.0.account_id(),
         played.evidence,

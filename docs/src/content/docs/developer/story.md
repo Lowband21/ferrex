@@ -11,6 +11,18 @@ owns ordinary watch progress. Protected replays run briefly on a private
 clock. A full edit has a durable position on its own timeline. Replay
 frames never establish that a viewer has watched the source.
 
+## Server opt-in
+
+Story is experimental. Set `experimental.story = true` in `ferrex.toml`
+or enable **Settings → Experimental → Story** in the server console.
+The default is off. While off, all Story routes return 404 and the
+authenticated content access response includes `x-ferrex-story: off`
+so clients can hide shortcuts before opening a video. Older servers
+omit the hint. A successful source request still determines availability
+during playback. Switching it off cancels preparation and expires temporary
+replays. It preserves viewer choices, played ranges and saved edits.
+Re-enable the service for a viewer who needs to export or erase their data.
+
 ## Player integration
 
 Use the current device login and content grant. All paths below begin
@@ -51,7 +63,13 @@ Check the status again before offering another change.
    of `callback`, `recap`, `thread` or `recent`. A thread can take an optional
    `query` and the previous page's `next_offset`. Keep the playhead and
    query fixed across pages. `language` prefers a dialogue track and
-   `audio_language` prefers a soundtrack. An empty result is normal.
+   `audio_language` requires a matching program soundtrack for every
+   clip in a personal preview. Use the observed language, including an
+   automatic selection. Do not carry a stream number across files.
+   With no language tag the file default still applies. If the language
+   changes during preparation, discard the result. A missing match
+   returns `audio_unavailable` with no reel. A saved edit window with
+   an unavailable requested language returns 422.
    With a null `reel`, the server may supply a `reason`. For
    `no_coverage`, suggest watching with Story on. For `no_dialogue`,
    offer a recap. For `no_recent_line` with usable dialogue, suggest
@@ -114,15 +132,32 @@ the viewer, file, eligible material and current position again.
   candidate exists. `thread` describes inference with an empty query.
   A typed query can still work when `can_search` is true. Use
   `suggestions` for ambiguous callbacks and `threads` to browse.
-  Alongside a quote, use only a suggestion for the current moment or
-  words that appear together in a quoted line. When there’s no line,
-  suggestion or callback, an entry in `threads` can instead be shown
-  on its own as a phrase from separate scenes. Give it no implied
-  connection to the current shot.
+  A pause card needs a saved link, a specific
+  match from another episode, or a one-visit option with no coverage.
+  Consider an inferred match only if the current line ends in a
+  question and the earlier line is a statement. Require the same
+  two-word thread, another shared content word and at least two
+  distinct content words absent from the last three fully watched
+  lines within 15 seconds. This offers a source without claiming it
+  answers the question. Reject partial lookups
+  and clipped quotes. Omit one-visit additions from matching on pause.
+  This text filter cannot verify narrative significance. After one
+  automatic offer, reserve further lookups for explicit requests.
+  Keep short repeats and loose matches available in the menu.
+  For an inferred match show only the episode, time and actions.
+  A highlighted name can give away a connection even if the viewer
+  already saw both scenes. **Read line** reveals the earlier quote and
+  phrase on request, using the existing response. Validate the pause
+  again before revealing it. Clear the reveal on a seek or resume.
 - `dialogue` describes the current file only. Distinguish
   `no_coverage`, `no_track`, `unsupported`, `disabled`, `restricted`
   and `no_lines` when explaining an empty action. Leave manual actions
   available on a timeout, `unavailable` or an unrecognized response.
+- `pause_thread` is an optional zero-based index in `threads.phrases`.
+  Only promote an earlier quote with a valid index, both lines and a
+  complete ordinary search. An absent index means that the search is
+  for manual use only. The server withholds it for a one-visit lookup,
+  same-episode repetition, close echoes and a phrase on its own.
 - `earlier_unavailable` means an earlier lookup was incomplete. Offer
   a retry. Keep search, browsing and previously inconclusive matches
   available. A verified current-file gap or missing track still
@@ -258,12 +293,21 @@ name. Both names must be capitalized and the declaration must fit one
 played line. The selector recognizes a few English forms. It skips
 questions, competing names and ambiguous earlier occurrences. It never
 recursively follows a chain or stores an alias in the catalogue.
-A thread follows occurrences in order. When there is room in a recap,
-look back from the selected setup for a different phrase in a single
-earlier scene. Trace up to three additional steps in a film, then play
-the scenes in order. A recap can fall back to the last played seconds
-of recent files. The server calls no external model. This matching can
-miss paraphrases and visual references.
+A thread follows occurrences in order.
+
+A personal recap uses one uninterrupted stretch of recent playback.
+It looks back at most 32 spoken cues and two minutes from the last
+complete line in that stretch. Two adjacent lines take priority over a
+lone closing line. A distinctive phrase inside the chosen clip can
+bring in a single unambiguous earlier use. To cross into another file,
+require independent support inside both clips. Count three distinct
+shared content words or six shared characters for compact scripts.
+A tie across files leaves one clip. Inside one film, up to three
+additional links can follow different phrases. An unrelated file ending
+never earns a cut by recency alone. Without readable dialogue, the
+fallback is one recent stretch. Shared recaps still use the common
+intervals and the group selection policy. The server calls no external
+model. This matching can miss paraphrases and visual references.
 
 The clip compiler rechecks the sources and exact intervals. Each section
 contains at most 12 clips, 90 seconds and 48 MiB of media. A busy server
@@ -438,6 +482,10 @@ The playback script requires libmpv. It builds the desktop test binary
 separately and connects it to a short-lived HTTP server. The trial uses
 an original two-episode exchange, a ticketed HTTP stream for the current
 episode, a native decoder with null outputs and temporary client storage.
+Both files default to Japanese. The English program audio changes
+stream index between files. The trial checks English before and after
+the detour. A separate HTTP test checks the decoded tone in each clip
+and refuses a missing dub or one present only as commentary.
 It seeks, sends an ordinary progress update, chooses a literal search
 after an ambiguous line, plays a more specific callback, changes
 captions and moves between scenes in a paused thread, returns early and
@@ -456,12 +504,18 @@ decoders return paused and verifies that neither screen can read the
 shared replay afterwards.
 
 The core tests measure retrieval on synthetic dialogue. Half the questions
-have no answer. A correct replay must include the entire labelled setup
-and no other scene. Precision counts correct answers among all offers.
-Recall counts them among all labelled setups. Across the five controlled
-sets, the regression test requires at least 90% precision and 45% recall.
-It also checks each set separately so that strong results on simpler
-questions cannot hide a regression on conversations.
+have no answer. For a requested callback, a correct replay must include
+the entire labelled setup and no other scene. Precision counts correct
+answers among returned callbacks. Recall counts them among all labelled
+setups. Across the five controlled sets, the regression test requires
+at least 90% precision and 45% recall. It also checks each set separately.
+
+The same fixtures score unsolicited quotes and cross-episode recap cuts
+separately. Neither may select a known distractor. An inferred cut has
+to include the whole labelled exchange and return to the latest one.
+Reversing the order of older episodes must keep the result stable.
+A correct retrieval can still be obvious or unhelpful. Use independent
+viewer review to judge that.
 
 | Fixture | What it measures |
 | --- | --- |

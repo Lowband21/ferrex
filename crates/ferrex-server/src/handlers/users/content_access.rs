@@ -126,11 +126,20 @@ pub async fn current_snapshot(
     let snapshot = corpus.verification_snapshot(Utc::now());
     // A separate sample after snapshot construction; never derive this from verified_at.
     let player = nonce.is_some();
-    let response = snapshot_response(snapshot, nonce, Utc::now(), &headers);
+    let (mut response, body) =
+        snapshot_response(snapshot, nonce, Utc::now(), &headers);
+    // Desktop offers a reminder on title pages before it opens any file.
+    // Include this UI hint on the existing authenticated request.
+    if !state
+        .settings()
+        .get(&ferrex_settings::catalog::experimental::STORY)
+    {
+        response.insert("x-ferrex-story", HeaderValue::from_static("off"));
+    }
     if player {
         crate::handlers::connections::prepare(&state, corpus);
     }
-    Ok(response)
+    Ok((response, body))
 }
 
 pub async fn verify_snapshot(

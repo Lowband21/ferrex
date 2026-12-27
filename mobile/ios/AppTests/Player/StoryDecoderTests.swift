@@ -181,9 +181,9 @@ final class StoryDecoderTests: XCTestCase {
             let story = try await server.follow()
             defer { story.retire() }
             if expected == .recent {
-                story.observePause()
-                try await playerEventually { story.suggestion != nil }
-                story.choose(try XCTUnwrap(story.suggestion))
+                story.present()
+                try await playerEventually { story.context != nil && !story.busy }
+                story.preview(.recent)
             } else {
                 XCTAssertTrue(story.presentCatchUp(file: server.owner.file, at: server.owner.positionMS))
                 try await playerEventually { story.confirmation != nil }

@@ -49,6 +49,7 @@ internal class StoryContext(
     @SerialName("can_recap_movie") val canRecapMovie: Boolean = false,
     @SerialName("includes_earlier") val includesEarlier: Boolean,
     @SerialName("earlier_unavailable") val earlierUnavailable: Boolean = false,
+    @SerialName("pause_thread") private val pauseThread: Int? = null,
 ) {
     fun valid(position: Long, requested: Boolean, full: Boolean): Boolean {
         fun current(quote: StoryQuote) = quote.season == season && quote.episode == episode &&
@@ -66,6 +67,30 @@ internal class StoryContext(
             (suggestions == null || callback == "no_match" && suggestions.checked(1..3) != null)
     }
 
+    // Without an explicit server hint the results belong in the manual
+    // menu. The hint must still name a phrase inside both quoted lines.
+    val pausePhrase: String? get() {
+        val shared = threads.phrases.getOrNull(pauseThread ?: return null) ?: return null
+        if (!canSearch || authored || includesEarlier || earlierUnavailable || !connection ||
+            dialogue != "available" || suggestions != null || line == null || earlier == null ||
+            earlier.episode == null || line.episode == null ||
+            earlier.season == line.season && earlier.episode == line.episode) return null
+        val words = shared.storyWords()
+        return shared.takeIf {
+            ' ' in words.trim() && words in earlier.text.storyWords() && words in line.text.storyWords()
+        }
+    }
+
+    fun pauseAction(canManage: Boolean, expanded: Boolean): StoryShortcut? = when {
+        authored -> StoryShortcut.Callback
+        expanded || includesEarlier || retry -> null
+        pausePhrase != null -> StoryShortcut.Callback
+        !canManage || recent != 0L || recap != "no_coverage" -> null
+        canIncludeEarlier -> StoryShortcut.Earlier
+        canRecapMovie -> StoryShortcut.Movie
+        else -> null
+    }
+
     val retry get() = dialogue == "unavailable" || earlierUnavailable
     val hasRecap get() = recap == null
     val connection get() = callback == null
@@ -80,6 +105,7 @@ internal class StoryContext(
         if (!canSearch) return null
         suggestions?.phrases?.firstOrNull()?.let { return it }
         recurring?.let { return it }
+        pausePhrase?.let { return it }
         if (threads.phrases.isEmpty()) return null
         val quotes = listOfNotNull(line, earlier).map { it.text.storyWords() }
         return threads.phrases.firstOrNull { phrase ->

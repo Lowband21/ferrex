@@ -83,6 +83,11 @@ pub struct StoryContext {
     pub earlier_unavailable: bool,
     pub suggestions: Option<StoryThreads>,
     pub threads: StoryThreads,
+    /// Zero-based index into threads.phrases. Only a verified, earlier
+    /// quote may be offered automatically. Absence leaves manual search
+    /// and all explicit playback choices available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_thread: Option<u8>,
     /// Zero when the playhead isn't next to a stretch of continuous viewing.
     pub recent_ms: u64,
     pub can_include_earlier: bool,
@@ -177,6 +182,7 @@ mod tests {
             earlier_unavailable: false,
             suggestions: None,
             threads: StoryThreads { phrases: vec![] },
+            pause_thread: None,
             recent_ms: 6_000,
             can_include_earlier: true,
             can_recap_movie: false,

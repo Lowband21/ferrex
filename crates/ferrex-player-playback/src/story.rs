@@ -196,23 +196,39 @@ impl ReturnPoint {
         Some(snapshot)
     }
 
+    /// The playing track may have been chosen automatically. Intent alone
+    /// only records explicit choices, and a new file can reuse a local ID.
     pub fn track_languages(
         state: &PlayerDomainState,
     ) -> (Option<String>, Option<String>) {
-        let code = |s: &String| {
-            !s.is_empty()
-                && s.len() <= 32
-                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        };
-        state
-            .playback_track_intent()
-            .map(|t| {
-                let sound = t.audio_language.filter(code);
-                let text =
-                    t.subtitle_language.filter(code).or_else(|| sound.clone());
-                (sound, text)
+        use ferrex_presentation::track_selection::normalize_language_tag;
+
+        let tag = |s: &str| normalize_language_tag(s).filter(|s| s.len() <= 32);
+        let tracks = state
+            .playback_snapshot()
+            .filter(|s| s.generation == state.playback_generation)
+            .map(|s| &s.tracks);
+        let intent = state.playback_track_intent().unwrap_or_default();
+        let sound = tracks
+            .and_then(|t| {
+                let id = t.selected_audio.as_ref()?;
+                t.audio.iter().find(|a| a.id == *id)?.language.as_deref()
             })
-            .unwrap_or_default()
+            .and_then(tag)
+            .or_else(|| intent.audio_language.as_deref().and_then(tag));
+        let text = tracks
+            .and_then(|t| {
+                let id = t.selected_subtitle.as_ref()?;
+                t.subtitles
+                    .iter()
+                    .find(|s| s.id == *id)?
+                    .language
+                    .as_deref()
+            })
+            .and_then(tag)
+            .or_else(|| intent.subtitle_language.as_deref().and_then(tag))
+            .or_else(|| sound.clone());
+        (sound, text)
     }
 
     pub fn capture(state: &PlayerDomainState, paused: bool) -> Option<Self> {
@@ -254,6 +270,7 @@ impl ReturnPoint {
 
     pub fn still_paused(&self, state: &PlayerDomainState) -> bool {
         self.same_selection(state)
+            && self.languages == Self::track_languages(state)
             && !state.seeking
             && !state.dragging
             && state.playback_snapshot().is_some_and(|s| {

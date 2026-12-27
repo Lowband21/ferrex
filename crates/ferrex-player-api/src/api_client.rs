@@ -148,6 +148,7 @@ type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 struct AccessPublication {
     current: Option<(u64, ContentAccessReceipt)>,
     first_home: Option<FirstHomeOffer>,
+    story_disabled: Option<u64>,
 }
 
 impl AccessPublication {
@@ -847,10 +848,17 @@ impl ApiClient {
             .bearer_auth(&token.access_token))
     }
 
+    /// Older servers have no switch. A hint only applies to this login.
+    pub fn story_supported(&self) -> bool {
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        self.verified.read().story_disabled != Some(generation)
+    }
+
     /// UI hint only. The send path checks scope again at dispatch.
     pub fn story_management_allowed(&self) -> bool {
         use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
-        !self.is_retired()
+        self.story_supported()
+            && !self.is_retired()
             && self.token_store.try_read().is_ok_and(|store| {
                 store
                     .as_ref()
@@ -2415,6 +2423,10 @@ impl ApiClient {
                 status: status.as_u16(),
             });
         }
+        let story_disabled = response
+            .headers()
+            .get("x-ferrex-story")
+            .is_some_and(|value| value == "off");
         let body = response
             .bytes()
             .await
@@ -2428,16 +2440,20 @@ impl ApiClient {
         {
             return Err(ConnectionFailure::Invalid);
         }
-        if first && token.user_id == Some(reply.snapshot.account_id) {
+        if token.user_id == Some(reply.snapshot.account_id) {
             let mut publication = self.verified.write();
             if !self.is_retired()
                 && self.session_generation.load(Ordering::SeqCst) == generation
             {
-                publication.first_home = home.map(|home| FirstHomeOffer {
-                    generation,
-                    snapshot: reply.snapshot.clone(),
-                    home,
-                });
+                publication.story_disabled =
+                    story_disabled.then_some(generation);
+                if first {
+                    publication.first_home = home.map(|home| FirstHomeOffer {
+                        generation,
+                        snapshot: reply.snapshot.clone(),
+                        home,
+                    });
+                }
             }
         }
         Ok(reply)
@@ -3184,6 +3200,40 @@ mod tests {
             transport.exchange(&page).await.unwrap_err().failure,
             HistoryFailure::IdentityChanged
         );
+    }
+
+    #[tokio::test]
+    async fn story_opt_out_hides_shortcuts_for_this_login() {
+        let (url, server) =
+            fake_server_with_headers(1, "X-Ferrex-Story: off\r\n", |request| {
+                assert!(
+                    request.starts_with("GET /api/v1/users/me/content-access ")
+                );
+                (
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"success","data":{
+                    "account_id":"00000000-0000-4000-8000-000000000acc",
+                    "server_id":"00000000-0000-4000-8000-00000000005e",
+                    "policy_revision":7,"corpus_revision":11,
+                    "permitted_library_ids":[],
+                    "verified_at":"2023-11-14T22:13:20Z",
+                    "expires_at":"2023-11-15T22:13:20Z"
+                }}"#,
+                )
+            });
+        let client = ApiClient::new(url);
+        let mut token = fake_token("viewer");
+        token.user_id =
+            Some("00000000-0000-4000-8000-000000000acc".parse().unwrap());
+        client.set_token(Some(token)).await;
+        assert!(client.story_supported());
+        client.verify_content_access("0".repeat(32)).await.unwrap();
+        assert!(!client.story_supported());
+        assert!(!client.story_management_allowed());
+        server.join().unwrap();
+        client.set_token(None).await;
+        assert!(client.story_supported());
     }
 
     #[tokio::test]

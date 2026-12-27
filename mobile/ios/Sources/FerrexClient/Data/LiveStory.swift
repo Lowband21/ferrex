@@ -142,6 +142,7 @@ struct StoryConnection {
             case "no_coverage": "Watch for a while with Story on, then try again."
             case "no_dialogue": "No timed dialogue was found in the parts you’ve watched. Try Catch me up."
             case "no_recent_line": "Play through the line, then try again within 15 seconds."
+            case "audio_unavailable": "Story couldn’t match your audio language in every clip. Choose another audio track to try again."
             default: "No matching scenes in the parts you've played."
             }
         }

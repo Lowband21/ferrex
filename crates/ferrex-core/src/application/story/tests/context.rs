@@ -66,6 +66,137 @@ fn a_seek_sample_never_becomes_a_flashing_recap() {
 }
 
 #[test]
+fn a_personal_reminder_does_not_stitch_unrelated_endings() {
+    let first = span(
+        1,
+        0,
+        120_000,
+        vec![
+            cue(12_000, 15_000, "The flood washed out the bridge."),
+            cue(17_000, 20_000, "I will take the insulin on the mail boat."),
+            cue(116_000, 119_000, "Hold the door."),
+        ],
+    );
+    let last = span(
+        2,
+        0,
+        120_000,
+        vec![
+            cue(51_000, 54_000, "The sailing moves from six to five."),
+            cue(55_000, 58_000, "Has anyone told Mara?"),
+            cue(116_000, 119_000, "Cash or card?"),
+        ],
+    );
+    let mut history = [first, last];
+    let recap = |input: &[Span]| {
+        personal_preview(input, id(3), 0, Mode::Recap)
+            .unwrap()
+            .clips
+    };
+    let reminder = recap(&history);
+    assert!(
+        matches!(reminder.as_slice(), [c] if c.file == id(2) && c.start_ms <= 51_000
+        && c.end_ms >= 58_000 && c.end_ms < 116_000)
+    );
+
+    // The boat is mentioned in many unrelated circumstances.
+    history[1].cues[0].text = "The mail boat now sails at five.".into();
+    assert_eq!(recap(&history), reminder);
+    // Now both clips also establish what is at stake.
+    history[1].cues[1].text = "Did the insulin arrive?".into();
+    let linked = recap(&history);
+    assert_eq!(linked.len(), 2);
+    assert!(
+        linked[0].file == id(1)
+            && linked[0].start_ms <= 17_000
+            && linked[0].end_ms >= 20_000
+            && linked[0].end_ms < 116_000
+    );
+    assert_eq!(linked[1..], reminder);
+
+    // Repeated in several eligible places, the same words no longer
+    // point at a unique setup.
+    history[0]
+        .cues
+        .insert(2, cue(84_000, 86_000, "Is this the mail boat?"));
+    assert_eq!(recap(&history), reminder);
+    for part in &mut history {
+        part.cues.clear();
+    }
+    assert_eq!(recap(&history), [clip(2, 108_000, 120_000)]);
+}
+
+#[test]
+fn competing_setups_in_different_episodes_stay_out_of_the_reminder() {
+    let part =
+        |file, text| span(file, 0, 16_000, vec![cue(5_000, 8_000, text)]);
+    let key = part(1, "A brass key lies beneath the fountain.");
+    let ring = part(2, "A silver ring fell into the fountain.");
+    let focus = part(3, "At the fountain, find the brass key and silver ring.");
+    let cuts = |seen: &[Span]| {
+        personal_preview(seen, id(3), 10_000, Mode::Recap)
+            .unwrap()
+            .clips
+    };
+    for setup in [&key, &ring] {
+        assert_eq!(cuts(&[setup.clone(), focus.clone()]).len(), 2);
+    }
+    let first = cuts(&[key.clone(), ring.clone(), focus.clone()]);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first, cuts(&[ring, key, focus]));
+
+    // Scripts without spaces need evidence beyond one four-character run.
+    let a = part(1, "我把信藏在海港灯塔石阶下。");
+    let b = part(3, "这就是海港灯塔。");
+    assert_eq!(cuts(&[a.clone(), b]).len(), 1);
+    let c = part(3, "快去海港灯塔石阶找信。");
+    assert_eq!(cuts(&[a, c]).len(), 2);
+}
+
+#[test]
+fn reminders_respect_local_clocks_seek_gaps_and_ambiguous_sources() {
+    let setup = "A spare brass key is inside the sundial.";
+    let old = span(1, 80_000, 98_000, vec![cue(84_000, 86_000, setup)]);
+    let later = span(2, 0, 17_000, vec![cue(4_000, 6_000, setup)]);
+    let here = span(
+        3,
+        6_000,
+        38_000,
+        vec![
+            cue(7_000, 9_000, "Who found the brass key near the sundial?"),
+            cue(9_200, 12_000, "Mina brought it back last night."),
+            cue(15_000, 17_000, "This must stay unseen."),
+        ],
+    );
+    let recap = |input: &[Span]| {
+        personal_preview(input, id(3), 13_000, Mode::Recap)
+            .unwrap()
+            .clips
+    };
+    let expected = clip(3, 6_000, 13_000);
+    let link = recap(&[old.clone(), here.clone()]);
+    assert_eq!(link.len(), 2);
+    assert_eq!(link[1], expected);
+    assert_eq!(link[0].file, id(1));
+    assert!(link[0].start_ms >= 80_000 && link[0].end_ms <= 98_000);
+    assert_eq!(recap(&[old, later, here]), [expected]);
+
+    let previous = span(4, 0, 11_000, vec![cue(6_000, 8_000, setup)]);
+    let recent = span(
+        4,
+        60_000,
+        90_000,
+        vec![cue(66_000, 68_000, "Find the brass key.")],
+    );
+    let cuts =
+        personal_preview(&[previous, recent], id(4), 90_000, Mode::Recap)
+            .unwrap()
+            .clips;
+    assert_eq!(cuts.len(), 2);
+    assert!(cuts[0].end_ms <= 11_000 && cuts[1].start_ms >= 60_000);
+}
+
+#[test]
 fn recent_replay_never_fills_a_seek_gap_or_uses_another_file() {
     let mut spans = [
         span(1, 0, 110_000, vec![]),
@@ -94,6 +225,42 @@ fn recent_replay_never_fills_a_seek_gap_or_uses_another_file() {
     let invalid = preview(&spans, 2, 56_000);
     assert_eq!(invalid.recap, Some(StoryMiss::NoMatch));
     assert_eq!(invalid.recent_ms, 0);
+}
+
+#[test]
+fn an_answer_just_heard_can_still_be_requested_but_needs_no_prompt() {
+    let earlier = span(
+        1,
+        0,
+        18_000,
+        vec![cue(
+            4_000,
+            7_000,
+            "Hide the blue envelope inside the station clock.",
+        )],
+    );
+    let here = span(
+        2,
+        0,
+        24_000,
+        vec![cue(
+            19_000,
+            22_000,
+            "Who found the blue envelope by the clock?",
+        )],
+    );
+    let mut parts = [earlier, here];
+    assert!(preview(&parts, 2, 24_000).earlier_adds_detail);
+    parts[1]
+        .cues
+        .insert(0, cue(15_000, 18_000, "Hide it at the station."));
+    let hint = preview(&parts, 2, 24_000);
+    assert!(!hint.earlier_adds_detail);
+    assert_eq!(hint.callback, None);
+    assert_eq!(hint.earlier.unwrap().file, id(1));
+    // The skipped line must have no influence on a later pause.
+    parts[1].start_ms = 18_500;
+    assert!(preview(&parts, 2, 24_000).earlier_adds_detail);
 }
 
 #[test]

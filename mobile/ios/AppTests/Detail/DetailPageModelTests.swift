@@ -15,6 +15,15 @@ final class DetailPageModelTests: XCTestCase {
         await model.load()
         let shortcut = try XCTUnwrap(model.catchUp)
         XCTAssertNil(shortcut.blocker)
+        harness.playback.supportsStory = false
+        let hidden = await model.canOfferStory(in: shortcut.shown)
+        XCTAssertFalse(hidden)
+        harness.playback.supportsStory = true
+        let offered = await model.canOfferStory(in: shortcut.shown)
+        XCTAssertTrue(offered)
+        let stale = await model.canOfferStory(in: .none)
+        XCTAssertFalse(stale)
+        XCTAssertTrue(harness.playback.requests.isEmpty)
         harness.playback.catchUpBlocker = "Watching together"
         await model.openStory(in: shortcut.shown)
         XCTAssertTrue(harness.playback.requests.isEmpty)

@@ -112,6 +112,27 @@ fn screen(
         )
         .unwrap();
     }
+    if matches!(name, "pause" | "pause-couch" | "small-pause") {
+        let pause = &state.domains.player.state.story.pause;
+        let line = pause.context.as_ref().unwrap().earlier.as_ref().unwrap();
+        for hidden in [
+            format!("“{}”", line.text),
+            String::from("Follow “brass key”"),
+        ] {
+            let mut find = Selector::find(hidden.as_str());
+            ui.operate(
+                renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut find),
+            );
+            assert!(
+                !matches!(
+                    find.finish(),
+                    iced::advanced::widget::operation::Outcome::Some(Some(_))
+                ),
+                "unrequested disclosure on {name}"
+            );
+        }
+    }
     for &label in labels {
         let mut find = Selector::find(label);
         ui.operate(
@@ -153,12 +174,15 @@ fn screen(
             ("pause" | "pause-couch", "Earlier in S1 E1  ·  03:21") => {
                 Some(None)
             }
-            ("pause-recent", "Just played") => Some(None),
             ("no-track-hover" | "preparing", "Show me why") => Some(None),
             ("no-track", "Replay last 12 seconds") => {
                 Some(Some(Action::Recent))
             }
-            ("pause" | "small-pause", "Replay connection") => {
+            ("pause", "Read line") => Some(Some(Action::OnPause(
+                state.domains.player.state.story.pause.token.unwrap(),
+                ferrex_player_playback::story::OnPause::ReadLine,
+            ))),
+            ("pause" | "small-pause", "Replay earlier line") => {
                 Some(Some(Action::OnPause(
                     state.domains.player.state.story.pause.token.unwrap(),
                     ferrex_player_playback::story::OnPause::Callback,
@@ -331,13 +355,14 @@ async fn story_layout_in_desktop_and_couch_players() {
     player.story.pause.hidden = false;
     player.story.pause.shown_at = Some(Instant::now());
     player.story.pause.token = Some(Uuid::new_v4());
-    screen(
-        &state,
-        &mut renderer,
-        "pause-recent",
-        false,
-        1.,
-        &["Just played", "Replay last 12 seconds"],
+    assert!(
+        state
+            .domains
+            .player
+            .state
+            .pause_card(state.window_size, 1., false, None)
+            .is_none(),
+        "pause-recent"
     );
     let panel = &mut state.domains.player.state.story;
     panel.enabled = false;
@@ -355,13 +380,14 @@ async fn story_layout_in_desktop_and_couch_players() {
     context.season = Some(2);
     context.episode = Some(3);
     context.can_include_earlier = true;
-    screen(
-        &state,
-        &mut renderer,
-        "pause-partial",
-        false,
-        1.,
-        &["Just played", "Replay last 12 seconds", "Earlier episodes…"],
+    assert!(
+        state
+            .domains
+            .player
+            .state
+            .pause_card(state.window_size, 1., false, None)
+            .is_none(),
+        "pause-partial"
     );
     let context = state
         .domains
@@ -374,17 +400,14 @@ async fn story_layout_in_desktop_and_couch_players() {
         .unwrap();
     context.can_search = true;
     context.threads.phrases = vec!["brass key".into()];
-    screen(
-        &state,
-        &mut renderer,
-        "pause-recurring",
-        false,
-        1.,
-        &[
-            "In scenes you’ve seen",
-            "Follow this thread",
-            "Replay last 12 seconds",
-        ],
+    assert!(
+        state
+            .domains
+            .player
+            .state
+            .pause_card(state.window_size, 1., false, None)
+            .is_none(),
+        "pause-recurring"
     );
     let panel = &mut state.domains.player.state.story;
     panel.pause.movie_position = Some(1_249_000);
@@ -395,7 +418,7 @@ async fn story_layout_in_desktop_and_couch_players() {
         "pause-movie",
         false,
         1.,
-        &["Returning to this movie?", "Recap from the start…"],
+        &["Catch me up", "Recap from the start…"],
     );
     let panel = &mut state.domains.player.state.story;
     panel.open = true;
@@ -418,11 +441,20 @@ async fn story_layout_in_desktop_and_couch_players() {
         Some(Box::new(super::super::tests::moments::connection()));
     let card = [
         "Earlier in S1 E1  ·  03:21",
-        "Replay connection",
-        "Follow “brass key”",
+        "Replay earlier line",
+        "Read line",
     ];
     screen(&state, &mut renderer, "pause", false, 1., &card);
     screen(&state, &mut renderer, "pause-couch", true, 1., &card);
+    state.domains.player.state.story.pause.line_revealed = true;
+    let read = [
+        "“If the ferry sinks, leave the brass key under the station clock.”",
+        "Replay earlier line",
+        "Follow “brass key”",
+    ];
+    screen(&state, &mut renderer, "read-line", false, 1., &read);
+    screen(&state, &mut renderer, "read-couch", true, 1., &read);
+    state.domains.player.state.story.pause.line_revealed = false;
     state.window_size = iced::Size::new(640., 360.);
     screen(
         &state,
@@ -430,7 +462,7 @@ async fn story_layout_in_desktop_and_couch_players() {
         "small-pause",
         false,
         1.25,
-        &["Replay connection"],
+        &["Replay earlier line"],
     );
     state.window_size = iced::Size::new(1280., 720.);
     let panel = &mut state.domains.player.state.story;

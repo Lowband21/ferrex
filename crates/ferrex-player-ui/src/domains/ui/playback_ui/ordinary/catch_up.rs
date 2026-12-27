@@ -152,6 +152,9 @@ impl CatchUp {
         media: MediaID,
         position_ms: u64,
     ) -> Option<Result<Box<Self>, &'static str>> {
+        if !state.companion_api.story_supported() {
+            return None;
+        }
         let file = target(state, media, position_ms)?;
         if !state.connection.network_actions() {
             return Some(Err("Reconnect to use Story."));

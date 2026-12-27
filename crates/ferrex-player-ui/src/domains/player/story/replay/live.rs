@@ -344,6 +344,12 @@ async fn story_live_player() {
     )
     .await
     .expect("obtain a ticket for the ordinary episode")
+    .with_playback_defaults(Some(
+        ferrex_core::api::types::playback_defaults::PlaybackDefaults {
+            language: Some("en".into()),
+            ..Default::default()
+        },
+    ))
     .with_start_paused(true);
     let player = &mut state.domains.player.state;
     let delivery = binding.delivery_id;
@@ -368,6 +374,28 @@ async fn story_live_player() {
     player.set_playback_source(file);
     let attempt = player.playback_attempt;
     assert!(parent(&mut state, true).await.abs_diff(7_000) < 500);
+    // Both source files default to Japanese, but the English program
+    // track moves between stream indices. Let the real decoder settle.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let p = &state.domains.player.state;
+        if ReturnPoint::track_languages(p).0.as_deref() == Some("en") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "automatic dub did not settle");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        parent(&mut state, true).await;
+    }
+    let audio = state
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .tracks
+        .selected_audio
+        .clone()
+        .expect("an active soundtrack");
     drop(update_player(
         &mut state,
         PlayerMessage::SeekTo(Duration::from_secs(11)),
@@ -523,14 +551,32 @@ async fn story_live_player() {
         .as_ref()
         .expect("automatic pause after native replay");
     assert!(!story.open && story.pause.visible(true));
+    assert!(!story.pause.line_revealed);
+    assert_eq!(story.pause.follow_phrase(), Some("blue envelope"));
     assert_eq!(card.earlier.as_ref().unwrap().episode, Some(1));
     assert!(card.line.as_ref().unwrap().text.contains("blue envelope"));
     assert!(card.recent_ms >= 1_000);
     assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
     eprintln!(
-        "Story trial auto pause and protected quote in {:?} including debounce",
+        "Story trial auto pause and concealed quote in {:?} including debounce",
         began.elapsed()
     );
+    // Use the one passive offer before visiting the menu. It must
+    // return to the exact paused decoder without any manual search.
+    let token = state.domains.player.state.story.pause.token.unwrap();
+    use ferrex_player_playback::story::OnPause;
+    choose(
+        &mut visit,
+        &mut state,
+        Action::OnPause(token, OnPause::Callback),
+    )
+    .await;
+    assert_eq!(
+        visit.active.as_ref().unwrap().prepared.reel.moments[0].episode,
+        Some(1)
+    );
+    assert_eq!(play(&mut visit, &mut state, false).await.0, 1);
+    assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
     choose(&mut visit, &mut state, Action::Open).await;
     for action in [
         EditAction::Open,
@@ -561,26 +607,13 @@ async fn story_live_player() {
     );
     assert!(first_clip.moments[0].source_ms < 5_000);
 
-    // A click on the passive suggestion goes directly to replay and returns
-    // to exactly the same paused decoder. No menu action or typing first.
+    // No second automatic prompt after a return. The manual menu is
+    // still available on the original decoder.
     for _ in 0..2 {
         let task = visit.advance(&mut state);
         deliver(&mut visit, &mut state, task).await;
     }
-    let token = state.domains.player.state.story.pause.token.unwrap();
-    use ferrex_player_playback::story::OnPause;
-    choose(
-        &mut visit,
-        &mut state,
-        Action::OnPause(token, OnPause::Callback),
-    )
-    .await;
-    assert_eq!(
-        visit.active.as_ref().unwrap().prepared.reel.moments[0].episode,
-        Some(1)
-    );
-    assert_eq!(play(&mut visit, &mut state, false).await.0, 1);
-    assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
+    assert!(!state.domains.player.state.story.pause.visible(true));
     choose(&mut visit, &mut state, Action::Open).await;
     choose(&mut visit, &mut state, Action::Recent).await;
     let recent = &visit
@@ -637,6 +670,18 @@ async fn story_live_player() {
     assert_eq!(stored[0].position_ms, saved.duration_ms);
     let p = &state.domains.player.state;
     assert_eq!(p.playback_attempt, attempt);
+    assert_eq!(ReturnPoint::track_languages(p).0.as_deref(), Some("en"));
+    assert_eq!(
+        p.playback_snapshot()
+            .unwrap()
+            .tracks
+            .selected_audio
+            .as_ref(),
+        Some(&audio)
+    );
+    eprintln!(
+        "Story trial retained automatically selected English on the original decoder"
+    );
     assert!(p.pending_eof.is_none());
     assert_eq!(p.ordinary_observations.len(), 1);
     assert!(p.ordinary_observations[&delivery].pending().is_none());

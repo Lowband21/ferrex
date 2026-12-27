@@ -310,6 +310,13 @@ pub fn apply(state: &AppState, changed: &[&'static Setting]) {
             Err(error) => warn!(%error, "the chosen model cannot be used"),
         }
     }
+    if sections.contains(catalog::experimental::SECTION.id)
+        && !settings.get(&catalog::experimental::STORY)
+    {
+        // Cancel preparation and expire temporary links, leaving saved edits
+        // and each viewer's choice intact.
+        state.playbacks().stories.clear();
+    }
     if sections.contains(history::SECTION.id) {
         state.playbacks().record(settings.get(&history::RECORD));
     }

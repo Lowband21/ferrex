@@ -423,7 +423,13 @@ async fn window(
         Some(clock),
         request.audio_language.as_deref(),
     )
-    .await?;
+    .await?
+    .ok_or_else(|| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "The selected audio language is unavailable in this edit.",
+        )
+    })?;
     Ok(Json(ApiResponse::success(Window {
         start_ms: page.start_ms,
         total_ms: page.total_ms,

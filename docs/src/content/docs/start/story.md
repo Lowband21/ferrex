@@ -9,15 +9,16 @@ sidebar:
 You’re halfway through a new episode. A character mentions a blue envelope.
 You remember seeing it, but can’t place the scene.
 
-With **Story** on, pause just after the line finishes. You might see
-an earlier quote and the episode and time it came from. Choose
-**Replay connection** to see the exchange, follow a suggested phrase,
-or just keep watching. Nothing plays until you ask.
+With **Story** on, pause just after someone asks about the envelope.
+You might see an episode and time. Choose **Replay earlier line** to
+watch that exchange. Where there’s room, **Read line** shows the quote
+and lets you follow a phrase. You can also just keep watching.
 
-During a quiet scene, **In scenes you’ve seen** might remind you that
-the words “blue envelope” came up more than once. Choose **Follow this
-thread** to revisit those scenes. This suggestion comes from your
-viewing history. It doesn’t mean the envelope is in the current shot.
+Story looks for a question in the subtitles, a shared phrase and
+another detail in both lines, plus something the earlier line adds.
+It can also show a link you saved.
+It offers at most one suggestion per visit. To find a particular phrase,
+open Story and search or browse the threads.
 
 You can also open **Story** in the player and choose **Show me why**.
 The replay uses the original footage and returns you to the moment
@@ -43,7 +44,18 @@ If a replay has selectable captions, you can switch them on or off in
 the replay controls, including during a party. That choice applies to
 your screen. Returning to the video restores its own subtitle selection.
 
+On desktop, Story uses the language of the selected soundtrack when
+it can identify it, including tracks picked automatically. If a clip
+lacks a matching audio track, the player stays where you paused.
+You can change the audio in the original video and try again. For
+untagged audio, Story may still use the file’s default.
+
 ## Turn it on
+
+Story is experimental and off by default on the server. The operator can
+enable [Story in Experimental settings](/operator/settings/#experimentalstory).
+This makes it available without enrolling anyone. If the operator turns
+it off again, your Story data stays on the server.
 
 Sign in with your full account, open a movie or episode and choose
 **Story → Turn on Story**. On desktop, **R** opens Story. On a TV,
@@ -65,10 +77,9 @@ your dialogue to an external service.
 
 ## Try it on your first pause
 
-Play a few seconds without seeking and pause. If there’s no connection
-to an earlier scene, you can still see the last completed line or
-replay up to the last 12 seconds. This works from the first stretch of
-continuous playback. It doesn’t require a whole episode of history.
+Play a few seconds without seeking and pause. Even if the pause stays
+quiet, you can open Story yourself to replay up to the last 12 seconds.
+You can use this from the first stretch of continuous playback.
 If you just skipped ahead, play a little at the new spot first.
 
 - On desktop, **×** dismisses that suggestion. The eye control hides
@@ -92,6 +103,12 @@ up from earlier episodes in your library even on a new account.
 Ferrex opens the same video paused at your place. If Story is off, you’ll see the
 choice to turn it on first. Decline and the invitation stays out of your
 way for this visit. You can still open **Story** yourself.
+
+A personal reminder starts with a recent exchange. Ferrex can lead
+into it with an earlier clip. Across episodes, it looks for both a
+shared phrase and another detail in the clips. With no clear link,
+it plays a single stretch. With no readable dialogue,
+that can be just the last few seconds you watched.
 
 If a reminder asks about scenes Ferrex hasn’t recorded, **Back to video**
 leaves the picture paused. After a recap, press Play when you’re ready.

@@ -27,7 +27,7 @@ async fn confirmation_extends_only_this_personal_request(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [first, current, later] = episodes(&pool, folder.path()).await?;
     lines(
         &pool,
@@ -139,7 +139,7 @@ async fn cold_start_can_recap_without_coverage_or_dialogue(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [prior, special, current] = episodes(&pool, folder.path()).await?;
     sqlx::query(
         "UPDATE episode_references SET episode_number = 0 WHERE file_id = $1",
@@ -207,7 +207,7 @@ async fn a_one_shot_movie_recap_stops_at_the_resume_point(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [_, episode, _] = episodes(&pool, folder.path()).await?;
     let file = add_film(&pool, &folder.path().join("original.mkv")).await?;
     settings(&c, true).await;

@@ -99,12 +99,16 @@ pub(super) async fn context(
         recap: plan.recap,
         thread: plan.thread,
         threads: plan.threads,
+        pause_thread: None,
         suggestions: plan.suggestions,
     };
     if authored {
         result.callback = None;
         result.earlier = None;
         result.suggestions = None;
+    }
+    if !request.include_earlier && plan.earlier_adds_detail {
+        result.pause_thread = story::recommended_thread(&result);
     }
     if !result.valid_for(&request) {
         return Err(error(StoryError::Changed));

@@ -199,6 +199,38 @@ fn root(word: &str) -> &str {
     word
 }
 
+/// Ignore filler, temporal expressions, inflections and location
+/// prepositions when looking for independent corroboration.
+pub(super) fn details<'a>(words: &[&'a str]) -> BTreeSet<&'a str> {
+    words
+        .iter()
+        .copied()
+        .filter(|w| meaningful(w) && !temporal(w) && !number(w))
+        .map(root)
+        .filter(|w| {
+            meaningful(w)
+                && !temporal(w)
+                && !number(w)
+                && !matches!(
+                    *w,
+                    "under"
+                        | "above"
+                        | "below"
+                        | "beside"
+                        | "behind"
+                        | "inside"
+                        | "outside"
+                        | "between"
+                        | "across"
+                        | "through"
+                        | "without"
+                        | "against"
+                        | "around"
+                )
+        })
+        .collect()
+}
+
 fn clue_word(word: &str) -> bool {
     meaningful(word)
         || (word.len() == 2 && word.bytes().any(|c| c.is_ascii_digit()))
@@ -754,36 +786,31 @@ fn by_topic<'a>(
 const MIN_REMINDER_MS: u64 = 1_000;
 
 pub(super) fn personal_recap(seen: &[Played]) -> Vec<Clip> {
-    let mut clips = recap(seen);
-    clips.retain(|c| c.end_ms.saturating_sub(c.start_ms) >= MIN_REMINDER_MS);
+    let Some((through, focus)) = recap::focus(seen) else {
+        return Vec::new();
+    };
+    let mut clips = vec![focus];
+    if let Some(setup) = recap::lead_in(through, focus) {
+        clips.push(setup);
+        // Preserve an established chain inside a film. Don't infer a
+        // connection from the mere order of the episodes.
+        if setup.file == focus.file {
+            let start = through
+                .iter()
+                .rposition(|p| p.clip.file != focus.file)
+                .map_or(0, |i| i + 1);
+            recap::extend(&through[start..], focus, setup, 3, &mut clips);
+            clips.retain(|c| c.end_ms - c.start_ms >= MIN_REMINDER_MS);
+        }
+        clips.reverse();
+    }
     clips
 }
 
-/// The last file always contributes its tail. Test that inexpensive
-/// guarantee before tracing all the earlier connections. Fall back to
-/// full selection for pathological cues, including sub-frame dialogue
-/// surrounded by overlapping captions.
+/// A single continuous reminder is enough. Only search older material
+/// for a matching exchange when the viewer actually asks for playback.
 pub(super) fn can_recap(seen: &[Played]) -> bool {
-    let Some(last) = seen.last() else {
-        return false;
-    };
-    let min_budget = (MAX_REEL_MS / MAX_CLIPS as u64).min(MOMENT_MS);
-    let latest = seen
-        .iter()
-        .rev()
-        .take_while(|part| part.clip.file == last.clip.file)
-        .flat_map(|part| part.lines.iter().rev())
-        .find(|line| line.dialogue);
-    let min = MIN_REMINDER_MS;
-    if min_budget >= min
-        && latest.map_or_else(
-            || last.clip.end_ms - last.clip.start_ms >= min,
-            |line| (min..=min_budget).contains(&(line.end_ms - line.start_ms)),
-        )
-    {
-        return true;
-    }
-    !personal_recap(seen).is_empty()
+    recap::focus(seen).is_some()
 }
 
 /// Trace recurring dialogue back from the last lines of each recent file.

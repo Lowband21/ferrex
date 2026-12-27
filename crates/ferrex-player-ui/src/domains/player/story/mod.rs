@@ -61,6 +61,9 @@ fn guidance(reason: StoryMiss) -> &'static str {
         StoryMiss::NoRecentLine => {
             "Play through the end of a line, then try again within 15 seconds."
         }
+        StoryMiss::AudioUnavailable => {
+            "Story couldn’t match your audio language in every clip. Choose another audio track to try again."
+        }
         StoryMiss::NoMatch | StoryMiss::Unknown => NO_MATCH,
     }
 }
@@ -138,6 +141,7 @@ struct Visit {
     preparing: Option<Preparation>,
     lookup: Option<pause::Lookup>,
     invited: bool,
+    suggested: bool,
     catch_up: Option<pause::CatchUp>,
     active: Option<Active>,
     continuation: Option<StoryPreview>,
@@ -199,6 +203,7 @@ fn eligible(state: &State) -> Option<Uuid> {
         || !state.is_authenticated
         || !state.connection.network_actions()
         || state.content_access.is_none()
+        || !state.companion_api.story_supported()
         || p.playback_snapshot().is_none()
         || p.current_source.is_none()
         || p.is_resolving_stream_url
@@ -274,6 +279,7 @@ impl Visit {
             preparing: None,
             lookup: None,
             invited: false,
+            suggested: false,
             catch_up: None,
             active: None,
             continuation: None,

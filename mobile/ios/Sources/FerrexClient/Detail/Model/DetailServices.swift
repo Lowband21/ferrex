@@ -63,11 +63,13 @@ struct DetailPlayRequest: Hashable, Sendable {
 @MainActor
 protocol DetailPlaybackRequesting: AnyObject {
     var catchUpBlocker: String? { get }
+    func storyAvailable(for file: String) async -> Bool
     func play(_ request: DetailPlayRequest)
 }
 
 extension DetailPlaybackRequesting {
     var catchUpBlocker: String? { "Story isn’t available on this device." }
+    func storyAvailable(for file: String) async -> Bool { false }
 }
 
 /// The navigation a detail page asks for. Every call names the caller token

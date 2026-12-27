@@ -119,6 +119,7 @@ internal class StoryPreviewReply(
         "no_coverage" -> "Watch part of a video with Story on first, then try again."
         "no_dialogue" -> "No timed lines were found in the parts you’ve watched. Try Catch me up."
         "no_recent_line" -> "Play through the line, then try again within 15 seconds."
+        "audio_unavailable" -> "Story couldn’t match your audio language in every clip. Choose another audio track to try again."
         else -> when (mode) {
             StoryMode.Callback -> "No earlier match for the last few lines."
             StoryMode.Recap -> "No played scenes to revisit yet."

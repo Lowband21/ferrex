@@ -2,6 +2,7 @@
 //! may explain why an action would be empty. It never grants a replay.
 use super::{Action, Controls};
 use ferrex_core::api::types::story::{StoryContext, StoryDialogue, StoryMiss};
+use ferrex_core::application::story::recommended_thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -9,8 +10,7 @@ use uuid::Uuid;
 pub enum OnPause {
     Open,
     Callback,
-    Recent,
-    Recap,
+    ReadLine,
     Earlier,
     Movie,
     Follow,
@@ -23,6 +23,8 @@ pub struct Pause {
     pub supported: bool,
     pub hidden: bool,
     pub dismissed: bool,
+    /// Only for this parked frame. Never carry a reveal across a seek.
+    pub line_revealed: bool,
     pub token: Option<Uuid>,
     pub shown_at: Option<Instant>,
     pub context: Option<Box<StoryContext>>,
@@ -79,6 +81,7 @@ impl Pause {
     pub fn clear_moment(&mut self) {
         self.token = None;
         self.dismissed = false;
+        self.line_revealed = false;
         self.context = None;
         self.shown_at = None;
         self.movie_position = None;
@@ -113,64 +116,43 @@ impl Pause {
             .is_some_and(|c| c.suggestions.is_some())
     }
 
-    /// Without a current exchange, a recurring phrase can stand on its
-    /// own. Never imply it connects to what is on screen.
-    pub fn recurring_phrase(&self) -> Option<&str> {
+    /// A passive offer needs explicit support from the server. Check
+    /// the quoted evidence again before displaying the suggested label.
+    pub fn follow_phrase(&self) -> Option<&str> {
         let c = self.context.as_deref()?;
-        if !c.can_search
-            || c.line.is_some()
-            || c.earlier.is_some()
-            || c.authored
-            || c.suggestions.is_some()
-            || c.callback.is_none()
+        let index = c.pause_thread?;
+        if self.include_earlier || recommended_thread(c) != Some(index) {
+            return None;
+        }
+        c.threads
+            .phrases
+            .get(usize::from(index))
+            .map(String::as_str)
+    }
+
+    /// A successful lookup makes manual actions possible. Only an authored
+    /// link, an independently matched quote or an empty history with a
+    /// one-visit alternative earns a place on the pause surface.
+    pub fn shortcut(&self, can_manage: bool) -> Option<OnPause> {
+        let c = self.context.as_deref()?;
+        if c.authored || self.follow_phrase().is_some() {
+            return Some(OnPause::Callback);
+        }
+        if !can_manage
+            || self.include_earlier
+            || c.earlier_unavailable
+            || c.recent_ms != 0
+            || c.recap != Some(StoryMiss::NoCoverage)
         {
             return None;
         }
-        c.threads.phrases.first().map(String::as_str)
-    }
-
-    /// With a current exchange, require a server-supplied alternative
-    /// or words that appear together in one of its lines.
-    pub fn follow_phrase(&self) -> Option<&str> {
-        let context = self.context.as_deref()?;
-        if !context.can_search {
-            return None;
+        if c.can_include_earlier {
+            Some(OnPause::Earlier)
+        } else if self.offer_movie() {
+            Some(OnPause::Movie)
+        } else {
+            None
         }
-        if let Some(choices) = &context.suggestions {
-            return choices.phrases.first().map(String::as_str);
-        }
-        if let Some(term) = self.recurring_phrase() {
-            return Some(term);
-        }
-        if context.threads.phrases.is_empty() {
-            return None;
-        }
-        let words = |text: &str| {
-            let mut result = String::from(" ");
-            for word in text
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-            {
-                result.push_str(&word.to_lowercase());
-                result.push(' ');
-            }
-            result
-        };
-        let earlier = context.earlier.as_ref().map(|quote| words(&quote.text));
-        let line = context.line.as_ref().map(|quote| words(&quote.text));
-        context
-            .threads
-            .phrases
-            .iter()
-            .find(|phrase| {
-                let needle = words(phrase);
-                needle.len() > 1
-                    && [earlier.as_ref(), line.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .any(|source| source.contains(&needle))
-            })
-            .map(String::as_str)
     }
 
     pub fn needs_retry(&self) -> bool {
@@ -210,8 +192,11 @@ impl Pause {
                     "No extra scenes were available. Story is using what you watched here."
                 };
             }
-            if c.authored || c.earlier.is_some() {
-                return "A scene you’ve seen connects to this moment. Choose Show me why to revisit it.";
+            if c.authored {
+                return "A saved link is available here.";
+            }
+            if c.earlier.is_some() {
+                return "Story found an earlier exchange with similar dialogue.";
             }
             if c.recap == Some(StoryMiss::NoCoverage) {
                 return if self.offer_movie() {
@@ -369,6 +354,9 @@ impl Controls {
             }
             StoryMiss::NoMatch => Some(
                 "No earlier match for this line. Try just after a familiar name or phrase.",
+            ),
+            StoryMiss::AudioUnavailable => Some(
+                "Story couldn’t match the current audio language in every clip.",
             ),
             StoryMiss::Unknown => None,
         };

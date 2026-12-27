@@ -1,5 +1,6 @@
 //! A real visit, with network replies delivered separately to exercise races.
 use super::*;
+use ferrex_core::application::story::recommended_thread;
 use ferrex_player_playback::story::OnPause;
 
 pub(in crate::domains::player::story) fn without_dialogue() -> StoryContext {
@@ -15,6 +16,7 @@ pub(in crate::domains::player::story) fn without_dialogue() -> StoryContext {
         recap: None,
         can_search: false,
         earlier_unavailable: false,
+        pause_thread: None,
         suggestions: None,
         threads: StoryThreads { phrases: vec![] },
         recent_ms: 12_000,
@@ -40,12 +42,13 @@ pub(in crate::domains::player::story) fn connection() -> StoryContext {
             season: Some(1),
             episode: Some(1),
             text:
-                "If I miss the last train, leave the brass key under the clock."
+                "If the ferry sinks, leave the brass key under the station clock."
                     .into(),
         }),
         callback: None,
         thread: None,
         can_search: true,
+        pause_thread: Some(0),
         threads: StoryThreads {
             phrases: vec!["brass key".into()],
         },
@@ -174,7 +177,7 @@ async fn one_context_per_pause_stale_quote_and_shortcut_never_follow_a_seek_or_r
     playing_sample(&mut state, 62_000);
     assert!(state.domains.player.state.story.pause.context.is_none());
     send(&mut state, id, reply(next, connection()));
-    action(&mut state, Action::OnPause(next, OnPause::Recent));
+    action(&mut state, Action::OnPause(next, OnPause::Callback));
     let player = &state.domains.player.state;
     assert!(player.playback_snapshot().unwrap().is_playing());
     assert!(!player.story.open && player.story.pause.token.is_none());
@@ -294,7 +297,9 @@ async fn no_track_disables_only_dialogue_and_a_real_click_does_not_collapse_the_
     assert!(intercept(&mut state, &PlayerMessage::SeekRelease).is_none());
     drop(synchronize(&mut state));
     assert_eq!(state.domains.player.state.story.pause.token, Some(token));
-    action(&mut state, Action::OnPause(token, OnPause::Recent));
+    assert!(!state.domains.player.state.story.pause.visible(true));
+    action(&mut state, Action::Open);
+    action(&mut state, Action::Recent);
     let controls = &state.domains.player.state.story;
     assert!(
         controls.open
@@ -349,10 +354,24 @@ async fn card_only_names_a_related_phrase_and_opens_the_same_phrase_it_shows() {
     let mut context = connection();
     context.threads.phrases =
         vec!["rain".into(), "train ticket".into(), "brass key".into()];
+    context.pause_thread = recommended_thread(&context);
+    assert_eq!(context.pause_thread, Some(2));
     send(&mut state, id, reply(token, context));
     let controls = &state.domains.player.state.story;
-    // "rain" is a substring of "train", and "train ticket" is incomplete.
+    // A hidden term must not be actionable on the passive card.
+    assert!(!controls.pause.line_revealed);
+    action(&mut state, Action::OnPause(token, OnPause::Follow));
+    assert!(!state.domains.player.state.story.open);
+    action(&mut state, Action::OnPause(token, OnPause::ReadLine));
+    let p = &state.domains.player.state;
+    let controls = &p.story;
+    assert!(!controls.open && !controls.busy);
+    assert!(controls.pause.line_revealed);
     assert_eq!(controls.pause.follow_phrase(), Some("brass key"));
+    assert_eq!(
+        p.couch_pause_actions(iced::Size::new(1280., 720.), 1.)[1],
+        Some(Action::OnPause(token, OnPause::Follow))
+    );
     action(&mut state, Action::OnPause(token, OnPause::Follow));
     let controls = &state.domains.player.state.story;
     assert!(controls.open && controls.busy);
@@ -362,14 +381,14 @@ async fn card_only_names_a_related_phrase_and_opens_the_same_phrase_it_shows() {
 }
 
 #[tokio::test]
-async fn pause_offers_an_earlier_recap_even_if_a_few_seconds_here_have_been_recorded()
- {
+async fn pause_offers_a_one_visit_recap_when_no_history_is_available() {
     let (mut state, id, token) = setup().await;
     let context = StoryContext {
         season: Some(1),
         episode: Some(4),
         can_include_earlier: true,
-        ..without_dialogue()
+        can_recap_movie: false,
+        ..empty()
     };
     send(&mut state, id, reply(token, context));
     let actions = state
@@ -377,9 +396,9 @@ async fn pause_offers_an_earlier_recap_even_if_a_few_seconds_here_have_been_reco
         .player
         .state
         .couch_pause_actions(iced::Size::new(1280., 720.), 1.);
-    assert_eq!(actions[0], Some(Action::OnPause(token, OnPause::Recent)));
-    assert_eq!(actions[1], Some(Action::OnPause(token, OnPause::Earlier)));
-    action(&mut state, actions[1].clone().unwrap());
+    assert_eq!(actions[0], Some(Action::OnPause(token, OnPause::Earlier)));
+    assert!(actions[1].is_none());
+    action(&mut state, actions[0].clone().unwrap());
     let story = &state.domains.player.state.story;
     assert!(story.pause.confirm_earlier && story.pause.recap_after_confirm);
     assert!(!story.busy && !story.pause.include_earlier);
@@ -434,8 +453,7 @@ async fn no_match_does_not_disable_search_or_imply_missing_subtitles() {
 }
 
 #[tokio::test]
-async fn a_recurring_phrase_is_useful_during_silence_without_claiming_a_connection()
- {
+async fn a_recurring_phrase_during_silence_waits_for_manual_browsing() {
     let (mut state, id, token) = setup().await;
     let context = StoryContext {
         can_search: true,
@@ -446,13 +464,162 @@ async fn a_recurring_phrase_is_useful_during_silence_without_claiming_a_connecti
     };
     send(&mut state, id, reply(token, context));
     let p = &state.domains.player.state;
-    assert_eq!(p.story.pause.recurring_phrase(), Some("brass key"));
-    let choices = p.couch_pause_actions(iced::Size::new(1280., 720.), 1.);
-    assert_eq!(choices[0], Some(Action::OnPause(token, OnPause::Follow)));
-    assert_eq!(choices[1], Some(Action::OnPause(token, OnPause::Recent)));
-    action(&mut state, choices[0].clone().unwrap());
-    assert_eq!(state.domains.player.state.story.threads, ["brass key"]);
+    assert_eq!(p.story.pause.follow_phrase(), None);
+    assert_eq!(
+        p.couch_pause_actions(iced::Size::new(1280., 720.), 1.),
+        [None, None]
+    );
+    action(&mut state, Action::Open);
+    action(&mut state, Action::BrowseThreads);
+    assert_eq!(
+        state.domains.player.state.story.threads,
+        ["brass key", "clock"]
+    );
+    action(&mut state, Action::Follow(0));
     assert!(state.story.visit.as_ref().unwrap().preparing.is_some());
+}
+
+#[test]
+fn a_shared_detail_alone_cannot_justify_an_interruption() {
+    let mut context = connection();
+    context.threads.phrases = vec!["Mill Pier".into()];
+    context.earlier.as_mut().unwrap().text =
+        "When the tide covers the steps, the ferry uses Mill Pier.".into();
+    let now = "The steps are underwater. We'll catch the ferry at Mill Pier.";
+    context.line.as_mut().unwrap().text = now.into();
+    assert_eq!(recommended_thread(&context), None);
+    for ending in ["?", "？", "؟", "?”", "?!"] {
+        context.line.as_mut().unwrap().text =
+            format!("Why is the ferry at Mill Pier{ending}");
+        assert_eq!(recommended_thread(&context), Some(0));
+    }
+}
+
+#[tokio::test]
+async fn weak_or_obvious_matches_do_not_create_a_pause_card() {
+    let mut same = connection();
+    same.earlier.as_mut().unwrap().text =
+        "WHY did she leave the brass key at the station!".into();
+    let mut echo = connection();
+    echo.earlier.as_mut().unwrap().text =
+        "Why did she leave the brass key at the postbox?".into();
+    let mut local = connection();
+    let earlier = local.earlier.as_mut().unwrap();
+    earlier.episode = Some(3);
+    earlier.source_ms = 1_000;
+    let mut incidental = connection();
+    incidental.threads.phrases =
+        vec!["key".into(), "the station".into(), "last train".into()];
+    let mut partial = connection();
+    partial.earlier_unavailable = true;
+    let mut absent = connection();
+    absent.line = None;
+    let mut recent = without_dialogue();
+    recent.recent_ms = 4_000;
+    let mut unrelated = connection();
+    unrelated.earlier.as_mut().unwrap().text =
+        "The brass key opens the medicine cabinet.".into();
+    assert!(recommended_thread(&unrelated).is_none());
+    let mut generic = connection();
+    generic.earlier.as_mut().unwrap().text =
+        "I lost the brass key twenty minutes before the storm.".into();
+    generic.line.as_mut().unwrap().text =
+        "Will the brass key be ready in ten minutes?".into();
+    assert!(recommended_thread(&generic).is_none());
+    let mut settled = connection();
+    settled.line.as_mut().unwrap().text =
+        "Where? She left the brass key at the station.".into();
+    let mut echo_question = connection();
+    echo_question.earlier.as_mut().unwrap().text =
+        "Did he leave the brass key under the broken station clock?".into();
+    let mut old_server = connection();
+    old_server.pause_thread = None;
+    let mut stale = connection();
+    stale.pause_thread = Some(4);
+    let mut clipped = connection();
+    clipped.earlier.as_mut().unwrap().text.push('…');
+    let mut long = connection();
+    long.earlier
+        .as_mut()
+        .unwrap()
+        .text
+        .push_str(" Meet me by the entrance opposite the old clock tower.");
+    for context in [
+        same,
+        echo,
+        local,
+        incidental,
+        partial,
+        absent,
+        recent,
+        old_server,
+        stale,
+        clipped,
+        long,
+        settled,
+        echo_question,
+    ] {
+        let (mut state, id, token) = setup().await;
+        send(&mut state, id, reply(token, context));
+        let p = &state.domains.player.state;
+        assert!(p.story.pause.context.is_some());
+        assert!(!p.story.pause.visible(true));
+        assert_eq!(
+            p.couch_pause_actions(iced::Size::new(1280., 720.), 1.),
+            [None, None]
+        );
+        action(&mut state, Action::Open);
+        assert!(state.domains.player.state.story.open);
+    }
+}
+
+#[tokio::test]
+async fn one_connection_per_visit_then_only_on_request() {
+    let (mut state, id, token) = setup().await;
+    send(&mut state, id, reply(token, connection()));
+    let p = &state.domains.player.state;
+    assert_eq!(
+        p.couch_pause_actions(iced::Size::new(1280., 720.), 1.),
+        [
+            Some(Action::OnPause(token, OnPause::Callback)),
+            Some(Action::OnPause(token, OnPause::ReadLine)),
+        ]
+    );
+    action(&mut state, Action::OnPause(token, OnPause::ReadLine));
+    assert!(state.domains.player.state.story.pause.line_revealed);
+    action(&mut state, Action::OnPause(token, OnPause::Dismiss));
+    let p = &mut state.domains.player.state;
+    p.test_snapshot.as_mut().unwrap().position = Duration::from_secs(40);
+    send(&mut state, id, Event::Tick);
+    assert!(state.story.visit.as_ref().unwrap().lookup.is_none());
+    assert!(!state.domains.player.state.story.pause.visible(true));
+    action(&mut state, Action::OnPause(token, OnPause::ReadLine));
+    assert!(!state.domains.player.state.story.pause.line_revealed);
+    action(&mut state, Action::Open);
+    let next = state.domains.player.state.story.pause.token.unwrap();
+    assert_ne!(next, token);
+    send(&mut state, id, reply(next, connection()));
+    let controls = &state.domains.player.state.story;
+    assert!(
+        controls.open && controls.disabled_reason(&Action::Callback).is_none()
+    );
+}
+
+#[tokio::test]
+async fn authored_links_do_not_require_dialogue() {
+    let (mut state, id, token) = setup().await;
+    let mut context = without_dialogue();
+    context.authored = true;
+    context.callback = None;
+    send(&mut state, id, reply(token, context));
+    let p = &state.domains.player.state;
+    assert_eq!(
+        p.couch_pause_actions(iced::Size::new(1280., 720.), 1.),
+        [
+            Some(Action::OnPause(token, OnPause::Callback)),
+            Some(Action::OnPause(token, OnPause::Open)),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class ContentAccessSnapshot(
@@ -16,6 +17,8 @@ data class ContentAccessSnapshot(
     @SerialName("permitted_library_ids") val permittedLibraryIds: List<String>,
     @SerialName("verified_at") val verifiedAt: String,
     @SerialName("expires_at") val expiresAt: String,
+    /** Server UI hint for this login. It never grants access or changes a cache key. */
+    @Transient val storySupported: Boolean = true,
 ) {
     val cacheKey: String get() = "$serverId:$policyRevision:$corpusRevision:${permittedLibraryIds.sorted().joinToString(",")}"
 }

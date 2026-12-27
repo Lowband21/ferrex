@@ -203,7 +203,7 @@ async fn two_screens(pool: PgPool, trial: Trial) -> Result<()> {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("party.mkv");
     film(&path)?;
-    let mut c = Console::open(&pool).await?;
+    let mut c = Console::with_story(&pool).await?;
     let libraries = catalog::Libraries::new();
     catalog::seed(&pool, libraries, 2, 0, false).await?;
     let file = catalog::movie_file(2);

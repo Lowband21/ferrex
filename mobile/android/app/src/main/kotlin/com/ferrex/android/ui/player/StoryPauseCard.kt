@@ -37,38 +37,21 @@ internal fun StoryPauseCard(story: StorySession, tv: Boolean, modifier: Modifier
     }
     val token = story.card ?: return
     val context = token.context
-    val action = when {
-        !story.enabled -> StoryShortcut.Explore
-        context == null -> return
-        context.recurring != null -> StoryShortcut.Follow
-        context.connection -> StoryShortcut.Callback
-        context.phrase != null -> StoryShortcut.Follow
-        context.recent > 0 -> StoryShortcut.Recent
-        context.hasRecap -> StoryShortcut.Recap
-        context.canIncludeEarlier && !story.includeEarlier -> StoryShortcut.Earlier
-        context.canRecapMovie -> StoryShortcut.Movie
-        context.line != null -> StoryShortcut.Explore
-        else -> return
-    }
+    val action = token.suggestion ?: return
     val label = when (action) {
-        StoryShortcut.Explore -> if (story.enabled) "Explore Story" else "How Story works"
-        StoryShortcut.Callback -> "Show me why"
-        StoryShortcut.Follow -> if (context?.recurring != null) "Follow this thread" else "Follow “${context?.phrase}”"
-        StoryShortcut.Recent -> context?.replayLabel.orEmpty()
-        StoryShortcut.Recap -> "Catch me up"
+        StoryShortcut.Explore -> "How Story works"
+        StoryShortcut.Callback -> if (context?.authored == true) "Replay linked scene" else "Replay earlier line"
         StoryShortcut.Earlier -> "Recap earlier episodes…"
-        StoryShortcut.Movie -> "Recap the movie so far…"
+        StoryShortcut.Movie -> "Recap from the start…"
+        else -> return
     }
     val detail = when {
         !story.enabled -> "Replay recent lines or revisit earlier scenes."
-        context?.earlier != null || context?.line != null -> null
-        context?.authored == true -> "An earlier scene connects to this moment."
-        action == StoryShortcut.Earlier || action == StoryShortcut.Movie -> "Picking up where you left off?"
+        context?.authored == true -> "A saved link starts here."
+        action == StoryShortcut.Earlier || action == StoryShortcut.Movie -> "Choose what to include for this visit."
         else -> null
     }
-    val secondaryReplay = context?.takeIf {
-        it.recent > 0 && (action == StoryShortcut.Follow || action == StoryShortcut.Callback)
-    }
+    val phrase = token.visiblePhrase
     ProtectLibraryWindow()
     Surface(modifier.widthIn(max = if (tv) 392.dp else 352.dp).fillMaxWidth()
         .testTag("story:pause"), shape = MaterialTheme.shapes.large,
@@ -77,7 +60,8 @@ internal fun StoryPauseCard(story: StorySession, tv: Boolean, modifier: Modifier
             Column(Modifier.weight(1f).storyFocus(tv).testTag("story:seed").clickable(role = Role.Button, onClickLabel = label) {
                 story.shortcut(token, action)
             }.padding(start = 14.dp, top = 8.dp, bottom = 8.dp)) {
-                StoryLine(token, compact = !tv)
+                StoryLine(token.takeIf { action == StoryShortcut.Callback && context?.authored == false },
+                    showWords = token.lineRevealed)
                 if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium,
                     maxLines = if (tv) 2 else 1, overflow = TextOverflow.Ellipsis)
                 Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge,
@@ -94,11 +78,14 @@ internal fun StoryPauseCard(story: StorySession, tv: Boolean, modifier: Modifier
                         BrowseIcon("close", size = 16.dp, tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                if (secondaryReplay != null) {
-                    TextButton({ story.shortcut(token, StoryShortcut.Recent) },
-                        Modifier.storyFocus(tv).testTag("story:quick-replay")
-                            .semantics { contentDescription = secondaryReplay.replayLabel }) {
-                        Text("Replay ${(secondaryReplay.recent + 500) / 1_000}s")
+                if (token.canRead) {
+                    TextButton({ story.readLine(token) }, Modifier.storyFocus(tv).testTag("story:read-line")) {
+                        Text("Read line")
+                    }
+                } else if (phrase != null) {
+                    TextButton({ story.shortcut(token, StoryShortcut.Follow) },
+                        Modifier.storyFocus(tv).testTag("story:quick-follow").widthIn(max = 156.dp)) {
+                        Text("Follow “$phrase”", maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -107,7 +94,7 @@ internal fun StoryPauseCard(story: StorySession, tv: Boolean, modifier: Modifier
 }
 
 @Composable
-internal fun StoryLine(token: StoryPause?, compact: Boolean = false, includeTitle: Boolean = true) {
+internal fun StoryLine(token: StoryPause?, includeTitle: Boolean = true, showWords: Boolean = true) {
     val recurring = token?.context?.recurring
     val earlier = token?.context?.earlier
     val quote = earlier ?: token?.context?.line
@@ -122,8 +109,9 @@ internal fun StoryLine(token: StoryPause?, compact: Boolean = false, includeTitl
     val heading = listOfNotNull(prefix, origin, quote?.let { storyTime(it.source) }).joinToString(" · ")
     if (heading.isNotEmpty()) Text(heading, style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!showWords) return
     if (recurring != null) Text("“$recurring” came up in more than one scene.", style = MaterialTheme.typography.bodyMedium,
-        maxLines = if (compact) 2 else 4, overflow = TextOverflow.Ellipsis)
+        maxLines = 4, overflow = TextOverflow.Ellipsis)
     if (quote != null) Text("“${quote.text}”", style = MaterialTheme.typography.bodyMedium,
-        maxLines = when { compact -> 1; includeTitle -> 3; else -> Int.MAX_VALUE }, overflow = TextOverflow.Ellipsis)
+        maxLines = if (includeTitle) 5 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
 }

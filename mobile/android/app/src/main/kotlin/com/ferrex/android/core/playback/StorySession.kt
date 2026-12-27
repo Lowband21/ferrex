@@ -160,7 +160,7 @@ internal class StorySession(
         private set
     val card get() = moment?.takeIf {
         available && pauseSupported && !hiddenOnPause && !open && !it.dismissed &&
-            (it.context != null || !enabled && canManage)
+            it.suggestion != null && (enabled || canManage)
     }
     var includeEarlier by mutableStateOf(false)
         private set
@@ -168,6 +168,7 @@ internal class StorySession(
         private set
     private var provisional: StoryReader? = null
     private var invitationShown = false
+    private var suggestionShown = false
     private var catchUp = false
     var recapAfterConfirm by mutableStateOf(false)
         private set
@@ -200,7 +201,7 @@ internal class StorySession(
         if (current != null && here(current)) return
         forgetMoment()
         if (!pauseSupported || !available || busy || !eligible() || parent.playWhenReady ||
-            !open && hiddenOnPause || reader != null || edits != null || authoring || confirming
+            !open && (hiddenOnPause || suggestionShown) || reader != null || edits != null || authoring || confirming
         ) return
         if (!enabled && (!canManage || invitationShown || open)) return
         val token = StoryPause(source ?: return, parent.currentPosition, mutation(),
@@ -209,6 +210,7 @@ internal class StorySession(
         moment = token
         if (!enabled) {
             invitationShown = true
+            token.suggestion = StoryShortcut.Explore
             return
         }
         token.read = scope.launch {
@@ -218,6 +220,10 @@ internal class StorySession(
                 val result = connection.context(token.source, token.at, token.language, token.audio, token.includeEarlier)
                 if (!here(token)) return@launch
                 token.context = result
+                if (!open && !token.dismissed && !reportFailed && !suggestionShown) {
+                    token.suggestion = result.pauseAction(canManage, includeEarlier)
+                    suggestionShown = token.suggestion != null
+                }
                 if (catchUp && open && !busy) {
                     when {
                         result.hasRecap -> preview(StoryMode.Recap)
@@ -273,8 +279,14 @@ internal class StorySession(
         if (moment === token && !open) token.dismissed = true
     }
 
+    // Reading uses only the verified reply for this parked frame.
+    fun readLine(token: StoryPause) {
+        if (card === token && here(token) && token.canRead) token.lineRevealed = true
+    }
+
     fun shortcut(token: StoryPause, action: StoryShortcut) {
         if (card !== token || !here(token)) return
+        if (action == StoryShortcut.Follow && token.visiblePhrase == null) return
         show()
         if (open && here(token)) {
             act(token, action)
@@ -499,11 +511,10 @@ internal class StorySession(
         if (resume) parent.pause()
         if (!eligible() || parent.playWhenReady) return
         pause = Pause(parent.currentPosition, mutation(), resume, room)
-        if (!enabled) {
-            // The setup panel itself is the invitation for this visit.
-            invitationShown = true
-            moment?.dismissed = true
-        }
+        // An open menu supersedes any cue at this clock, including
+        // a lookup which completes as the user closes the menu.
+        moment?.dismissed = true
+        if (!enabled) invitationShown = true
         authoring = managing && draft.start != null
         refreshMoment()
     }
@@ -622,7 +633,7 @@ internal class StorySession(
         pause = null
         // A details request may still be reading context. Keep its answer
         // for an explicit reopen, without resurfacing a suggestion on Back.
-        if (catchUp) moment?.dismissed = true
+        moment?.dismissed = true
         catchUp = false
         provisional = null
         confirmation = null

@@ -627,6 +627,26 @@ async fn story_return_is_fenced_by_exact_position_file_and_attempt() {
     let point = ReturnPoint::capture(p, true).unwrap();
     assert_eq!(point.position_ms(), 30_123);
     assert!(point.still_paused(p));
+    let tracks = &mut p.test_snapshot.as_mut().unwrap().tracks;
+    let id = ferrex_player_playback::contract::TrackId::new("dub");
+    tracks
+        .audio
+        .push(ferrex_player_playback::contract::AudioTrack {
+            id: id.clone(),
+            language: Some("eng".into()),
+            title: None,
+            codec: None,
+            channels: Some(2),
+            sample_rate: None,
+            is_default: true,
+            is_forced: false,
+            playable: true,
+            role: Default::default(),
+        });
+    tracks.selected_audio = Some(id);
+    assert!(!point.still_paused(p));
+    p.test_snapshot.as_mut().unwrap().tracks = Default::default();
+    assert!(point.still_paused(p));
     let original = p.current_media.as_ref().unwrap().id;
     p.current_media.as_mut().unwrap().id = Uuid::new_v4();
     assert!(!point.still_paused(p));
@@ -999,6 +1019,7 @@ async fn story_no_answer_keeps_the_player_in_place_and_offers_a_next_step() {
         (StoryMiss::NoDialogue, "Catch me up"),
         (StoryMiss::NoRecentLine, "15 seconds"),
         (StoryMiss::NoMatch, "No matching"),
+        (StoryMiss::AudioUnavailable, "audio language"),
     ] {
         action(&mut state, Action::Callback);
         let token = state

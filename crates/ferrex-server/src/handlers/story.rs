@@ -36,7 +36,7 @@ use ferrex_core::{
         },
     },
 };
-use ferrex_settings::catalog::subtitles;
+use ferrex_settings::catalog::{experimental, subtitles};
 use ferrex_transcode::story as compiler;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -64,8 +64,25 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::REEL, get(reel))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .merge(edits::routes())
-        .route_layer(middleware::from_fn_with_state(state, auth_middleware))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .route_layer(middleware::from_fn_with_state(state, server_opt_in))
         .layer(middleware::map_response(private))
+}
+
+// One switch for the entire surface, including saved edits and previously
+// issued reel IDs. Turning it off never changes an account's enrollment.
+async fn server_opt_in(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> AppResult<Response> {
+    if !state.settings().get(&experimental::STORY) {
+        return Err(AppError::not_found("Story is unavailable."));
+    }
+    Ok(next.run(request).await)
 }
 
 async fn private(mut response: Response) -> Response {
@@ -302,13 +319,14 @@ struct RenderInput {
 }
 
 /// Recheck the planner's output against a single uninterrupted interval
-/// before resolving filesystem paths or passing anything to FFmpeg.
+/// before resolving filesystem paths or passing anything to FFmpeg. None
+/// means the requested audio couldn't be matched across the entire plan.
 async fn clips(
     state: &AppState,
     played: &Played,
     reel: &story::Reel,
     audio_language: Option<&str>,
-) -> AppResult<RenderInput> {
+) -> AppResult<Option<RenderInput>> {
     let mut clips = Vec::with_capacity(reel.clips.len());
     let mut key = Sha256::new();
     let language = audio_language.unwrap_or_default();
@@ -369,17 +387,25 @@ async fn clips(
             selected.start_ms,
             selected.end_ms,
         )
-        .with_facts(facts.facts)
         .with_captions(cues);
         if let Some(language) = audio_language {
-            clip = clip.with_audio_language(language);
+            // Stream numbers are local to each file. Resolve before the
+            // cache lookup so a missing dub never starts a partial recap.
+            let Some(index) = ferrex_transcode::plan::program_audio_index(
+                &facts.facts,
+                language,
+            ) else {
+                return Ok(None);
+            };
+            key.update(index.to_be_bytes());
+            clip = clip.with_audio(index);
         }
-        clips.push(clip);
+        clips.push(clip.with_facts(facts.facts));
     }
-    Ok(RenderInput {
+    Ok(Some(RenderInput {
         clips,
         content: key.finalize().into(),
-    })
+    }))
 }
 
 async fn playhead(
@@ -580,8 +606,8 @@ async fn preview(
     )
     .await?;
     Ok(Json(ApiResponse::success(StoryResult {
-        reel: Some(reel),
-        reason: None,
+        reason: reel.is_none().then_some(StoryMiss::AudioUnavailable),
+        reel,
         suggestions: None,
     })))
 }
@@ -594,10 +620,15 @@ async fn render(
     plan: story::Reel,
     clock: Option<Clock>,
     audio_language: Option<&str>,
-) -> AppResult<StoryReel> {
-    let RenderInput { clips, content } =
-        clips(state, &played, &plan, audio_language).await?;
+) -> AppResult<Option<StoryReel>> {
+    let input = clips(state, &played, &plan, audio_language).await?;
     verify(state, &auth.corpus, auth.device, &played.evidence).await?;
+    if preparation.stop.is_cancelled() {
+        return Err(error(StoryError::Changed));
+    }
+    let Some(RenderInput { clips, content }) = input else {
+        return Ok(None);
+    };
     let bytes = match preparation.rendered(&played.evidence, content) {
         Some(bytes) => bytes,
         None => encode(state, &clips, &preparation.stop).await?,
@@ -641,7 +672,7 @@ async fn render(
         clips,
         next_offset: plan.next_offset.map(|n| n as u32),
     };
-    Ok(reel)
+    Ok(Some(reel))
 }
 
 async fn encode(

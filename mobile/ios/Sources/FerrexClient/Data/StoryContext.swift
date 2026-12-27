@@ -32,6 +32,7 @@ struct StoryContext: Decodable, CustomDebugStringConvertible {
     let can_search: Bool
     let suggestions: StoryConnection.Threads?
     let threads: StoryConnection.Threads
+    let pause_thread: Int?
     let recent_ms: UInt64
     let can_include_earlier: Bool
     let can_recap_movie: Bool?
@@ -79,18 +80,36 @@ struct StoryContext: Decodable, CustomDebugStringConvertible {
         return threads.phrases.first
     }
 
+    /// The server picks an eligible quotation. A missing or stale hint
+    /// can never turn an ordinary search result into a pause card.
+    var pausePhrase: String? {
+        guard let index = pause_thread, threads.phrases.indices.contains(index),
+              can_search, !authored, !includes_earlier, earlier_unavailable != true,
+              dialogue == "available", suggestions == nil, callback == nil,
+              let line, let earlier, let season = line.season, let episode = line.episode,
+              let pastSeason = earlier.season, let pastEpisode = earlier.episode,
+              (pastSeason, pastEpisode) < (season, episode) else { return nil }
+        let phrase = threads.phrases[index]
+        let needle = Self.words(phrase)
+        guard needle.split(separator: " ").count >= 2,
+              Self.words(earlier.text).contains(needle), Self.words(line.text).contains(needle) else { return nil }
+        return phrase
+    }
+
+    private static func words(_ text: String) -> String {
+        let values = text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        return " " + values.joined(separator: " ") + " "
+    }
+
     /// Prefer a server-selected alternative. When quoting a line, only
     /// attach a recurring phrase whose words occur together in the exchange.
     var followPhrase: String? {
         guard can_search else { return nil }
         if let first = suggestions?.phrases.first ?? recurringPhrase { return first }
-        func words(_ text: String) -> String {
-            let values = text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            return " " + values.joined(separator: " ") + " "
-        }
-        let nearby = [line, earlier].compactMap { $0.map { words($0.text) } }
+        if let pausePhrase { return pausePhrase }
+        let nearby = [line, earlier].compactMap { $0.map { Self.words($0.text) } }
         return threads.phrases.first { phrase in
-            let needle = words(phrase)
+            let needle = Self.words(phrase)
             return needle.count > 2 && nearby.contains(where: { $0.contains(needle) })
         }
     }

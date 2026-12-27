@@ -49,6 +49,7 @@ struct DetailScreen: View {
     @State private var compactHeader = false
     let model: DetailPageModel
     let images: (any DetailImageSource)?
+    @State private var storyFor: DetailShownActions? = nil
 
     var body: some View {
         Group {
@@ -82,6 +83,11 @@ struct DetailScreen: View {
             }
         }
         .connectionsPresentation(.detail(model.item))
+        .task(id: model.catchUp?.shown) {
+            storyFor = nil
+            guard let shown = model.catchUp?.shown, await model.canOfferStory(in: shown) else { return }
+            storyFor = shown
+        }
         .background { DetailPalette.canvas.ignoresSafeArea() }
         .foregroundStyle(DetailPalette.text)
     }
@@ -143,7 +149,7 @@ struct DetailScreen: View {
         DetailActionBar(shown: model.actions) { action, shown in
             Task { await model.activate(action, in: shown) }
         }
-        if let story = model.catchUp {
+        if let story = model.catchUp, storyFor == story.shown {
             Button { Task { await model.openStory(in: story.shown) } } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath")

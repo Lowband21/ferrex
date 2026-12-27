@@ -27,7 +27,7 @@ async fn an_edit_resumes_across_servers_without_replaying_a_stale_page(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [first, current, _] = episodes(&pool, folder.path()).await?;
     let before = ordinary(&pool).await?;
     settings(&c, true).await;
@@ -109,7 +109,7 @@ async fn an_edit_resumes_across_servers_without_replaying_a_stale_page(
     read(&c, &stale, &c.bearer)
         .await
         .assert_status(StatusCode::PARTIAL_CONTENT);
-    let restarted = Console::open(&pool).await?;
+    let restarted = Console::with_story(&pool).await?;
     read(&restarted, &stale, &restarted.bearer)
         .await
         .assert_status_not_found();
@@ -162,7 +162,7 @@ async fn an_alternate_opening_needs_review_and_never_inherits_watched_time(
 ) -> Result<()> {
     use ferrex_core::api::types::story::edit::{Confidence, Proposal};
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let video = folder.path().join("story.mkv");
     let alternate = folder.path().join("longer.mkv");
     // A moving pattern and a rising tone. Two extra seconds of black and
@@ -276,7 +276,7 @@ async fn an_alternate_opening_needs_review_and_never_inherits_watched_time(
         SELECT $2,library_id,media_id,media_type,$3,'copy.mkv',$4 FROM media_files WHERE id=$1")
         .bind(a).bind(copy).bind(copied.to_str().unwrap()).bind(size as i64)
         .execute(&pool).await?;
-    let incoming = Console::open(&pool).await?;
+    let incoming = Console::with_story(&pool).await?;
     let inspect = |files: Value| {
         incoming
             .server
@@ -332,7 +332,7 @@ async fn scene_steps_follow_the_rendered_clock_while_authoring_preserves_origina
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [_, file, _] = episodes(&pool, folder.path()).await?;
     settings(&c, true).await;
     subtitle_search(&c, true).await;

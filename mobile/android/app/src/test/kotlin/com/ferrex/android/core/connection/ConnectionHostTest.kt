@@ -100,11 +100,21 @@ class ConnectionHostTest {
         assertEquals(original.url, host.storage.serverUrl)
     }
 
+    @Test fun aServerWithStoryOffStillVerifiesTheLibraryAndNeedsNoExtraProbe() {
+        val fake = fake().apply { storyDisabled = true }
+        host = ConnectionTestHost(fake, signedIn = true).startReady()
+        val access = checkNotNull(ContentAccessAuthority.state.value.snapshot)
+        assertEquals(false, access.storySupported)
+        assertEquals(access.cacheKey, access.copy(storySupported = true).cacheKey)
+        assertEquals(listOf("/api/v1/setup/status", "/api/v1/users/me", "/api/v1/users/me/content-access"), fake.paths())
+    }
+
     @Test fun startupReadsProbesValidatesAndVerifiesBeforeReadyAndBindsSave() {
         val fake = fake()
         host = ConnectionTestHost(fake, signedIn = true)
         host.startReady()
         assertEquals(listOf("/api/v1/setup/status", "/api/v1/users/me", "/api/v1/users/me/content-access"), fake.paths())
+        assertEquals(true, ContentAccessAuthority.state.value.snapshot?.storySupported)
         val verify = fake.arrivals.last().headers
         assertEquals("2", verify["X-Ferrex-Content-Lease"])
         assertTrue(verify["X-Ferrex-Verification-Nonce"]!!.matches(Regex("[0-9a-f]{32}")))

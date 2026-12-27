@@ -151,6 +151,16 @@ pub(crate) fn preferred_audio<'a>(
     facts.audio.get(chosen.audio_id?.parse::<usize>().ok()?)
 }
 
+/// A replay in the viewer's language needs a matching program track on
+/// every source. Never substitute commentary, description or the file default.
+pub fn program_audio_index(facts: &MediaFacts, language: &str) -> Option<u32> {
+    let track = preferred_audio(facts, language)?;
+    match role(&track.label) {
+        AudioTrackRole::Main | AudioTrackRole::Unknown => Some(track.index),
+        AudioTrackRole::Commentary | AudioTrackRole::Description => None,
+    }
+}
+
 fn role(label: &Label) -> AudioTrackRole {
     let flagged = if label.commentary {
         AudioTrackRole::Commentary

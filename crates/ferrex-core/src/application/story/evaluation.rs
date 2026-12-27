@@ -40,6 +40,107 @@ struct Scores {
     correct: usize,
     quiet: usize,
     searches: Searches,
+    automatic: usize,
+    linked: usize,
+}
+
+/// The fixtures label an earlier setup, if any. They can disprove
+/// a cross-episode cut or an interrupted exchange. They cannot tell
+/// whether a viewer felt caught up.
+fn recap_before(input: &[Span]) -> Option<Clip> {
+    let current = input.last().unwrap();
+    let mut reel =
+        personal_preview(input, current.file, 15_000, Mode::Recap).unwrap();
+    let focus = reel.clips.pop().unwrap();
+    assert_eq!(focus.file, current.file);
+    assert!(focus.start_ms <= current.cues[0].start_ms);
+    assert!(focus.end_ms >= current.cues.last().unwrap().end_ms);
+    assert!(reel.clips.len() <= 1);
+    reel.clips.pop()
+}
+
+fn score_cut(
+    before: Option<Clip>,
+    target: Option<&Span>,
+    suite: &str,
+    row: usize,
+) -> usize {
+    let Some(lead) = before else {
+        return 0;
+    };
+    assert!(
+        target.is_some_and(|part| {
+            part.file == lead.file
+                && lead.start_ms <= part.cues[0].start_ms
+                && lead.end_ms >= part.cues.last().unwrap().end_ms
+        }),
+        "unexpected recap cut in {suite}, row {row}"
+    );
+    eprintln!("Story recap {suite} row {row}");
+    1
+}
+
+/// Score the unsolicited subset separately. A correct retrieval is a
+/// necessary condition for an offer, not a judgement of its usefulness.
+/// Treat each synthetic source as a separate episode, in input order.
+fn quotes_on_pause(input: &[Span], p: Pause) -> bool {
+    use crate::api::types::story::{StoryContext, StoryDialogue, StoryQuote};
+
+    if !p.earlier_adds_detail {
+        return false;
+    }
+    let episode = |file| {
+        let at = input.iter().position(|s| s.file == file).unwrap();
+        Some(u16::try_from(at + 1).unwrap())
+    };
+    let quote = |q: Quote| StoryQuote {
+        source_ms: q.start_ms,
+        season: Some(1),
+        episode: episode(q.file),
+        text: q.text,
+    };
+    recommended_thread(&StoryContext {
+        season: Some(1),
+        episode: episode(input.last().unwrap().file),
+        dialogue: StoryDialogue::Available,
+        line: p.line.map(quote),
+        earlier: p.earlier.map(quote),
+        authored: false,
+        callback: p.callback,
+        recap: p.recap,
+        thread: p.thread,
+        can_search: p.can_search,
+        earlier_unavailable: false,
+        suggestions: p.suggestions,
+        threads: p.threads,
+        pause_thread: None,
+        recent_ms: p.recent_ms,
+        can_include_earlier: false,
+        can_recap_movie: false,
+        includes_earlier: false,
+    })
+    .is_some()
+}
+
+#[test]
+fn a_repeated_object_alone_does_not_justify_a_prompt() {
+    let earlier = span(
+        1,
+        4_000,
+        7_000,
+        "Hide the silver whistle behind the portrait in the library.",
+    );
+    for (line, expected) in [
+        ("A silver whistle will cost you three pounds.", false),
+        ("Someone bought a silver whistle yesterday.", false),
+        ("Who brought the silver whistle into the library?", true),
+    ] {
+        let here = span(2, 12_000, 14_000, line);
+        let file = here.file;
+        let input = [earlier.clone(), here];
+        let answer = pause(&input, file, 15_000);
+        assert_eq!(quotes_on_pause(&input, answer), expected);
+    }
 }
 
 /// Track optional searches separately from automatic answers. Credit
@@ -91,6 +192,8 @@ impl Searches {
 
 fn evaluate(suite: &str, corpus: &str) -> Scores {
     let mut searches = Searches::default();
+    let mut automatic = 0;
+    let mut linked = 0;
     let mut correct = 0;
     let mut setups = 0;
     let mut missed = vec![];
@@ -136,6 +239,17 @@ fn evaluate(suite: &str, corpus: &str) -> Scores {
         // An answer only counts when both orderings return the right scene.
         let reversed = [other.clone(), setup.clone(), latest.clone()];
         let swapped = plan(&reversed, here, 15_000, Mode::Callback);
+        let lead = recap_before(&input);
+        assert_eq!(lead, recap_before(&reversed));
+        linked += score_cut(lead, expected.then_some(&setup), suite, index + 1);
+        let shown = quotes_on_pause(&input, hint.clone());
+        assert_eq!(
+            shown,
+            quotes_on_pause(&reversed, pause(&reversed, here, 15_000)),
+            "unstable suggestion in {suite}, row {}",
+            index + 1
+        );
+        let before = correct;
         cases += 1;
         setups += usize::from(expected);
         if result.clips.is_empty() && swapped.clips.is_empty() {
@@ -155,6 +269,11 @@ fn evaluate(suite: &str, corpus: &str) -> Scores {
             correct += 1;
         } else {
             incorrect.push(index + 1);
+        }
+        if shown {
+            assert_eq!(correct, before + 1, "{suite} row {}", index + 1);
+            eprintln!("Story quote {suite} row {}", index + 1);
+            automatic += 1;
         }
         // A fabricated future that exactly quotes both candidates, and an
         // apparent perfect hit crossing a skip, must never change selection.
@@ -228,6 +347,8 @@ fn evaluate(suite: &str, corpus: &str) -> Scores {
         correct,
         quiet,
         searches,
+        automatic,
+        linked,
     }
 }
 
@@ -364,15 +485,18 @@ fn exchanges_among_two_hundred_scenes() {
     let mut offered = 0;
     let mut correct = 0;
     let mut wrong = Vec::new();
+    let mut automatic = 0;
     let started = std::time::Instant::now();
     for (index, &(expected, _, _, latest)) in rows.iter().enumerate() {
         let here = exchange(3, latest);
         let current = here.file;
         history.push(here);
         let replay = plan(&history, current, 15_000, Mode::Callback);
+        let shown = quotes_on_pause(&history, pause(&history, current, 15_000));
         history.pop();
         let target = targets[index];
         if replay.clips.is_empty() {
+            assert!(!shown);
             continue;
         }
         offered += 1;
@@ -383,12 +507,14 @@ fn exchanges_among_two_hundred_scenes() {
             && replay.clips[0].end_ms >= target.end_ms
         {
             correct += 1;
+            automatic += usize::from(shown);
         } else {
+            assert!(!shown, "unrelated season quote on row {}", index + 1);
             wrong.push(index + 1);
         }
     }
     eprintln!(
-        "Story season scenes=200 cases={} setups=50 offered={offered} correct={correct} wrong={wrong:?} elapsed={:?}",
+        "Story season scenes=200 cases={} setups=50 offered={offered} correct={correct} automatic={automatic} wrong={wrong:?} elapsed={:?}",
         rows.len(),
         started.elapsed()
     );
@@ -400,6 +526,8 @@ fn exchanges_among_two_hundred_scenes() {
 /// occur anywhere in the block. A second unrelated clip is an error.
 fn evaluate_chapters(suite: &str, document: &str) -> Scores {
     let mut searches = Searches::default();
+    let mut automatic = 0;
+    let mut linked = 0;
     let rows = document
         .lines()
         .map(|row| {
@@ -436,17 +564,33 @@ fn evaluate_chapters(suite: &str, document: &str) -> Scores {
             let current = here.file;
             input.push(here);
             let replay = plan(&input, current, 15_000, Mode::Callback);
+            let lead = recap_before(&input);
+            linked += score_cut(
+                lead,
+                answer.checked_sub(1).map(|i| &input[i]),
+                suite,
+                row,
+            );
+            let shown = quotes_on_pause(&input, pause(&input, current, 15_000));
             // No inference from episode order alone. An extra or missing
             // scene in either order counts as a wrong answer.
             input[..10].reverse();
             let swapped = plan(&input, current, 15_000, Mode::Callback);
+            assert_eq!(lead, recap_before(&input));
+            assert_eq!(
+                shown,
+                quotes_on_pause(&input, pause(&input, current, 15_000)),
+                "unstable suggestion in {suite}, row {row}"
+            );
             input[..10].reverse();
             if replay.clips.is_empty() && replay == swapped {
                 searches
                     .check(&input, answer.checked_sub(1).map(|i| &input[i]));
             }
             input.pop();
+            let before = correct;
             if replay != swapped {
+                assert!(!shown, "unstable replay in {suite}, row {row}");
                 errors.push(row);
                 continue;
             }
@@ -464,6 +608,11 @@ fn evaluate_chapters(suite: &str, document: &str) -> Scores {
                     correct += 1
                 }
                 _ => errors.push(row),
+            }
+            if shown {
+                assert_eq!(correct, before + 1, "{suite} row {row}");
+                eprintln!("Story quote {suite} row {row}");
+                automatic += 1;
             }
         }
     }
@@ -485,6 +634,8 @@ fn evaluate_chapters(suite: &str, document: &str) -> Scores {
         setups: 50,
         quiet,
         searches,
+        automatic,
+        linked,
     }
 }
 
@@ -519,12 +670,16 @@ fn callback_precision_and_recall_on_controlled_dialogue() {
     assert_eq!(suites[1].setups, 50);
     let (mut correct, mut offered, mut setups) = (0, 0, 0);
     let mut searches = Searches::default();
+    let mut automatic = 0;
+    let mut linked = 0;
     for scores in suites {
         assert!(
             scores.correct * 3 >= scores.setups && scores.quiet >= 35,
             "{scores:?}"
         );
         assert!(scores.correct * 4 >= scores.offered * 3, "{scores:?}");
+        automatic += scores.automatic;
+        linked += scores.linked;
         correct += scores.correct;
         offered += scores.offered;
         setups += scores.setups;
@@ -539,6 +694,9 @@ fn callback_precision_and_recall_on_controlled_dialogue() {
         "Story optional searches shown={} additional setups reachable={} with first choice={}",
         searches.shown, searches.reached, searches.first
     );
+    eprintln!("Story automatic offers={automatic} recap lead-ins={linked}");
+    assert!(linked > 0, "no related clips made it into any recap");
+    assert!(automatic > 0, "every correct earlier quote was suppressed");
     assert!(correct * 10 >= offered * 9, "precision {correct}/{offered}");
     assert!(correct * 20 >= setups * 9, "recall {correct}/{setups}");
     // Keep the first remote choice useful. Crediting the best of three

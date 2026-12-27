@@ -169,6 +169,100 @@ async fn add_film(pool: &PgPool, path: &Path) -> Result<Uuid> {
     Ok(id)
 }
 
+impl Console {
+    async fn with_story(pool: &PgPool) -> Result<Self> {
+        let c = Self::open(pool).await?;
+        setting(&c, "experimental.story", true).await;
+        Ok(c)
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn operator_opt_in_precedes_consent_and_preserves_it(
+    pool: PgPool,
+) -> Result<()> {
+    let c = Console::open(&pool).await?;
+    let access = || {
+        c.server
+            .get("/api/v1/users/me/content-access")
+            .add_header("authorization", &c.bearer)
+    };
+    let blocked = async || {
+        let response = access().await;
+        response.assert_status_ok();
+        response.assert_header("x-ferrex-story", "off");
+        let lease = access()
+            .add_header("x-ferrex-content-lease", "2")
+            .add_header(
+                "x-ferrex-verification-nonce",
+                Uuid::new_v4().simple().to_string(),
+            )
+            .await;
+        lease.assert_status_ok();
+        lease.assert_header("x-ferrex-story", "off");
+        for path in ["/api/v1/story/settings", "/api/v1/story/edits"] {
+            let reply = c
+                .server
+                .get(path)
+                .add_header("authorization", &c.bearer)
+                .await;
+            reply.assert_status(StatusCode::NOT_FOUND);
+            reply.assert_header("cache-control", "private, no-store");
+        }
+        for path in ["coverage", "context", "preview", "together", "edits"] {
+            c.server
+                .post(&format!("/api/v1/story/{path}"))
+                .add_header("authorization", &c.bearer)
+                .json(&json!({}))
+                .await
+                .assert_status(StatusCode::NOT_FOUND);
+        }
+        c.server
+            .put("/api/v1/story/settings")
+            .add_header("authorization", &c.bearer)
+            .json(&json!({"enabled":true}))
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    };
+    blocked().await;
+    setting(&c, "experimental.story", true).await;
+    assert!(!access().await.headers().contains_key("x-ferrex-story"));
+    let enrolled = async || {
+        let choice: Value = c.get("/api/v1/story/settings").await;
+        choice["enabled"].as_bool().unwrap()
+    };
+    assert!(!enrolled().await);
+    settings(&c, true).await;
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("story.mkv");
+    film(&path)?;
+    let file = add_film(&pool, &path).await?;
+    let endpoint = format!("/api/v1/story/source/{file}");
+    let src: StorySource = c.get(&endpoint).await;
+    record(&c, &src, &[(0, 8_000)]).await.assert_status_ok();
+    let reel = preview(&c, &src, "recap", 8_000).await.reel.unwrap();
+    let route = format!("/api/v1/story/reels/{}", reel.id);
+    read(&c, &route, &c.bearer)
+        .await
+        .assert_status(StatusCode::PARTIAL_CONTENT);
+
+    setting(&c, "experimental.story", false).await;
+    blocked().await;
+    read(&c, &route, &c.bearer).await.assert_status_not_found();
+    record(&c, &src, &[(8_000, 12_000)])
+        .await
+        .assert_status_not_found();
+    setting(&c, "experimental.story", true).await;
+    assert!(enrolled().await);
+    read(&c, &route, &c.bearer).await.assert_status_not_found();
+    let retained: String =
+        sqlx::query_scalar("SELECT played::text FROM story_coverage")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(retained, "{[0,8000)}");
+    finish_server(c, pool).await
+}
+
 async fn settings(c: &Console, enabled: bool) {
     let r = c
         .server
@@ -277,7 +371,7 @@ async fn recap_is_a_private_detour_with_an_erasable_history(
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("story.mkv");
     film(&path)?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let file = add_film(&pool, &path).await?;
     let endpoint = format!("/api/v1/story/source/{file}");
     let off: StorySource = c.get(&endpoint).await;
@@ -476,7 +570,7 @@ async fn the_selector_cannot_read_unseen_lines_or_newer_episodes(
     use ferrex_core::application::story::{self, Mode};
 
     let folder = tempfile::tempdir()?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let [first, current, later] = episodes(&pool, folder.path()).await?;
     let opening = lines(
         &pool,
@@ -719,7 +813,7 @@ async fn a_portable_edit_and_its_links_live_apart_from_watch_progress(
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("story.mkv");
     film(&path)?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let file = add_film(&pool, &path).await?;
     settings(&c, true).await;
     let src: StorySource = c.get(&format!("/api/v1/story/source/{file}")).await;
@@ -875,7 +969,7 @@ async fn every_piece_rechecks_stream_permission_and_the_current_library_grant(
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("story.mkv");
     film(&path)?;
-    let mut c = Console::open(&pool).await?;
+    let mut c = Console::with_story(&pool).await?;
     let file = add_film(&pool, &path).await?;
     let (user, token) =
         common::create_test_account(&c.server, &c.state, "reader").await?;
@@ -925,7 +1019,7 @@ async fn a_party_intersects_reports_before_reading_dialogue(
     pool: PgPool,
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let mut c = Console::open(&pool).await?;
+    let mut c = Console::with_story(&pool).await?;
     let [first, current, _] = episodes(&pool, folder.path()).await?;
     lines(
         &pool,
@@ -1043,7 +1137,7 @@ async fn hd_replay_preparation(pool: PgPool) -> Result<()> {
         .arg(&path)
         .status()?;
     anyhow::ensure!(status.success(), "could not prepare an HD film");
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     settings(&c, true).await;
     let file = add_film(&pool, &path).await?;
     let src: StorySource = c.get(&format!("/api/v1/story/source/{file}")).await;
@@ -1135,7 +1229,7 @@ async fn two_logins_share_coverage_but_never_share_a_private_replay(
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("story.mkv");
     film(&path)?;
-    let c = Console::open(&pool).await?;
+    let c = Console::with_story(&pool).await?;
     let file = add_film(&pool, &path).await?;
     let second = party::device_login(&c, "anna").await?;
     settings(&c, true).await;
