@@ -22,7 +22,10 @@ impl<M> canvas::Program<M> for Signal {
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let edge = bounds.width.min(bounds.height);
-        let origin = Point::new(bounds.width * 1.04, bounds.height * 0.8);
+        // Only straight edges cut a canvas. At this height the rings leave
+        // the round corners beside them free, on a wide cover and on a
+        // portrait.
+        let origin = Point::new(bounds.width * 1.04, bounds.height * 0.71);
         for i in 0..6 {
             let ring =
                 canvas::Path::circle(origin, edge * (0.19 + 0.14 * i as f32));

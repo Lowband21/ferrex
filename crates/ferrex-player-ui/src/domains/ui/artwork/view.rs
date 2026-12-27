@@ -222,7 +222,7 @@ pub(crate) fn card_image<'a>(
         .width(size.width)
         .height(size.height)
         .content_fit(ContentFit::Cover)
-        .border_radius(corners);
+        .border_radius(picture::corners(corners.into()));
     if let Some((crop, (w, h))) = pixels {
         widget = widget.crop(Rectangle {
             x: u32::from(crop.x) * w / 10000,

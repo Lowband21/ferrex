@@ -23,8 +23,9 @@ use ferrex_player_kit::{
 };
 use iced::advanced::input_method;
 use iced::advanced::widget::{Id, Operation};
+use iced::border::Radius;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
-use iced::widget::{Column, Space, button, row};
+use iced::widget::{Column, Space, button, image, row};
 use iced::{Color, Element, Event, Length, Rectangle, Size, mouse};
 use iced_test::selector::{Candidate, Target};
 use stage::{Stage, pressed};
@@ -2099,6 +2100,33 @@ fn a_cover_is_round_and_so_is_the_frame_of_a_chosen_one() {
     let chosen = draw(framed(&kit(), true, corner, cover()));
     assert_eq!(chosen[0], nothing[0], "the frame is square");
     assert_ne!(chosen[1], plain[1]);
+}
+
+#[test]
+fn a_picture_is_round_at_the_corners_that_were_chosen() {
+    const SIDE: usize = 64;
+    let white = image::Handle::from_rgba(64, 64, vec![255; 4 * SIDE * SIDE]);
+    let mut stage = Stage::new(64.0, 64.0);
+    for chosen in 0..4 {
+        let mut radii = [0.0; 4];
+        radii[chosen] = 20.0;
+        let [top_left, top_right, bottom_right, bottom_left] = radii;
+        let round = Radius {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        };
+        let picture: Element<'static, Said> = image(white.clone())
+            .border_radius(picture::corners(round))
+            .into();
+        let pixels = stage.draw(picture);
+        let last = SIDE - 1;
+        let cut = [(0, 0), (last, 0), (last, last), (0, last)]
+            .map(|(x, y)| pixels[4 * (y * SIDE + x)] < 128);
+        // Once Iced takes the corners as they are, `corners` has to go.
+        assert_eq!(cut, radii.map(|radius| radius > 0.0));
+    }
 }
 
 /// Every pixel as light, which is how the renderer mixes colors.

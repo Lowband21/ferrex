@@ -12,6 +12,7 @@ use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
     renderer,
 };
+use iced::border::Radius;
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::{
@@ -34,6 +35,18 @@ pub fn corner(picture: Size) -> f32 {
     const WIDTH: f32 = 200.0;
     const LEAST: f32 = 3.0;
     (picture.width.min(picture.height) * CORNER / WIDTH).max(LEAST)
+}
+
+/// The corners of a picture in the order in which Iced takes them, for one
+/// whose corners are not all alike. Iced gives each radius of a picture to the
+/// corner diagonally across. On a surface it gives them to the right ones.
+pub fn corners(round: Radius) -> Radius {
+    Radius {
+        top_left: round.bottom_right,
+        top_right: round.bottom_left,
+        bottom_right: round.top_left,
+        bottom_left: round.top_right,
+    }
 }
 
 /// A cover that fills its place, or an empty one with a few words when there
