@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="306" viewBox="0 0 960 306" role="img" aria-labelledby="title description">
+  <title id="title">One party clock across three homes</title>
+  <desc id="description">In three different living rooms, viewers see the same shooting star above a mountain lake. Each screen follows the position on the shared timeline below.</desc>
+  <style>
+    text { font: 600 23px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #d3eceb; font-variant-numeric: tabular-nums }
+    @media (prefers-reduced-motion: no-preference) {
+      .meteor { animation: cross 4.6s cubic-bezier(.2,.7,.35,1) both }
+      .glint { animation: reflect 4.6s ease-out both }
+      .signal { animation: ring 2.2s ease-out 2 }
+      @keyframes cross { 0%,8% { transform: translate(91px,-33px); opacity: 0 } 22% { opacity: 1 } 85%,100% { transform: translate(0,0) } }
+      @keyframes reflect { 0%,24% { opacity: .07 } 65% { opacity: 1 } 100% { opacity: .8 } }
+      @keyframes ring { from { r: 8px; opacity: .85 } to { r: 21px; opacity: 0 } }
+    }
+  </style>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".12" y2="1">
+      <stop stop-color="#151647"/><stop offset=".4" stop-color="#554ba1"/>
+      <stop offset=".72" stop-color="#dc778a"/><stop offset="1" stop-color="#ffbe78"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#f6a093"/><stop offset=".36" stop-color="#845894"/><stop offset="1" stop-color="#273568"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#fff4b5"/><stop offset=".4" stop-color="#ffb964"/><stop offset="1" stop-color="#ffc778" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#fff2bc"/><stop offset=".25" stop-color="#ffd477" stop-opacity=".72"/><stop offset="1" stop-color="#ffae6b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cast">
+      <stop stop-color="#b290e7" stop-opacity=".89"/><stop offset=".64" stop-color="#9c89d9" stop-opacity=".34"/><stop offset="1" stop-color="#8c8dda" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lamp">
+      <stop stop-color="#ffc17b" stop-opacity=".92"/><stop offset=".38" stop-color="#e2814e" stop-opacity=".52"/><stop offset="1" stop-color="#e2814e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wall" x2=".9" y2=".6">
+      <stop stop-color="#47273b"/><stop offset="1" stop-color="#232039"/>
+    </linearGradient>
+    <linearGradient id="sill" x2="0" y2="1">
+      <stop stop-color="#514565"/><stop offset=".2" stop-color="#232139"/><stop offset="1" stop-color="#11142a"/>
+    </linearGradient>
+    <path id="spark" d="M0-4Q.4-.4 3 0 .4.4 0 4-.4.4-3 0-.4-.4 0-4" fill="#fff4ca"/>
+    <path id="tree" d="M0 0l-8 14h4l-7 11h5l-9 13h30L6 25h5L4 14h4Z" fill="#101733"/>
+    <clipPath id="scene"><rect width="206" height="116" rx="2"/></clipPath>
+    <clipPath id="room"><rect width="296" height="223" rx="9"/></clipPath>
+    <g id="movie" clip-path="url(#scene)">
+      <path fill="url(#sky)" d="M0 0h206v84H0z"/>
+      <g fill="#fff4cf">
+        <circle cx="18" cy="13" r="1"/><circle cx="28" cy="35" r=".7"/><circle cx="63" cy="10" r=".7"/>
+        <circle cx="74" cy="32" r="1"/><circle cx="92" cy="16" r=".8"/><circle cx="105" cy="27" r=".55"/>
+        <circle cx="121" cy="7" r=".75"/><circle cx="146" cy="38" r="1"/><circle cx="180" cy="12" r=".85"/>
+        <circle cx="195" cy="31" r=".7"/><circle cx="12" cy="26" r=".65"/>
+      </g>
+      <use href="#spark" x="42" y="18"/><use href="#spark" x="165" y="43"/>
+      <path fill="#fa97a0" opacity=".6" d="M16 49l55-4 29 2zm111 8 59-7 31 2zM60 62l41-3 23 2z"/>
+      <g class="meteor">
+        <path d="M99 41L206 0 101 45Z" fill="url(#tail)"/>
+        <path d="M100 42.5L194 7" stroke="url(#tail)" stroke-width="1.4"/>
+        <circle cx="100" cy="43" r="25" fill="url(#sun)" opacity=".68"/>
+        <path d="M100 31l1.8 9.8L112 43l-10.2 1.8L100 55l-2-10.2L88 43l10-2.2z" fill="#fffbdd"/>
+      </g>
+      <path d="M0 82V45l18 8 21-13 17 8 23 19 8-3 18 7 22-12 11 3 18-7 23-25 27 13v39z" fill="#563e78"/>
+      <path d="M23 53l16-13 17 8 10 9-17-8-5 3-5-6zm137-2 19-21 23 12-19-5 3 6-6-2-4 6-4-2z" fill="#ffa18d"/>
+      <path d="M0 82V55l22 4 28 3 19 12 20 4 24-2 21-9 16 4 28-22 28-5v38z" fill="#302e60"/>
+      <path fill="url(#lake)" d="M0 81h206v35H0z"/>
+      <path class="glint" d="M89 83h24m-16 4h19m-34 4h26m-13 5h16m-11 7h18m-29 4h20" stroke="#ffc488" stroke-width="1.45" stroke-linecap="round"/>
+      <path d="M0 60l21 12 24 7 16 7 22 5H21l61 25H0zm206 4-20 9-28 6-18 7 38 1-63 29h91Z" fill="#171e42"/>
+      <use href="#tree" x="6" y="48"/><use href="#tree" x="21" y="58"/>
+      <use href="#tree" x="194" y="44"/><use href="#tree" x="181" y="59"/>
+      <path fill="#0c1532" d="M0 82l52 13 2 5 23 5 20 11H0zm206-1-29 11-24 7-33 17h86Z"/>
+    </g>
+    <g id="screen">
+      <ellipse cx="148" cy="92" rx="205" ry="150" fill="url(#cast)"/>
+      <rect x="40" y="33" width="216" height="126" rx="5" fill="#080e1d" stroke="#92869e" stroke-width="1.5"/>
+      <use href="#movie" x="45" y="38"/>
+      <path d="M68 159l-9 10m171-10 9 10" stroke="#151428" stroke-width="5"/>
+      <path d="M30 168h236v28H30z" fill="url(#sill)"/>
+      <path d="M28 168h240" stroke="#b18780" stroke-width="2"/>
+      <circle cx="148" cy="156.5" r="1.1" fill="#86dfdc"/>
+    </g>
+    <g id="plant">
+      <path d="M-9 2l3 17H6L9 2z" fill="#141425"/>
+      <path d="M0 4Q-16-13-7-33 4-24 0 4Q1-18 12-25 16-10 0 4Q4-10 20-12 18-2 0 4Q-14 3-21-12-9-11 0 4" fill="#0b1c25"/>
+    </g>
+    <g id="light">
+      <circle r="74" fill="url(#lamp)"/>
+      <path d="M0 2v76" stroke="#382034" stroke-width="3.5"/>
+      <path d="M-16 78h32" stroke="#382034" stroke-width="4"/>
+      <path d="M-13-14h26l7 23h-40z" fill="#ffc37d"/>
+      <ellipse cy="9" rx="20" ry="2" fill="#ffe4a7"/>
+    </g>
+    <g id="viewer" fill="#0b1120">
+      <path d="M-15-35q-3-17 14-18 17-1 17 17l-2 8q-1 7-6 9v5Q33-10 37 6h-73q3-16 27-20v-6q-6-4-6-15z"/>
+      <path d="M-15-42q4-15 21-10 10 1 11 19" stroke="#ac8aa3" fill="none" stroke-width="1.6"/>
+    </g>
+    <g id="sofa">
+      <path d="M0 195q20-9 61-6h173q40-4 62 7v27H0z" fill="#090f1a"/>
+      <path d="M0 195q20-9 61-6h173q40-4 62 7" fill="none" stroke="#292439" stroke-width="2"/>
+    </g>
+  </defs>
+  <rect width="960" height="306" rx="15" fill="#091723"/>
+  <g transform="translate(18 18)" clip-path="url(#room)">
+    <rect width="296" height="223" fill="url(#wall)"/>
+    <path d="M19 0v223m258-223v223" stroke="#121224" stroke-width="3" opacity=".4"/>
+    <use href="#screen"/>
+    <use href="#light" x="20" y="91"/>
+    <use href="#plant" x="271" y="150"/>
+    <use href="#sofa"/>
+    <use href="#viewer" transform="translate(117 207) scale(1.1)"/>
+    <use href="#viewer" x="171" y="209"/>
+    <path d="M152 184q-2-23 18-29 21-1 22 24l5 17h-49z" fill="#0b1120"/>
+    <path d="M154 171q4-18 20-15 16 2 17 22" fill="none" stroke="#c38885" stroke-width="1.6"/>
+  </g>
+  <g transform="translate(332 18)" clip-path="url(#room)">
+    <rect width="296" height="223" fill="#0c3943"/>
+    <path d="M19 0h36c-4 25-25 33-36 54zm277 0h-47c6 15 15 22 47 32z" fill="#112431"/>
+    <use href="#screen"/>
+    <use href="#plant" transform="translate(22 151) scale(1.6)"/>
+    <use href="#light" x="275" y="109"/>
+    <use href="#sofa"/>
+    <use href="#viewer" transform="translate(143 211) scale(1.22)"/>
+    <path d="M117 200q2-18 4-33 0-19 17-22 20-3 25 15l6 37z" fill="#09101d"/>
+    <circle cx="154" cy="143" r="10" fill="#0b111f"/>
+    <path d="M121 168q-1-23 22-23 2-9 10-11" stroke="#8679a0" stroke-width="2" fill="none"/>
+    <path d="M203 205q0-14 10-21l-2-19 10 8 11-1 7-9v16q-2 8-5 10l6 16z" fill="#090f1a"/>
+  </g>
+  <g transform="translate(646 18)" clip-path="url(#room)">
+    <rect width="296" height="223" fill="#363055"/>
+    <path d="M10 0v200m12-200v200m243-200v200m14-200v200" stroke="#14152c" stroke-width="8" opacity=".5"/>
+    <use href="#screen"/>
+    <use href="#light" x="23" y="112"/>
+    <use href="#plant" transform="translate(273 164) scale(1.4)"/>
+    <use href="#sofa"/>
+    <use href="#viewer" transform="translate(95 211) scale(1.15)"/>
+    <use href="#viewer" transform="translate(148 210) scale(.83)"/>
+    <use href="#viewer" transform="translate(208 211) scale(1.28)"/>
+    <path d="M187 170q-7-10 1-14-4-13 7-12 4-10 12-6 8-5 14 3 9-1 9 10 11 7-2 22l-4-6-30 1z" fill="#0b1120"/>
+    <path d="M188 155q-2-12 7-11 4-10 12-6 8-5 14 3 9-1 9 10" stroke="#b891a1" stroke-width="1.6" fill="none"/>
+  </g>
+  <path d="M26 262l19 12-19 12Z" fill="#ef9c5d"/>
+  <path d="M71 274h767" stroke="#34515a" stroke-linecap="round" stroke-width="6"/>
+  <path d="M71 274h362" stroke="#82d5d1" stroke-linecap="round" stroke-width="6"/>
+  <circle cx="433" cy="274" r="8" fill="#b7f6e7"/>
+  <circle cx="433" cy="274" r="9" fill="none" stroke="#94e9d6" stroke-width="2" opacity="0" class="signal"/>
+  <text x="932" y="282" text-anchor="end">42:10</text>
+</svg>

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="268" viewBox="0 0 960 268" role="img" aria-labelledby="title description">
+  <title id="title">Evening stories, a personal channel</title>
+  <desc id="description">Two Signal Grove episodes alternate with two from Out of Range. The first episode resumes seventeen minutes and thirty-six seconds in. New episodes can follow.</desc>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f7f4ed }
+    .show { font-size: 27px; font-weight: 650 }
+    .episode { font-size: 23px; font-weight: 450; fill: #c2d4d7 }
+    .label { font-size: 21px; letter-spacing: 2px; font-weight: 650 }
+    @media (prefers-reduced-motion: no-preference) {
+      .progress { animation: tune 4.6s ease-in-out both }
+      .broadcast { animation: pulse 2.25s ease-in-out 2 }
+      @keyframes tune { 0%,10% { stroke-dashoffset: 1 } 76%,100% { stroke-dashoffset: 0 } }
+      @keyframes pulse { 0%,100% { opacity: .9 } 50% { opacity: .25 } }
+    }
+  </style>
+  <defs>
+    <linearGradient id="ground" x2="1" y2=".2">
+      <stop stop-color="#0a1923"/><stop offset="1" stop-color="#0f2129"/>
+    </linearGradient>
+    <linearGradient id="sunset" x2=".6" y2="1">
+      <stop stop-color="#252747"/><stop offset=".6" stop-color="#b96451"/><stop offset="1" stop-color="#fdb665"/>
+    </linearGradient>
+    <linearGradient id="dusk" x2=".95" y2=".7">
+      <stop stop-color="#143145"/><stop offset=".62" stop-color="#417a82"/><stop offset="1" stop-color="#9dd4bd"/>
+    </linearGradient>
+    <clipPath id="edge"><rect width="960" height="268" rx="15"/></clipPath>
+    <clipPath id="episodes">
+      <rect x="28" y="58" width="214" height="116" rx="8"/><rect x="258" y="58" width="214" height="116" rx="8"/>
+      <rect x="488" y="58" width="214" height="116" rx="8"/><rect x="718" y="58" width="214" height="116" rx="8"/>
+    </clipPath>
+    <path id="pine" d="M0 0l-6 14h3l-6 10h4l-9 14h28L5 24h4L3 14h3z"/>
+    <g id="tower" stroke="#191b30">
+      <path d="M0 0-12 78H12zm-9 58 17-13-13-10 9-10-7-5m12 38L-8 45 5 35-4 25 3 20" stroke-width="2.5" fill="none"/>
+      <path d="M-9 17H9M-8 28H8M0 0v35" stroke-width="3"/>
+      <circle r="3.5" fill="#ffedb1" stroke="none"/>
+      <g stroke="#ffdaa3" opacity=".85" stroke-width="1.6" fill="none" class="broadcast">
+        <path d="M-8-6q-6 6 0 12m16-12q6 6 0 12m-22-17q-9 11 0 22m28-22q9 11 0 22"/>
+      </g>
+    </g>
+    <g id="train">
+      <rect x="0" width="74" height="18" rx="3" fill="#102532"/>
+      <path stroke="#ffe4a7" stroke-width="6" stroke-dasharray="6 4" d="M4 7h66"/>
+      <path d="M2 15h70" stroke="#ca874e" stroke-width="1.8"/>
+    </g>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="960" height="268" fill="url(#ground)"/>
+    <text x="28" y="37" class="label" style="fill:#a1dcdb">EVENING STORIES</text>
+    <text x="932" y="37" class="episode" text-anchor="end">2 episodes per turn</text>
+    <g clip-path="url(#episodes)">
+      <path fill="url(#sunset)" d="M28 58h444v116H28z"/>
+      <circle cx="309" cy="128" r="48" fill="#ffcf86"/>
+      <path d="M10 143l95-35 97 28 35-11 20 5 76-16 46 18 100-53v106H10z" fill="#763f48"/>
+      <path d="M10 111l94 27 68-11 90 24 66-25 54 18 81-32 20 16v57H10z" fill="#462d40"/>
+      <path d="M20 151q56 18 124-8t142 9q96 21 200-16v56H20z" fill="#1c1b31"/>
+      <use href="#tower" transform="translate(152 84) scale(.83)"/>
+      <use href="#tower" transform="translate(382 112) scale(.58)"/>
+      <g fill="#181a2d">
+        <use href="#pine" transform="translate(35 91) scale(2.2)"/><use href="#pine" transform="translate(62 105) scale(2)"/>
+        <use href="#pine" transform="translate(83 133) scale(1.1)"/><use href="#pine" transform="translate(113 119) scale(1.5)"/>
+        <use href="#pine" transform="translate(212 105) scale(2)"/><use href="#pine" transform="translate(233 117) scale(1.65)"/>
+        <use href="#pine" transform="translate(269 126) scale(1.45)"/><use href="#pine" transform="translate(416 117) scale(1.55)"/>
+        <use href="#pine" transform="translate(440 95) scale(2.1)"/><use href="#pine" transform="translate(463 77) scale(2.8)"/>
+      </g>
+      <path fill="url(#dusk)" d="M488 58h444v116H488z"/>
+      <circle cx="614" cy="92" r="21" fill="#e7ead7"/>
+      <path d="M475 111l60-26 29 22 37-7 34 17 43-21 30 5 60-25 69 39 68-31 47 12v89H477z" fill="#305565"/>
+      <path d="m475 87 64 24 32-7 127 46 42-40 27 6 43-18 26 17 74-47 50 43v69H475z" fill="#1e4356"/>
+      <path d="M477 173l75-22 113-10 63-19 70 19 71-36 85-21v104H477z" fill="#112a3a"/>
+      <path d="M477 143h472M477 155h472" stroke="#0a1d29" stroke-width="4"/>
+      <path d="m477 141 23 16 23-16 23 16 23-16 23 16 23-16 23 16 23-16 23 16 23-16 23 16 23-16 23 16 23-16 23 16 23-16 23 16 23-16 23 16" stroke="#0b1e29" fill="none" stroke-width="3"/>
+      <use href="#train" x="472" y="123"/><use href="#train" x="548" y="123"/><use href="#train" x="624" y="123"/>
+      <use href="#train" x="700" y="123"/><use href="#train" x="776" y="123"/>
+      <path d="M852 123h26q12 1 19 18h-45z" fill="#102532"/>
+      <path d="M872 127h10l6 6h-16z" fill="#ffda9a"/>
+      <path d="M893 135l44-13v24z" fill="#ffe8a7" opacity=".45"/>
+      <path d="M50 146h172" stroke="#051118" stroke-opacity=".65" stroke-width="27" stroke-linecap="round"/>
+      <text x="54" y="153" font-size="21" font-weight="600" text-anchor="start">Resume · 17:36</text>
+      <path d="M28 171h214" stroke="#432f30" stroke-width="6"/>
+      <path d="M28 171h80" stroke="#cd8753" stroke-width="6"/>
+      <path d="M28 171h80" pathLength="1" stroke-dasharray="1" class="progress" stroke="#ffb577" stroke-width="6"/>
+    </g>
+    <text x="28" y="209" class="show">Signal Grove</text><text x="28" y="239" class="episode">S1 E1</text>
+    <text x="258" y="209" class="show">Signal Grove</text><text x="258" y="239" class="episode">S1 E2</text>
+    <text x="488" y="209" class="show">Out of Range</text><text x="488" y="239" class="episode">S1 E1</text>
+    <text x="718" y="209" class="show">Out of Range</text><text x="718" y="239" class="episode">S1 E2</text>
+  </g>
+</svg>

@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="288" viewBox="0 0 960 288" role="img" aria-labelledby="title description">
+  <title id="title">Relay-assisted setup, direct playback</title>
+  <desc id="description">The server at home and the player away from home each contact the setup relay. The video takes the direct path between them, bypassing the relay.</desc>
+  <style>
+    text { font: 600 27px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-anchor: middle; fill: #f6f1e7 }
+    @media (prefers-reduced-motion: no-preference) {
+      .setup { animation: ask 1.8s ease-out }
+      .stream { animation: send 4.6s ease-in-out both }
+      .ready { animation: glow 4.6s ease-out both }
+      @keyframes ask { from { stroke-dashoffset: 76; opacity: .35 } to { stroke-dashoffset: 0; opacity: 1 } }
+      @keyframes send { 0%,28% { transform: translateX(-194px); opacity: 0 } 37% { opacity: 1 } 95%,100% { transform: translateX(0) } }
+      @keyframes glow { 0%,50% { opacity: .4 } 80% { opacity: 1 } 100% { opacity: .85 } }
+    }
+  </style>
+  <defs>
+    <linearGradient id="night" x2=".07" y2="1">
+      <stop stop-color="#0b1428"/><stop offset=".62" stop-color="#143143"/><stop offset="1" stop-color="#654052"/>
+    </linearGradient>
+    <linearGradient id="facade" x2=".7" y2=".5">
+      <stop stop-color="#95484a"/><stop offset="1" stop-color="#40273b"/>
+    </linearGradient>
+    <linearGradient id="screen" x2="0" y2="1">
+      <stop stop-color="#1d2155"/><stop offset=".4" stop-color="#6a53ae"/><stop offset=".8" stop-color="#f89288"/><stop offset="1" stop-color="#ffc87e"/>
+    </linearGradient>
+    <radialGradient id="blue">
+      <stop stop-color="#6fd9c9" stop-opacity=".45"/><stop offset="1" stop-color="#3a9ea6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="copper">
+      <stop stop-color="#fcaa58" stop-opacity=".46"/><stop offset="1" stop-color="#fc8658" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="scene"><rect width="960" height="288" rx="15"/></clipPath>
+    <path id="star" d="M0-6Q.7-.7 4 0 .7.7 0 6-.7.7-4 0-.7-.7 0-6" fill="#efdfb8"/>
+    <g id="spruce">
+      <path d="M0-85l-14 35h7l-12 24h7L-25 0h50L12-26h7L7-50h7z"/>
+    </g>
+    <g id="disk">
+      <rect width="67" height="18" rx="3" fill="#1f3444" stroke="#365362" stroke-width="1.5"/>
+      <path d="M7 9h29" stroke="#091521" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="57" cy="9" r="3.2" fill="#8de6d2"/>
+    </g>
+  </defs>
+  <g clip-path="url(#scene)">
+    <rect width="960" height="288" fill="url(#night)"/>
+    <g fill="#b5dfdf" opacity=".7">
+      <circle cx="82" cy="55" r="1.3"/><circle cx="196" cy="32" r="1.5"/><circle cx="260" cy="58" r="1.2"/>
+      <circle cx="356" cy="29" r="1.4"/><circle cx="612" cy="48" r="1.2"/><circle cx="674" cy="22" r="1.8"/>
+      <circle cx="760" cy="56" r="1.3"/><circle cx="825" cy="24" r="1.5"/><circle cx="937" cy="57" r="1.5"/>
+    </g>
+    <use href="#star" x="88" y="27"/><use href="#star" x="286" y="39"/>
+    <use href="#star" x="715" y="58"/><use href="#star" x="925" y="89"/>
+    <circle cx="855" cy="62" r="45" fill="url(#copper)"/>
+    <path d="M865 39a24 24 0 1 0 14 36 23 23 0 0 1-14-36" fill="#ffdc9e"/>
+    <path d="M0 114l68 29 93-10 109 36 59 35 71 19 49-7 16 7 111-9 64-18 85-41 68 7 53-42 26 8 88-54v157H0Z" fill="#263548"/>
+    <path d="M0 133l82-5 119 35 98 47 94 13 160-1 118-13 108-66 55 5 48 17 78-49v133H0z" fill="#142737"/>
+    <g fill="#0a1c2a">
+      <use href="#spruce" transform="translate(13 219) scale(1.5)"/><use href="#spruce" x="37" y="219"/>
+      <use href="#spruce" x="214" y="223"/><use href="#spruce" transform="translate(240 224) scale(.72)"/>
+      <use href="#spruce" transform="translate(942 220) scale(1.22)"/>
+      <path d="M685 226v-69h21v-19h29v-26h23v114zm203-3V110h11V92h23v131z"/>
+    </g>
+    <path d="M0 213h229l144 15h199l148-15h240v90H0Z" fill="#091826"/>
+    <path d="M330 216h275m-230 6h154m-121 7h98" stroke="#4e939e" stroke-width="2.4" stroke-linecap="round" opacity=".44"/>
+    <circle cx="135" cy="147" r="122" fill="url(#copper)"/>
+    <path d="M61 141l73-59 72 59v73H61Z" fill="url(#facade)"/>
+    <path d="M78 120V83h18v24" fill="#783a44"/>
+    <path d="M46 139l88-72 88 72-11 11-77-63-78 63z" fill="#0a1826"/>
+    <path d="M44 139l90-73 90 73" fill="none" stroke="#efa068" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M65 142l69-56 66 54" stroke="#ffa462" stroke-width="3.3" fill="none"/>
+    <rect x="73" y="157" width="18" height="31" rx="2" fill="#eb9552"/>
+    <path d="M82 157v31m-9-18h18" stroke="#653843" stroke-width="3"/>
+    <rect x="101" y="135" width="82" height="79" rx="6" fill="#0c1925" stroke="#bd7352" stroke-width="2"/>
+    <use href="#disk" x="109" y="143"/><use href="#disk" x="109" y="165"/><use href="#disk" x="109" y="187"/>
+    <ellipse cx="833" cy="156" rx="148" ry="96" fill="url(#blue)" class="ready"/>
+    <rect x="735" y="105" width="164" height="94" rx="5" fill="#051321" stroke="#66999d" stroke-width="2"/>
+    <path d="M741 111h152v82H741z" fill="url(#screen)"/>
+    <path d="M741 141l30 8 13-6 29 26 30-14 9 6 20-24 21 7v49H741z" fill="#443970"/>
+    <path d="M741 152l50 15 16 7 44-4 42-17v40H741z" fill="#192642"/>
+    <path d="M741 178l36-5 22 10-21 1 34 9h-71zm152-5-45 2-28 18h73z" fill="#0a1830"/>
+    <path d="M811 142l63-22-62 25z" fill="#ffc880"/>
+    <circle cx="812" cy="144" r="15" fill="url(#copper)"/>
+    <path d="M812 135l2 7 6 2-6 2-2 7-2-7-6-2 6-2z" fill="#fff9db"/>
+    <path d="M756 212l11-13m111 13-10-13" stroke="#091521" stroke-width="6"/>
+    <rect x="875" y="141" width="41" height="75" rx="8" fill="#081320" stroke="#9bbabe" stroke-width="2"/>
+    <rect x="880" y="148" width="31" height="58" rx="4" fill="#14434a"/>
+    <path d="M887 177l6 6 11-13" stroke="#a7ead7" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path d="M727 215h197" stroke="#527780" stroke-width="4" stroke-linecap="round"/>
+    <g class="setup" stroke="#f3a768" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-dasharray="7 12">
+      <path d="M213 96Q312 32 434 68"/><path d="M765 89Q652 35 526 68"/>
+    </g>
+    <path d="M423 57l16 13-20 3m117-16-16 13 20 3" stroke="#ffb773" stroke-width="4" fill="none" stroke-linejoin="round"/>
+    <circle cx="480" cy="77" r="56" fill="url(#copper)" opacity=".52"/>
+    <circle cx="480" cy="77" r="24" fill="#382b30" stroke="#f69c64" stroke-width="2.5"/>
+    <g fill="#ffc589">
+      <path d="M467 75h26v4h-26z"/>
+      <circle cx="469" cy="77" r="5.5"/><circle cx="491" cy="77" r="5.5"/>
+    </g>
+    <text x="480" y="36" style="fill:#ffbc82">Setup relay</text>
+    <path d="M232 174H703" stroke="#70d6cd" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M688 163l17 11-17 11" fill="none" stroke="#70d6cd" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g class="stream">
+      <circle cx="480" cy="174" r="26" fill="#123a42" stroke="#7ce3d6" stroke-width="3"/>
+      <path d="M474 162l18 12-18 12z" fill="#b3fee6"/>
+    </g>
+    <text x="480" y="136" style="fill:#b2efe5">Direct stream</text>
+    <text x="135" y="259">Home server</text>
+    <text x="825" y="259">Player</text>
+  </g>
+</svg>
