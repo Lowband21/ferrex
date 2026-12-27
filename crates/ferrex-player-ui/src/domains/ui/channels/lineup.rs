@@ -573,7 +573,10 @@ fn archive_question(s: &ChannelsState, choice: ArchiveChoice) -> Question {
     Question {
         title,
         copy,
-        keep: ("Cancel", ChannelsMessage::Lineup(Action::Keep)),
+        keep: (
+            subject.map_or("Close", |_| "Cancel"),
+            ChannelsMessage::Lineup(Action::Keep),
+        ),
         go: subject.map(|_| (ok, apply, s.can_archive())),
         danger: false,
     }

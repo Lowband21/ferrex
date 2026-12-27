@@ -14,7 +14,7 @@ use super::view::{playback_menu_picker, playback_part};
 use crate::{
     constants::player_controls,
     contract::{ChapterId, EditionId, TrackId},
-    messages::PlayerMessage,
+    messages::{PlayerMessage, subscriptions::shortcuts},
     state::PlayerDomainState,
     story::Action as StoryAction,
     ui_support::{icon_text, lucide_font},
@@ -1053,6 +1053,8 @@ impl PlayerDomainState {
         &self,
         scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
+        let shortcuts =
+            shortcuts(self.seek_controls_enabled(), self.story.available);
         container(
             column![
                 // Header
@@ -1094,26 +1096,19 @@ impl PlayerDomainState {
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fixed(10.0 * scale)),
-                // Aspect ratio
                 row![
-                    text("Aspect Ratio:").size(14.0 * scale),
+                    text("Picture:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
                     playback_menu_picker(
                         pick_list(
-                            &[
-                                ContentFit::Contain,
-                                ContentFit::Cover,
-                                ContentFit::Fill,
-                                ContentFit::None,
-                                ContentFit::ScaleDown,
-                            ][..],
-                            Some(self.content_fit),
-                            PlayerMessage::SetContentFit
+                            &FITS[..],
+                            Some(Fit(self.content_fit)),
+                            |fit| PlayerMessage::SetContentFit(fit.0)
                         )
-                        .width(Length::Fixed(120.0 * scale))
+                        .width(Length::Fixed(200.0 * scale))
                         .text_size(14.0 * scale)
                         .padding(5.0 * scale)
-                        .style(theme::pick_list_dark::<ContentFit>)
+                        .style(theme::pick_list_dark::<Fit>)
                         .menu_style(theme::pick_list_menu)
                     ),
                 ]
@@ -1233,33 +1228,25 @@ impl PlayerDomainState {
                     container(Space::new().height(0.0))
                 },
                 Space::new().height(Length::Fixed(10.0 * scale)),
-                // Keyboard shortcuts info (more compact)
                 container(
                     column![
                         text("Shortcuts")
                             .size(13.0 * scale)
                             .style(theme::text_muted),
                         Space::new().height(Length::Fixed(4.0 * scale)),
-                        text("Space: Play/Pause")
-                            .size(11.0 * scale)
-                            .style(theme::text_dim),
-                        text("A/S: Audio/Subtitle cycle")
-                            .size(11.0 * scale)
-                            .style(theme::text_dim),
-                        text("Shift+S: Subtitle menu")
-                            .size(11.0 * scale)
-                            .style(theme::text_dim),
-                        text("M: Mute • F: Fullscreen")
-                            .size(11.0 * scale)
-                            .style(theme::text_dim),
-                        text(if self.seek_controls_enabled() {
-                            "←→: Seek • Shift: Fine seek"
-                        } else {
-                            "Channel seek unavailable"
-                        })
-                        .size(11.0 * scale)
-                        .style(theme::text_dim),
                     ]
+                    .extend(shortcuts.into_iter().map(|(key, does)| {
+                        row![
+                            text(key)
+                                .size(11.0 * scale)
+                                .width(80.0 * scale)
+                                .style(theme::text_muted),
+                            text(does)
+                                .size(11.0 * scale)
+                                .style(theme::text_dim),
+                        ]
+                        .into()
+                    }))
                     .spacing(2.0 * scale)
                 )
                 .width(Length::Fill)
@@ -1802,6 +1789,31 @@ struct TrackOption {
 impl std::fmt::Display for TrackOption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.label)
+    }
+}
+
+/// How the picture lies in the player, as Player Settings says it.
+#[derive(Clone, Copy, PartialEq)]
+struct Fit(ContentFit);
+
+const FITS: [Fit; 5] = [
+    Fit(ContentFit::Contain),
+    Fit(ContentFit::Cover),
+    Fit(ContentFit::Fill),
+    Fit(ContentFit::None),
+    Fit(ContentFit::ScaleDown),
+];
+
+impl std::fmt::Display for Fit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            ContentFit::Contain => "Whole picture",
+            // Cuts off the edges that do not fit in.
+            ContentFit::Cover => "Fill the screen",
+            ContentFit::Fill => "Stretch",
+            ContentFit::None => "Original size",
+            ContentFit::ScaleDown => "Original size or smaller",
+        })
     }
 }
 

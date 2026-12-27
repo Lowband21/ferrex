@@ -186,12 +186,17 @@ async fn a_question_starts_on_what_changes_nothing_and_covers_its_page() {
 async fn a_question_about_a_lineup_that_changed_can_still_be_closed() {
     let mut state = saved();
     let mut stage = Stage::new(1000.0, 700.0);
+    let there = |stage: &mut Stage, state: &State| {
+        ["Cancel", "Close"].map(|word| stage.find(view(state), word).is_some())
+    };
     hear(&mut state, M::Archive);
     stage.wait(view(&state), 16);
+    assert_eq!(there(&mut stage, &state), [true, false]);
     press(&mut stage, &state, Named::ArrowRight);
     // The button with the keyboard goes away.
     state.domains.ui.state.channels.definitions[0].revision += 1;
     stage.wait(view(&state), 16);
+    assert_eq!(there(&mut stage, &state), [false, true]);
     let said = press(&mut stage, &state, Named::Enter);
     assert!(matches!(said[..], [M::Lineup(Action::Keep)]), "{said:?}");
 }

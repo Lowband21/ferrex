@@ -196,6 +196,34 @@ fn player_key_event(
     handle_player_key_press(key, modifiers, amounts)
 }
 
+/// Every key that does something in the player, for the list in Player
+/// Settings. Some channels cannot skip, and not every film has a story.
+pub fn shortcuts(
+    skips: bool,
+    story: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![("Space", "Play or pause")];
+    if skips {
+        keys.push(("← →", "Skip back or ahead"));
+        keys.push(("Shift + ← →", "Skip a little"));
+    } else {
+        keys.push(("← →", "Not in this channel"));
+    }
+    keys.extend([
+        ("↑ ↓", "Volume up or down"),
+        ("M", "Mute"),
+        ("F or F11", "Full screen"),
+        ("S", "Subtitles on or off"),
+        ("Shift + S", "Choose subtitles"),
+        ("A", "Next audio track"),
+    ]);
+    if story {
+        keys.push(("R", "Story"));
+    }
+    keys.push(("Esc", "Back"));
+    keys
+}
+
 fn handle_player_key_press(
     key: Key,
     modifiers: Modifiers,
@@ -342,6 +370,43 @@ mod tests {
         ));
         for modifiers in [Modifiers::CTRL, Modifiers::ALT, Modifiers::LOGO] {
             assert!(press(modifiers).is_none());
+        }
+    }
+
+    #[test]
+    fn the_list_of_shortcuts_has_every_key_and_no_other() {
+        let listed: Vec<_> = shortcuts(true, true)
+            .into_iter()
+            .flat_map(|(keys, _)| keys.split_whitespace())
+            .collect();
+        let letters = ('a'..='z').map(|letter| {
+            let word = letter.to_ascii_uppercase().to_string();
+            (Key::Character(letter.to_string().into()), word)
+        });
+        let named = [
+            (Named::Space, "Space"),
+            (Named::Escape, "Esc"),
+            (Named::ArrowLeft, "←"),
+            (Named::ArrowRight, "→"),
+            (Named::ArrowUp, "↑"),
+            (Named::ArrowDown, "↓"),
+            (Named::F11, "F11"),
+            (Named::Enter, "Enter"),
+            (Named::Tab, "Tab"),
+            (Named::Backspace, "Backspace"),
+            (Named::Delete, "Delete"),
+            (Named::Home, "Home"),
+            (Named::End, "End"),
+            (Named::PageUp, "Page"),
+        ]
+        .map(|(key, word)| (Key::Named(key), word.to_owned()));
+        for (key, word) in letters.chain(named) {
+            let known = handle_player_key_press(
+                key,
+                Modifiers::default(),
+                SeekAmounts::default(),
+            );
+            assert_eq!(known.is_some(), listed.contains(&&*word), "{word}");
         }
     }
 
