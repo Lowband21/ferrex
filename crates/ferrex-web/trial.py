@@ -223,6 +223,8 @@ class Server(ThreadingHTTPServer):
         self.changes = []
         # Files that the page named and that are not in the folder.
         self.missing = []
+        # What the page asked for and has not got yet.
+        self.awaited = set()
         self.start()
 
     def start(self, new=False):
@@ -452,6 +454,11 @@ def visitor(browser, server, picture, **device):
     page = context.new_page()
     page.set_default_timeout(PATIENCE)
     server.missing.clear()
+    server.awaited.clear()
+    # Playwright leaves a mark on each function it is given, which a built-in one refuses.
+    page.on("request", lambda one: server.awaited.add(one))
+    page.on("requestfinished", lambda one: server.awaited.discard(one))
+    page.on("requestfailed", lambda one: server.awaited.discard(one))
     said = []
     page.on("pageerror", lambda error: said.append(str(error)))
     page.on("console", lambda line: said.append(line.text) if line.type == "error" else None)
@@ -469,6 +476,16 @@ def visitor(browser, server, picture, **device):
     known = ("401", "403", "404", "410", "503", OF_THE_TEST)
     faults = [line for line in said if not any(one in line for one in known)]
     assert not faults + server.missing, faults + server.missing
+
+
+def load_again(page, server):
+    """Loads the page anew once it has everything that it asked for. WebKit calls each request
+    a fault that a page leaves behind."""
+    for _ in range(100):
+        page.wait_for_timeout(50)
+        if not server.awaited:
+            break
+    page.reload()
 
 
 class Album:
@@ -1018,7 +1035,7 @@ def everywhere(page, server, pictures, engine):
     assert width(".rail") == 56, width(".rail")
     page.wait_for_timeout(200)
     keep("signs")
-    page.reload()
+    load_again(page, server)
     expect(page.locator(".rail")).to_be_visible()
     assert width(".rail") == 56, "a browser forgets what was folded"
     seams.first.focus()
@@ -1050,7 +1067,7 @@ def everywhere(page, server, pictures, engine):
     # Whoever is signed out signs in again and is back.
     page.set_viewport_size(USUAL)
     server.signed_in = False
-    page.reload()
+    load_again(page, server)
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
     keep_all("sign-in")
     page.get_by_label("Name").fill("anna")
@@ -1068,8 +1085,9 @@ def everywhere(page, server, pictures, engine):
         ("only-people", ["users:read", "users:create", "users:update"], "Overview"),
     ]:
         server.rights = rights
-        page.goto(f"{server.url}#{absent.lower()}")
-        page.reload()
+        # Only the address changes. A page that opens would ask, and be left at once.
+        page.evaluate("place => history.replaceState(null, '', place)", f"#{absent.lower()}")
+        load_again(page, server)
         expect(page.get_by_text("Your account may not see this")).to_be_visible()
         expect(sections.filter(has_text=absent)).to_have_count(0)
         for section in sections.all():
