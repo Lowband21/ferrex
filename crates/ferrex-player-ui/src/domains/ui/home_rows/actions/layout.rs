@@ -94,6 +94,18 @@ fn target(
         _ => None,
     }
 }
+impl StateData {
+    /// Keep the shape of the admitted card while a read blocks all commands.
+    /// A placeholder has no message and never starts a second request.
+    pub(crate) fn pending_action(
+        &self,
+        item: &DiscoveryItem,
+        action: Action,
+    ) -> bool {
+        self.flight.is_some() && target(item, action).is_some()
+    }
+}
+
 fn available(state: &State) -> bool {
     runtime::active(state)
         && !state.domains.ui.state.collection_save.visible

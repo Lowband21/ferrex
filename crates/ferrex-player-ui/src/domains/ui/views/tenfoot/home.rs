@@ -2193,20 +2193,22 @@ fn view_layout_card<'a>(
     let is_focused = focused == Some(&TenFootFocusId::Layout(focus.clone()))
         || focused == Some(&TenFootFocusId::Layout(secondary_focus.clone()));
     let mut commands = row![].spacing(6.0 * layout.scale);
-    if wide && primary_available {
-        let title = "Details";
+    // During a read, keep the actual action labels and their measured
+    // heights. Collapsing the shelf would reveal the top of the poster.
+    let actions = &state.domains.ui.state.home_rows.actions;
+    if wide
+        && (primary_available || actions.pending_action(item, Action::Details))
+    {
         let full = TenFootFocusId::Layout(focus.clone());
+        let message = primary_command.clone().map(|command| {
+            TenFootHomeMessage::LayoutCommand(focus.clone(), Box::new(command))
+                .into()
+        });
         commands = commands.push(
-            container(action(
-                title,
+            container(components::action_slot(
+                "Details",
                 focus_name(&full),
-                TenFootHomeMessage::LayoutCommand(
-                    focus.clone(),
-                    Box::new(
-                        primary_command.clone().expect("admitted primary"),
-                    ),
-                )
-                .into(),
+                message,
                 false,
                 focused == Some(&full),
                 layout.scale,
@@ -2215,28 +2217,36 @@ fn view_layout_card<'a>(
             .id(reveal_id(&full)),
         );
     }
-    if let Some(menu) = secondary {
+    if secondary.is_some()
+        || (wide && actions.pending_action(item, Action::Play))
+    {
         let full = TenFootFocusId::Layout(secondary_focus.clone());
+        let menu = secondary.unwrap_or_else(|| {
+            actions.pending_action(item, Action::Connections)
+        });
+        let message = secondary.map(|menu| {
+            if menu {
+                TenFootHomeMessage::OpenMenu(full.clone()).into()
+            } else {
+                TenFootHomeMessage::LayoutCommand(
+                    secondary_focus.clone(),
+                    Box::new(
+                        layout_action_message(
+                            state,
+                            &secondary_focus,
+                            Action::Details,
+                        )
+                        .expect("admitted secondary"),
+                    ),
+                )
+                .into()
+            }
+        });
         commands = commands.push(
-            container(action(
+            container(components::action_slot(
                 if menu { "Title actions" } else { "Details" },
                 focus_name(&full),
-                if menu {
-                    TenFootHomeMessage::OpenMenu(full.clone()).into()
-                } else {
-                    TenFootHomeMessage::LayoutCommand(
-                        secondary_focus.clone(),
-                        Box::new(
-                            layout_action_message(
-                                state,
-                                &secondary_focus,
-                                Action::Details,
-                            )
-                            .expect("admitted secondary"),
-                        ),
-                    )
-                    .into()
-                },
+                message,
                 false,
                 focused == Some(&full),
                 layout.scale,

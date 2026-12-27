@@ -41,12 +41,10 @@ pub(super) fn origin_cover(
     let iid = p.trail.cover.filter(|_| p.show_artwork())?;
     let (w, h) = if matches!(id, MediaID::Episode(_)) {
         (88., 49.5)
+    } else if wide(state, p) && state.window_size.height / s > 620. {
+        (92., 138.)
     } else {
-        if wide(state, p) && state.window_size.height / s > 620. {
-            (92., 138.)
-        } else {
-            (58., 87.)
-        }
+        (58., 87.)
     };
     let angle = if let Some((time, Motion::Travel { back })) = p.motion {
         (1. - progress(time)) * if back { 0.6 } else { -0.6 }

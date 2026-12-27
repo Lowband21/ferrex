@@ -179,9 +179,23 @@ pub fn action<'a>(
     focused: bool,
     scale: f32,
 ) -> Element<'a, UiMessage> {
-    let control = button(label(title.into(), 22.0 * scale))
+    action_slot(title, id, Some(message), selected, focused, scale)
+}
+
+/// A temporarily unavailable button keeps its native dimensions, but loses
+/// both its pointer command and its keyboard binding.
+pub(super) fn action_slot<'a>(
+    title: impl Into<String>,
+    id: impl Into<iced::widget::Id>,
+    message: Option<UiMessage>,
+    selected: bool,
+    focused: bool,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    let ink = if message.is_some() { PRIMARY } else { MUTED };
+    let control = button(label(title.into(), 22.0 * scale).color(ink))
         .padding([10.0 * scale, 16.0 * scale])
-        .on_press(message.clone())
+        .on_press_maybe(message.clone())
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered);
             button::Style {
@@ -208,7 +222,10 @@ pub fn action<'a>(
                 ..Default::default()
             }
         });
-    keyboard_action_with_id(control, message, scale, id)
+    match message {
+        Some(message) => keyboard_action_with_id(control, message, scale, id),
+        None => control.into(),
+    }
 }
 
 pub struct Poster {

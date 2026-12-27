@@ -2891,6 +2891,11 @@ async fn d6_home_details_read_retains_secondary_during_native_redraw() {
         frame.state.domains.ui.state.tenfoot_home.scroll_y, offset,
         "pending read must not reveal the primary action instead"
     );
+    let id = Id::from(home::focus_name(&secondary));
+    assert!(
+        frame.measurement().nodes.iter().all(|node| node.id != id),
+        "the reserved action must not accept another press during a read"
+    );
     // This fixture deliberately closed its bounded HTTP server after initial
     // admission. A failed read must also leave the caller usable. The existing
     // actor's cold-success check and the packaged native gate cover navigation.
