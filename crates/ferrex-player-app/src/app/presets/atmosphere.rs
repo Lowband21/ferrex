@@ -253,7 +253,12 @@ pub(crate) fn state(config: &AppConfig) -> State {
         description: None,
         kind: CollectionKind::Manual,
         source: CollectionSource::Manual,
-        owner: Default::default(),
+        // Somebody can only save into their own.
+        owner: CollectionOwner {
+            owner_type: CollectionOwnerType::User,
+            user_id: Some(seed_user_id(0)),
+            ..Default::default()
+        },
         scope: CollectionScope::User,
         visibility: CollectionVisibility::Shared,
         presentation: CollectionPresentationMode::Grid,

@@ -409,6 +409,8 @@ fn native_library_surface_post_save_collection_return() {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
+    let account = state.content_access.as_deref().unwrap().account_id;
+    crate::app::presets::own_collections(&api, account);
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let origin = format!("{:?}", state.domains.ui.state.view);

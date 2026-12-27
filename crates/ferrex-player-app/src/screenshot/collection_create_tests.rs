@@ -7,33 +7,15 @@ use ferrex_player_ui::{
         collection_save::{
             CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
         },
+        library_ui::LibraryUiMessage,
+        shell_ui::Scope,
         tabs::TabId,
         types::ViewState,
+        views::library_surface::{SurfaceId, ViewMode},
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
 use std::sync::Arc;
-
-fn align_fixture_account(state: &mut State, api: &TestApiService) {
-    let current = executor::block_on(api.fetch_current_user()).unwrap();
-    if let ferrex_player_auth::types::AuthenticationFlow::Authenticated {
-        user,
-        ..
-    } = &mut state.domains.auth.state.auth_flow
-    {
-        *user = current.clone();
-    } else {
-        panic!("native preset must be authenticated");
-    }
-    state
-        .domains
-        .auth
-        .state
-        .user_permissions
-        .as_mut()
-        .unwrap()
-        .user_id = current.id;
-}
 
 #[test]
 #[ignore = "requires native WGPU renderer and isolated XDG directories"]
@@ -62,19 +44,37 @@ fn native_inline_collection_create_and_same_request_recovery() {
         ))
         .unwrap();
     }
-    let mut state = PlayerScenario::DesktopLibraryHome.build(&config);
-    state.api_service = api.clone();
-    align_fixture_account(&mut state, &api);
-    let history = (state.domains.ui.state.navigation.depth() as usize - 1);
+    let mut state = crate::app::presets::save_fixture(
+        &config,
+        api.clone(),
+        PlayerScenario::DesktopLibraryHome,
+    );
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as F, Input as I};
+    // Home's preview rows are presentation-only. Browse opens a library, and a
+    // poster can be saved from there.
+    state = stage(
+        state,
+        &[I("click (96,32)")],
+        &evidence.join("00-library.png"),
+        size,
+    );
+    let Scope::Library(library) = state.domains.ui.state.scope else {
+        panic!("Browse should open a concrete library")
+    };
+    let posters = LibraryUiMessage::SetViewMode(
+        SurfaceId::Library(library),
+        ViewMode::Posters,
+    );
+    let history = state.domains.ui.state.navigation.depth();
     state = stage(
         state,
         &[
-            I("move (128,280)"),
+            Step::Message(DomainMessage::Ui(posters.into())),
+            I("move (128,260)"),
             I("click right"),
             F(64),
-            I("click (128,350)"),
+            I("click (128,354)"),
         ],
         &evidence.join("01-empty-chooser.png"),
         size,
@@ -183,11 +183,8 @@ fn native_inline_collection_create_and_same_request_recovery() {
         size,
     );
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-    assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!(
-        (state.domains.ui.state.navigation.depth() as usize - 1),
-        history
-    );
+    assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
+    assert_eq!(state.domains.ui.state.navigation.depth(), history);
     assert!(state.domains.ui.state.poster_menu_open.is_none());
     assert!(state.domains.player.state.current_media.is_none());
     assert!(state.domains.player.state.current_media_id.is_none());
@@ -202,9 +199,11 @@ fn native_inline_collection_create_and_same_request_recovery() {
     .unwrap()
     .collections
     .len();
-    let mut recovery = PlayerScenario::DesktopMovieDetail.build(&config);
-    recovery.api_service = recovery_api.clone();
-    align_fixture_account(&mut recovery, &recovery_api);
+    let mut recovery = crate::app::presets::save_fixture(
+        &config,
+        recovery_api.clone(),
+        PlayerScenario::DesktopMovieDetail,
+    );
     recovery = stage(
         recovery,
         &[
@@ -302,7 +301,7 @@ fn native_inline_collection_create_and_same_request_recovery() {
     assert!(recovery.domains.player.state.current_media_id.is_none());
     fs::write(evidence.join("proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "services": "new isolated in-memory APIs; production poster/detail entry, native modal, update and API effects",
-        "verified": ["empty chooser from ordinary Home poster Save", "editable suggested name without required typing", "explicit create then add", "Undo retains empty collection", "View then Back restores Home", "typed spaces remain text input", "lost create response issues no add", "Close and reopen retain immutable request", "same-request recovery creates exactly one collection then saves"],
+        "verified": ["empty chooser from a poster in a library", "editable suggested name without required typing", "explicit create then add", "Undo retains empty collection", "View then Back restores the library", "typed spaces remain text input", "lost create response issues no add", "Close and reopen retain immutable request", "same-request recovery creates exactly one collection then saves"],
         "inputs": "actual pointer and keyboard except collection Back uses production NavigateBack; no injected form text or create completion messages",
         "renderer_recreated_between_captures": true,
         "same_application_and_api_state_retained_within_each_case": true,

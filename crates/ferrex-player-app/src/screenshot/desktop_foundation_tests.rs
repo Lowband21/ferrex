@@ -140,7 +140,7 @@ fn native_display_motion_from_keyboard_and_pointer() {
     let state = stage_live(
         state,
         &[
-            Step::Input("click \"Display\""),
+            Step::Input("click \"Posters and lists\""),
             scale(1.25),
             Step::Message(DomainMessage::Focus(FocusMessage::Request {
                 window: WindowKind::Main,

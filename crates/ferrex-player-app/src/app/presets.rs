@@ -46,9 +46,10 @@ use ferrex_core::api::types::collections::{
     CollectionId, CollectionIdentity, CollectionKind,
     CollectionMaterializationState, CollectionMaterializationStatus,
     CollectionMediaKind, CollectionMediaScope, CollectionMember,
-    CollectionPageInfo, CollectionPresentationMode, CollectionProvenance,
-    CollectionScope, CollectionSource, CollectionSummary, CollectionTheme,
-    CollectionTimestamps, CollectionVersion, CollectionVisibility,
+    CollectionOwner, CollectionOwnerType, CollectionPageInfo,
+    CollectionPresentationMode, CollectionProvenance, CollectionScope,
+    CollectionSource, CollectionSummary, CollectionTheme, CollectionTimestamps,
+    CollectionVersion, CollectionVisibility,
 };
 use ferrex_core::player_prelude::{
     BackdropSize, GenreInfo, ImageRequest, ImageSize, InProgressItem, Library,
@@ -2271,6 +2272,7 @@ pub(crate) fn save_fixture(
     use ferrex_player_ui::infra::services::api::ApiService;
     use iced_test::futures::futures::executor;
     let current = executor::block_on(api.fetch_current_user()).unwrap();
+    own_collections(&api, current.id);
     let mut state = authenticated_fixture(config, false, api.clone(), current);
     let seed = seed_library_state(&mut state);
     match scenario {
@@ -2288,6 +2290,30 @@ pub(crate) fn save_fixture(
     }
     state.loading = false;
     state
+}
+
+/// Gives an account every collection that the service has. Somebody can only
+/// save into their own.
+#[cfg(test)]
+pub(crate) fn own_collections(
+    api: &ferrex_player_ui::infra::preset_stubs::TestApiService,
+    user: Uuid,
+) {
+    use ferrex_player_ui::infra::services::api::ApiService;
+    use iced_test::futures::futures::executor::block_on;
+    let known = block_on(api.list_collections(Default::default())).unwrap();
+    for one in known.collections {
+        let id = one.identity.id;
+        let detail = api.get_collection_detail(id, Default::default());
+        let mut detail = block_on(detail).unwrap().collection;
+        detail.summary.owner = CollectionOwner {
+            owner_type: CollectionOwnerType::User,
+            user_id: Some(user),
+            ..Default::default()
+        };
+        let items = api.list_collection_items(id, Default::default());
+        api.upsert_collection(detail, block_on(items).unwrap().items);
+    }
 }
 
 fn authenticated_fixture(

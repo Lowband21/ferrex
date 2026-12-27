@@ -1230,8 +1230,13 @@ fn native_advisory_citation_compatibility() {
         .as_ref()
         .unwrap()
         .clone();
-    let size = Size::new(1620., 1080.);
-    for mode in ["cited", "catalog-fallback", "limited-metadata"] {
+    for (mode, width) in [
+        // Only a narrow card is too low for the longest reason.
+        ("cited", 560.),
+        ("catalog-fallback", 1620.),
+        ("limited-metadata", 1620.),
+    ] {
+        let size = Size::new(width, 1080.);
         let mut proposal = original.clone();
         proposal.coverage = DiscoveryCoverage {
             scanned_works: 3210,

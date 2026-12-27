@@ -124,7 +124,8 @@ fn native_atmosphere_curated_art_flip_detail_save_return() {
             M(DomainMessage::DesignPreview(
                 DesignPreviewMessage::Atmosphere(Action::Save(arrival)),
             )),
-            I("click (780,442)"),
+            // The first collection already has the focus.
+            I("type enter"),
             I("click \"Save Arrival → After the credits\""),
         ],
         &evidence.join("06-canonical-save.png"),
@@ -152,7 +153,7 @@ fn native_atmosphere_curated_art_flip_detail_save_return() {
     );
     let small = Size::new(1280., 1000.);
     s = stage(s, &[], &evidence.join("08-narrow.png"), small);
-    fs::write(evidence.join("interaction-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({"scenario":"DesktopAtmosphereLibrary","native_renderer":true,"inputs":{"explore_and_direction":"mouse text targets","flip":"mouse right click +64 production frames","detail":"mouse poster menu and Back icon","save_entry":"controller injection by exact fixture identity","canonical_save":"mouse exact destination and Save text targets in actual isolated chooser","close":"physical Escape"},"confirmed_saved_count":s.design_preview.as_ref().unwrap().atmosphere.as_ref().unwrap().saved.len(),"remaining":"keyboard steering, full resize/focus/scroll restoration, model quality, persistence and performance"})).unwrap()).unwrap();
+    fs::write(evidence.join("interaction-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({"scenario":"DesktopAtmosphereLibrary","native_renderer":true,"inputs":{"explore_and_direction":"mouse text targets","flip":"mouse right click +64 production frames","detail":"mouse poster menu and Back icon","save_entry":"controller injection by exact fixture identity","canonical_save":"keyboard on the focused destination, then the named Save button in the actual isolated chooser","close":"physical Escape"},"confirmed_saved_count":s.design_preview.as_ref().unwrap().atmosphere.as_ref().unwrap().saved.len(),"remaining":"keyboard steering, full resize/focus/scroll restoration, model quality, persistence and performance"})).unwrap()).unwrap();
 }
 
 #[test]
@@ -195,7 +196,8 @@ fn native_atmosphere_canonical_save_undo_readback() {
             M(DomainMessage::DesignPreview(
                 DesignPreviewMessage::Atmosphere(Action::Save(arrival)),
             )),
-            I("click (780,442)"),
+            // The first collection already has the focus.
+            I("type enter"),
             I("click \"Save Arrival → After the credits\""),
         ],
         &evidence.join("09-save-readback.png"),
@@ -247,7 +249,7 @@ fn native_atmosphere_canonical_save_undo_readback() {
             .saved
             .contains(&arrival)
     );
-    fs::write(evidence.join("save-undo-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_renderer":true,"save_entry":"exact identity controller injection","destination":"mouse coordinates from actual chooser pixels","save_and_undo":"real mouse text targets","readback":"canonical isolated ApiService list_collection_items","added_arrival_count":1,"after_undo_arrival_count":0,"after_undo_member_count":2,"real_server_calls":false})).unwrap()).unwrap();
+    fs::write(evidence.join("save-undo-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_renderer":true,"save_entry":"exact identity controller injection","destination":"keyboard on the destination that has the focus","save_and_undo":"real mouse text targets","readback":"canonical isolated ApiService list_collection_items","added_arrival_count":1,"after_undo_arrival_count":0,"after_undo_member_count":2,"real_server_calls":false})).unwrap()).unwrap();
 }
 
 #[test]
@@ -341,7 +343,8 @@ fn native_atmosphere_expanded_region_journey() {
         s,
         &[
             M(action(Action::Save(arrival))),
-            I("click (780,442)"),
+            // The first collection already has the focus.
+            I("type enter"),
             I("click \"Save Arrival → After the credits\""),
             I("type escape"),
         ],
@@ -456,5 +459,5 @@ fn native_atmosphere_expanded_region_journey() {
         page.items.iter().filter(|m| m.media_id == arrival).count(),
         1
     );
-    fs::write(evidence.join("expanded-interaction-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({"expanded_region":0,"direction":1,"pointer_scroll_offset":offset,"return_scroll_offset":session.expanded_offsets[0],"collapsed":session.expanded_region.is_none(),"confirmed_arrival_membership":1,"saved_count":session.saved.len(),"inputs":{"entry":"real mouse Explore/direction/expand glyph","scroll":"real pointer scrollbar drag","inspection":"real pointer landscape image","return":"real pointer production Back icon","collapse":"real pointer collapse glyph","cache_reconstruction":"controller ExpandRegion(0) reapplies saved offset only between harness renderer lifetimes","save":"exact identity controller chooser entry, real pointer destination and confirm"},"native_renderer":true,"real_server_calls":false})).unwrap()).unwrap();
+    fs::write(evidence.join("expanded-interaction-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({"expanded_region":0,"direction":1,"pointer_scroll_offset":offset,"return_scroll_offset":session.expanded_offsets[0],"collapsed":session.expanded_region.is_none(),"confirmed_arrival_membership":1,"saved_count":session.saved.len(),"inputs":{"entry":"real mouse Explore/direction/expand glyph","scroll":"real pointer scrollbar drag","inspection":"real pointer landscape image","return":"real pointer production Back icon","collapse":"real pointer collapse glyph","cache_reconstruction":"controller ExpandRegion(0) reapplies saved offset only between harness renderer lifetimes","save":"exact identity controller chooser entry, keyboard destination and pointer confirm"},"native_renderer":true,"real_server_calls":false})).unwrap()).unwrap();
 }

@@ -1,7 +1,14 @@
 //! Production Appearance controls, real background worker/store, isolated API
 //! fixture. No fabricated worker results or saved preferences enter State.
 use super::*;
-use ferrex_player_ui::domains::ui::{shell_ui::Destination, types::ViewState};
+use ferrex_player_ui::domains::{
+    settings::sections::theme::background::Message as Pattern,
+    ui::{
+        messages::UiMessage, search_sessions::Message as Session,
+        settings_ui::SettingsUiMessage, shell_ui::Destination,
+        types::ViewState,
+    },
+};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -581,6 +588,31 @@ where
 fn shell(message: UiShellMessage) -> DomainMessage {
     DomainMessage::Ui(message.into())
 }
+/// Opens the settings at the page with the pattern, and scrolls down to it.
+fn open_appearance<P: Program<Message = Message> + 'static>(
+    emulator: &mut Emulator<P>,
+    program: &P,
+    receiver: &mut mpsc::Receiver<Event<P>>,
+) {
+    let open = SettingsUiMessage::ShowSettings;
+    send(emulator, program, DomainMessage::Ui(open.into()));
+    settle(emulator, program, receiver, 150).unwrap();
+    input(emulator, program, receiver, "click \"Appearance\"");
+    scroll(emulator, program, receiver);
+}
+/// What the slider sends: how far the color is turned away from blue.
+fn recolor<P: Program<Message = Message> + 'static>(
+    emulator: &mut Emulator<P>,
+    program: &P,
+    receiver: &mut mpsc::Receiver<Event<P>>,
+    turn: u16,
+) {
+    let color = Pattern::SetHue(turn).ui();
+    send(emulator, program, DomainMessage::Ui(color));
+    settle(emulator, program, receiver, 150).unwrap();
+}
+const VIOLET: u16 = 14564;
+const ROSE: u16 = 27307;
 
 #[test]
 #[ignore = "native renderer and isolated XDG directories required"]
@@ -710,9 +742,7 @@ fn native_background_appearance_worker_navigation_restart() {
         size,
         false,
     );
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Theme\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     assert_eq!(latest.borrow()["view"], "UserSettings");
     assert_eq!(latest.borrow()["section"], "Theme");
     capture(
@@ -722,8 +752,7 @@ fn native_background_appearance_worker_navigation_restart() {
         size,
         true,
     );
-    input(&mut emulator, &program, &mut receiver, "click \"Blue\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Violet\"");
+    recolor(&mut emulator, &program, &mut receiver, VIOLET);
     until(
         &mut emulator,
         &program,
@@ -754,24 +783,11 @@ fn native_background_appearance_worker_navigation_restart() {
         ) - 16.0)
             .max(0.0);
     let back = format!("click ({},32)", inset + 75.0);
-    input(&mut emulator, &program, &mut receiver, &back);
-    assert_eq!(latest.borrow()["view"], "UserSettings");
-    assert_eq!(latest.borrow()["editor"], false);
-    if require_focus {
-        input(&mut emulator, &program, &mut receiver, "type enter");
-        assert_eq!(
-            latest.borrow()["editor"],
-            true,
-            "Back returns keyboard focus to the color opener"
-        );
-        input(&mut emulator, &program, &mut receiver, "click \"×\"");
-    }
-    scroll(&mut emulator, &program, &mut receiver);
     input(
         &mut emulator,
         &program,
         &mut receiver,
-        "click \"Regenerate background\"",
+        "click \"Draw another one\"",
     );
     until(
         &mut emulator,
@@ -790,8 +806,7 @@ fn native_background_appearance_worker_navigation_restart() {
         size,
         true,
     );
-    input(&mut emulator, &program, &mut receiver, "click \"Violet\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Rose\"");
+    recolor(&mut emulator, &program, &mut receiver, ROSE);
     until(
         &mut emulator,
         &program,
@@ -817,9 +832,12 @@ fn native_background_appearance_worker_navigation_restart() {
         size,
         true,
     );
-    input(&mut emulator, &program, &mut receiver, "click \"×\"");
-    scroll(&mut emulator, &program, &mut receiver);
-    input(&mut emulator, &program, &mut receiver, "click \"Cancel\"");
+    input(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        "click \"Keep mine\"",
+    );
     assert!(latest.borrow()["candidate"].is_null());
     assert_eq!(latest.borrow()["hue"]["turn"], 27307);
     assert_eq!(latest.borrow()["transported"], source_identity);
@@ -839,7 +857,7 @@ fn native_background_appearance_worker_navigation_restart() {
         if require_focus {
             "type enter"
         } else {
-            "click \"Regenerate background\""
+            "click \"Draw another one\""
         },
     );
     until(
@@ -851,7 +869,7 @@ fn native_background_appearance_worker_navigation_restart() {
         |s| s["can_use"] == true,
     );
     let candidate = latest.borrow()["candidate"].clone();
-    input_now(&mut emulator, &program, "click \"Use background\"");
+    input_now(&mut emulator, &program, "click \"Use it\"");
     assert_eq!(latest.borrow()["phase"], "Applying");
     let operation = latest.borrow()["operation"].clone();
     record(&output, "use-accepted-before-result", &latest, &mut trace);
@@ -936,12 +954,13 @@ fn native_background_appearance_worker_navigation_restart() {
         false,
     );
     visible_background(&pixels, &selected_pixels, size, "Search entry");
-    input(
+    // Nobody has searched yet, so nothing on that page leads to the history.
+    send(
         &mut emulator,
         &program,
-        &mut receiver,
-        "click \"View history\"",
+        DomainMessage::Ui(UiMessage::SearchSession(Session::History)),
     );
+    settle(&mut emulator, &program, &mut receiver, 100).unwrap();
     assert!(
         latest.borrow()["view"]
             .as_str()
@@ -1042,8 +1061,7 @@ fn native_background_appearance_worker_navigation_restart() {
         shell(UiShellMessage::SelectDestination(Destination::Home)),
     );
     settle(&mut emulator, &program, &mut receiver, 100).unwrap();
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     record(&output, "reopened-appearance", &latest, &mut trace);
     capture(
         &emulator,
@@ -1099,16 +1117,6 @@ fn native_background_appearance_worker_navigation_restart() {
         small,
         true,
     );
-    // Open the native hue editor at the actual 150% content width.
-    input(&mut emulator, &program, &mut receiver, "click \"Rose\"");
-    scroll(&mut emulator, &program, &mut receiver);
-    capture(
-        &emulator,
-        &program,
-        &output.join("09-scale-150-short-narrow-editor.png"),
-        small,
-        true,
-    );
     assert_eq!(latest.borrow()["scope"], selected["scope"]);
     assert_eq!(latest.borrow()["normal"], selected["normal"]);
     record(
@@ -1144,9 +1152,7 @@ fn native_background_appearance_worker_navigation_restart() {
         shell(UiShellMessage::SelectDestination(Destination::Home)),
     );
     settle(&mut emulator, &program, &mut receiver, 100).unwrap();
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Theme\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     record(
         &output,
         "restart-restored-saved-pattern-and-hue",
@@ -1176,7 +1182,7 @@ fn native_background_appearance_worker_navigation_restart() {
         &emulator.screenshot(&program, &theme, 1.0),
     )
     .unwrap();
-    fs::write(output.join("journey.json"),serde_json::to_vec_pretty(&json!({"passed":true,"api":"isolated preset stub","background":"production worker and real temporary filesystem","native_input":"Account/Theme/color presets/Regenerate/Cancel/Use/header Back","capture":"separate read-only native renderer except final actual cache","scroll":"native widget operation; no wheel or physical display claim","same_selection_across_navigation_resize_restart":true,"discovery_scope":"Controlled populated Discovery presentation on primary Search; no provider request issued","visible_primary_search_background_checked":true,"focus_return_checked":require_focus,"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok()})).unwrap()).unwrap();
+    fs::write(output.join("journey.json"),serde_json::to_vec_pretty(&json!({"passed":true,"api":"isolated preset stub","background":"production worker and real temporary filesystem","native_input":"Appearance/Draw another one/Keep mine/Use it/header Back","capture":"separate read-only native renderer except final actual cache","scroll":"native widget operation; no wheel or physical display claim","same_selection_across_navigation_resize_restart":true,"discovery_scope":"Controlled populated Discovery presentation on primary Search; no provider request issued","visible_primary_search_background_checked":true,"focus_return_checked":require_focus,"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok()})).unwrap()).unwrap();
 }
 
 #[test]
@@ -1216,14 +1222,12 @@ fn native_background_publication_recovery() {
         shell(UiShellMessage::SelectDestination(Destination::Home)),
     );
     settle(&mut emulator, &program, &mut receiver, 100).unwrap();
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Theme\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     input(
         &mut emulator,
         &program,
         &mut receiver,
-        "click \"Regenerate background\"",
+        "click \"Draw another one\"",
     );
     until(
         &mut emulator,
@@ -1239,12 +1243,7 @@ fn native_background_publication_recovery() {
         &program,
         Message::PublicationFault(Some(Fault::ReconcileSync), false),
     );
-    input(
-        &mut emulator,
-        &program,
-        &mut receiver,
-        "click \"Use background\"",
-    );
+    input(&mut emulator, &program, &mut receiver, "click \"Use it\"");
     until(
         &mut emulator,
         &program,
@@ -1257,7 +1256,12 @@ fn native_background_publication_recovery() {
     assert_eq!(latest.borrow()["normal"], old["normal"]);
     assert_eq!(latest.borrow()["candidate"], candidate);
     assert_eq!(latest.borrow()["can_cancel"], false);
-    input(&mut emulator, &program, &mut receiver, "click \"Cancel\"");
+    input(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        "click \"Keep mine\"",
+    );
     assert_eq!(latest.borrow()["operation"], operation);
     capture(
         &emulator,
@@ -1284,8 +1288,7 @@ fn native_background_publication_recovery() {
         &latest,
         &mut trace,
     );
-    input(&mut emulator, &program, &mut receiver, "click \"Blue\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Rose\"");
+    recolor(&mut emulator, &program, &mut receiver, ROSE);
     until(
         &mut emulator,
         &program,
@@ -1298,7 +1301,6 @@ fn native_background_publication_recovery() {
         },
     );
     assert_eq!(latest.borrow()["commit_material"]["hue_turn_u16"], 0);
-    input(&mut emulator, &program, &mut receiver, "click \"×\"");
     let inset =
         (ferrex_player_ui::domains::ui::views::library_surface::view::content_inset(
             size.width, 1.0,
@@ -1306,8 +1308,7 @@ fn native_background_publication_recovery() {
             .max(0.0);
     let back = format!("click ({},32)", inset + 75.0);
     input(&mut emulator, &program, &mut receiver, &back);
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     assert_eq!(latest.borrow()["phase"], "Uncertain");
     assert_eq!(latest.borrow()["operation"], operation);
     capture(
@@ -1361,9 +1362,7 @@ fn native_background_publication_recovery() {
         shell(UiShellMessage::SelectDestination(Destination::Home)),
     );
     settle(&mut emulator, &program, &mut receiver, 100).unwrap();
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Theme\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     capture(
         &emulator,
         &program,
@@ -1386,7 +1385,12 @@ fn native_background_publication_recovery() {
     );
     assert_eq!(latest.borrow()["phase"], "Checking");
     assert_eq!(latest.borrow()["normal"], unresolved["normal"]);
-    input(&mut emulator, &program, &mut receiver, "click \"Cancel\"");
+    input(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        "click \"Keep mine\"",
+    );
     input(
         &mut emulator,
         &program,
@@ -1408,11 +1412,9 @@ fn native_background_publication_recovery() {
         &latest,
         &mut trace,
     );
-    input(&mut emulator, &program, &mut receiver, "click \"Rose\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Violet\"");
+    recolor(&mut emulator, &program, &mut receiver, VIOLET);
     assert_eq!(latest.borrow()["hue"]["turn"], 14564);
     assert_eq!(latest.borrow()["commit_material"]["hue_turn_u16"], 0);
-    input(&mut emulator, &program, &mut receiver, "click \"×\"");
     emulator.update(&program, Message::PublicationFault(None, false));
     until(
         &mut emulator,
@@ -1517,9 +1519,7 @@ fn native_background_publication_recovery() {
         shell(UiShellMessage::SelectDestination(Destination::Home)),
     );
     settle(&mut emulator, &program, &mut receiver, 100).unwrap();
-    input(&mut emulator, &program, &mut receiver, "click \"Account\"");
-    input(&mut emulator, &program, &mut receiver, "click \"Theme\"");
-    scroll(&mut emulator, &program, &mut receiver);
+    open_appearance(&mut emulator, &program, &mut receiver);
     capture(
         &emulator,
         &program,

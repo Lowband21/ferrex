@@ -157,8 +157,8 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
         assert_eq!(tab.grid_state.scrollable_id, scroll_id);
     }
 
-    // A collapsed toolbar must describe accepted results even while another
-    // genre is staged in the editor. Inspect the actual native text operation.
+    // The bar counts the filters of what is shown, even while somebody picks
+    // others in the panel.
     let (mut state, id, _) =
         super::browse_mode_performance_tests::setup(100, "All");
     let applied = std::sync::Arc::get_mut(
@@ -179,15 +179,16 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
         ferrex_core::player_prelude::UiGenre::Drama,
     ];
     let mut ui = UserInterface::build(
-        ferrex_player_ui::domains::ui::views::library::view_library(&state),
+        ferrex_player_ui::domains::ui::views::header::view_header(&state),
         Size::new(1440., 900.),
         user_interface::Cache::default(),
         &mut renderer,
     );
     let mut text = Titles::default();
     ui.operate(&renderer, &mut text);
-    assert!(text.1.iter().any(|text| text == "1 active"));
-    assert!(!text.1.iter().any(|text| text == "2 active"));
+    let words = text.1.iter().map(String::as_str);
+    let count = words.skip_while(|words| *words != "Filters").nth(1);
+    assert_eq!(count, Some("1"));
     drop(ui);
 
     for mode in [ViewMode::Wide, ViewMode::Posters] {

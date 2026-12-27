@@ -304,12 +304,7 @@ fn native_collection_shared_library_read_and_return() {
     );
     state = stage(
         state,
-        &[
-            I("click \"Filters\""),
-            I("click \"Reset view\""),
-            I("type escape"),
-            I("click \"Posters\""),
-        ],
+        &[I("click \"Reset view\""), I("click \"Posters\"")],
         &evidence.join("03-posters.png"),
         size,
     );
