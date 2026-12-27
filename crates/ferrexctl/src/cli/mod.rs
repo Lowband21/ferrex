@@ -40,7 +40,10 @@ use crate::cli::{
 };
 
 use super::{
-    loader::{ConfigLoad, ConfigLoader, ConfigLoaderOptions},
+    loader::{
+        ConfigLoad, ConfigLoader, ConfigLoaderOptions,
+        db_url::redact_database_url,
+    },
     models::Config,
 };
 
@@ -74,15 +77,6 @@ pub struct InitOutcome {
     pub kv: Vec<(String, String)>,
     /// Names of the secrets replaced during initialization.
     pub rotated_keys: Vec<String>,
-}
-
-/// Print the initialized environment as `KEY=VALUE` lines, including secrets.
-pub async fn run_config_init(opts: &InitOptions) -> Result<()> {
-    let InitOutcome { kv, .. } = gen_init_merge_env(opts).await?;
-    for (key, value) in kv {
-        println!("{}={}", key, value);
-    }
-    Ok(())
 }
 
 /// Prepare environment entries without printing them.
@@ -859,11 +853,7 @@ async fn check_database(url: &str) -> Result<()> {
     let pool = match PgPoolOptions::new().max_connections(1).connect(url).await
     {
         Ok(pool) => pool,
-        Err(err) => {
-            return Err(anyhow!(
-                "failed to connect to database at {url}: {err}"
-            ));
-        }
+        Err(err) => return Err(cannot_reach(url, &err)),
     };
 
     if let Err(err) = sqlx::query_scalar!(r#"SELECT 1 AS "ok!""#)
@@ -874,6 +864,13 @@ async fn check_database(url: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Whoever asks for help shows what the check has said, so it leaves the
+/// password out.
+fn cannot_reach(url: &str, err: &sqlx::Error) -> anyhow::Error {
+    let place = redact_database_url(url);
+    anyhow!("failed to connect to database at {place}: {err}")
 }
 
 fn check_tls_strategy(config: &Config, opts: &CheckOptions) -> Result<String> {
@@ -906,5 +903,18 @@ fn check_tls_strategy(config: &Config, opts: &CheckOptions) -> Result<String> {
         }
     } else {
         Ok("https enforcement disabled".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_that_is_away_is_named_without_its_password() {
+        let url = "postgresql://ferrex:s3cret@db:5432/ferrex";
+        let said = cannot_reach(url, &sqlx::Error::PoolTimedOut).to_string();
+        assert!(said.contains("db:5432/ferrex"), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
     }
 }
