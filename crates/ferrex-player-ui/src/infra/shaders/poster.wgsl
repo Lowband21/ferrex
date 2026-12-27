@@ -233,10 +233,18 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 // The side of the play button in the middle, as a share of the poster's height.
 // program.rs takes presses in the same square.
 const PLAY_BUTTON_SIDE: f32 = 0.16;
-// The dark of the canvas, and the copper of a leading action, in linear light.
-const PLAY_REST: vec3<f32> = vec3<f32>(0.0030, 0.0056, 0.0086);
+// The two signs that turn a poster to the menu on its back, as shares of its
+// width and height, and how far each of them reaches. program.rs takes presses
+// in the same squares.
+const CONNECTIONS_SIGN: vec2<f32> = vec2<f32>(0.85, 0.15);
+const MENU_SIGN: vec2<f32> = vec2<f32>(0.85, 0.85);
+const SIGN_REACH: vec2<f32> = vec2<f32>(0.09, 0.06);
+// The copper of a leading action, in linear light like the colors below.
 const PLAY_LEAD: vec3<f32> = vec3<f32>(0.4735, 0.1946, 0.0865);
-// A square control under the pointer, in linear light.
+// A square control is dark like the canvas, with a light line around it.
+const CONTROL_REST: vec4<f32> = vec4<f32>(0.0030, 0.0056, 0.0086, 0.82);
+const CONTROL_LINE: vec4<f32> = vec4<f32>(1.0, 1.0, 1.0, 0.5);
+// The same control under the pointer.
 const CONTROL_HOVER: vec3<f32> = vec3<f32>(0.0110, 0.0262, 0.0369);
 
 // A square control over the picture, with a line of one pixel around it.
@@ -247,8 +255,16 @@ fn control_over_art(edge: f32, fill: vec4<f32>, line: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(color.rgb, color.a * clamp(0.5 - px, 0.0, 1.0));
 }
 
+// The accent for a thin line or a sign over a picture. A dark accent is drawn
+// lighter, so that it shows.
+fn accent_over_art(accent: vec3<f32>) -> vec3<f32> {
+    let light = dot(accent, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lift = clamp((0.28 - light) / max(1.0 - light, 0.01), 0.0, 1.0);
+    return mix(accent, vec3<f32>(1.0), lift);
+}
+
 // Render overlay buttons with hover states
-fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2<f32>, connections: bool, theme_color: vec3<f32>, progress_color: vec3<f32>, aspect_ratio: f32) -> vec4<f32> {
+fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2<f32>, signs: bool, theme_color: vec3<f32>, progress_color: vec3<f32>, aspect_ratio: f32) -> vec4<f32> {
     // Only render inside poster bounds
     if hover_dist >= 0.0 {
         return vec4<f32>(0.0);
@@ -264,13 +280,11 @@ fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2
     let center = vec2<f32>(0.5, 0.5);
     let play_edge = square_button_sdf_aspect(tex_coord, center, PLAY_BUTTON_SIDE, 0.0, aspect_ratio);
     let play_hover = has_mouse && square_button_sdf_aspect(mouse_pos, center, PLAY_BUTTON_SIDE, 0.0, aspect_ratio) < 0.0;
-    let play_rest = vec4<f32>(PLAY_REST, 0.82);
     let play_lead = vec4<f32>(PLAY_LEAD, 1.0);
-    let rest_line = vec4<f32>(1.0, 1.0, 1.0, 0.5);
     let play = control_over_art(
         play_edge,
-        select(play_rest, play_lead, play_hover),
-        select(rest_line, play_lead, play_hover),
+        select(CONTROL_REST, play_lead, play_hover),
+        select(CONTROL_LINE, play_lead, play_hover),
     );
 
     if play.a > 0.0 {
@@ -282,76 +296,35 @@ fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2
         let icon_aa = max(1e-5, fwidth(icon_dist) * 0.5);
         let icon_color = select(
             vec4<f32>(1.0, 1.0, 1.0, 1.0), // White when not hovered
-            vec4<f32>(PLAY_REST, 1.0), // Dark on copper
+            vec4<f32>(CONTROL_REST.rgb, 1.0), // Dark on copper
             play_hover
         );
         let icon_alpha = 1.0 - smoothstep(-icon_aa, icon_aa, icon_dist);
         button_color = mix(button_color, icon_color, icon_alpha);
     }
 
-    if connections {
-        // program.rs takes presses in the same square.
+    if signs {
+        // One is in the upper corner on the right, one in the lower.
+        let upper = tex_coord.y < 0.5;
+        let center = select(MENU_SIGN, CONNECTIONS_SIGN, upper);
         let shape = vec2<f32>(aspect_ratio, 1.0);
-        let center = vec2<f32>(0.85, 0.15);
-        let reach = vec2<f32>(0.09, 0.06);
-        let highlight = has_mouse && all(abs(mouse_pos - center) <= reach);
         let delta = (tex_coord - center) * shape;
-        let beyond = abs(delta) - reach * shape;
-        // A dark accent is drawn lighter, so that it shows on the dark square.
-        let light = dot(progress_color, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let lift = clamp((0.28 - light) / max(1.0 - light, 0.01), 0.0, 1.0);
-        let accent = vec4<f32>(mix(progress_color, vec3<f32>(1.0), lift), 1.0);
+        let beyond = abs(delta) - SIGN_REACH * shape;
+        let highlight = all(abs(mouse_pos - center) <= SIGN_REACH);
+        let accent = vec4<f32>(accent_over_art(progress_color), 1.0);
         let control = control_over_art(
             max(beyond.x, beyond.y),
-            select(play_rest, vec4<f32>(CONTROL_HOVER, 1.0), highlight),
-            select(rest_line, accent, highlight),
+            select(CONTROL_REST, vec4<f32>(CONTROL_HOVER, 1.0), highlight),
+            select(CONTROL_LINE, accent, highlight),
         );
         if control.a > 0.0 {
-            let glyph = connections_path_distance(delta / 0.032);
+            // A sign keeps its shape on a poster of any shape.
+            let place = delta / 0.032;
+            let glyph = select(dots_distance(place), connections_path_distance(place), upper);
             let soft = 0.6 * fwidth(glyph);
             let ink = 1.0 - smoothstep(-soft, soft + 0.001, glyph);
-            button_color = mix(control, accent, ink);
+            button_color = mix(control, select(vec4<f32>(1.0), accent, upper), ink);
         }
-    } else {
-        // Top-right edit button (icon only, no background)
-        let edit_button_pos = vec2<f32>(0.85, 0.15);
-        let edit_base_radius = 0.06;
-        // Check hover at full size for consistent hit area
-        let edit_hover = has_mouse && circle_sdf_aspect(mouse_pos, edit_button_pos, edit_base_radius, aspect_ratio) < 0.0;
-
-        // Scale and opacity based on hover - larger base size
-        let edit_scale = select(0.9, 1.1, edit_hover); // 90% when not hovered, 110% when hovered
-        let edit_opacity = select(0.7, 1.0, edit_hover); // 70% opacity when not hovered
-
-        // Edit icon only - no background
-        let edit_icon_scale = 0.045 * edit_scale; // Slightly larger base size
-        let edit_dist = edit_icon_sdf_aspect(tex_coord, edit_button_pos, edit_icon_scale, aspect_ratio);
-        if edit_dist < 0.0 {
-            let edit_aa = max(1e-3, fwidth(edit_dist));
-            let icon_alpha = smoothstep(edit_aa, -edit_aa, edit_dist) * edit_opacity;
-            let icon_color = vec4<f32>(1.0, 1.0, 1.0, icon_alpha);
-            button_color = mix(button_color, icon_color, icon_color.a);
-        }
-    }
-
-    // Bottom-right more options button (icon only, no background)
-    let dots_button_pos = vec2<f32>(0.85, 0.85);
-    let dots_base_radius = 0.06;
-    // Check hover at full size for consistent hit area
-    let dots_hover = has_mouse && circle_sdf_aspect(mouse_pos, dots_button_pos, dots_base_radius, aspect_ratio) < 0.0;
-
-    // Scale and opacity based on hover - larger base size
-    let dots_scale = select(0.9, 1.1, dots_hover); // 90% when not hovered, 110% when hovered
-    let dots_opacity = select(0.7, 1.0, dots_hover); // 70% opacity when not hovered
-
-    // Dots icon only - no background
-    let dots_icon_scale = 0.045 * dots_scale; // Slightly larger base size
-    let dots_dist = dots_icon_sdf_aspect(tex_coord, dots_button_pos, dots_icon_scale, aspect_ratio);
-    if dots_dist < 0.0 {
-        let dots_aa = max(1e-3, fwidth(dots_dist));
-        let icon_alpha = smoothstep(dots_aa, -dots_aa, dots_dist) * dots_opacity;
-        let icon_color = vec4<f32>(1.0, 1.0, 1.0, icon_alpha);
-        button_color = mix(button_color, icon_color, icon_color.a);
     }
 
     return button_color;
@@ -433,7 +406,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             let border_alpha = clamp(min(inner, edge), 0.0, 1.0);
 
             if border_alpha > 0.0 {
-                let border_rgb = select(vec3<f32>(0.0, 0.0, 0.0), input.progress_color, is_hovered > 0.5);
+                let border_rgb = select(vec3<f32>(0.0, 0.0, 0.0), accent_over_art(input.progress_color), is_hovered > 0.5);
                 let border_pm = vec4<f32>(border_rgb * border_alpha, border_alpha);
                 final_color = over(border_pm, final_color);
             }
@@ -567,7 +540,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let border_alpha = clamp(min(inner, edge), 0.0, 1.0);
 
         if border_alpha > 0.0 {
-            let border_rgb = select(vec3<f32>(0.0, 0.0, 0.0), input.progress_color, is_hovered > 0.5);
+            let border_rgb = select(vec3<f32>(0.0, 0.0, 0.0), accent_over_art(input.progress_color), is_hovered > 0.5);
             let border_pm = vec4<f32>(border_rgb * border_alpha, border_alpha);
             final_color = over(border_pm, final_color);
         }

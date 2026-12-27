@@ -60,8 +60,6 @@ pub struct Poster {
     is_hovered: bool,
     hover_scale_enabled: bool,
     on_play: Option<UiMessage>,
-    on_edit: Option<UiMessage>,
-    on_options: Option<UiMessage>,
     on_click: Option<UiMessage>, // For clicking empty space (details page)
     progress: Option<f32>,       // Progress percentage (0.0 to 1.0)
     progress_color: Color,       // Color for the progress bar
@@ -94,11 +92,6 @@ impl std::fmt::Debug for Poster {
             .field("is_hovered", &self.is_hovered)
             .field("hover_scale_enabled", &self.hover_scale_enabled)
             .field("on_play", &self.on_play.as_ref().map(|_| "<UiMessage>"))
-            .field("on_edit", &self.on_edit.as_ref().map(|_| "<UiMessage>"))
-            .field(
-                "on_options",
-                &self.on_options.as_ref().map(|_| "<UiMessage>"),
-            )
             .field("on_click", &self.on_click.as_ref().map(|_| "<UiMessage>"))
             .field("progress", &self.progress)
             .field("progress_color", &"<Color>")
@@ -139,8 +132,6 @@ impl Poster {
             hover_scale_enabled:
                 crate::infra::constants::layout::animation::POSTER_HOVER_ZOOM,
             on_play: None,
-            on_edit: None,
-            on_options: None,
             on_click: None,
             progress: None,
             progress_color: accent(), // Default to dynamic accent color
@@ -264,18 +255,6 @@ impl Poster {
     /// Sets the play button callback
     pub fn on_play(mut self, message: UiMessage) -> Self {
         self.on_play = Some(message);
-        self
-    }
-
-    /// Sets the edit button callback
-    pub fn on_edit(mut self, message: UiMessage) -> Self {
-        self.on_edit = Some(message);
-        self
-    }
-
-    /// Sets the options button callback
-    pub fn on_options(mut self, message: UiMessage) -> Self {
-        self.on_options = Some(message);
         self
     }
 
@@ -443,8 +422,6 @@ impl<'a> From<Poster> for Element<'a, UiMessage> {
             progress: image.progress,
             progress_color: image.progress_color,
             on_play: image.on_play,
-            on_edit: image.on_edit,
-            on_options: image.on_options,
             on_click: image.on_click,
             rotation_y: image.rotation_y,
             face: image.face,

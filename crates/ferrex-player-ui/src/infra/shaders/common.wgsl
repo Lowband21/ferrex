@@ -119,20 +119,6 @@ fn fold_corner(radius_normalized: f32) -> f32 {
     return select(radius_normalized, 0.03, radius_normalized < 0.001);
 }
 
-// SDF for a circle that accounts for the rendered card aspect ratio.
-fn circle_sdf_aspect(p: vec2<f32>, center: vec2<f32>, radius: f32, aspect_ratio: f32) -> f32 {
-    let aspect = max(aspect_ratio, 0.0001);
-    // Adjust x coordinate to compensate for aspect ratio.
-    let adjusted_p = vec2<f32>(p.x * aspect, p.y);
-    let adjusted_center = vec2<f32>(center.x * aspect, center.y);
-    return length(adjusted_p - adjusted_center) - radius;
-}
-
-// Legacy poster-aspect wrapper used by older callers.
-fn circle_sdf(p: vec2<f32>, center: vec2<f32>, radius: f32) -> f32 {
-    return circle_sdf_aspect(p, center, radius, POSTER_REFERENCE_ASPECT);
-}
-
 // SDF for a rounded rectangle button that accounts for aspect ratio
 fn button_sdf_aspect(p: vec2<f32>, center: vec2<f32>, size: vec2<f32>, corner_radius: f32, aspect_ratio: f32) -> f32 {
     let aspect = max(aspect_ratio, 0.0001);
@@ -189,48 +175,6 @@ fn play_icon_sdf(p: vec2<f32>, center: vec2<f32>, size: f32) -> f32 {
     return max(max(d1, d2), d3);
 }
 
-// SDF for edit pencil icon with aspect ratio correction
-fn edit_icon_sdf_aspect(p: vec2<f32>, center: vec2<f32>, size: f32, aspect_ratio: f32) -> f32 {
-    let aspect = max(aspect_ratio, 0.0001);
-
-    // Adjust coordinates to compensate for aspect ratio
-    let adjusted_p = vec2<f32>(p.x * aspect, p.y);
-    let adjusted_center = vec2<f32>(center.x * aspect, center.y);
-
-    let rel_p = adjusted_p - adjusted_center;
-    let half_size = size * 0.5;
-
-    // Simple pencil shape: rotated rectangle
-    let rotated_p = vec2<f32>(
-        rel_p.x * 0.707 + rel_p.y * 0.707,
-        -rel_p.x * 0.707 + rel_p.y * 0.707
-    );
-
-    let rect_size = vec2<f32>(half_size * 0.3 * aspect, half_size * 1.5);
-    let d = abs(rotated_p) - rect_size;
-    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
-}
-
-fn edit_icon_sdf(p: vec2<f32>, center: vec2<f32>, size: f32) -> f32 {
-    return edit_icon_sdf_aspect(p, center, size, POSTER_REFERENCE_ASPECT);
-}
-
-// SDF for three dots (more options icon)
-fn dots_icon_sdf_aspect(p: vec2<f32>, center: vec2<f32>, size: f32, aspect_ratio: f32) -> f32 {
-    let dot_radius = size * 0.15;
-    let spacing = size * 0.45; // Increased spacing between dots
-
-    let d1 = circle_sdf_aspect(p, center + vec2<f32>(-spacing, 0.0), dot_radius, aspect_ratio);
-    let d2 = circle_sdf_aspect(p, center, dot_radius, aspect_ratio);
-    let d3 = circle_sdf_aspect(p, center + vec2<f32>(spacing, 0.0), dot_radius, aspect_ratio);
-
-    return min(min(d1, d2), d3);
-}
-
-fn dots_icon_sdf(p: vec2<f32>, center: vec2<f32>, size: f32) -> f32 {
-    return dots_icon_sdf_aspect(p, center, size, POSTER_REFERENCE_ASPECT);
-}
-
 // A three-stop path shared by the Connections corner and the reverse label.
 fn connections_path_distance(p: vec2<f32>) -> f32 {
     let a = vec2<f32>(-0.67, -0.58);
@@ -242,4 +186,10 @@ fn connections_path_distance(p: vec2<f32>) -> f32 {
     let right = length(p - b - bc * clamp(dot(p - b, bc) / dot(bc, bc), 0.0, 1.0));
     let dots = min(length(p - a), min(length(p - b), length(p - c))) - 0.30;
     return min(min(left, right) - 0.115, dots);
+}
+
+// Three dots in a row, drawn as large as the path above.
+fn dots_distance(p: vec2<f32>) -> f32 {
+    let nearest = 0.72 * clamp(round(p.x / 0.72), -1.0, 1.0);
+    return length(vec2<f32>(p.x - nearest, p.y)) - 0.25;
 }

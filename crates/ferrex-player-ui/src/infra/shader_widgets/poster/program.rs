@@ -3,7 +3,9 @@ use crate::{
         menu::{MenuAppearance, MenuButton, PosterMenuMessage},
         messages::UiMessage,
     },
-    infra::constants::layout::poster::PLAY_BUTTON_SIDE,
+    infra::constants::layout::poster::{
+        CONNECTIONS_SIGN, MENU_SIGN, PLAY_BUTTON_SIDE, SIGN_REACH,
+    },
     infra::shader_widgets::poster::{
         PosterFace, PosterInstanceKey,
         animation::{AnimatedPosterBounds, PosterAnimationType},
@@ -40,8 +42,6 @@ pub struct PosterProgram {
     pub progress_color: Color,
     pub rotation_y: Option<f32>,
     pub on_play: Option<UiMessage>,
-    pub on_edit: Option<UiMessage>,
-    pub on_options: Option<UiMessage>,
     pub on_click: Option<UiMessage>,
     pub face: PosterFace,
     pub(crate) menu: MenuAppearance,
@@ -91,26 +91,42 @@ pub(super) fn poster_hit_position(
 }
 
 impl PosterProgram {
+    /// Whether the front has the signs that turn it to the menu on its back.
     fn shows_connections(&self) -> bool {
         self.menu.connections_hint
             && !self.menu.controller
             && self.menu_target.is_some()
-            && self.on_edit.is_none()
     }
 
+    /// The command under a point. A sign on the front stands for the one that
+    /// the menu begins with after a press on it.
     fn hit(&self, point: Point) -> Option<MenuButton> {
         if self.face == PosterFace::Back {
-            MenuButton::from_position(point.y)
-                .filter(|b| self.menu.unavailable.allows(*b))
-        } else if self.shows_connections()
-            && self.is_hovered
-            && (0.76..=0.94).contains(&point.x)
-            && (0.09..=0.21).contains(&point.y)
-        {
-            Some(MenuButton::Connections)
-        } else {
-            None
+            return MenuButton::from_position(point.y)
+                .filter(|b| self.menu.unavailable.allows(*b));
         }
+        if !self.shows_connections() || !self.is_hovered {
+            return None;
+        }
+        [
+            (CONNECTIONS_SIGN, MenuButton::Connections),
+            (MENU_SIGN, MenuButton::Play),
+        ]
+        .into_iter()
+        .find(|([x, y], _)| {
+            (point.x - x).abs() <= SIGN_REACH[0]
+                && (point.y - y).abs() <= SIGN_REACH[1]
+        })
+        .map(|(_, command)| command)
+    }
+
+    /// Turns a poster that shows its menu back to its front.
+    fn close(&self) -> Option<iced::widget::Action<UiMessage>> {
+        let open = self.face == PosterFace::Back && !self.menu.controller;
+        let target = self.menu_target.clone().filter(|_| open)?;
+        Some(iced::widget::Action::publish(UiMessage::PosterMenu(
+            PosterMenuMessage::Close(target),
+        )))
     }
 }
 
@@ -232,11 +248,11 @@ impl Program<UiMessage> for PosterProgram {
                     // Effect padding and title/meta are not action targets.
                     state.pressed_inside = false;
                     state.pressed_action = None;
-                    let normalized = poster_hit_position(
-                        bounds,
-                        self.bounds.as_ref(),
-                        cursor.position()?,
-                    )?;
+                    let Some(normalized) = cursor.position().and_then(|at| {
+                        poster_hit_position(bounds, self.bounds.as_ref(), at)
+                    }) else {
+                        return self.close();
+                    };
                     if !self.menu.controller {
                         state.pressed_action = self.hit(normalized);
                     }
@@ -268,6 +284,19 @@ impl Program<UiMessage> for PosterProgram {
                     state.pressed_inside = true;
                     if self.face == PosterFace::Back && !self.menu.controller {
                         return Some(iced::widget::Action::request_redraw());
+                    }
+                    // A collection opens a title wherever its card is pressed.
+                    // Play and the signs keep a press to themselves.
+                    let plays = self.on_play.is_some()
+                        && on_play_button(
+                            normalized,
+                            bounds,
+                            self.bounds.as_ref(),
+                        );
+                    if self.face == PosterFace::Front
+                        && (plays || state.pressed_action.is_some())
+                    {
+                        return Some(iced::widget::Action::capture());
                     }
                 }
                 mouse::Event::ButtonReleased(mouse::Button::Left) => {
@@ -302,16 +331,13 @@ impl Program<UiMessage> for PosterProgram {
                     }
                     // Handle click events based on mouse position
                     {
-                        let norm_x = normalized.x;
-                        let norm_y = normalized.y;
-
                         // Check if we're on the backface (menu mode)
                         if self.face == PosterFace::Back {
                             // Backface menu button click detection
                             if let Some(ref target) = self.menu_target
-                                && MenuButton::in_x_bounds(norm_x)
+                                && MenuButton::in_x_bounds(normalized.x)
                                 && let Some(button) =
-                                    MenuButton::from_position(norm_y)
+                                    MenuButton::from_position(normalized.y)
                                 && self.menu.unavailable.allows(button)
                             {
                                 return Some(iced::widget::Action::publish(
@@ -327,15 +353,17 @@ impl Program<UiMessage> for PosterProgram {
                             return None;
                         }
 
-                        if released == Some(MenuButton::Connections)
-                            && let Some(key) = &self.menu_target
+                        if let Some(command) = released
+                            && let Some(key) = self.menu_target.clone()
                         {
+                            let turn = match command {
+                                MenuButton::Connections => {
+                                    PosterMenuMessage::ShowConnections(key)
+                                }
+                                _ => PosterMenuMessage::Open(key),
+                            };
                             return Some(iced::widget::Action::publish(
-                                UiMessage::PosterMenu(
-                                    PosterMenuMessage::ShowConnections(
-                                        key.clone(),
-                                    ),
-                                ),
+                                UiMessage::PosterMenu(turn),
                             ));
                         }
 
@@ -349,30 +377,6 @@ impl Program<UiMessage> for PosterProgram {
                                 log::debug!("Play button clicked (release)!");
                                 return Some(iced::widget::Action::publish(
                                     on_play.clone(),
-                                ));
-                            }
-                        }
-                        // Top-right edit button (radius 0.06 at 0.85, 0.15)
-                        else if (0.79..=0.91).contains(&norm_x)
-                            && (0.09..=0.21).contains(&norm_y)
-                        {
-                            if let Some(on_edit) = &self.on_edit {
-                                log::debug!("Edit button clicked (release)!");
-                                return Some(iced::widget::Action::publish(
-                                    on_edit.clone(),
-                                ));
-                            }
-                        }
-                        // Bottom-right options button (radius 0.06 at 0.85, 0.85)
-                        else if (0.79..=0.91).contains(&norm_x)
-                            && (0.79..=0.91).contains(&norm_y)
-                        {
-                            if let Some(on_options) = &self.on_options {
-                                log::debug!(
-                                    "Options button clicked (release)!"
-                                );
-                                return Some(iced::widget::Action::publish(
-                                    on_options.clone(),
                                 ));
                             }
                         }
@@ -494,8 +498,6 @@ mod tests {
             progress_color: Color::WHITE,
             rotation_y: Some(std::f32::consts::PI),
             on_play: Some(UiMessage::NoOp),
-            on_edit: None,
-            on_options: None,
             on_click: None,
             face: PosterFace::Back,
             menu: Default::default(),
@@ -528,6 +530,26 @@ mod tests {
                 mouse::Cursor::Available(release),
             )
             .and_then(|action| action.into_inner().0)
+    }
+
+    /// What a press says before it is released, and whether the poster keeps
+    /// it from what lies around.
+    fn press(
+        program: &PosterProgram,
+        bounds: Rectangle,
+        at: Point,
+    ) -> (Option<UiMessage>, bool) {
+        let left = mouse::Event::ButtonPressed(mouse::Button::Left);
+        let action = program.update(
+            &mut PosterState::default(),
+            &Event::Mouse(left),
+            bounds,
+            mouse::Cursor::Available(at),
+        );
+        action.map_or((None, false), |action| {
+            let (said, _, status) = action.into_inner();
+            (said, status == iced::event::Status::Captured)
+        })
     }
 
     #[test]
@@ -566,11 +588,90 @@ mod tests {
             click(&program, bounds, center, center),
             Some(UiMessage::NoOp)
         ));
-        program.on_edit = Some(UiMessage::NoOp);
-        assert!(matches!(
-            click(&program, bounds, corner, corner),
-            Some(UiMessage::NoOp)
-        ));
+    }
+
+    #[test]
+    fn a_poster_turns_wherever_a_sign_is_drawn() {
+        let shader = include_str!("../../shaders/poster.wgsl");
+        for (name, [x, y]) in [
+            ("CONNECTIONS_SIGN", CONNECTIONS_SIGN),
+            ("MENU_SIGN", MENU_SIGN),
+            ("SIGN_REACH", SIGN_REACH),
+        ] {
+            let drawn =
+                format!("const {name}: vec2<f32> = vec2<f32>({x}, {y});");
+            assert!(shader.contains(&drawn), "{drawn}");
+        }
+
+        let (mut program, bounds, _) = fixture(1.0);
+        program.face = PosterFace::Front;
+        program.menu.connections_hint = true;
+        program.on_click = Some(UiMessage::NoOp);
+        let (origin, size) =
+            poster_position_and_size(&bounds, program.bounds.as_ref());
+        let place = |x: f32, y: f32| {
+            Point::new(origin[0] + size[0] * x, origin[1] + size[1] * y)
+        };
+        let turned = |program: &PosterProgram, at: Point| {
+            let said = click(program, bounds, at, at);
+            match said {
+                Some(UiMessage::PosterMenu(turn)) => Some(turn),
+                Some(UiMessage::NoOp) => None,
+                other => panic!("neither the menu nor the title: {other:?}"),
+            }
+        };
+        let [across, down] = SIGN_REACH;
+        for [x, y] in [CONNECTIONS_SIGN, MENU_SIGN] {
+            let upper = y < 0.5;
+            for (inside, beside) in [
+                (place(x - across + 0.01, y), place(x - across - 0.01, y)),
+                (place(x, y - down + 0.01), place(x, y - down - 0.01)),
+                (place(x, y + down - 0.01), place(x, y + down + 0.01)),
+            ] {
+                program.is_hovered = true;
+                match turned(&program, inside) {
+                    Some(PosterMenuMessage::ShowConnections(key)) if upper => {
+                        assert_eq!(Some(key), program.menu_target);
+                    }
+                    Some(PosterMenuMessage::Open(key)) if !upper => {
+                        assert_eq!(Some(key), program.menu_target);
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert!(press(&program, bounds, inside).1);
+                assert!(turned(&program, beside).is_none());
+                assert!(!press(&program, bounds, beside).1);
+                // The press has to end where it began.
+                assert!(click(&program, bounds, inside, beside).is_none());
+                assert!(click(&program, bounds, beside, inside).is_none());
+                // Nothing is drawn there before the pointer comes.
+                program.is_hovered = false;
+                assert!(turned(&program, inside).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_beside_an_open_menu_closes_it() {
+        let (mut program, bounds, save) = fixture(1.0);
+        let caption = Point::new(save.x, bounds.y + bounds.height - 40.0);
+        let elsewhere = Point::new(bounds.x + 2.0 * bounds.width, save.y);
+        for beside in [caption, elsewhere] {
+            let (said, kept) = press(&program, bounds, beside);
+            assert!(
+                matches!(
+                    &said,
+                    Some(UiMessage::PosterMenu(PosterMenuMessage::Close(key)))
+                        if Some(key) == program.menu_target.as_ref()
+                ),
+                "{said:?}"
+            );
+            // It also does what a press there does without a menu.
+            assert!(!kept);
+        }
+        assert!(press(&program, bounds, save).0.is_none());
+        program.face = PosterFace::Front;
+        assert!(press(&program, bounds, elsewhere).0.is_none());
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub(crate) fn needs_animation_frame<'a>(
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct MenuAppearance {
     pub(crate) controller: bool,
+    /// The front has the signs that turn it to this menu.
     pub(crate) connections_hint: bool,
     pub(crate) unavailable: Unavailable,
     pub(crate) selected: Option<MenuButton>,

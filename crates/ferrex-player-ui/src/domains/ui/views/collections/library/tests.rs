@@ -9,17 +9,24 @@ use crate::{
             readback::{ReadbackStatus, SavedContext},
             update_collections_ui,
         },
+        menu::PosterMenuMessage,
         tabs::CollectionPickerItem,
+        update::update_ui,
     },
+    infra::service_registry::init_registry,
     testing::stage::Stage,
 };
 use ferrex_core::api::types::collections::{
     CollectionMediaKind, CollectionPageInfo,
 };
-use ferrex_model::Media;
+use ferrex_model::{ImageRequest, Media};
 use ferrex_player_api::collection_authoring::CollectionAuthoringReceipt;
 use ferrex_player_kit::focus;
-use iced::keyboard::{Modifiers, key::Named};
+use iced::{
+    Point,
+    keyboard::{Modifiers, key::Named},
+    widget::image::Handle,
+};
 
 /// Somebody edits a collection with so many titles, whose details are not
 /// here.
@@ -67,6 +74,22 @@ fn press(
             UiMessage::Collections(CollectionsMessage::MemberMediaScrolled(..))
         )
     });
+    said
+}
+
+/// Clicks somewhere on the page, which hears where the pointer is.
+fn click(
+    stage: &mut Stage,
+    state: &mut State,
+    id: CollectionId,
+    at: Point,
+) -> Vec<UiMessage> {
+    for one in stage.point(page(state, id), at.x, at.y) {
+        drop(update_ui(state, one));
+    }
+    let mut said = stage.press(page(state, id));
+    said.extend(stage.release(page(state, id)));
+    said.retain(|one| !matches!(one, UiMessage::Interaction(_)));
     said
 }
 
@@ -253,5 +276,79 @@ async fn trying_again_does_what_did_not_work() {
         items.load_state = failed;
         let shown = [words, again];
         assert_eq!(asked(&state, shown, "collection-retry-titles"), does);
+    }
+}
+
+#[tokio::test]
+async fn a_mark_on_a_poster_does_what_it_shows_and_nothing_else() {
+    let (mut state, id, media) = hydration::tests::fixture(1).await;
+    let [Media::Movie(film)] = &media[..] else {
+        panic!("one film: {media:?}");
+    };
+    // Its details and its picture are here.
+    let (library, cover) = (film.library_id, Uuid::from_u128(1));
+    let mut film = film.clone();
+    film.details.primary_poster_iid = Some(cover);
+    let known = &state.domains.library.state.repo_accessor;
+    known.upsert(Media::Movie(film), &library).unwrap();
+    let display = &mut state.domains.settings.display;
+    display.reduce_poster_motion = true;
+    let size = ImageSize::Poster(display.library_poster_quality);
+    let picture = Handle::from_rgba(2, 3, vec![255; 24]);
+    let images = &state.image_service;
+    images.mark_loaded(&ImageRequest::new(cover, size), picture, 24);
+    init_registry(images.clone());
+    library_surface::retained_mut(&mut state)
+        .preferences
+        .set(SurfaceId::Collection(id), ViewMode::Posters);
+
+    let size = state.window_size;
+    let mut stage = Stage::new(size.width, size.height);
+    let key = &workspace(&state, id).published().unwrap().members[0].item_key;
+    let card = collections::collection_occurrence_focus_id(id, key);
+    let card = stage.find(page(&state, id), card).unwrap();
+    let layout = &state.domains.ui.state.scaled_layout;
+    let size = Size::new(layout.poster_width, layout.poster_height);
+    let place = |x: f32, y: f32| {
+        Point::new(card.x + size.width * x, card.y + size.height * y)
+    };
+    for (at, starts) in [(place(0.5, 0.5), true), (place(0.3, 0.85), false)] {
+        let said = click(&mut stage, &mut state, id, at);
+        assert!(
+            matches!(
+                &said[..],
+                [UiMessage::Collections(CollectionsMessage::MemberAction {
+                    play,
+                    ..
+                })] if *play == starts
+            ),
+            "{said:?}"
+        );
+    }
+    for (at, upper) in [(place(0.85, 0.15), true), (place(0.85, 0.85), false)] {
+        for escape in [true, false] {
+            let mut said = click(&mut stage, &mut state, id, at);
+            let turn = said.pop();
+            assert!(said.is_empty(), "{said:?}");
+            match &turn {
+                Some(UiMessage::PosterMenu(one)) => assert_eq!(
+                    matches!(one, PosterMenuMessage::ShowConnections(_)),
+                    upper
+                ),
+                other => panic!("{other:?}"),
+            }
+            drop(update_ui(&mut state, turn.unwrap()));
+            assert!(state.domains.ui.state.poster_menu_open.is_some());
+            // The press gave the card the keyboard.
+            let said = if escape {
+                press(&mut stage, &state, id, Named::Escape)
+            } else {
+                click(&mut stage, &mut state, id, place(3.0, 0.5))
+            };
+            for one in said {
+                drop(update_ui(&mut state, one));
+            }
+            assert!(state.domains.ui.state.poster_menu_open.is_none());
+        }
     }
 }

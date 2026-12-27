@@ -273,8 +273,11 @@ pub fn poster_menu_update(
                 .poster_menu_states
                 .entry(instance_key.clone())
                 .or_insert_with(|| PosterMenuState::new(now));
-            entry.mark_begin(now);
-            entry.mark_end(now);
+            // The second press of a double click must not turn it back again.
+            if entry.target_face == PosterFace::Front {
+                entry.mark_begin(now);
+                entry.mark_end(now);
+            }
             let unavailable =
                 ui_state.home_rows.actions.unavailable(&instance_key);
             let initial = if unavailable.allows(initial) {
@@ -462,6 +465,20 @@ mod tests {
             PosterMenuMessage::Close(key),
         ));
         assert!(state.domains.ui.state.poster_menu_states.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_double_click_on_a_sign_leaves_the_menu_open() {
+        let mut state = State::default();
+        let key = PosterInstanceKey::standalone(Uuid::from_u128(1));
+        for _ in 0..2 {
+            let open = PosterMenuMessage::Open(key.clone());
+            drop(poster_menu_update(&mut state, open));
+            let ui = &state.domains.ui.state;
+            assert_eq!(ui.poster_menu_open.as_ref(), Some(&key));
+            let menu = &ui.poster_menu_states[&key];
+            assert_eq!(menu.target_face, PosterFace::Back);
+        }
     }
 
     #[tokio::test]
