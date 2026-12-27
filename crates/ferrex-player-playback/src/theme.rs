@@ -3,6 +3,8 @@
 //! Theme functions centralize colors, borders, shadows, and widget styles used by
 //! the playback view.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use crate::constants::player_controls;
 use iced::{
     Background, Border, Color, Shadow, Vector,
@@ -13,8 +15,29 @@ use iced::{
     },
 };
 
-pub(crate) fn accent() -> iced::Color {
-    iced::Color::from_rgb8(133, 198, 200)
+/// The accent as 0x00RRGGBB, see [`set_accent`].
+static ACCENT: AtomicU32 = AtomicU32::new(0x85c6c8);
+
+/// Takes the accent that somebody chose for the app. A dark one gets lighter,
+/// until its words can be read in a panel and what has played stands out along
+/// the time bar.
+pub fn set_accent(mut color: Color) {
+    while color.relative_contrast(CURRENT) < 5.5 {
+        let lighter = |channel: f32| channel + (1.0 - channel) * 0.1;
+        color = Color::from_rgb(
+            lighter(color.r),
+            lighter(color.g),
+            lighter(color.b),
+        );
+    }
+    let [r, g, b, _] = color.into_rgba8();
+    ACCENT.store(u32::from_be_bytes([0, r, g, b]), Ordering::Relaxed);
+}
+
+/// The accent of the app, light enough for words and lines over a film.
+pub fn accent() -> Color {
+    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    Color::from_rgb8(r, g, b)
 }
 
 pub(crate) fn accent_hover() -> iced::Color {
@@ -299,7 +322,7 @@ pub fn button_player_active(
             (0.01, 0.1, accent_hover())
         }
         button::Status::Hovered | button::Status::Pressed => {
-            (0.2, 0.6, brighten(accent_hover(), 0.1))
+            (0.16, 0.6, brighten(accent_hover(), 0.1))
         }
     };
     button::Style {
@@ -363,9 +386,7 @@ fn block(
     }
 }
 
-/// What has played, along the time bar.
-const PLAYED: Color = Color::from_rgb8(137, 221, 220);
-/// What is still to come.
+/// What is still to come, along the time bar.
 const REST: Color = Color {
     a: 0.33,
     ..Color::WHITE
@@ -375,18 +396,15 @@ pub fn slider_seek(
     _theme: &iced::Theme,
     status: slider::Status,
 ) -> slider::Style {
-    let (fill, size, width) = match status {
-        slider::Status::Active => (PLAYED, (8, 14.), 4.),
-        slider::Status::Hovered => {
-            (Color::from_rgb8(161, 236, 235), (10, 18.), 6.)
-        }
-        slider::Status::Dragged => {
-            (Color::from_rgb8(195, 248, 247), (12, 20.), 6.)
-        }
+    let (light, size, width) = match status {
+        slider::Status::Active => (0., (8, 14.), 4.),
+        slider::Status::Hovered => (0.06, (10, 18.), 6.),
+        slider::Status::Dragged => (0.14, (12, 20.), 6.),
     };
+    let played = brighten(accent_hover(), light);
     slider::Style {
         rail: slider::Rail {
-            backgrounds: (fill.into(), REST.into()),
+            backgrounds: (played.into(), REST.into()),
             width,
             border: Border::default(),
         },
@@ -427,7 +445,7 @@ pub fn slider_volume(
 pub fn progress(_theme: &iced::Theme) -> progress_bar::Style {
     progress_bar::Style {
         background: REST.into(),
-        bar: PLAYED.into(),
+        bar: accent_hover().into(),
         border: Border::default(),
     }
 }
@@ -513,7 +531,11 @@ pub fn text_input_dark(
         icon: Color::WHITE.scale_alpha(0.8),
         placeholder: OFF,
         value: if off { OFF } else { Color::WHITE },
-        selection: with_alpha(accent(), 0.35),
+        // White words can be read on it, however light the accent is.
+        selection: with_alpha(
+            accent(),
+            3.0 / accent().relative_contrast(Color::BLACK),
+        ),
     }
 }
 
@@ -575,14 +597,40 @@ mod tests {
             ("what plays now", button_player_active),
             ("the one that leads", button_play),
         ];
-        for (name, style) in styles {
-            for status in [Active, Hovered, Pressed, Disabled] {
-                let style = style(theme, status);
-                let ground = on(style.background, panel);
-                let contrast = style.text_color.relative_contrast(ground);
-                assert!(contrast >= 4.5, "{name}, {status:?}: {contrast}");
+        let sea = accent();
+        for chosen in [
+            Color::BLACK,
+            Color::from_rgb8(150, 12, 20),
+            Color::from_rgb8(27, 58, 107),
+            Color::from_rgb8(221, 0, 221),
+            Color::WHITE,
+            sea,
+        ] {
+            set_accent(chosen);
+            for (name, style) in styles {
+                for status in [Active, Hovered, Pressed, Disabled] {
+                    let style = style(theme, status);
+                    let ground = on(style.background, panel);
+                    let contrast = style.text_color.relative_contrast(ground);
+                    assert!(
+                        contrast >= 4.5,
+                        "{name}, {status:?}, {chosen}: {contrast}"
+                    );
+                }
+            }
+            let field = text_input_dark(theme, text_input::Status::Active);
+            let ground = on(Some(field.background), panel);
+            let marked = on(Some(field.selection.into()), ground);
+            assert!(field.value.relative_contrast(marked) >= 4.5, "{chosen}");
+            assert!(marked.relative_contrast(ground) >= 3.0, "{chosen}");
+            for ground in [panel, CURRENT] {
+                assert!(accent().relative_contrast(ground) >= 4.5, "{chosen}");
+                let rest = on(Some(REST.into()), ground);
+                let contrast = accent_hover().relative_contrast(rest);
+                assert!(contrast >= 1.4, "played, {chosen}: {contrast}");
             }
         }
+        assert_eq!(accent(), sea, "a light accent stays as it is");
         let plate = on(container_subtle(theme).background, panel);
         for words in [text_muted(theme), text_dim(theme)] {
             let words = on(words.color.map(Background::Color), plate);

@@ -14,14 +14,6 @@ use iced::Color;
 /// Approved F01/N01 focus accent; saved user preferences still override it.
 pub const DEFAULT_ACCENT: Color = Color::from_rgb8(133, 198, 200);
 
-/// Default accent glow color (with alpha for shadows)
-pub const DEFAULT_ACCENT_GLOW: Color = Color {
-    r: 133.0 / 255.0,
-    g: 198.0 / 255.0,
-    b: 200.0 / 255.0,
-    a: 0.3,
-};
-
 // =============================================================================
 // Atomic Accent Color Storage
 // =============================================================================
@@ -92,11 +84,6 @@ pub fn accent() -> Color {
     unpack_color(ACCENT_RGB.load(Ordering::Relaxed))
 }
 
-/// Reset the accent color to the default
-pub fn reset_accent() {
-    ACCENT_RGB.store(pack_color_const(DEFAULT_ACCENT), Ordering::Relaxed);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +125,6 @@ mod tests {
         assert!((result.b - custom.b).abs() < 0.01);
 
         // Reset for other tests
-        reset_accent();
+        set_accent(DEFAULT_ACCENT);
     }
 }

@@ -37,7 +37,7 @@ use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
     film_panel::{film_details, film_note, quality_scale},
     story::Action as StoryAction,
-    theme::{OFF, QUIET, container_film_note},
+    theme::{OFF, QUIET, accent, container_film_note},
     view::{
         playback_mouse_area, playback_status_overlay, playback_surface_status,
     },
@@ -1153,9 +1153,7 @@ fn overlay(
     let top_bar = container(
         row![
             column![
-                text(status)
-                    .size(14.0 * scale)
-                    .color(MediaServerTheme::ACCENT),
+                text(status).size(14.0 * scale).color(accent()),
                 container(text(title).size(28.0 * scale).color(Color::WHITE))
                     .max_height(68.0 * scale)
                     .clip(true),
@@ -1368,7 +1366,7 @@ fn overlay(
                 column![
                     text(action_label(state, &focused_id))
                         .size(22.0 * scale)
-                        .color(MediaServerTheme::ACCENT),
+                        .color(accent()),
                     text("Back hides · OK selects")
                         .size(15.0 * scale)
                         .color(MediaServerTheme::TEXT_SECONDARY),
@@ -1512,7 +1510,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             .or(reason)
             .unwrap_or_else(|| player.story.couch_description());
         let color = if player.story.status.is_some() || reason.is_some() {
-            MediaServerTheme::ACCENT
+            accent()
         } else {
             QUIET
         };
@@ -1621,7 +1619,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
                 ),
                 border: Border {
                     color: if focused {
-                        MediaServerTheme::ACCENT
+                        accent()
                     } else {
                         Color::TRANSPARENT
                     },
@@ -2246,7 +2244,7 @@ fn notification_style(_theme: &Theme) -> container::Style {
 
 fn progress_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(MediaServerTheme::ACCENT)),
+        background: Some(Background::Color(accent())),
         ..Default::default()
     }
 }
@@ -2268,7 +2266,7 @@ fn overlay_button_style(
 ) -> button::Style {
     let hovered =
         matches!(status, button::Status::Hovered | button::Status::Pressed);
-    let accent = MediaServerTheme::ACCENT;
+    let accent = accent();
     let primary = ferrex_player_playback::theme::button_play(_theme, status);
     let background = if focused {
         Color::from_rgb8(28, 54, 62)
@@ -2304,7 +2302,7 @@ fn overlay_button_style(
         },
         shadow: if focused {
             Shadow {
-                color: MediaServerTheme::ACCENT_GLOW,
+                color: accent.scale_alpha(0.3),
                 offset: Vector::new(0.0, 0.0),
                 blur_radius: 18.0,
             }

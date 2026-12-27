@@ -112,7 +112,6 @@ pub struct MediaServerTheme;
 impl MediaServerTheme {
     pub const BLACK: Color = Color::BLACK;
     pub const ACCENT: Color = crate::infra::theme::DEFAULT_ACCENT;
-    pub const ACCENT_GLOW: Color = crate::infra::theme::DEFAULT_ACCENT_GLOW;
 
     // Surfaces. The names are those of this app, the tones those of the kit.
     pub const BACKGROUND: Color = tone::CANVAS;
