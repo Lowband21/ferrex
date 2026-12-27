@@ -42,7 +42,9 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;28.2.13676358"
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Set up Rust for the presentation FFI
         uses: dtolnay/rust-toolchain@master
@@ -68,19 +70,70 @@ jobs:
       - name: Generate Kotlin FlatBuffers sources
         run: ./mobile/shared/codegen/generate-kotlin.sh
 
-      - name: Build, unit test, and lint Android variants
+      # The runner has 16 GB. One memory pool compiles at most two variants at a
+      # time, and every step below starts with an empty one.
+      - name: Fit Gradle into the runner's memory
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat >> ~/.gradle/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx10g -Dfile.encoding=UTF-8
+          org.gradle.workers.max=2
+          kotlin.compiler.execution.strategy=in-process
+          EOF
+          cat > ~/.gradle/init.d/test-memory.gradle <<'EOF'
+          allprojects { tasks.withType(Test).configureEach { maxHeapSize = '3g' } }
+          EOF
+
+      - name: Build the phone and TV apps
         working-directory: mobile/android
         run: >-
           ./gradlew
           :app:assembleMobileDebug
           :app:assembleTvDebug
+          :app:compileMobileDebugUnitTestSources
+          :app:compileTvDebugUnitTestSources
+          -Pferrex.rustBuild=direct
+          --no-daemon
+          --stacktrace
+
+      # The checks after the build do not hide each other's result.
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        working-directory: mobile/android
+        run: >-
+          ./gradlew
           :app:testMobileDebugUnitTest
           :app:testTvDebugUnitTest
+          -Pferrex.rustBuild=direct
+          --no-daemon
+          --continue
+
+      - name: Lint
+        if: ${{ !cancelled() }}
+        working-directory: mobile/android
+        run: >-
+          ./gradlew
           :app:lintMobileDebug
           :app:lintTvDebug
+          -Pferrex.rustBuild=direct
+          --no-daemon
+          --continue
+
+      - name: Shrink the phone's release build
+        if: ${{ !cancelled() }}
+        working-directory: mobile/android
+        run: >-
+          ./gradlew
           :app:minifyMobileReleaseWithR8
           -Pferrex.rustBuild=direct
           --no-daemon
           --stacktrace
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+
+      - name: Keep the reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports
+          path: mobile/android/*/build/reports
+          retention-days: 7
+          if-no-files-found: ignore
