@@ -11,6 +11,7 @@ Choose the [development guide](https://docs.ferrexmedia.org/developer/) for your
 | Server or console | [Run a local server](https://docs.ferrexmedia.org/developer/#run-the-server) · [Architecture](https://docs.ferrexmedia.org/developer/architecture/) |
 | Desktop player | [Native builds](../crates/ferrex-player/README.md) · [UI tests](https://docs.ferrexmedia.org/developer/ui-testing-workflow/) |
 | Mobile | [Android and TV](../mobile/android/README.md) · [iPhone](../mobile/ios/README.md) |
+| Public website | [Build and preview ferrexmedia.org](../crates/ferrex-site/README.md) |
 | Documentation | [Preview and check the site](../docs/README.md) |
 
 ## Before opening a pull request

@@ -71,6 +71,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  website:
+    name: Public website
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: moonrepo/setup-rust@v1
+        with:
+          components: rustfmt,clippy
+
+      - name: Build and check the static site
+        run: |
+          cargo fmt -p ferrex-site --check
+          cargo clippy --locked -p ferrex-site --all-targets -- -D warnings
+          cargo test --locked -p ferrex-site
+          bash crates/ferrex-site/pages/build.sh
+
+      - name: Check the exported pages in Chromium, WebKit and Firefox
+        run: |
+          python3 -m venv "$RUNNER_TEMP/site"
+          source "$RUNNER_TEMP/site/bin/activate"
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps
+          python crates/ferrex-site/trial.py
+
+      - name: Save the checked website
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferrex-site
+          path: crates/ferrex-site/dist/
+          if-no-files-found: error
+          retention-days: 7
+
   sqlx-enforcement:
     name: SQLx enforcement
     needs: changed

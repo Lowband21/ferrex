@@ -4041,6 +4041,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-site"
+version = "0.1.2-alpha"
+dependencies = [
+ "dioxus",
+ "dioxus-ssr",
+]
+
+[[package]]
 name = "ferrex-transcode"
 version = "0.1.2-alpha"
 dependencies = [

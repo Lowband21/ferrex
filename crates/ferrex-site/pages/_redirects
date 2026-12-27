@@ -1,0 +1,16 @@
+# Older help links and packaged clients used the website domain.
+/start https://docs.ferrexmedia.org/start/ 301
+/install https://docs.ferrexmedia.org/install/ 301
+/operator https://docs.ferrexmedia.org/operator/ 301
+/developer https://docs.ferrexmedia.org/developer/ 301
+/reference https://docs.ferrexmedia.org/reference/ 301
+/release https://docs.ferrexmedia.org/release/ 301
+/changelog.md https://docs.ferrexmedia.org/changelog.md 301
+/docs https://docs.ferrexmedia.org/ 301
+/start/* https://docs.ferrexmedia.org/start/:splat 301
+/install/* https://docs.ferrexmedia.org/install/:splat 301
+/operator/* https://docs.ferrexmedia.org/operator/:splat 301
+/developer/* https://docs.ferrexmedia.org/developer/:splat 301
+/reference/* https://docs.ferrexmedia.org/reference/:splat 301
+/release/* https://docs.ferrexmedia.org/release/:splat 301
+/docs/* https://docs.ferrexmedia.org/:splat 301

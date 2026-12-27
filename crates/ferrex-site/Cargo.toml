@@ -1,0 +1,15 @@
+[package]
+name = "ferrex-site"
+description = "Build the public Ferrex website"
+edition.workspace = true
+version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dioxus = { version = "0.7.9", default-features = false, features = ["minimal"] }
+dioxus-ssr = { version = "0.7.9", default-features = false }

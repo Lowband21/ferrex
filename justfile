@@ -220,6 +220,17 @@ default:
 dev: check fmt lint
     @echo "✅ All checks passed!"
 
+# Public website
+site-build:
+    cargo run --locked --quiet -p ferrex-site
+
+site-check: site-build
+    cargo test --locked -p ferrex-site
+    python3 crates/ferrex-site/check.py
+
+site-preview: site-build
+    python3 crates/ferrex-site/preview.py
+
 # Documentation site
 docs-install:
     {{ docs_pnpm }} install --frozen-lockfile
