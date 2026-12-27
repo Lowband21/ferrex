@@ -1,7 +1,7 @@
 //! The values in use and where each of them comes from.
 
 use crate::{
-    catalog::{self, Key, Setting},
+    catalog::{self, Applies, Key, Setting},
     value::{Typed, Value},
 };
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,14 @@ impl Settings {
         catalog::settings()
             .filter(|setting| self.value(setting) != other.value(setting))
             .collect()
+    }
+
+    /// The settings whose value only counts after the next start of a server
+    /// that `started` with these.
+    pub fn waiting(&self, started: &Self) -> Vec<&'static Setting> {
+        let mut changed = self.differences(started);
+        changed.retain(|setting| setting.applies == Applies::Restart);
+        changed
     }
 }
 

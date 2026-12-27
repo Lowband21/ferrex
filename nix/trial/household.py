@@ -13,6 +13,12 @@ def names(path, group):
     return sorted(one["name"] for one in ask("GET", path)[group])
 
 
+def waits():
+    """What the console says about changes that count after a restart."""
+    said = ask("POST", "/admin/health/look")["needs"]
+    return [one["detail"] for one in said if one["key"] == "settings:restart"]
+
+
 # The module keeps the key of the server in this folder.
 KEY = "/var/lib/ferrex/direct"
 REPORT = f"{KEY}/identity.status.json"
@@ -94,9 +100,12 @@ with subtest("A rebuild changes only what nobody has set in the console"):
     set_to("scanning.watch.every", "5m")
 
 with subtest("Devices reach it from away"):
+    assert not waits(), waits()
     set_to("remote.enabled", True)
+    assert len(waits()) == 1, "nobody knows that it is not in use yet"
     machine.succeed("systemctl restart ferrex-server")
     is_up()
+    assert not waits(), waits()
     known = identity()
 
 with subtest("A library, a person and a backup"):

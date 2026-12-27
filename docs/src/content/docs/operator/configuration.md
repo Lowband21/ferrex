@@ -12,7 +12,7 @@ For every key, accepted value, default and variable name, see the [settings refe
 
 ## Where configuration lives
 
-Ferrex keeps settings in `ferrex.toml` and secret values in `secrets.toml` in the [server folder](/operator/server-folder/). This is `/config` in a container and `/var/lib/ferrex` on NixOS. It picks up edits within seconds. Restart the service for values marked as requiring a restart.
+Ferrex keeps settings in `ferrex.toml` and secret values in `secrets.toml` in the [server folder](/operator/server-folder/). This is `/config` in a container and `/var/lib/ferrex` on NixOS. It picks up edits within seconds. Restart the service for values marked as requiring a restart. **Overview** lists changes that still wait for one.
 
 If an edit is invalid, check the console for the line number. Ferrex keeps the last usable value for that setting across restarts when available. Removing the setting from the file clears its override. If the entire file is unreadable, correct it before making further changes.
 

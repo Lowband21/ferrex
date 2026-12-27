@@ -299,8 +299,11 @@ fn explanation<'a>(
     let mut words = Column::new()
         .push(prose(kit, one.help.as_str(), Type::Small, Ink::Soft))
         .spacing(kit.px(space::SMALL));
-    let when = settings.when(one);
-    words = words.push(prose(kit, when, Type::Small, Ink::Dim));
+    let ink = match settings.is_waiting(one) {
+        true => Ink::Attention,
+        false => Ink::Dim,
+    };
+    words = words.push(prose(kit, settings.when(one), Type::Small, ink));
     if settings.changed_elsewhere(&one.key) {
         let words_ = "Somebody else changed it in the meantime.";
         words = words.push(prose(kit, words_, Type::Small, Ink::Attention));

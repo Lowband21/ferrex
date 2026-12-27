@@ -260,8 +260,7 @@ impl SettingsView {
         problems: Vec<Problem>,
         folder: String,
     ) -> Self {
-        let waiting = started.differences(settings).into_iter();
-        let waiting = waiting.filter(|one| one.applies == Applies::Restart);
+        let waiting = settings.waiting(started).into_iter();
         let by = &settings.declared().by;
         Self {
             revision,

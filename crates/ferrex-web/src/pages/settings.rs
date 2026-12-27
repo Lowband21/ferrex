@@ -289,11 +289,15 @@ fn explanation(bench: Bench, one: &SettingView) -> Element {
         let back = action(word).sign("corner-down-left");
         footer(bench, [back.on_press(Message::Unset(one.key.clone()))])
     });
+    let tone = match settings.is_waiting(one) {
+        true => "warn",
+        false => "dim",
+    };
     rsx! {
         {bar(&one.title, "", vec![])}
         div { class: "scroll",
             p { class: "help", "{one.help}" }
-            p { class: "help dim", "{settings.when(one)}" }
+            p { class: "help {tone}", "{settings.when(one)}" }
             if settings.changed_elsewhere(&one.key) {
                 p { class: "help warn",
                     "Somebody else changed it in the meantime."

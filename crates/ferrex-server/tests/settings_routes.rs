@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use console::{Console, data};
 use ferrex_console::health::HEALTH;
 use ferrex_model::playback::conversion::ConversionLimits;
-use ferrex_server::infra::{config::store::Store, settings::moved};
+use ferrex_server::infra::{config::store::Store, needs, settings::moved};
 use ferrex_settings::{
     catalog::{network::ADDRESS, scanning::WATCH_EVERY},
     wire::{self, CheckAnswer, HistoryEntry, SettingsView},
@@ -13,6 +13,7 @@ use ferrex_settings::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{path::PathBuf, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 mod common;
 #[path = "fixtures/console.rs"]
@@ -58,6 +59,14 @@ async fn a_change_is_checked_saved_and_undone(pool: PgPool) -> Result<()> {
     let after: SettingsView = data(body);
     assert_eq!(setting(&after, EVERY).value, Some("5m".into()));
     assert_eq!(after.waiting, [EVERY], "the scanner reads it at its start");
+    let (needs, stop) = (console.state.needs(), CancellationToken::new());
+    tokio::spawn(needs::watch(console.state.clone(), stop.clone()));
+    let is_told = async || {
+        needs.look_again().await;
+        let mut all = needs.list(|_| true).into_iter();
+        all.any(|one| one.key == "settings:restart")
+    };
+    assert!(is_told().await, "the new value is not in use yet");
     // Someone who still looks at the older values is told so.
     let (status, _) = console.change(right).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -75,6 +84,8 @@ async fn a_change_is_checked_saved_and_undone(pool: PgPool) -> Result<()> {
     let undone: SettingsView = data(undone.json());
     assert_eq!(setting(&undone, EVERY).set, None);
     assert!(undone.waiting.is_empty());
+    assert!(!is_told().await);
+    stop.cancel();
     Ok(())
 }
 

@@ -110,8 +110,19 @@ impl SettingsDesk {
             && setting.shape != Shape::Unknown
     }
 
+    /// Whether the server still goes on with an older value.
+    pub fn is_waiting(&self, setting: &SettingView) -> bool {
+        let mut all = self.view.iter().flat_map(|view| &view.waiting);
+        all.any(|key| *key == setting.key)
+    }
+
     /// When a change of it counts, or why the account cannot make one.
     pub fn when(&self, setting: &SettingView) -> String {
+        if self.is_waiting(setting) {
+            return "It was changed. The server uses the new value after its \
+                    next restart."
+                .into();
+        }
         if self.read_only {
             let help = access::help(Method::Put, SETTINGS);
             return format!("Your account may not change it. {help}");
@@ -995,6 +1006,22 @@ mod tests {
         assert_eq!(desk.bar(), None);
         assert_eq!(desk.source("folders.media"), "Locked by NixOS");
         assert_eq!(desk.source("conversion.ffmpeg"), "Only on the machine");
+    }
+
+    #[test]
+    fn a_value_that_is_not_in_use_yet_says_so() {
+        let mut desk = desk();
+        let said = |desk: &SettingsDesk| {
+            let every = desk.setting(EVERY).unwrap();
+            (desk.is_waiting(every), desk.when(every))
+        };
+        let (is_waiting, when) = said(&desk);
+        assert!(!is_waiting && when.starts_with("A change"), "{when}");
+        let mut changed = view(&[(EVERY, "5m".into())], 2);
+        changed.waiting = vec![EVERY.into()];
+        desk.show(changed);
+        let (is_waiting, when) = said(&desk);
+        assert!(is_waiting && when.starts_with("It was changed."), "{when}");
     }
 
     #[test]

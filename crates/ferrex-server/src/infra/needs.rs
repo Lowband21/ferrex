@@ -32,7 +32,7 @@ use ferrex_core::{
     types::{Library, LibraryId},
 };
 use ferrex_settings::{
-    Problem, Setting,
+    Problem, Setting, Settings,
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
@@ -352,7 +352,48 @@ fn lost_with_the_container(home: &Path) -> Found {
 
 fn settings(state: &AppState) -> Vec<Found> {
     let problems = state.settings_store().problems().into_iter();
-    problems.map(misread).collect()
+    let waiting = not_in_use(&state.config().settings, &state.settings());
+    problems.map(misread).chain(waiting).collect()
+}
+
+/// What was changed since the start and only counts after the next one.
+fn not_in_use(started: &Settings, now: &Settings) -> Option<Found> {
+    let waiting = now.waiting(started);
+    let titles: Vec<_> = waiting.iter().map(|one| one.title).collect();
+    let (title, detail) = match titles[..] {
+        [] => return None,
+        [one] => (
+            "A changed setting waits for a restart".into(),
+            format!(
+                "{one} counts after the next restart. Until then the server \
+                 goes on with the old value."
+            ),
+        ),
+        [first, second, ref more @ ..] => {
+            let names = match more {
+                [] => format!("{first} and {second}"),
+                [third] => format!("{first}, {second} and {third}"),
+                _ => format!("{first}, {second} and {} more", more.len()),
+            };
+            (
+                format!("{} changed settings wait for a restart", titles.len()),
+                format!(
+                    "{names} count after the next restart. Until then the \
+                     server goes on with the old values."
+                ),
+            )
+        }
+    };
+    Some(Found {
+        key: "settings:restart".into(),
+        weight: Weight::Notice,
+        title,
+        detail,
+        remedy: Some(Remedy::OpenSetting {
+            key: waiting[0].key.into(),
+        }),
+        unnamed: None,
+    })
 }
 
 /// A setting that cannot be used.
@@ -941,6 +982,54 @@ mod tests {
             misread(Problem { place, message }).key
         };
         assert_ne!(key("FERREX__A"), key("FERREX__B"));
+    }
+
+    #[test]
+    fn what_waits_for_a_restart_is_told_until_then() {
+        use ferrex_settings::{
+            Layer, Value,
+            catalog::{metadata, network, scanning},
+        };
+        let with = |all: &[(&'static Setting, &str)]| {
+            let mut set = Layer::default();
+            for (setting, value) in all {
+                let value = setting.kind.check(&Value::Text((*value).into()));
+                set.set(setting, Some(value.unwrap()));
+            }
+            Settings::default().with_set(set)
+        };
+        let started = with(&[(network::LISTEN.setting(), "127.0.0.1")]);
+        let told = |now: &Settings| {
+            let found = not_in_use(&started, now)?;
+            assert_eq!(found.key, "settings:restart");
+            assert_eq!(found.weight, Weight::Notice);
+            Some((found.title, found.detail, found.remedy))
+        };
+        assert_eq!(told(&started), None);
+
+        let mut all = vec![
+            (network::LISTEN.setting(), "127.0.0.1"),
+            (metadata::LANGUAGE.setting(), "de-DE"),
+        ];
+        assert_eq!(told(&with(&all)), None, "a language counts at once");
+        all.push((scanning::WATCH_EVERY.setting(), "5m"));
+        let one = (
+            "A changed setting waits for a restart".to_owned(),
+            "Time between checks counts after the next restart. Until then \
+             the server goes on with the old value."
+                .to_owned(),
+            Some(Remedy::OpenSetting {
+                key: "scanning.watch.every".into(),
+            }),
+        );
+        assert_eq!(told(&with(&all)), Some(one));
+        // What was set at the start counts as well once it is taken back.
+        let (title, detail, _) = told(&with(&all[1..])).unwrap();
+        assert_eq!(title, "2 changed settings wait for a restart");
+        assert!(
+            detail.starts_with("Time between checks and Listen on count"),
+            "{detail}"
+        );
     }
 
     #[test]
