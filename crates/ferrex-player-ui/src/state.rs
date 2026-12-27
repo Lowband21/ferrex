@@ -272,14 +272,9 @@ impl State {
             &server_url,
             PlayerDiskImageCacheLimits::defaults(),
         ) {
-            Ok(cache) => {
-                let cache = Arc::new(cache);
-                // The first index walk and evictions run on the runtime, not
-                // before the first frame. Every construction (startup and
-                // endpoint replacement) goes through this State factory.
-                cache.spawn_initial_cleanup();
-                Some(cache)
-            }
+            // Its first index walk and evictions wait for the limits that
+            // somebody chose, and run once the settings are open.
+            Ok(cache) => Some(Arc::new(cache)),
             Err(e) => {
                 log::warn!(
                     "Failed to initialize disk image cache; continuing without it: {e}"

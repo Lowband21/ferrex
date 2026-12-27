@@ -182,10 +182,6 @@ pub static FINE: [(&str, &str, &[Tuning]); 5] = [
                 scroll_decay_tau_ms: u64, 1.0, 50.0..=500.0, 10.0,
                 "ms", "Coasting", "How long it rolls on after the key.",
             ),
-            tuning!(
-                scroll_debounce_ms: u64, 1.0, 10.0..=200.0, 5.0,
-                "ms", "Counts as still", "After no movement for this long.",
-            ),
         ],
     ),
     (
@@ -238,13 +234,9 @@ pub static FINE: [(&str, &str, &[Tuning]); 5] = [
         ],
     ),
     (
-        "Fading and moving",
-        "Reduce poster motion turns most of it off",
+        "Fading in",
+        "Reduce poster motion turns it off",
         &[
-            tuning!(
-                animation_default_duration_ms: u64, 1.0, 50.0..=1000.0, 10.0,
-                "ms", "Changes", "How long most of them take on screen.",
-            ),
             tuning!(
                 animation_texture_fade_initial_ms: u64, 1.0, 0.0..=500.0,
                 10.0, "ms", "First posters", "How long they take to appear.",
@@ -259,14 +251,6 @@ pub static FINE: [(&str, &str, &[Tuning]); 5] = [
         "Loading ahead",
         "More of it needs more memory",
         &[
-            tuning!(
-                prefetch_rows_above: usize, 1.0, 0.0..=10.0, 1.0,
-                "rows", "Above a grid", "Posters that are ready before you scroll.",
-            ),
-            tuning!(
-                prefetch_rows_below: usize, 1.0, 0.0..=10.0, 1.0,
-                "rows", "Below a grid", "Posters that are ready before you scroll.",
-            ),
             tuning!(
                 carousel_prefetch_items: usize, 1.0, 1.0..=20.0, 1.0,
                 "titles", "Beside a row", "Posters that load right away.",

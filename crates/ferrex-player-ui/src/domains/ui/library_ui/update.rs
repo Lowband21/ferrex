@@ -189,7 +189,7 @@ pub fn update_library_ui(
                         },
                     ));
                 }
-                let prefetch_rows = state.runtime_config.prefetch_rows_above();
+                let prefetch_rows = layout::virtual_grid::PREFETCH_ROWS_ABOVE;
                 let pr = lib_state.grid_state.get_preload_range(prefetch_rows);
                 let mut prefetch_ids: Vec<uuid::Uuid> = Vec::new();
                 if let Some(slice) = lib_state.cached_index_ids.get(pr) {
@@ -290,7 +290,7 @@ pub fn update_library_ui(
                         },
                     ));
                 }
-                let prefetch_rows = state.runtime_config.prefetch_rows_above();
+                let prefetch_rows = layout::virtual_grid::PREFETCH_ROWS_ABOVE;
                 let pr = lib_state.grid_state.get_preload_range(prefetch_rows);
                 let mut prefetch_ids: Vec<uuid::Uuid> = Vec::new();
                 if let Some(slice) = lib_state.cached_index_ids.get(pr) {
@@ -421,7 +421,7 @@ pub fn update_library_ui(
                         ));
                     }
                     let prefetch_rows =
-                        state.runtime_config.prefetch_rows_above();
+                        layout::virtual_grid::PREFETCH_ROWS_ABOVE;
                     let pr =
                         lib_state.grid_state.get_preload_range(prefetch_rows);
                     let mut prefetch_ids: Vec<uuid::Uuid> = Vec::new();

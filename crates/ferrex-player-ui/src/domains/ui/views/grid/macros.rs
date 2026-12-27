@@ -41,22 +41,6 @@ macro_rules! virtual_reference_grid {
             ))]
             profiling::scope!("View::Grid::Total");
 
-            // let is_scrolling = if let Some(last_scroll) = state.domains.ui.state.last_scroll_time {
-            //     let elapsed = last_scroll.elapsed();
-            //     elapsed < std::time::Duration::from_millis(
-            //         $crate::infra::constants::performance_config::scrolling::SCROLL_STOP_DEBOUNCE_MS
-            //     )
-            // } else {
-            //     false
-            // };
-
-            /*
-            log::trace!("{}: rendering {} items (scroll={})",
-                      $profiler_label, items.len(), is_scrolling);
-            if !items.is_empty() {
-                log::trace!("First item in grid");
-            } */
-
             use $crate::infra::constants::grid;
 
             // Don't add spacing here since ROW_HEIGHT already includes spacing

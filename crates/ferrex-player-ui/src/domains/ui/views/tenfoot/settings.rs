@@ -132,26 +132,6 @@ fn actions(state: &State) -> Vec<Action> {
         }
     }
     push(
-        "subtitles-smaller",
-        format!(
-            "Smaller subtitles · {:.0}%",
-            playback.subtitle_font_scale * 100.0
-        ),
-        preference(PlaybackMessage::SetSubtitleFontScale(
-            (playback.subtitle_font_scale - 0.1).clamp(0.5, 2.0),
-        )),
-    );
-    push(
-        "subtitles-larger",
-        format!(
-            "Larger subtitles · {:.0}%",
-            playback.subtitle_font_scale * 100.0
-        ),
-        preference(PlaybackMessage::SetSubtitleFontScale(
-            (playback.subtitle_font_scale + 0.1).clamp(0.5, 2.0),
-        )),
-    );
-    push(
         "autoplay",
         format!(
             "Play next episode · {}",

@@ -127,7 +127,8 @@ pub fn handle_window_resized(state: &mut State, size: Size) -> Task<UiMessage> {
             }));
         }
 
-        let prefetch_rows = state.runtime_config.prefetch_rows_above();
+        let prefetch_rows =
+            crate::infra::constants::layout::virtual_grid::PREFETCH_ROWS_ABOVE;
         let pr = lib_state.grid_state.get_preload_range(prefetch_rows);
         let mut prefetch_ids: Vec<uuid::Uuid> = Vec::new();
         if let Some(slice) = lib_state.cached_index_ids.get(pr) {

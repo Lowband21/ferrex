@@ -80,15 +80,12 @@ impl IndexedUsageBytes {
 
 /// What the construction-time eviction pass would have seen, kept until the
 /// deferred first pass runs so that pass decides exactly as it did when it ran
-/// synchronously inside construction.
+/// synchronously inside construction. The limits are not part of it: the pass
+/// uses those in force when it runs, which are the ones that somebody chose.
 #[derive(Debug)]
 struct InitialPassInputs {
     /// Wall-clock time at construction; TTL ages are measured against it.
     now_ms: u64,
-    /// Limits in force at construction (a later `set_limits_and_enforce`
-    /// schedules its own pass, as before).
-    ttl_ms: u64,
-    max_bytes: u64,
     /// Second, untouched load of the persisted access index. Reads served
     /// before the first pass touch the live index, which must not rescue an
     /// entry the construction-time pass would already have evicted.
@@ -161,7 +158,7 @@ impl PlayerDiskImageCache {
 
         // Construction stays cheap: no cacache index walk (one SHA-256 per
         // key) and no evictions here. Callers run the first pass off the UI
-        // thread via `spawn_initial_cleanup`; it scores entries against the
+        // thread via `set_limits_and_enforce`; it scores entries against the
         // construction-time inputs captured below, so its eviction outcome is
         // the one this constructor used to produce synchronously.
         //
@@ -178,8 +175,6 @@ impl PlayerDiskImageCache {
             AccessIndex::load_or_default(access_index_path.clone(), now_ms);
         let initial_pass = InitialPassInputs {
             now_ms,
-            ttl_ms: limits.ttl.as_millis().min(u128::from(u64::MAX)) as u64,
-            max_bytes: limits.max_bytes.as_bytes(),
             access_index: AccessIndex::load_or_default(
                 access_index_path,
                 now_ms,
@@ -216,6 +211,14 @@ impl PlayerDiskImageCache {
         self.blob_store.root()
     }
 
+    #[cfg(test)]
+    pub(crate) fn limits(&self) -> (ByteSize, Duration) {
+        (
+            ByteSize::from_bytes(self.max_bytes.load(Ordering::Relaxed)),
+            Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed)),
+        )
+    }
+
     pub fn set_limits(&self, limits: PlayerDiskImageCacheLimits) {
         self.max_bytes
             .store(limits.max_bytes.as_bytes(), Ordering::SeqCst);
@@ -236,28 +239,20 @@ impl PlayerDiskImageCache {
         );
     }
 
-    pub fn set_limits_and_enforce(
-        self: &Arc<Self>,
-        limits: PlayerDiskImageCacheLimits,
-    ) {
-        self.set_limits(limits);
-        self.spawn_cleanup();
-    }
-
-    /// Run the first TTL/size eviction pass, which also establishes the
-    /// absolute indexed usage, on the current Tokio runtime. Call it once
-    /// after construction.
+    /// Run a TTL/size eviction pass with new limits on the current Tokio
+    /// runtime. Call it after construction too, once the chosen limits are
+    /// known: the first pass also establishes the absolute indexed usage.
     ///
     /// Whichever [`Self::cleanup_once`] runs first performs that pass with
     /// the construction-time semantics and logs of the former synchronous
     /// pass (per-key `init eviction failed` warnings, no summary line, no
     /// cleanup stats). Without a runtime (plain unit tests) the spawn is
     /// skipped silently; the periodic cleanup subscription is the backstop.
-    pub fn spawn_initial_cleanup(self: &Arc<Self>) {
-        self.spawn_cleanup();
-    }
-
-    fn spawn_cleanup(self: &Arc<Self>) {
+    pub fn set_limits_and_enforce(
+        self: &Arc<Self>,
+        limits: PlayerDiskImageCacheLimits,
+    ) {
+        self.set_limits(limits);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let cache = Arc::clone(self);
             handle.spawn(async move {
@@ -417,10 +412,10 @@ impl PlayerDiskImageCache {
     async fn initial_pass_locked(&self, initial: InitialPassInputs) {
         let InitialPassInputs {
             now_ms,
-            ttl_ms,
-            max_bytes,
             access_index: frozen_index,
         } = initial;
+        let ttl_ms = self.ttl_ms.load(Ordering::Relaxed);
+        let max_bytes = self.max_bytes.load(Ordering::Relaxed);
 
         let root = self.root().as_path().to_path_buf();
         let root_for_ls = root.clone();
@@ -1048,6 +1043,24 @@ mod tests {
         cache2.cleanup_once().await;
         assert_eq!(cache2.stats_snapshot().cleanup_runs, 1);
         assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 1000);
+    }
+
+    #[tokio::test]
+    async fn the_first_pass_keeps_what_somebody_gave_more_room() {
+        let dir = tempdir().unwrap();
+        let root = ImageCacheRoot::new(dir.path().join("images"));
+        let limits = unbounded_limits();
+        let requests = seed_entries(&root, &limits, &[500, 700]).await;
+
+        let mut usual = limits.clone();
+        usual.max_bytes = crate::infra::units::ByteSize::from_bytes(600);
+        let cache = PlayerDiskImageCache::try_new_for_root(root.clone(), usual)
+            .unwrap();
+        cache.set_limits(limits);
+        cache.cleanup_once().await;
+        for request in &requests {
+            assert!(present(&root, request).await);
+        }
     }
 
     #[tokio::test]

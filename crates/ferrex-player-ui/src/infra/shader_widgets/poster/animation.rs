@@ -52,7 +52,6 @@ pub fn get_hover_scale_down_delay_ms() -> u64 {
 /// Created from RuntimeConfig at the view layer, passed explicitly to avoid global state.
 #[derive(Debug, Clone, Copy)]
 pub struct AnimationConfig {
-    pub default_duration_ms: u64,
     pub texture_fade_initial_ms: u64,
     pub texture_fade_ms: u64,
     pub hover_scale: f32,
@@ -64,7 +63,6 @@ impl Default for AnimationConfig {
     fn default() -> Self {
         use crate::infra::constants::layout::animation;
         Self {
-            default_duration_ms: animation::DEFAULT_DURATION_MS,
             texture_fade_initial_ms:
                 animation::TEXTURE_FADE_INITIAL_DURATION_MS,
             texture_fade_ms: animation::TEXTURE_FADE_DURATION_MS,
@@ -241,19 +239,15 @@ impl PosterAnimationType {
         }
     }
 
-    /// Create flip animation with explicit config
-    pub fn flip_with(config: &AnimationConfig) -> Self {
+    /// Create flip animation with standard timings
+    pub fn flip() -> Self {
+        use crate::infra::constants::layout::animation::DEFAULT_DURATION_MS;
         PosterAnimationType::Flip {
-            total_duration: Duration::from_millis(config.default_duration_ms),
+            total_duration: Duration::from_millis(DEFAULT_DURATION_MS),
             rise_end: 0.10,
             emerge_end: 0.20,
             flip_end: 0.80,
         }
-    }
-
-    /// Create default flip animation with standard timings
-    pub fn flip() -> Self {
-        Self::flip_with(&AnimationConfig::default())
     }
 
     pub fn effective_duration(&self) -> Duration {
@@ -315,7 +309,7 @@ impl AnimationBehavior {
     /// Convenience for highlighting media on first view: flip once, then fade as normal.
     pub fn flip_then_fade_with(config: &AnimationConfig) -> Self {
         Self::first_then(
-            PosterAnimationType::flip_with(config),
+            PosterAnimationType::flip(),
             PosterAnimationType::Fade {
                 duration: Duration::from_millis(config.texture_fade_ms),
             },

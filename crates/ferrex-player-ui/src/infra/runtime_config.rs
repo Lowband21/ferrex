@@ -68,8 +68,6 @@ impl std::fmt::Display for EasingKind {
 #[serde(default)]
 pub struct RuntimeConfig {
     // ========== GRID SCROLLING ==========
-    /// Debounce before considering scroll stopped (ms)
-    pub scroll_debounce_ms: Option<u64>,
     /// Base rows per second at start of hold
     pub scroll_base_velocity: Option<f32>,
     /// Maximum rows per second
@@ -116,18 +114,12 @@ pub struct RuntimeConfig {
     pub animation_hover_transition_ms: Option<u64>,
     /// Delay before scaling down after hover ends (ms)
     pub animation_hover_scale_down_delay_ms: Option<u64>,
-    /// Default animation duration (ms)
-    pub animation_default_duration_ms: Option<u64>,
     /// Initial texture fade duration (ms)
     pub animation_texture_fade_initial_ms: Option<u64>,
     /// Texture fade duration (ms)
     pub animation_texture_fade_ms: Option<u64>,
 
     // ========== LOADING AHEAD ==========
-    /// Prefetch rows above viewport
-    pub prefetch_rows_above: Option<usize>,
-    /// Prefetch rows below viewport
-    pub prefetch_rows_below: Option<usize>,
     /// Carousel prefetch items
     pub carousel_prefetch_items: Option<usize>,
     /// Carousel background items
@@ -162,11 +154,6 @@ impl RuntimeConfig {
     }
 
     // ========== GRID SCROLLING ACCESSORS ==========
-
-    pub fn scroll_debounce_ms(&self) -> u64 {
-        self.scroll_debounce_ms
-            .unwrap_or(performance_config::scrolling::SCROLL_STOP_DEBOUNCE_MS)
-    }
 
     pub fn scroll_base_velocity(&self) -> f32 {
         self.scroll_base_velocity
@@ -276,11 +263,6 @@ impl RuntimeConfig {
             .unwrap_or(animation::HOVER_SCALE_DOWN_DELAY_MS)
     }
 
-    pub fn animation_default_duration_ms(&self) -> u64 {
-        self.animation_default_duration_ms
-            .unwrap_or(animation::DEFAULT_DURATION_MS)
-    }
-
     pub fn animation_texture_fade_initial_ms(&self) -> u64 {
         self.animation_texture_fade_initial_ms
             .unwrap_or(animation::TEXTURE_FADE_INITIAL_MS)
@@ -297,7 +279,6 @@ impl RuntimeConfig {
         &self,
     ) -> crate::infra::shader_widgets::poster::animation::AnimationConfig {
         crate::infra::shader_widgets::poster::animation::AnimationConfig {
-            default_duration_ms: self.animation_default_duration_ms(),
             texture_fade_initial_ms: self.animation_texture_fade_initial_ms(),
             texture_fade_ms: self.animation_texture_fade_ms(),
             hover_scale: self.animation_hover_scale(),
@@ -308,16 +289,6 @@ impl RuntimeConfig {
     }
 
     // ========== LOADING AHEAD ACCESSORS ==========
-
-    pub fn prefetch_rows_above(&self) -> usize {
-        self.prefetch_rows_above
-            .unwrap_or(virtual_grid::PREFETCH_ROWS_ABOVE)
-    }
-
-    pub fn prefetch_rows_below(&self) -> usize {
-        self.prefetch_rows_below
-            .unwrap_or(virtual_grid::PREFETCH_ROWS_BELOW)
-    }
 
     pub fn carousel_prefetch_items(&self) -> usize {
         self.carousel_prefetch_items

@@ -3,7 +3,9 @@ use super::sections::{
     display::DisplayState, playback::PlaybackState, theme::ThemeState,
 };
 use crate::{
-    infra::{panes, runtime_config::RuntimeConfig},
+    infra::{
+        cache::PlayerDiskImageCacheLimits, panes, runtime_config::RuntimeConfig,
+    },
     state::State,
 };
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,21 @@ pub fn use_default_store(state: &mut State) {
 pub fn open(state: &mut State, folder: Option<PathBuf>) {
     state.domains.settings.folder = folder;
     restore(state);
+    limit_caches(state);
+}
+/// Limits the caches of pictures as somebody chose it. Less than before throws
+/// pictures away.
+pub(crate) fn limit_caches(state: &State) {
+    let config = &state.runtime_config;
+    let ram = config.image_cache_ram_max_bytes();
+    state.image_service.set_ram_max_bytes(ram);
+    if let Some(cache) = &state.disk_image_cache {
+        cache.set_limits_and_enforce(PlayerDiskImageCacheLimits {
+            max_bytes: config.image_cache_disk_max_bytes(),
+            ttl: config.image_cache_disk_ttl(),
+            ..PlayerDiskImageCacheLimits::defaults()
+        });
+    }
 }
 pub fn save(state: &State) -> Result<(), String> {
     let settings = &state.domains.settings;
@@ -166,8 +183,6 @@ fn normalize(p: &mut Preferences) {
     d.grid_poster_gap = d.grid_poster_gap.clamp(0., 100.);
     d.scrollbar_scroller_min_length_px =
         d.scrollbar_scroller_min_length_px.clamp(2., 120.);
-    let b = &mut p.playback;
-    b.subtitle_font_scale = b.subtitle_font_scale.clamp(0.5, 2.);
     // Runtime overrides use the same valid envelope as their visible controls.
     let r = &mut p.runtime;
     macro_rules! bound {
@@ -175,7 +190,6 @@ fn normalize(p: &mut Preferences) {
             r.$field = r.$field.map(|v| v.clamp($min, $max));
         };
     }
-    bound!(scroll_debounce_ms, 5, 200);
     bound!(scroll_base_velocity, 0.1, 20.);
     bound!(scroll_max_velocity, 1., 20.);
     bound!(scroll_decay_tau_ms, 50, 5000);
@@ -193,11 +207,8 @@ fn normalize(p: &mut Preferences) {
     bound!(animation_hover_scale, 1., 1.2);
     bound!(animation_hover_transition_ms, 50, 500);
     bound!(animation_hover_scale_down_delay_ms, 0, 500);
-    bound!(animation_default_duration_ms, 0, 5000);
     bound!(animation_texture_fade_initial_ms, 0, 5000);
     bound!(animation_texture_fade_ms, 0, 5000);
-    bound!(prefetch_rows_above, 0, 10);
-    bound!(prefetch_rows_below, 0, 10);
     bound!(carousel_prefetch_items, 0, 128);
     bound!(carousel_background_items, 0, 128);
     bound!(keep_alive_ms, 1000, 300000);
@@ -210,6 +221,13 @@ fn normalize(p: &mut Preferences) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        domains::settings::tuning::CACHES,
+        infra::{cache::PlayerDiskImageCache, units::ByteSize},
+    };
+    use ferrex_core::infra::cache::ImageCacheRoot;
+    use std::sync::Arc;
+
     #[tokio::test]
     async fn settings_come_back_from_their_folder_and_from_no_other() {
         let start = || State::new("http://127.0.0.1:9".into());
@@ -224,6 +242,30 @@ mod tests {
         assert_ne!(second.domains.settings.display.grid_poster_gap, 37.);
         open(&mut second, Some(folder.clone()));
         assert_eq!(second.domains.settings.display.grid_poster_gap, 37.);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[tokio::test]
+    async fn the_caches_keep_their_limits_after_the_next_start() {
+        let start = || State::new("http://127.0.0.1:9".into());
+        let mut first = start();
+        let folder = first.domains.settings.folder.clone().unwrap();
+        for (cache, amount) in CACHES.iter().zip([0.5, 20.0, 90.0]) {
+            cache.set(&mut first.runtime_config, Some(amount));
+        }
+        save(&first).unwrap();
+
+        let mut second = start();
+        let root = ImageCacheRoot::new(folder.join("images"));
+        let usual = PlayerDiskImageCacheLimits::defaults();
+        let disk = PlayerDiskImageCache::try_new_for_root(root, usual);
+        second.disk_image_cache = Some(Arc::new(disk.unwrap()));
+        open(&mut second, Some(folder.clone()));
+        let config = &first.runtime_config;
+        let ram = ByteSize::from_bytes(second.image_service.ram_max_bytes());
+        assert_eq!(ram, config.image_cache_ram_max_bytes());
+        let (room, time) = second.disk_image_cache.as_ref().unwrap().limits();
+        assert_eq!(room, config.image_cache_disk_max_bytes());
+        assert_eq!(time, config.image_cache_disk_ttl());
         std::fs::remove_dir_all(folder).unwrap();
     }
     #[test]
@@ -248,14 +290,14 @@ mod tests {
     fn story_card_visibility_is_a_local_preference_with_no_dialogue_or_enrollment()
      {
         let mut settings =
-            decode(br#"{"playback":{"subtitle_font_scale":1.5}}"#).unwrap();
+            decode(br#"{"playback":{"auto_play_next":false}}"#).unwrap();
         assert!(!settings.playback.hide_story_on_pause);
         let before = serde_json::to_value(&settings).unwrap();
         settings.playback.hide_story_on_pause = true;
         let mut saved =
             decode(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert!(saved.playback.hide_story_on_pause);
-        assert_eq!(saved.playback.subtitle_font_scale, 1.5);
+        assert!(!saved.playback.auto_play_next);
         saved.playback.hide_story_on_pause = false;
         assert_eq!(serde_json::to_value(&saved).unwrap(), before);
     }
@@ -273,7 +315,15 @@ mod tests {
             "playback": {
                 "resume_behavior": "Ask",
                 "seek_forward_coarse": 30.0,
-                "skip_intro_duration": 0
+                "skip_intro_duration": 0,
+                "subtitle_font_scale": 1.5
+            },
+            "runtime": {
+                "scroll_debounce_ms": 40,
+                "animation_default_duration_ms": 300,
+                "prefetch_rows_above": 2,
+                "prefetch_rows_below": 5,
+                "keep_alive_ms": 9000
             },
             "theme": {
                 "accent_color": {
@@ -292,8 +342,18 @@ mod tests {
             read.display.library_poster_quality,
             ferrex_model::PosterSize::W342
         );
+        assert_eq!(read.runtime.keep_alive_ms, Some(9000));
         let written = serde_json::to_string(&read).unwrap();
-        for gone in ["corner_radius", "harmony", "resume", "performance"] {
+        for gone in [
+            "corner_radius",
+            "harmony",
+            "resume",
+            "performance",
+            "subtitle",
+            "debounce",
+            "default_duration",
+            "prefetch_rows",
+        ] {
             assert!(!written.contains(gone), "{gone}");
         }
     }

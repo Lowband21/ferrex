@@ -183,9 +183,6 @@ fn reduce_playback(
         PlaybackMessage::SetAutoPlayNext(enabled) => {
             playback.auto_play_next = enabled
         }
-        PlaybackMessage::SetSubtitleFontScale(scale) => {
-            playback.subtitle_font_scale = scale.clamp(0.5, 2.0);
-        }
     }
 
     SettingsUpdate::none()

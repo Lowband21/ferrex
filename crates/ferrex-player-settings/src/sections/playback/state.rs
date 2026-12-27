@@ -9,8 +9,6 @@ pub struct PlaybackState {
     /// This device only. Hiding the pause card never changes account history.
     #[serde(default)]
     pub hide_story_on_pause: bool,
-    /// How large subtitles are, from 0.5 to 2.
-    pub subtitle_font_scale: f32,
 }
 
 impl Default for PlaybackState {
@@ -18,7 +16,6 @@ impl Default for PlaybackState {
         Self {
             auto_play_next: true,
             hide_story_on_pause: false,
-            subtitle_font_scale: 1.0,
         }
     }
 }

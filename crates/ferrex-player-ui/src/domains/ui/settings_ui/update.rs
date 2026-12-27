@@ -1,7 +1,6 @@
 use ferrex_core::player_prelude::UserScale;
 use iced::Task;
 
-use crate::infra::cache::PlayerDiskImageCacheLimits;
 use crate::{
     common::{
         ViewState, input_focus,
@@ -329,17 +328,7 @@ fn use_skips(state: &mut State) {
 /// lower one throws pictures away.
 fn keep(state: &mut State, limits: bool) {
     if limits {
-        let config = &state.runtime_config;
-        state
-            .image_service
-            .set_ram_max_bytes(config.image_cache_ram_max_bytes());
-        if let Some(cache) = &state.disk_image_cache {
-            cache.set_limits_and_enforce(PlayerDiskImageCacheLimits {
-                max_bytes: config.image_cache_disk_max_bytes(),
-                ttl: config.image_cache_disk_ttl(),
-                ..PlayerDiskImageCacheLimits::defaults()
-            });
-        }
+        persistence::limit_caches(state);
     }
     let saved = persistence::save(state);
     let error = &mut state.domains.settings.preferences.error;

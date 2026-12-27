@@ -12,7 +12,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const PREFETCH_THROTTLE_FLOOR_MS: u64 = 33; // ~30Hz, avoids work every frame
+const PREFETCH_THROTTLE_MS: u64 = 33; // ~30Hz, avoids work every frame
 const MAX_SNAPSHOT_IDS_PER_BUCKET: usize = 192;
 const MAX_YOKES_PER_PASS_WHEN_IDLE: usize = 48;
 const MAX_YOKES_PER_PASS_WHEN_KINETIC: usize = 16;
@@ -41,9 +41,6 @@ pub fn maybe_run_grid_scroll_prefetch(state: &mut State, now: Instant) {
             return;
         }
     }
-    let debounce_ms = state.runtime_config.scroll_debounce_ms();
-    let throttle_ms = (debounce_ms / 2).max(PREFETCH_THROTTLE_FLOOR_MS);
-
     let should_run = state
         .domains
         .ui
@@ -51,7 +48,7 @@ pub fn maybe_run_grid_scroll_prefetch(state: &mut State, now: Instant) {
         .last_prefetch_tick
         .map(|last| {
             now.saturating_duration_since(last)
-                >= Duration::from_millis(throttle_ms)
+                >= Duration::from_millis(PREFETCH_THROTTLE_MS)
         })
         .unwrap_or(true);
 
@@ -74,7 +71,7 @@ pub fn maybe_run_grid_scroll_prefetch(state: &mut State, now: Instant) {
 
     // Snapshot ranges are based on the tab's last computed visible range.
     let vr = grid.visible_range.clone();
-    let prefetch_rows = state.runtime_config.prefetch_rows_above();
+    let prefetch_rows = constants::layout::virtual_grid::PREFETCH_ROWS_ABOVE;
     let pr = grid.get_preload_range(prefetch_rows);
     let br = grid.get_background_range(
         prefetch_rows,

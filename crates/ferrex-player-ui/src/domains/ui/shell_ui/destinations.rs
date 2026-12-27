@@ -121,7 +121,6 @@ pub(crate) fn active(state: &State) -> Option<Destination> {
 fn build_library_demand_snapshot(
     state: &State,
     lib_state: &tabs::state::LibraryTabState,
-    prefetch_rows: usize,
     poster_size: PosterSize,
 ) -> DemandSnapshot {
     let mut visible_ids: Vec<uuid::Uuid> = Vec::new();
@@ -136,6 +135,7 @@ fn build_library_demand_snapshot(
         }));
     }
 
+    let prefetch_rows = layout::virtual_grid::PREFETCH_ROWS_ABOVE;
     let pr = lib_state.grid_state.get_preload_range(prefetch_rows);
     let mut prefetch_ids: Vec<uuid::Uuid> = Vec::new();
     if let Some(slice) = lib_state.cached_index_ids.get(pr) {
@@ -437,13 +437,11 @@ fn select_destination(
                 && let Some(TabState::Library(lib_state)) =
                     state.tab_manager.get_tab(TabId::Library(lib_id))
             {
-                let prefetch_rows = state.runtime_config.prefetch_rows_above();
                 let poster_size =
                     state.domains.settings.display.library_poster_quality;
                 let snapshot = build_library_demand_snapshot(
                     state,
                     lib_state,
-                    prefetch_rows,
                     poster_size,
                 );
                 handle.send(snapshot);

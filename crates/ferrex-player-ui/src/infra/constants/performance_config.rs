@@ -5,10 +5,6 @@
 
 /// Scrolling performance configuration
 pub mod scrolling {
-    /// Time to wait before considering scroll stopped (milliseconds)
-    /// Lower values = quicker poster loading after scroll
-    pub const SCROLL_STOP_DEBOUNCE_MS: u64 = 20;
-
     // Kinetic arrow-key scrolling parameters (grid-only)
     /// Tick interval for kinetic scrolling (nanoseconds). ~120 FPS.
     /// Lower values = smoother but more CPU; higher values = choppier.
