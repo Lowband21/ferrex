@@ -1,7 +1,7 @@
 //! The desktop player and the couch share one set of read-only shortcuts.
 //! Nothing here takes keyboard focus, opens a menu or creates a replay until
 //! a viewer chooses an action.
-use super::{story_button, story_choice};
+use super::{hinted, story_button, story_choice, with_remote};
 use crate::{
     messages::PlayerMessage,
     state::PlayerDomainState,
@@ -11,13 +11,16 @@ use crate::{
 };
 use ferrex_core::api::types::story::StoryQuote;
 use iced::{
-    Alignment, Color, Element, Length, Size,
+    Alignment, Color, Element, Length, Padding, Size,
     widget::{
-        Space, button, column, container, opaque, row, scrollable, text,
+        Space, Stack, button, column, container, opaque, row, scrollable, text,
         tooltip,
     },
 };
 use lucide_icons::Icon;
+
+/// What a list leaves free at its right for the block that scrolls it.
+const SCROLLER: f32 = 6.0;
 
 fn hint<'a>(
     item: Element<'a, PlayerMessage>,
@@ -25,19 +28,10 @@ fn hint<'a>(
     position: tooltip::Position,
     scale: f32,
 ) -> Element<'a, PlayerMessage> {
-    let Some(reason) = reason else {
-        return item;
-    };
-    tooltip(
-        item,
-        container(text(reason).size(15.0 * scale).color(Color::WHITE))
-            .max_width(286.0 * scale),
-        position,
-    )
-    .style(theme::container_settings_panel)
-    .padding(11.0 * scale)
-    .gap(5.0 * scale)
-    .into()
+    match reason {
+        Some(reason) => hinted(item, reason, position, scale),
+        None => item,
+    }
 }
 
 fn header<'a>(
@@ -58,40 +52,40 @@ fn header<'a>(
         };
         line = line.push(Space::new().width(Length::Fill)).push(
             button(text(close).size(15.0 * scale))
-                .style(|_, status| story_button(false, true, status))
+                .style(|_, status| story_button(true, status))
                 .padding([5.0 * scale, 9.0 * scale])
                 .on_press(PlayerMessage::Story(StoryAction::Back)),
         );
     }
     let status = controls.status.unwrap_or_else(|| controls.description());
-    let active = controls.status.is_some()
+    let news = controls.status.is_some()
         || controls.busy
         || controls.pause.report_failed
         || controls.pause.needs_retry();
-    let notice = text(status).size(16.0 * scale).color(if active {
+    let words = text(status).size(16.0 * scale).color(if news {
         Color::WHITE
     } else {
-        Color::from_rgb8(211, 225, 233)
+        theme::QUIET
     });
-    let mut box_ = container(notice)
+    let mut notice = container(words)
         .width(Length::Fill)
-        .padding([7.0 * scale, 10.0 * scale])
-        .style(move |_| container::Style {
-            background: Some(
-                if active {
-                    Color::from_rgb8(25, 66, 77)
-                } else {
-                    Color::from_rgb8(18, 36, 44)
-                }
-                .into(),
-            ),
-            border: iced::Border::default().rounded(6.0 * scale),
-            ..Default::default()
+        .padding([7.0 * scale, 12.0 * scale])
+        .style(if news {
+            theme::container_news
+        } else {
+            theme::container_subtle
         });
     if pinned {
-        box_ = box_.center_y(76.0 * scale);
+        notice = notice.center_y(76.0 * scale);
     }
-    column![line, box_].spacing(8.0 * scale).into()
+    // News has a line in front of it, so that a glance finds it.
+    let mark = news.then(|| {
+        let mark = Space::new().width(3.0 * scale).height(Length::Fill);
+        container(mark).style(|_| theme::accent().into())
+    });
+    column![line, Stack::new().push(notice).push(mark)]
+        .spacing(8.0 * scale)
+        .into()
 }
 
 impl PlayerDomainState {
@@ -173,18 +167,8 @@ impl PlayerDomainState {
                     &story.query,
                 )
                 .size(16.0 * scale)
-                .padding(10.0 * scale);
-                let disabled = why.is_some();
-                query = query.style(move |theme, status| {
-                    let mut input = theme::text_input_dark(theme, status);
-                    input.placeholder = Color::from_rgb8(146, 159, 164);
-                    if disabled {
-                        input.value = input.placeholder;
-                        input.background = Color::from_rgb8(22, 31, 38).into();
-                        input.border.color = Color::from_rgb8(43, 62, 73);
-                    }
-                    input
-                });
+                .padding(10.0 * scale)
+                .style(theme::text_input_dark);
                 if why.is_none() {
                     query = query.on_input(|s| {
                         PlayerMessage::Story(StoryAction::Query(s))
@@ -217,17 +201,19 @@ impl PlayerDomainState {
             ) && !story.confirm_erase
                 && !story.pause.confirm_earlier
                 && story.pause.confirm_movie.is_none();
+            let leads = primary && reason.is_none();
             let item = button(story_choice(
                 &action,
                 story.label(&action, label),
                 16.0 * scale,
                 false,
+                leads,
             ))
             .style(move |theme, status| {
-                if primary && status != button::Status::Disabled {
+                if leads {
                     theme::button_play(theme, status)
                 } else {
-                    story_button(false, quiet, status)
+                    story_button(quiet, status)
                 }
             })
             .padding([10.0 * scale, 12.0 * scale])
@@ -248,12 +234,12 @@ impl PlayerDomainState {
         };
         let height =
             (size.height - 32.0 * scale).clamp(1.0, max_height * scale);
+        let beside = Padding::ZERO.right(SCROLLER * scale);
         let rows =
-            scrollable(body.padding(iced::Padding::ZERO.right(6.0 * scale)))
-                .style(theme::scrollable_dark);
+            scrollable(body.padding(beside)).style(theme::scrollable_dark);
         let contents: Element<'_, PlayerMessage> = if pinned {
             column![
-                header(story, title, scale, true),
+                container(header(story, title, scale, true)).padding(beside),
                 rows.height(Length::Fill)
             ]
             .spacing(12.0 * scale)
@@ -261,9 +247,10 @@ impl PlayerDomainState {
         } else {
             rows.into()
         };
+        let edge = 17.0 * scale;
         let panel = container(contents)
             .width(Length::Fixed(422.0 * scale))
-            .padding(17.0 * scale);
+            .padding(Padding::new(edge).right(edge - SCROLLER * scale));
         if pinned {
             panel.height(height).into()
         } else {
@@ -426,19 +413,6 @@ fn suggestion(story: &Controls) -> Option<Card> {
     })
 }
 
-fn shortcut_style(
-    primary: bool,
-    focused: bool,
-    status: button::Status,
-) -> button::Style {
-    let mut style = story_button(primary || focused, !primary, status);
-    if focused {
-        style.border.color = Color::WHITE;
-        style.border.width = 3.;
-    }
-    style
-}
-
 impl Card {
     fn secondary(&self, size: Size, scale: f32) -> Option<OnPause> {
         if size.height < 496. * scale || size.width < 460. * scale {
@@ -526,7 +500,7 @@ impl PlayerDomainState {
         };
         let hide = hint(
             button(icon_text(Icon::EyeOff).size(15. * s))
-                .style(|_, status| story_button(false, true, status))
+                .style(|_, status| story_button(true, status))
                 .on_press(message(OnPause::Hide))
                 .padding(5. * s)
                 .into(),
@@ -538,7 +512,7 @@ impl PlayerDomainState {
         );
         let dismiss = hint(
             button(icon_text(Icon::X).size(15. * s))
-                .style(|_, status| story_button(false, true, status))
+                .style(|_, status| story_button(true, status))
                 .on_press(message(OnPause::Dismiss))
                 .padding(5. * s)
                 .into(),
@@ -546,9 +520,11 @@ impl PlayerDomainState {
             tooltip::Position::Top,
             s,
         );
+        // Play leads on this screen, so not even the first of these two
+        // takes its copper.
         let primary = button(text(card.label).size(15. * s))
             .style(move |_, status| {
-                shortcut_style(!couch, focus == Some(0), status)
+                with_remote(story_button(false, status), focus == Some(0), s)
             })
             .padding([if narrow { 5. } else { 7. } * s, 10. * s])
             .on_press(message(card.action));
@@ -578,14 +554,15 @@ impl PlayerDomainState {
             actions = actions.push(
                 button(text(label).size(14. * s))
                     .style(move |_, status| {
-                        shortcut_style(false, focus == Some(1), status)
+                        let style = story_button(true, status);
+                        with_remote(style, focus == Some(1), s)
                     })
                     .padding([6. * s, 8. * s])
                     .on_press(message(action)),
             );
         }
         let mut title =
-            row![text(card.heading).size(14. * s).color(theme::accent())]
+            row![text(card.heading).size(14. * s).color(theme::QUIET)]
                 .align_y(Alignment::Center);
         if !couch {
             title = title

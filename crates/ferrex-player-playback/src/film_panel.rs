@@ -25,7 +25,6 @@ const AUTO: f32 = 72.0;
 /// Where the line is from the top.
 const LINE: f32 = SCALE_HEIGHT / 2.0;
 
-const QUIET: Color = Color::from_rgb(0.70, 0.75, 0.76);
 /// What the connection does not carry.
 const BEYOND: Color = Color::from_rgb(0.55, 0.60, 0.62);
 
@@ -107,9 +106,9 @@ pub fn quality_scale(
         let marked = step.plays || step.quality == film.chosen;
         let beyond = reach.is_some_and(|reach| step.at > reach);
         let (color, quiet) = match (marked, beyond) {
-            (true, _) => (theme::accent(), QUIET),
+            (true, _) => (theme::accent(), theme::QUIET),
             (_, true) => (BEYOND, BEYOND),
-            _ => (Color::WHITE, QUIET),
+            _ => (Color::WHITE, theme::QUIET),
         };
         let x = place(step.at);
         let tick = if step.plays { (3.0, 15.0) } else { (1.0, 11.0) };
@@ -173,8 +172,8 @@ pub fn quality_scale(
 /// A few words that say what the server makes of the film.
 pub fn film_note(note: &str, size: f32) -> Element<'_, PlayerMessage> {
     row![
-        icon_text_with_size(Icon::RefreshCw, size).color(QUIET),
-        text(note).size(size).color(QUIET),
+        icon_text_with_size(Icon::RefreshCw, size).color(theme::QUIET),
+        text(note).size(size).color(theme::QUIET),
     ]
     .spacing(size * 0.6)
     .align_y(Alignment::Center)

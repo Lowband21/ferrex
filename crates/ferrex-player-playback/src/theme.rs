@@ -172,6 +172,16 @@ pub fn container_playback_menu_backdrop(
     }
 }
 
+/// What just happened, or what has to be known first. It stands where
+/// [`container_subtle`] says something that can wait.
+pub(crate) fn container_news(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(CURRENT.into()),
+        text_color: Some(Color::WHITE),
+        ..Default::default()
+    }
+}
+
 pub fn container_subtle(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(
@@ -202,6 +212,12 @@ pub fn container_hdr_badge(_theme: &iced::Theme) -> container::Style {
 
 /// The words of what deletes something, as in the rest of the app.
 pub const DELETES: Color = Color::from_rgb8(255, 122, 112);
+/// Words that explain, beside the white of what they are about.
+pub const QUIET: Color = Color::from_rgb8(179, 192, 194);
+/// The words of what cannot be used now. They have to stay readable.
+pub const OFF: Color = Color::from_rgb8(146, 159, 164);
+/// The ground of what goes on now.
+pub(crate) const CURRENT: Color = Color::from_rgb8(31, 54, 60);
 
 // Button styles
 pub fn button_player(
@@ -516,20 +532,22 @@ pub fn text_input_dark(
     let (line, width) = match status {
         text_input::Status::Focused { .. } => (accent(), 2.0),
         text_input::Status::Hovered => (Color::WHITE.scale_alpha(0.5), 1.0),
-        text_input::Status::Active | text_input::Status::Disabled => {
-            (Color::WHITE.scale_alpha(0.3), 1.0)
-        }
+        text_input::Status::Active => (Color::WHITE.scale_alpha(0.3), 1.0),
+        text_input::Status::Disabled => (Color::WHITE.scale_alpha(0.15), 1.0),
     };
+    let off = matches!(status, text_input::Status::Disabled);
     text_input::Style {
-        background: Color::from_rgba(0.0, 0.0, 0.0, 0.5).into(),
+        background: Color::BLACK
+            .scale_alpha(if off { 0.2 } else { 0.5 })
+            .into(),
         border: Border {
             color: line,
             width,
             ..Border::default()
         },
         icon: Color::WHITE.scale_alpha(0.8),
-        placeholder: Color::WHITE.scale_alpha(0.5),
-        value: Color::WHITE,
+        placeholder: OFF,
+        value: if off { OFF } else { Color::WHITE },
         selection: with_alpha(accent(), 0.35),
     }
 }

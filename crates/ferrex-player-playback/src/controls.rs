@@ -34,14 +34,23 @@ use std::borrow::Cow;
 
 mod story;
 
+/// The app's typeface for words that are strong.
+const STRONG: iced::Font = iced::Font {
+    weight: iced::font::Weight::Semibold,
+    ..iced::Font::with_name("Inter")
+};
+
 /// Keep the player menu recognizable when switching from mouse to remote.
+/// The one that leads is on copper, where thin dark words are hard to read.
 pub fn story_choice<'a>(
     action: &StoryAction,
     title: String,
     size: f32,
     single_line: bool,
+    leads: bool,
 ) -> Element<'a, PlayerMessage> {
     let label = text(title).size(size);
+    let label = if leads { label.font(STRONG) } else { label };
     let label = if single_line {
         label.wrapping(iced::widget::text::Wrapping::None)
     } else {
@@ -72,40 +81,33 @@ pub fn story_choice<'a>(
         .into()
 }
 
-fn story_button(
-    emphasis: bool,
-    quiet: bool,
-    status: button::Status,
-) -> button::Style {
+fn story_button(quiet: bool, status: button::Status) -> button::Style {
     use iced::Color;
-    if status == button::Status::Disabled {
-        return button::Style {
-            background: Some(Color::from_rgb8(22, 31, 38).into()),
-            text_color: Color::from_rgb8(146, 159, 164),
-            ..Default::default()
-        };
-    }
-    let ink = Color::from_rgb8(11, 21, 26);
-    let background = match (emphasis, status) {
-        (true, button::Status::Hovered) => theme::accent_hover(),
-        (true, button::Status::Pressed) => Color::from_rgb8(104, 172, 175),
-        (true, _) => theme::accent(),
-        (_, button::Status::Hovered) => Color::from_rgb8(42, 65, 77),
-        (_, button::Status::Pressed) => Color::from_rgb8(50, 79, 92),
-        _ if quiet => Color::TRANSPARENT,
-        _ => Color::from_rgb8(24, 40, 50),
+    let (background, words) = match status {
+        button::Status::Disabled => (Color::from_rgb8(22, 31, 38), theme::OFF),
+        button::Status::Hovered => (Color::from_rgb8(42, 65, 77), Color::WHITE),
+        button::Status::Pressed => (Color::from_rgb8(50, 79, 92), Color::WHITE),
+        button::Status::Active if quiet => (Color::TRANSPARENT, theme::QUIET),
+        button::Status::Active => (Color::from_rgb8(24, 40, 50), Color::WHITE),
     };
     button::Style {
         background: Some(background.into()),
-        text_color: if emphasis {
-            ink
-        } else if quiet {
-            Color::from_rgb8(191, 210, 218)
-        } else {
-            Color::WHITE
-        },
+        text_color: words,
         ..Default::default()
     }
+}
+
+/// The line around the one that a remote is on, as in every menu over a film.
+fn with_remote(
+    mut style: button::Style,
+    here: bool,
+    scale: f32,
+) -> button::Style {
+    if here {
+        style.border.color = theme::accent();
+        style.border.width = 2.2 * scale;
+    }
+    style
 }
 
 /// A skipped title can precede the cursor without being watched. A
@@ -184,7 +186,7 @@ pub fn lineup_entry<'a, Message: 'a>(
     .style(move |_| container::Style {
         background: Some(
             if current {
-                Color::from_rgb8(31, 54, 60)
+                theme::CURRENT
             } else {
                 Color::from_rgb8(20, 35, 42)
             }
@@ -200,7 +202,7 @@ pub fn lineup_entry<'a, Message: 'a>(
     .into()
 }
 
-/// Explains a control while the pointer is over it.
+/// Explains a control while the pointer is over it. A sentence goes on below.
 fn hinted<'a>(
     control: impl Into<Element<'a, PlayerMessage>>,
     words: impl Into<Cow<'static, str>>,
@@ -208,7 +210,8 @@ fn hinted<'a>(
     scale: f32,
 ) -> Element<'a, PlayerMessage> {
     let words: Cow<'static, str> = words.into();
-    tooltip(control, text(words).size(16.0 * scale), side)
+    let words = container(text(words).size(16.0 * scale));
+    tooltip(control, words.max_width(300.0 * scale), side)
         .gap(4.0 * scale)
         .padding(6.0 * scale)
         .style(theme::container_tip)
@@ -347,13 +350,9 @@ fn playback_title(
     iced::widget::lazy(
         (title, width.to_bits(), size.to_bits()),
         move |(label, ..)| {
-            let font = iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..iced::Font::with_name("Inter")
-            };
             container(
-                text(fit_title(label, width, size, font))
-                    .font(font)
+                text(fit_title(label, width, size, STRONG))
+                    .font(STRONG)
                     .shaping(text::Shaping::Advanced)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .align_x(Alignment::Center)
@@ -1639,7 +1638,7 @@ impl PlayerDomainState {
                         .size(font_size),
                 )
                 .padding(pad)
-                .style(|_, status| story_button(false, false, status))
+                .style(|_, status| story_button(false, status))
                 .on_press(PlayerMessage::ToggleMute),
             );
         }
@@ -1649,7 +1648,8 @@ impl PlayerDomainState {
                 button(text(label).size(font_size))
                     .padding(pad)
                     .style(move |_, status| {
-                        story_button(focus == Some(i), false, status)
+                        let style = story_button(false, status);
+                        with_remote(style, focus == Some(i), scale)
                     })
                     .on_press(PlayerMessage::Story(action)),
             );

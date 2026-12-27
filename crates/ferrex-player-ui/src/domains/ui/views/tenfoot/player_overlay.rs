@@ -32,11 +32,12 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_kit::tone;
 use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
     film_panel::{film_details, film_note, quality_scale},
     story::Action as StoryAction,
-    theme::container_film_note,
+    theme::{OFF, QUIET, container_film_note},
     view::{
         playback_mouse_area, playback_status_overlay, playback_surface_status,
     },
@@ -1511,9 +1512,9 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             .or(reason)
             .unwrap_or_else(|| player.story.couch_description());
         let color = if player.story.status.is_some() || reason.is_some() {
-            Color::from_rgb8(144, 219, 228)
+            MediaServerTheme::ACCENT
         } else {
-            Color::WHITE
+            QUIET
         };
         let mut body =
             body.push(text(description).color(color).size(19.0 * scale));
@@ -1531,7 +1532,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             body
         }
     } else {
-        body.push(text(counter).size(18.0 * scale))
+        body.push(text(counter).size(18.0 * scale).color(QUIET))
     };
     if menu == PlayerMenu::Audio && player.available_audio_tracks.is_empty() {
         body = body
@@ -1589,6 +1590,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
                     title,
                     24.0 * scale,
                     true,
+                    false,
                 )
             }
             _ => text(title)
@@ -1600,7 +1602,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             button(
                 container(label)
                     .width(Length::Fill)
-                    .height(32.0 * scale)
+                    .center_y(Length::Fill)
                     .clip(true),
             )
             .on_press_maybe(actionable.then(|| choice.message()))
@@ -1608,16 +1610,12 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             .width(Length::Fill)
             .height(60.0 * scale)
             .style(move |_, _| button::Style {
-                text_color: if actionable {
-                    Color::WHITE
-                } else {
-                    Color::from_rgb8(146, 159, 164)
-                },
+                text_color: if actionable { Color::WHITE } else { OFF },
                 background: Some(
                     if selected {
-                        Color::from_rgb8(38, 48, 58)
+                        tone::SELECTED
                     } else {
-                        Color::from_rgb8(16, 24, 31)
+                        tone::PANEL
                     }
                     .into(),
                 ),
@@ -1637,10 +1635,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     let menu = container(body)
         .padding(24.0 * scale)
         .width(width)
-        .style(|_| container::Style {
-            background: Some(Color::from_rgb8(12, 20, 27).into()),
-            ..Default::default()
-        });
+        .style(|_| tone::CANVAS.into());
     // The modal consumes backdrop presses; its children keep the canonical
     // selection messages. Pointer input cannot activate transport underneath.
     mouse_area(
