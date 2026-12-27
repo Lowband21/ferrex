@@ -81,6 +81,8 @@ struct DestinationBar: View {
                 } label: {
                     Image(systemName: destination.shellSymbol)
                         .font(.title3.weight(isSelected ? .semibold : .regular))
+                        // All six symbols must still fit across a narrow screen.
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(isSelected ? ShellPalette.accent : ShellPalette.muted)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .overlay(alignment: .top) {

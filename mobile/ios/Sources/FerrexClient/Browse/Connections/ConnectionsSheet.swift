@@ -161,7 +161,9 @@ private struct ConnectionsVisit: View {
                     if page.detail == ConnectionCopy.related {
                         Text("What to watch after").font(.subheadline.weight(.medium)).foregroundStyle(ShellPalette.accent)
                     }
-                    Text(page.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text(page.title)
+                        .font(type.isAccessibilitySize ? .title2.bold() : .largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
                     if !page.detail.isEmpty && page.detail != ConnectionCopy.related {
                         Text(page.detail).font(.subheadline).foregroundStyle(ShellPalette.muted)
                     }
@@ -281,10 +283,12 @@ private struct ConnectionsVisit: View {
         VStack(alignment: .leading, spacing: 6) {
             Divider().overlay(ShellPalette.line)
             Text("Credits in your library").font(.footnote.weight(.semibold))
-            if c.movies > 0 { Text("\(c.moviesWithCredits)/\(c.movies) films") }
+            if c.movies > 0 {
+                Text("\(c.moviesWithCredits)/\(c.movies) \(c.movies == 1 ? "film" : "films")")
+            }
             if c.series > 0 { Text("\(c.seriesWithCredits)/\(c.series) series") }
             if c.episodes > 0 {
-                Text("\(c.episodesWithCredits)/\(c.episodes) episodes · \(c.episodesWithGuests) episodes with guest credits")
+                Text(ConnectionCopy.episodeCredits(c))
             }
             if c.movies + c.series + c.episodes == 0 { Text("No title credits available") }
         }

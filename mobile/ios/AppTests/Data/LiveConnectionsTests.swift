@@ -193,6 +193,13 @@ final class LiveConnectionsTests: XCTestCase {
     }
 
     @MainActor
+    func testGuestCreditsCountEpisodes() {
+        let totals = MediaConnections.Coverage(movies: 2, moviesWithCredits: 1, episodes: 6,
+            episodesWithCredits: 2, episodesWithGuests: 1, series: 1, seriesWithCredits: 1)
+        XCTAssertEqual(ConnectionCopy.episodeCredits(totals), "2/6 episodes · 1 with guest credits")
+    }
+
+    @MainActor
     func testCreditWordingRequiresTheExactCreditAndActionTarget() throws {
         func credit(_ title: String, _ detail: String) -> MediaConnections.Group {
             .init(kind: "credits", title: title, detail: detail, items: [], actions: [], interest: nil)
@@ -212,8 +219,152 @@ final class LiveConnectionsTests: XCTestCase {
         XCTAssertEqual(ConnectionCopy.action(other, card: card), "Explore")
     }
 
+    // ImageRenderer skips views with accessibility focus, including Turn over
+    // and the credit on the reverse. Mount the same controls that the app shows.
     @MainActor
-    func testPosterAndReverseFitAtPhoneAndAccessibilityWidths() throws {
+    private func hostedImage<V: View>(_ content: V, width: CGFloat, height: CGFloat = 3000) async -> UIImage {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        let parent = UIViewController()
+        window.rootViewController = parent
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let host = UIHostingController(rootView: content.tint(ShellPalette.accent)
+            .environment(\.colorScheme, .dark).ignoresSafeArea())
+        parent.addChild(host)
+        let size = host.sizeThatFits(in: CGSize(width: width, height: height))
+        host.view.frame = CGRect(origin: .zero, size: size)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        await Task.yield()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { context in
+            host.view.layer.render(in: context.cgContext)
+        }
+    }
+
+    @MainActor
+    func testPosterHoldTracksTheRowsOffEitherSideAndCancelsOutsideTheirHeight() {
+        let menu = PosterMenu(shape: .portrait, rows: PosterAction.allCases)
+        let area = CGSize(width: 124, height: 250)
+        XCTAssertEqual(menu.height(in: area), 186)
+        XCTAssertEqual(menu.action(at: 61, in: area), .details)
+        XCTAssertEqual(menu.action(at: 62, in: area), .save)
+        XCTAssertEqual(menu.action(at: 124, in: area), .connections)
+        let start = CGPoint(x: 54, y: 42)
+        var actions: [PosterAction] = []
+        var preview: PosterAction?
+        var turning = false
+        var admitted = true
+        let surface = PosterTouchSurface(menu: menu, current: { admitted },
+                                        preview: { turning = $0; preview = $1 },
+                                        tap: { XCTFail("A hold cannot tap the front") },
+                                        perform: { actions.append($0) })
+        let plane = PosterTouchSurface.Surface(surface)
+        plane.frame = CGRect(origin: .zero, size: area)
+        XCTAssertTrue(plane.gestureRecognizers?.contains { $0 is UILongPressGestureRecognizer } == true)
+        plane.track(.began, at: start)
+        XCTAssertTrue(turning)
+        plane.track(.changed, at: CGPoint(x: 56, y: 45))
+        XCTAssertNil(preview)
+        plane.track(.ended, at: start)
+        XCTAssertFalse(turning)
+        XCTAssertTrue(actions.isEmpty)
+        for end in [UIGestureRecognizer.State.cancelled, .failed, .ended] {
+            plane.track(.began, at: start)
+            plane.track(.changed, at: CGPoint(x: -50, y: 42))
+            XCTAssertEqual(preview, .details)
+            plane.track(.changed, at: CGPoint(x: 210, y: 97))
+            XCTAssertEqual(preview, .save)
+            plane.track(.changed, at: CGPoint(x: 230, y: 205))
+            XCTAssertTrue(turning)
+            XCTAssertNil(preview)
+            plane.track(.changed, at: CGPoint(x: 245, y: 143))
+            XCTAssertEqual(preview, .connections)
+            plane.track(end, at: CGPoint(x: 251, y: 147))
+            XCTAssertFalse(turning)
+            XCTAssertNil(preview)
+        }
+        XCTAssertEqual(actions, [.connections])
+        for y in [-10, 186, 230, 43] {
+            plane.track(.began, at: start)
+            plane.track(.changed, at: CGPoint(x: -130, y: 99))
+            plane.track(.ended, at: CGPoint(x: -130, y: CGFloat(y)))
+        }
+        plane.track(.began, at: start)
+        plane.track(.changed, at: CGPoint(x: -130, y: 99))
+        admitted = false
+        plane.track(.ended, at: CGPoint(x: -130, y: 99))
+        XCTAssertFalse(turning)
+        XCTAssertEqual(actions, [.connections])
+    }
+
+    @MainActor
+    func testSavingFromTheReversePresentsAReviewForThisGrantAndNeverWrites() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        shell.select(.home)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        let features = fixture.data.features
+        store.features = features
+        let writer = LiveAuthoringTests.Recorder()
+        let entry = try XCTUnwrap(ConnectionEntry(shell, store, route: .browse(.home)))
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        XCTAssertFalse(entry.canSavePoster(item))
+        features.collectionWriter = writer
+        XCTAssertTrue(entry.canSavePoster(item))
+        let blocked = ItemKey(kind: .movie, media: item.media, series: nil, library: LibraryFixtures.id(0x999))
+        entry.savePoster(blocked, title: "Outside this library")
+        XCTAssertNil(features.saveTarget)
+        entry.savePoster(item, title: "Arrival")
+        let staged = try XCTUnwrap(features.saveTarget)
+        guard case .add(let target) = staged.intent else { return XCTFail("Expected the title, not a query") }
+        XCTAssertEqual(target, item)
+        XCTAssertFalse(entry.posterIsCurrent(item))
+        entry.savePoster(item, title: "Arrival")
+        XCTAssertEqual(features.saveTarget?.id, staged.id)
+        features.saveTarget = nil
+        shell.select(.libraries)
+        entry.savePoster(item, title: "Arrival")
+        XCTAssertNil(features.saveTarget)
+        let grid = try XCTUnwrap(ConnectionEntry(shell, store, route: .browse(.libraries)))
+        fixture.data.follow(.ready(CorpusSession.identity(policy: 9)))
+        grid.savePoster(item, title: "Arrival")
+        XCTAssertNil(features.saveTarget)
+        XCTAssertTrue(writer.accepted.isEmpty)
+    }
+
+    @MainActor
+    func testTurnedRowsFitTheHomeShelfAndCompactLibraryCell() async {
+        let normal = LibraryGrid.posterWidths(for: .large)
+        let large = LibraryGrid.posterWidths(for: .accessibility2)
+        XCTAssertEqual(normal, 104...200)
+        XCTAssertGreaterThan(large.lowerBound, normal.upperBound)
+        for (bounds, type) in [(CGSize(width: 124, height: 250), DynamicTypeSize.large),
+                               (CGSize(width: 242, height: 134), .large),
+                               (CGSize(width: normal.lowerBound, height: 218), .large),
+                               (CGSize(width: large.lowerBound, height: 420), .accessibility2),
+                               (CGSize(width: large.upperBound, height: 508), .accessibility5)] {
+            let menu = PosterMenu(shape: bounds.width > bounds.height ? .full : .portrait,
+                                  rows: PosterAction.allCases)
+            XCTAssertGreaterThanOrEqual(menu.height(in: bounds) / CGFloat(menu.rows.count), 44)
+            let label = ConnectionPosterBack(menu: menu, selected: .connections).environment(\.dynamicTypeSize, type)
+            let image = await hostedImage(label, width: bounds.width, height: bounds.height)
+            XCTAssertEqual(image.size.width, bounds.width, accuracy: 1)
+            XCTAssertEqual(image.size.height, bounds.height, accuracy: 1)
+            let capture = XCTAttachment(image: image)
+            capture.name = "Turned poster at \(Int(bounds.width)) points"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+    }
+
+    @MainActor
+    func testPosterAndReverseFitAtPhoneAndAccessibilityWidths() async throws {
         let link = MediaConnections.Link(mediaId: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101)))],
             libraryId: try XCTUnwrap(BrowseID(CorpusSession.movies)), seriesId: nil, seasonId: nil, posterIid: nil)
         let request = MediaConnections.Query(source: .init(work: link.mediaId))
@@ -242,10 +393,7 @@ final class LiveConnectionsTests: XCTestCase {
                 .foregroundStyle(ShellPalette.text)
                 .environment(\.dynamicTypeSize, size)
                 .fixedSize(horizontal: false, vertical: true)
-                let renderer = ImageRenderer(content: view)
-                renderer.proposedSize = ProposedViewSize(width: width, height: nil)
-                renderer.scale = 1
-                let image = try XCTUnwrap(renderer.uiImage)
+                let image = await hostedImage(view, width: width)
                 XCTAssertLessThanOrEqual(image.size.width, width + 1)
                 XCTAssertGreaterThan(image.size.height, 150)
                 if expanded {

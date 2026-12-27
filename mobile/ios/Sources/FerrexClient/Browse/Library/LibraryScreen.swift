@@ -284,10 +284,20 @@ struct LibraryGrid: View {
         _scrolledID = State(initialValue: target)
     }
 
+    @Environment(\.dynamicTypeSize) private var type
+
+    // Give the title room on both faces of the poster, just as Home does.
+    static func posterWidths(for type: DynamicTypeSize) -> ClosedRange<CGFloat> {
+        type.isAccessibilitySize ? 208...248 : 104...200
+    }
+
     private var columns: [GridItem] {
         switch layout {
-        case .posters: [GridItem(.adaptive(minimum: 104, maximum: 200), spacing: 12, alignment: .top)]
-        case .wide: [GridItem(.adaptive(minimum: 300), spacing: 16, alignment: .top)]
+        case .posters:
+            let widths = Self.posterWidths(for: type)
+            return [GridItem(.adaptive(minimum: widths.lowerBound, maximum: widths.upperBound),
+                             spacing: 12, alignment: .top)]
+        case .wide: return [GridItem(.adaptive(minimum: 300), spacing: 16, alignment: .top)]
         }
     }
 
@@ -324,7 +334,8 @@ struct LibraryGrid: View {
         let front = BrowsePosterCard(card: card, images: images, open: openAction(card))
         if let admitted = exploreAction(card) {
             front.modifier(TurnablePoster(title: card.title, target: card.route, route: .browse(.libraries),
-                                          cover: card.poster, backdrop: card.backdrop, admitted: admitted))
+                                          details: openAction(card), cover: card.poster,
+                                          backdrop: card.backdrop, admitted: admitted))
         } else {
             front
         }

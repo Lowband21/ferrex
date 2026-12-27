@@ -27,6 +27,30 @@ struct ConnectionEntry {
             && features.session == session
     }
 
+    func permitsPoster(_ item: ItemKey) -> Bool {
+        guard item.shellKeysAreValid, item.library.map({ session.scope.permits($0.lowercased()) }) ?? true else {
+            return false
+        }
+        switch route {
+        case .detail(let source): return source == item
+        case .browse(.home), .browse(.libraries): return item.library != nil
+        default: return false
+        }
+    }
+
+    func posterIsCurrent(_ item: ItemKey) -> Bool {
+        current && permitsPoster(item) && features.saveTarget == nil && features.connectionTrails[shell.view.top.id] == nil
+    }
+
+    func canSavePoster(_ item: ItemKey) -> Bool {
+        features.canSaveCollections && (item.kind == .movie || item.kind == .series) && item.library != nil
+    }
+
+    func savePoster(_ item: ItemKey, title: String) {
+        guard posterIsCurrent(item), canSavePoster(item) else { return }
+        features.openSave(for: item, title: title)
+    }
+
     func open(_ title: BrowseDetailRoute? = nil, cover: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil) {
         guard current, features.connectionTrails[shell.view.top.id] == nil else { return }
         let target: ShellRoute
@@ -94,6 +118,7 @@ extension DetailImageRef {
 
 /// Details and collection headers go directly to their own starting point.
 struct MediaConnectionsButton: View {
+    @Environment(\.dynamicTypeSize) private var type
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
     @Environment(BrowseStore.self) private var store: BrowseStore?
     let route: ShellRoute
@@ -103,14 +128,39 @@ struct MediaConnectionsButton: View {
     var body: some View {
         if let entry = ConnectionEntry(shell, store, route: route), MediaConnections.Node.origin(route) != nil {
             Button { entry.open(cover: cover, backdrop: backdrop) } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label("Connections", systemImage: "point.3.connected.trianglepath.dotted")
-                        .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                if case .collections = route {
+                    HStack(spacing: 12) {
+                        if type < .accessibility3 {
+                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                .font(.title3)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .frame(width: 28)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Connections").font(.headline)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                            Text("Shared credits and themes")
+                                .font(.subheadline)
+                                .foregroundStyle(ShellPalette.muted)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.footnote)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
+                    .foregroundStyle(ShellPalette.accent)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Connections", systemImage: "point.3.connected.trianglepath.dotted")
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                    }
+                    .font(.callout.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .font(.callout.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
             }
             .accessibilityLabel("Connections")
             .accessibilityHint("Explore shared credits, paths and suggestions")
@@ -128,32 +178,18 @@ struct DetailConnectionsArtwork: ViewModifier {
     var backdrop: BrowseImageKey? = nil
 
     func body(content: Content) -> some View {
-        if let route, let entry = ConnectionEntry(shell, store, route: route),
+        if let route, case .detail(let item) = route,
+           let entry = ConnectionEntry(shell, store, route: route), entry.permitsPoster(item),
            MediaConnections.Node.origin(route) != nil {
-            Button { entry.open(cover: cover, backdrop: backdrop) } label: {
-                content.overlay(alignment: .bottomTrailing) {
-                    ConnectionCorner(symbol: "point.3.connected.trianglepath.dotted")
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Connections for \(title)")
+            let explore: @MainActor () -> Void = { entry.open(cover: cover, backdrop: backdrop) }
+            Button(action: explore) { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Connections for \(title)")
+                .modifier(PosterCommands(title: title, item: item, entry: entry, shape: .full,
+                                         details: nil, admitted: { true }, explore: explore))
         } else {
             content
         }
-    }
-}
-
-private struct ConnectionCorner: View {
-    let symbol: String
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(ShellPalette.accent)
-            .frame(width: 30, height: 30)
-            .background(ShellPalette.canvas.opacity(0.92), in: Circle())
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
     }
 }
 
@@ -162,16 +198,20 @@ private struct ConnectionCorner: View {
 struct PosterFaces<Front: View, Back: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let turned: Bool
+    var retainArtwork = false
     @ViewBuilder let front: () -> Front
     @ViewBuilder let back: () -> Back
 
     var body: some View {
-        face(front(), hidden: turned, angle: turned ? 180 : 0)
+        face(front(), hidden: turned, angle: turned ? 180 : 0, retain: retainArtwork)
             .overlay { face(back(), hidden: !turned, angle: turned ? 0 : -180) }
     }
 
-    private func face<Face: View>(_ view: Face, hidden: Bool, angle: Double) -> some View {
-        view.opacity(hidden ? 0 : 1)
+    private func face<Face: View>(_ view: Face, hidden: Bool, angle: Double, retain: Bool = false) -> some View {
+        // Keep the same loaded art and its caption throughout the turn.
+        // Counter the mirror at the edge of the turn. Hide the front's actions.
+        view.scaleEffect(x: retain && hidden ? -1 : 1, y: 1)
+            .opacity(hidden && !retain ? 0 : 1)
             .animation(reduceMotion ? nil : .linear(duration: 0.02).delay(0.125), value: turned)
             .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.27), value: turned)
@@ -180,61 +220,95 @@ struct PosterFaces<Front: View, Back: View>: View {
     }
 }
 
-/// The existing Details or Resume button stays intact on the front. A
-/// separate 44-point corner, outside the button, also works with VoiceOver.
+/// The native front keeps its default activation and VoiceOver label. Touch
+/// and accessibility shortcuts dispatch through the same admitted actions.
 struct TurnablePoster: ViewModifier {
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
     @Environment(BrowseStore.self) private var store: BrowseStore?
-    @State private var turned = false
     let title: String
     let target: BrowseDetailRoute?
     let route: ShellRoute
-    var corner: Alignment = .topTrailing
+    let details: (@MainActor () -> Void)?
+    var shape: PosterMenu.Shape = .portrait
     var cover: BrowseImageKey? = nil
     var backdrop: BrowseImageKey? = nil
     let admitted: @MainActor () -> Bool
 
     func body(content: Content) -> some View {
-        if let target, let entry = ConnectionEntry(shell, store, route: route),
-           entry.session.scope.permits(target.library.value), target.item.shellKeysAreValid {
-            PosterFaces(turned: turned) {
-                content
-            } back: {
-                Button {
-                    turned = false
-                    if admitted() { entry.open(target, cover: cover, backdrop: backdrop) }
-                } label: {
-                    VStack(spacing: 8) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.title2).foregroundStyle(ShellPalette.accent)
-                        Text("Connections").font(.caption.weight(.semibold))
-                            .foregroundStyle(ShellPalette.text)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(ConnectionStyle.wash, in: RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Connections for \(title)")
-                .accessibilityAction(.escape) { turned = false }
-            }
-            .overlay(alignment: corner) {
-                Button {
-                    if turned || (entry.current && admitted()) { turned.toggle() }
-                } label: {
-                    ConnectionCorner(symbol: turned ? "xmark" : "point.3.connected.trianglepath.dotted")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(turned ? "Show poster, \(title)" : "Turn over, \(title)")
-                .accessibilityHint(turned ? "Return to details and play actions" : "Show Connections")
-            }
-            .onDisappear { turned = false }
-            .onChange(of: target) { _, _ in turned = false }
-            .onChange(of: entry.session.generation) { _, _ in turned = false }
+        if let target, let details, let entry = ConnectionEntry(shell, store, route: route),
+           entry.permitsPoster(target.item) {
+            content.modifier(PosterCommands(title: title, item: target.item, entry: entry, shape: shape,
+                                            details: details, admitted: admitted,
+                                            explore: { entry.open(target, cover: cover, backdrop: backdrop) }))
         } else {
             content
         }
+    }
+}
+
+private struct PosterCommands: ViewModifier {
+    @State private var turned = false
+    @State private var selection: PosterAction?
+    let title: String
+    let item: ItemKey
+    let entry: ConnectionEntry
+    let shape: PosterMenu.Shape
+    let details: (@MainActor () -> Void)?
+    let admitted: @MainActor () -> Bool
+    let explore: @MainActor () -> Void
+
+    private var menu: PosterMenu {
+        var rows: [PosterAction] = []
+        if details != nil { rows.append(.details) }
+        if entry.canSavePoster(item) { rows.append(.save) }
+        rows.append(.connections)
+        return PosterMenu(shape: shape, rows: rows)
+    }
+
+    private func current() -> Bool {
+        entry.posterIsCurrent(item) && admitted()
+    }
+
+    private func perform(_ action: PosterAction) {
+        guard current() else { return }
+        switch action {
+        case .details: details?()
+        case .save: entry.savePoster(item, title: title)
+        case .connections: explore()
+        }
+    }
+
+    private func preview(_ open: Bool, _ row: PosterAction? = nil) {
+        turned = open
+        selection = row
+    }
+
+    func body(content: Content) -> some View {
+        let actions = menu
+        PosterFaces(turned: turned, retainArtwork: true) {
+            content.accessibilityActions {
+                if actions.rows.contains(.save) {
+                    Button("Save to collection") { perform(.save) }
+                }
+                if details != nil {
+                    Button("Connections") { perform(.connections) }
+                }
+            }
+        } back: {
+            ConnectionPosterBack(menu: actions, selected: selection, held: turned)
+        }
+        .overlay {
+            PosterTouchSurface(menu: actions, current: current, preview: preview,
+                               tap: details ?? explore, perform: perform)
+                .accessibilityHidden(true)
+                .id(item.media)
+                .id(entry.session.generation)
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: turned) { _, next in next }
+        .sensoryFeedback(.selection, trigger: selection) { _, next in next != nil }
+        .onDisappear { preview(false) }
+        .onChange(of: item) { _, _ in preview(false) }
+        .onChange(of: entry.session.generation) { _, _ in preview(false) }
+        .onChange(of: actions) { _, _ in preview(false) }
     }
 }

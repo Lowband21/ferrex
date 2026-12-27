@@ -19,6 +19,11 @@ enum ConnectionStyle {
 enum ConnectionCopy {
     static let related = "Choose a connection to explore, or bring a second title."
 
+    static func episodeCredits(_ c: MediaConnections.Coverage) -> String {
+        let unit = c.episodes == 1 ? "episode" : "episodes"
+        return "\(c.episodesWithCredits)/\(c.episodes) \(unit) · \(c.episodesWithGuests) with guest credits"
+    }
+
     static func heading(_ group: MediaConnections.Group) -> (lead: String, title: String)? {
         if group.kind == "similarity", group.detail == "Shared subject" {
             return ("Same subject", group.title)
@@ -83,7 +88,10 @@ struct ConnectionBackdrop: View {
             LinearGradient(colors: [ShellPalette.bar, ShellPalette.canvas],
                            startPoint: .top, endPoint: .bottom)
             if let scene {
+                // A cover often has large lettering. Use its colours behind
+                // the heading, keeping the actual poster and scene sharp.
                 BrowseArtwork(key: scene, images: images, symbol: nil, width: max(1, width))
+                    .blur(radius: scene.category == .poster ? 16 : 0)
                     .opacity(scene.category == .poster ? 0.16 : 0.54)
             }
             LinearGradient(colors: [ShellPalette.canvas.opacity(0.68), ShellPalette.canvas.opacity(0.48),
@@ -248,6 +256,8 @@ struct ConnectionTitle: View {
     let turn: () -> Void
     let details: () -> Void
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
     @AccessibilityFocusState private var turnFocus: Bool
 
     var body: some View {
@@ -301,7 +311,8 @@ struct ConnectionTitle: View {
         if let link = card.open {
             let episode = link.route?.kind == .episode
             let width: CGFloat = episode ? 108 : 92
-            PosterFaces(turned: expanded) {
+            let retain = link.poster != nil && !opaque && contrast == .standard
+            PosterFaces(turned: expanded, retainArtwork: retain) {
                 if let poster = link.poster {
                     BrowseArtwork(key: poster, images: images, width: width)
                 } else {
@@ -312,10 +323,22 @@ struct ConnectionTitle: View {
                 }
             } back: {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.title)
+                    .font(.system(size: 28))
                     .foregroundStyle(ShellPalette.accent)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(ConnectionStyle.wash)
+                    .padding(.bottom, retain && !episode ? 10 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: retain && !episode ? .bottom : .center)
+                    .background {
+                        if retain {
+                            LinearGradient(stops: [
+                                .init(color: ShellPalette.canvas.opacity(episode ? 0.66 : 0.28), location: 0),
+                                .init(color: ShellPalette.canvas.opacity(0.92), location: 0.7),
+                                .init(color: ShellPalette.canvas, location: 1)
+                            ], startPoint: .top, endPoint: .bottom)
+                        } else {
+                            ConnectionStyle.wash
+                        }
+                    }
             }
             .frame(width: width, height: episode ? width * 9 / 16 : width * 3 / 2)
             .clipShape(RoundedRectangle(cornerRadius: 8))

@@ -25,6 +25,19 @@ struct CollectionsRoot: View {
     }
 }
 
+// Let long status labels use the width of the icon at the largest sizes.
+private struct MemberLabelStyle: LabelStyle {
+    @Environment(\.dynamicTypeSize) private var type
+
+    func makeBody(configuration: Configuration) -> some View {
+        if type >= .accessibility3 {
+            configuration.title
+        } else {
+            Label(configuration).labelStyle(.titleAndIcon)
+        }
+    }
+}
+
 private struct CollectionList: View {
     let collection: BrowseID?
     let features: LiveFeatureData
@@ -82,7 +95,7 @@ private struct CollectionList: View {
                 }
             case .members(let header, let rows):
                 List {
-                    Section(header.title) {
+                    Section {
                         if let collection {
                             MediaConnectionsButton(route: .collections(collection))
                                 .connectionsPresentation(.collections(collection))
@@ -121,7 +134,13 @@ private struct CollectionList: View {
                                     .foregroundStyle(ShellPalette.muted)
                             }
                         }
+                    } header: {
+                        // A saved route can lack the title that normally appears in the shell.
+                        if navigator.shell.title(of: navigator.shell.view.top) != header.title {
+                            Text(header.title)
+                        }
                     }
+                    .labelStyle(MemberLabelStyle())
                     .listRowBackground(ShellPalette.bar)
                 }
             case .missing:

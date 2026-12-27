@@ -120,7 +120,8 @@ struct HomeRowView: View {
                             } else {
                                 HomePosterCard(card: card, images: store.images, open: actions.open(card))
                                     .modifier(TurnablePoster(title: card.title, target: card.open,
-                                                             route: .browse(.home), cover: card.poster,
+                                                             route: .browse(.home), details: actions.open(card),
+                                                             cover: card.poster,
                                                              backdrop: card.backdrop, admitted: actions.connections(card)))
                             }
                         }
@@ -311,7 +312,8 @@ struct HomeContinueCard: View {
             .accessibilityHint(card.availability.message ?? "Opens details")
             .accessibilityAddTraits(.isButton)
             .modifier(TurnablePoster(title: card.title, target: canExplore == nil ? nil : card.open,
-                                     route: .browse(.home), cover: ownsArtwork ? card.poster : nil,
+                                     route: .browse(.home), details: open, shape: .landscape,
+                                     cover: ownsArtwork ? card.poster : nil,
                                      backdrop: ownsArtwork ? card.backdrop : nil,
                                      admitted: { canExplore?() == true }))
             if hasPlayer, let label = card.playLabel {
@@ -339,6 +341,7 @@ struct HomePosterCard: View {
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
     @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 124
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         Button { open?() } label: {
@@ -348,7 +351,7 @@ struct HomePosterCard: View {
                 Text(card.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(BrowsePalette.text)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2...(type.isAccessibilitySize ? 4 : 2))
                     .multilineTextAlignment(.leading)
                 Text(card.subtitle)
                     .font(.caption)

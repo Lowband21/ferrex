@@ -84,6 +84,16 @@ final class ShellChromeTests: XCTestCase {
         XCTAssertEqual(menu.performed, ["manage-home"])
     }
 
+    @MainActor
+    func testAllDestinationsFitBelowTheCollectionAtTheLargestTypeSize() {
+        let bar = DestinationBar(selected: .collections, serverCalls: 4, select: { _ in })
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let host = UIHostingController(rootView: bar)
+        let size = host.sizeThatFits(in: CGSize(width: 320, height: 200))
+        XCTAssertEqual(size.width, 320, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(size.height, 48)
+    }
+
     /// Draws the whole shell once off screen, as the app's root presents it.
     @MainActor
     private func draw(_ shell: PhoneShellModel) {

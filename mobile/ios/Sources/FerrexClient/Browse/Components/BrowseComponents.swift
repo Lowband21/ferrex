@@ -217,6 +217,7 @@ struct BrowsePosterCard: View {
     let card: BrowseCard
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         Button { open?() } label: {
@@ -236,7 +237,7 @@ struct BrowsePosterCard: View {
                 Text(card.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(BrowsePalette.text)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2...(type.isAccessibilitySize ? 4 : 2))
                     .multilineTextAlignment(.leading)
                 Text(card.subtitle)
                     .font(.caption)
@@ -267,7 +268,7 @@ struct BrowseWideCard: View {
         HStack(alignment: .top, spacing: 4) {
             if let canExplore, open != nil {
                 openButton.modifier(TurnablePoster(title: card.title, target: card.route,
-                                                   route: .browse(.libraries), corner: .topLeading,
+                                                   route: .browse(.libraries), details: open, shape: .full,
                                                    cover: card.poster, backdrop: card.backdrop, admitted: canExplore))
             } else {
                 openButton
