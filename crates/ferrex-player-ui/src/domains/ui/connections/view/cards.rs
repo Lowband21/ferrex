@@ -11,7 +11,10 @@ fn image_size(state: &State, id: MediaID) -> ImageSize {
     }
 }
 
-pub(super) fn ambient(state: &State, p: &Panel) -> Option<image::Handle> {
+pub(super) fn ambient(state: &State, p: &Panel) -> Option<Color> {
+    if !p.show_artwork() {
+        return None;
+    }
     let source = match p.trail.request.source {
         ConnectionNode::Work(id) => p.trail.cover.map(|iid| (id, iid)),
         _ => None,
@@ -25,9 +28,9 @@ pub(super) fn ambient(state: &State, p: &Panel) -> Option<image::Handle> {
                 },
             )
         })?;
-    state
-        .image_service
-        .get(&ImageRequest::new(iid, image_size(state, id)))
+    let request = ImageRequest::new(iid, image_size(state, id));
+    let tint = state.image_service.theater_plate_accent(&request)?;
+    Some(Color::from_rgb8(tint.r, tint.g, tint.b))
 }
 
 pub(super) fn origin_cover(
@@ -182,25 +185,74 @@ fn poster<'a>(
             .hover_scale_enabled(false)
             .tight_bounds()
             .into()
-    } else {
-        let mark: Element<'_, UiMessage> = if t >= 0.5 {
-            icon_text_with_size(Icon::Waypoints, 32. * s)
-                .color(live())
-                .into()
+    } else if t >= 0.5 {
+        // Use only the texture already admitted for this result. Let the
+        // poster fade into the mark directly above the credit below it.
+        let cover =
+            link.poster_iid
+                .filter(|_| p.show_artwork())
+                .and_then(|iid| {
+                    state.image_service.get(&ImageRequest::new(iid, size))
+                });
+        let mark = icon_text_with_size(Icon::Waypoints, 30. * s).color(live());
+        if let Some(handle) = cover {
+            let align = if episode {
+                Alignment::Center
+            } else {
+                Alignment::End
+            };
+            let inset = if episode { 0. } else { 10. * s };
+            stack![
+                image(handle)
+                    .width(panel_width)
+                    .height(height)
+                    .content_fit(iced::ContentFit::Fill),
+                container(mark)
+                    .center_x(panel_width)
+                    .height(height)
+                    .padding(iced::Padding::default().bottom(inset))
+                    .align_y(align)
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        background: Some(
+                            iced::gradient::Linear::new(iced::Radians::PI)
+                                .add_stop(
+                                    0.,
+                                    tone::CANVAS.scale_alpha(if episode {
+                                        0.9
+                                    } else {
+                                        0.48
+                                    })
+                                )
+                                .add_stop(0.7, tone::CANVAS.scale_alpha(0.98))
+                                .add_stop(1., tone::CANVAS)
+                                .into()
+                        ),
+                        ..Default::default()
+                    }),
+            ]
+            .into()
         } else {
+            container(mark)
+                .center_x(panel_width)
+                .center_y(height)
+                .clip(true)
+                .style(|_| plate(true))
+                .into()
+        }
+    } else {
+        container(
             text(initials(&item.title))
                 .font(bold())
                 .size(26. * s)
                 .shaping(text::Shaping::Advanced)
-                .color(MUTED)
-                .into()
-        };
-        container(mark)
-            .center_x(panel_width)
-            .center_y(height)
-            .clip(true)
-            .style(move |_| plate(t >= 0.5))
-            .into()
+                .color(MUTED),
+        )
+        .center_x(panel_width)
+        .center_y(height)
+        .clip(true)
+        .style(|_| plate(false))
+        .into()
     };
     let centered = container(face).center_x(width).center_y(height);
     let frame: Element<'_, UiMessage> = if layout == Layout::Pair {
@@ -405,7 +457,7 @@ fn reverse<'a>(
     let actions = item.reverse.clone();
     panel = panel.push(controls::action_row(state, p, actions, s, 16. * s));
     let line = Mark::new(Side::Top, Kit::new(s).px(2.), live());
-    let paint = Paint::fill(tone::PANEL).mark(Some(line));
+    let paint = Paint::none().mark(Some(line));
     column![
         connector(column, width, s),
         surface(paint, panel).width(Length::Fill)

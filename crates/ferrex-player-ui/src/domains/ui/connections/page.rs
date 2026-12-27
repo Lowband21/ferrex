@@ -164,19 +164,29 @@ impl Page {
         let c = response.coverage;
         let mut counts = vec![];
         for (name, credited, total) in [
-            ("films", c.movies_with_credits, c.movies),
+            (
+                if c.movies == 1 { "film" } else { "films" },
+                c.movies_with_credits,
+                c.movies,
+            ),
             ("series", c.series_with_credits, c.series),
-            ("episodes", c.episodes_with_credits, c.episodes),
+            (
+                if c.episodes == 1 {
+                    "episode"
+                } else {
+                    "episodes"
+                },
+                c.episodes_with_credits,
+                c.episodes,
+            ),
         ] {
             if total > 0 {
                 counts.push(format!("{credited}/{total} {name}"));
             }
         }
         if c.episodes > 0 {
-            counts.push(format!(
-                "{} episodes with guest credits",
-                c.episodes_with_guests
-            ));
+            counts
+                .push(format!("{} with guest credits", c.episodes_with_guests));
         }
         let mut page = Self {
             accepted: true,

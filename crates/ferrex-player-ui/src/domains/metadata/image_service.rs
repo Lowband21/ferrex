@@ -1,6 +1,7 @@
 use dashmap::DashMap;
 use ferrex_core::player_prelude::{
     ImageRequest, TheaterPlateAnalysis, TheaterPlateAnalysisCache,
+    TheaterPlateColor,
 };
 use iced::widget::image::Handle;
 use log::{info, warn};
@@ -196,6 +197,15 @@ impl UnifiedImageService {
             .lock()
             .ok()
             .and_then(|mut cache| cache.get(request).cloned())
+    }
+
+    /// Read one colour without cloning the downsample on each animation frame.
+    pub(crate) fn theater_plate_accent(
+        &self,
+        request: &ImageRequest,
+    ) -> Option<TheaterPlateColor> {
+        let cache = self.theater_plate_analysis_cache.lock().ok()?;
+        Some(cache.peek(request)?.palette.accent)
     }
 
     pub fn cache_theater_plate_analysis(

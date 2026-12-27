@@ -10,7 +10,7 @@ Use a collection to keep films or series together. For example, keep a list of s
 
 ## Save a title or a search
 
-- **Pick titles yourself.** Open a movie or series, choose **Save** or **Save to collection**, then select an existing collection or **New collection**. Check the name and save. Find it again under **Collections**.
+- **Pick titles yourself.** Open a movie or series and choose **Save** or **Save to collection**. On a phone, you can also [hold a poster](/start/connections/#start-from-a-poster), slide to **Save** and lift. Choose an existing collection or, where available, **New collection**. Find the result under **Collections**.
 - **Start with filters.** Filter a library and choose **Save as collection** or **Save collection** where available. Check the matching titles and whether you're saving a new query or replacing an existing one. A saved query can change as your library changes.
 
 When editing a manual collection on desktop, switch to **Saved order** and clear the title filter to move entries. Review your changes before saving.

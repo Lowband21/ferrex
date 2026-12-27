@@ -92,7 +92,7 @@ pub(crate) fn image_loading(
     })
 }
 
-fn cache_theater_plate_analysis_from_handle(
+pub(crate) fn cache_theater_plate_analysis_from_handle(
     image_service: &UnifiedImageService,
     request: &ImageRequest,
     handle: &iced::widget::image::Handle,

@@ -997,6 +997,68 @@ async fn remote_can_skip_and_restore_a_step_without_discarding_credit_roles() {
     server.join().unwrap();
 }
 
+#[test]
+fn guest_credits_count_episodes() {
+    let mut page = cinema();
+    page.coverage.episodes = 6;
+    page.coverage.episodes_with_credits = 2;
+    page.coverage.episodes_with_guests = 1;
+    let counts = Page::new(page, false).coverage;
+    assert!(counts.contains("2/6 episodes"));
+    assert!(counts.ends_with("1 with guest credits"));
+}
+
+// The live loader extracts the palette while it has the decoded pixels.
+fn load_review_art(
+    state: &State,
+    request: &ferrex_core::player_prelude::ImageRequest,
+    handle: iced::widget::image::Handle,
+    bytes: u64,
+) {
+    use crate::domains::metadata::messages::image_loading_subscription::cache_theater_plate_analysis_from_handle;
+    let service = &state.image_service;
+    cache_theater_plate_analysis_from_handle(
+        service,
+        request,
+        &handle,
+        service.authority_epoch(),
+    );
+    service.mark_loaded(request, handle, bytes);
+}
+
+#[tokio::test]
+async fn revoking_access_also_removes_the_poster_colour() {
+    use ferrex_core::player_prelude::{
+        ImageRequest, ImageSize, TheaterPlateColor,
+    };
+    let state = State::default();
+    let iid = Uuid::from_u128(701);
+    let size = ImageSize::Poster(
+        state.domains.settings.display.library_poster_quality,
+    );
+    let poster = ImageRequest::new(iid, size);
+    let handle = iced::widget::image::Handle::from_rgba(
+        2,
+        3,
+        [53, 121, 221, 255].repeat(6),
+    );
+    load_review_art(&state, &poster, handle, 24);
+    let service = &state.image_service;
+    assert_eq!(
+        service.theater_plate_accent(&poster),
+        Some(TheaterPlateColor::rgb(53, 121, 221))
+    );
+    assert_eq!(
+        service.theater_plate_accent(&ImageRequest::new(
+            Uuid::from_u128(702),
+            size
+        )),
+        None
+    );
+    service.revoke_content_access();
+    assert_eq!(service.theater_plate_accent(&poster), None);
+}
+
 fn seed_art(state: &State) {
     use ferrex_core::player_prelude::{ImageRequest, ImageSize};
     let size = ImageSize::Poster(
@@ -1017,7 +1079,8 @@ fn seed_art(state: &State) {
             art.height(),
             art.into_raw(),
         );
-        state.image_service.mark_loaded(
+        load_review_art(
+            state,
             &ImageRequest::new(Uuid::from_u128(701 + index as u128), size),
             handle,
             bytes,

@@ -67,7 +67,8 @@ fn seed(state: &State) {
                 image.into_raw(),
             );
             for size in sizes {
-                state.image_service.mark_loaded(
+                load_review_art(
+                    state,
                     &ImageRequest::new(
                         Uuid::from_u128(id + index as u128),
                         size,
@@ -99,6 +100,52 @@ fn selected() -> Media {
 
 fn root(state: &State) -> iced::Element<'_, DomainMessage> {
     crate::view::view(state, state.windows.get(WindowKind::Main).unwrap())
+}
+
+// The player feeds shelf measurements back to the TV layout on redraw.
+// Dropping these messages leaves the menu in the space of a shorter cover.
+fn draw_home(
+    renderer: &mut iced::Renderer,
+    state: &mut State,
+    mut cache: Cache,
+    name: &str,
+) -> Cache {
+    use crate::domains::ui::views::tenfoot::home::{
+        TenFootHomeMessage, update_tenfoot_home,
+    };
+    use iced::{Event, mouse};
+
+    let size = state.window_size;
+    if state.interface_mode.is_tenfoot() {
+        tenfoot::synchronize_controller(state);
+        assert!(tenfoot::controller_binding(state).is_some());
+        let mut ui = iced_runtime::UserInterface::build(
+            root(state),
+            size,
+            cache,
+            renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            ))],
+            mouse::Cursor::Unavailable,
+            renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        cache = ui.into_cache();
+        for message in messages {
+            if let DomainMessage::Ui(UiMessage::TenFootHome(
+                row @ TenFootHomeMessage::RowMeasured { .. },
+            )) = message
+            {
+                drop(update_tenfoot_home(state, row));
+            }
+        }
+    }
+    draw_frame(renderer, root(state), size, cache, name, &[])
 }
 
 #[tokio::test]
@@ -212,6 +259,7 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
         state
             .windows
             .set(WindowKind::Main, iced::window::Id::unique());
+        state.windows.focused = state.windows.get(WindowKind::Main);
         state.domains.settings.display.reduce_poster_motion = true;
         state.tab_manager.get_or_create_tab(TabId::Home);
         state.tab_manager.set_active_tab(TabId::Home);
@@ -228,13 +276,11 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
         if !state.interface_mode.is_tenfoot() {
             state.domains.ui.state.hovered_media_id = Some(key.clone());
         }
-        let mut cache = draw_frame(
+        let mut cache = draw_home(
             &mut renderer,
-            root(&state),
-            size,
+            &mut state,
             Cache::default(),
             &format!("root-{name}-home"),
-            &[],
         );
         state.domains.ui.state.hovered_media_id = None;
         drop(menu::update::poster_menu_update(
@@ -245,13 +291,11 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
             state.domains.ui.state.poster_menu_open.as_ref(),
             Some(&key)
         );
-        cache = draw_frame(
+        cache = draw_home(
             &mut renderer,
-            root(&state),
-            size,
+            &mut state,
             cache,
             &format!("root-{name}-home-turn"),
-            &[],
         );
         let result = menu::update::poster_menu_update(
             &mut state,
@@ -336,13 +380,11 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
         drop(update(&mut state, Message::Back));
         assert_eq!(state.domains.ui.state.navigation.caller(), original);
         assert!(!state.domains.ui.state.connections.active());
-        draw_frame(
+        draw_home(
             &mut renderer,
-            root(&state),
-            size,
+            &mut state,
             cache,
             &format!("root-{name}-return"),
-            &[],
         );
         server.join().unwrap();
 

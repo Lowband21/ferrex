@@ -329,22 +329,17 @@ pub(super) fn backdrop_request(
 }
 
 // One light source for the entire page. Prefer the starting title's actual
-// backdrop. If there is only a poster, let its color show through very softly.
+// backdrop. Use only colour from a poster so its lettering never repeats.
 fn stage<'a>(
     state: &State,
     p: &Panel,
     content: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
     use iced::widget::{image, stack};
-    let (art, landscape) = if !p.show_artwork() {
-        (None, false)
-    } else if let Some(backdrop) = backdrop_request(state, &p.trail)
-        .and_then(|request| state.image_service.get(&request))
-    {
-        (Some(backdrop), true)
-    } else {
-        (cards::ambient(state, p), false)
-    };
+    let art = backdrop_request(state, &p.trail)
+        .filter(|_| p.show_artwork())
+        .and_then(|request| state.image_service.get(&request));
+    let veil = if art.is_some() { 0.8 } else { 0.72 };
     let mut scene = stack![
         container(Space::new())
             .width(Length::Fill)
@@ -365,10 +360,24 @@ fn stage<'a>(
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(iced::ContentFit::Cover)
-                .opacity(if landscape { 0.32 } else { 0.07 }),
+                .opacity(0.32),
+        );
+    } else if let Some(tint) = cards::ambient(state, p) {
+        scene = scene.push(
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(
+                        iced::gradient::Linear::new(iced::Radians(2.42))
+                            .add_stop(0., tint.scale_alpha(0.22))
+                            .add_stop(0.75, tint.scale_alpha(0.))
+                            .into(),
+                    ),
+                    ..Default::default()
+                }),
         );
     }
-    let veil = if landscape { 0.8 } else { 0.72 };
     scene
         .push(container(content).center(Length::Fill).style(move |_| {
             container::Style {

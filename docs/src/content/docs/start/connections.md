@@ -12,20 +12,24 @@ Start with a film, series, episode or [collection](/start/collections/). Ferrex 
 
 On Home or Browse, open a poster as usual for details or playback. To explore from an available title, turn the poster over and choose **Connections**.
 
-- **Desktop** — Hover over the poster and click the connected dots. You can also right-click or focus the poster and press **Shift+F10**. In **TV mode**, use **Menu** or **X** on your controller.
-- **Android phone** — Tap the connected dots in the corner of the poster, then tap the back of the poster. Small cards can say **Explore**.
-- **iPhone** — In a [signed build](/start/players/#phone-and-tv), hold the poster until it turns. Slide to **Connections** and lift when the row is highlighted. To cancel, slide above or below the menu and lift. With VoiceOver, choose **Connections** from the poster’s actions.
-- **Android TV** — Focus the poster, then hold **OK** and release it, or press **Menu**. Press **OK** on the reverse.
+- **Desktop** — Hover over the poster and click the connected dots near the upper-right corner. You can also right-click or focus the poster and press **Shift+F10**. In **TV mode**, use **Menu** or **X** on your controller.
+- **Android phone** — Touch and hold the poster until it turns. Slide to **Connections** and lift when the row is highlighted. With TalkBack, choose **Connections** from the poster’s actions.
+- **iPhone** — In a [signed build](/start/players/#phone-and-tv), hold the poster until it turns. Slide to **Connections** and lift when the row is highlighted. With VoiceOver, choose **Connections** from the poster’s actions.
+- **Android TV** — Focus the poster and press **Menu**, or hold **OK** and release. **Connections** is selected. Press **OK** to open it. **Up** selects **Details** and **Down** returns to **Connections**. **Back** shows the cover again. **Left** and **Right** move to the next poster.
 
-Already on a title page? Choose **Connections** there or select the marked artwork. A season starts with the whole series. On Android TV, press **Menu**, or use **Connections** under **More options** when it’s available. In the desktop player’s TV mode, look under **More options** or use the sidebar.
+On either phone, you can slide your thumb to the side of the poster to see the rows. Keep holding and move up or down to choose. Lift without moving to cancel. If you’ve already moved, slide above or below the rows and lift.
 
-On an open collection, **Connections** looks for patterns across the shelf. On desktop, use the header. In TV mode, choose **Connections** beside **Back** or use the sidebar. On Android TV, use the sidebar. On Android phone, the collection shortcut is also under **More actions**.
+A tap on the front still opens **Details**. When available, **Save** opens the collection chooser. On Android, choose **Select** in Browse, then tap other titles to add them to your selection.
+
+Already on a title page? Choose **Connections** there. On a phone, tap the artwork to see matches right away or hold it to see the choices. On desktop, choose the marked poster. A season starts with the whole series. On Android TV, press **Menu**, or use **Connections** under **More options** when it’s available. In the desktop player’s TV mode, look under **More options** or use the sidebar.
+
+On an open collection, **Connections** looks for patterns across the shelf. On desktop, use the header. In TV mode, choose **Connections** beside **Back** or use the sidebar. On iPhone, choose **Connections** above the list of titles. On Android phone, look in the header or under **More actions**. On Android TV, choose **Connections** beside **Wide** and **Posters**, or use the sidebar.
 
 ## Choose what to watch next
 
 Look under **What to watch after** for connections to your pick. A heading such as **Also directed by** names a credit the titles share. A suggested theme is a clue from the library’s descriptions or keywords. On wide screens with a list of numbered connections, pick one to see its matches alongside it. On a phone, scroll down for more groups. Read the credits and other clues beside each title.
 
-Choose **Details** to open the title. Use **Turn over** on a suggestion to see where you can go from there. The panel below the poster shows the connecting evidence and actions for that title. **Back** folds it away first, then retraces your steps. **Close** leaves Connections.
+Choose **Details** to open the title. Choose **Turn over** on a suggestion and follow the line below the poster to see what the titles share and where you can go next. **Back** shows the poster again, then retraces your steps. **Close** leaves Connections.
 
 ## Where else have these two worked together?
 
@@ -54,7 +58,7 @@ Have two hours? Choose **Filters → 120 min**. A time limit requires a film of 
 
 ## Find patterns in a collection
 
-Choose **Connections** on a collection with several films or series. Ferrex compares the collection with the rest of your available library. You might find that two of three films here share a subject that appears in only two of the other hundred films in your library. The suggestions leave out titles already in the collection. Use **Details** to open a suggestion and the usual [collection controls](/start/collections/) to add it. Exploring alone leaves your collection unchanged.
+Choose **Connections** on a collection with at least two different, available titles. Ferrex compares the collection with the rest of your available library. You might find that two of three films here share a subject that appears in only two of the other hundred films in your library. The suggestions leave out titles already in the collection. Use **Details** to open a suggestion and the usual [collection controls](/start/collections/) to add it. Exploring alone leaves your collection unchanged.
 
 ## Keep a reason you like
 
