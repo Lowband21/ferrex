@@ -42,7 +42,7 @@ Keep **Scan regularly** enabled to catch missed files and removals. If you turn 
 
 An empty `.ignore` skips a folder. To skip only matching files, put one pattern per line in it. Ferrex also reads `.plexignore`. Use **All settings → Skip folders** for exclusions that apply to every library.
 
-A deleted or newly excluded title can remain visible for a while. Ferrex waits for the scan to finish, then checks again after a [grace period](/operator/settings/#scanningmissingkeep) of 15 minutes by default. If you undo the rule in time, the entry stays.
+A deleted or newly excluded title can remain visible for a while. Ferrex waits for the scan to finish, then checks again after a [grace period](/operator/settings/#scanningmissingkeep) of 15 minutes by default. If you undo the rule in time, the entry stays. **Log** names each file that leaves, or the first 50 if many leave at once.
 
 ## Move or remove a folder
 

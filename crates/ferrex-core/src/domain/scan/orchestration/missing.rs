@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ferrex_model::{MediaID, MovieID};
 use tokio::{task::AbortHandle, time::timeout};
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::api::types::MarkSystemCollectionsStaleRequest;
@@ -37,6 +37,9 @@ use crate::types::ids::LibraryId;
 pub const MISSING_AFTER_GRACE: &str = "missing_after_grace";
 
 const SETTLE_BATCH: i64 = 256;
+
+/// How many of the files that leave in one pass the log names.
+const NAMED: usize = 50;
 
 /// A disk that takes longer to answer does not answer.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -243,7 +246,17 @@ impl MissingMediaSettler {
             return Ok(0);
         }
         let files = &self.files;
-        files.miss_outside(library_id, library_roots, &places).await
+        let missed = files.miss_outside(library_id, library_roots, &places);
+        let missed = missed.await?;
+        if missed > 0 {
+            info!(
+                library = %library_id,
+                files = missed,
+                "files lie in none of the folders of their library, so they \
+                 leave it after the usual time"
+            );
+        }
+        Ok(missed)
     }
 
     /// Clear files that are back and tombstone files missing since before
@@ -313,11 +326,18 @@ impl MissingMediaSettler {
                     .await?
                     .into_iter()
                     .collect();
-                settlement.tombstoned += tombstoned.len();
                 let removed: Vec<&MissingMediaFile> = expired
                     .iter()
                     .filter(|file| tombstoned.contains(&file.id))
                     .collect();
+                let named = NAMED.saturating_sub(settlement.tombstoned);
+                for file in removed.iter().take(named) {
+                    info!(
+                        path = %file.path_norm,
+                        "a file that scans no longer find has left its library"
+                    );
+                }
+                settlement.tombstoned += tombstoned.len();
                 self.publish_removals(&removed).await?;
             }
 
