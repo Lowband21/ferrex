@@ -957,10 +957,8 @@ internal fun PhoneHomeScreen(
                 HomeLibraryTab.Movies -> selectedMovieInfo?.id
                 HomeLibraryTab.Series -> selectedSeriesInfo?.id
             }
+            visibleImageState.retryVisibleNow()
             libraryRepository?.refreshLibraries(scope, selectedLibraryId)
-            if (imageRepository != null && imageKeys.isNotEmpty()) {
-                visibleImageState.retryVisibleNow()
-            }
             homeController?.load()?.await()
             refreshVisibleWatchState(detailResult)
         }
@@ -1509,7 +1507,10 @@ internal fun PhoneHomeScreen(
     val sharing = remember(collectionSaveController, collectionState.authority) {
         collectionState.authority?.let { collectionSaveController?.sharingSession(it) }
     }
-    androidx.compose.runtime.CompositionLocalProvider(com.ferrex.android.ui.sharing.LocalSharingSession provides sharing) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.ferrex.android.ui.sharing.LocalSharingSession provides sharing,
+        com.ferrex.android.ui.components.LocalImageDelivery provides visibleImageState.delivery,
+    ) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     Surface(
         modifier = Modifier

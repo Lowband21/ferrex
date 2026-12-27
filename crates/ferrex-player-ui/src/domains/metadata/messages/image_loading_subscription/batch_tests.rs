@@ -3,6 +3,34 @@ use crate::infra::testing::stubs::TestApiService;
 use futures::FutureExt;
 use std::time::Duration;
 
+#[test]
+fn image_failures_use_typed_status_and_server_delays() {
+    use ferrex_player_foundation::repository::RepositoryError;
+    let status = |status| {
+        image_failure(RepositoryError::HttpStatus {
+            status,
+            detail: "unrelated 404 and 502 text".into(),
+        })
+    };
+    assert_eq!(status(502), ImageFailure::Transient);
+    assert_eq!(
+        status(429),
+        ImageFailure::Throttled(Duration::from_secs(30))
+    );
+    let delay = Duration::from_secs(76);
+    assert_eq!(
+        image_failure(RepositoryError::RetryAfter { status: 503, delay }),
+        ImageFailure::Throttled(delay)
+    );
+    assert_eq!(status(404), ImageFailure::Invalid);
+    assert_eq!(status(403), ImageFailure::Refused);
+    assert_eq!(status(401), ImageFailure::AwaitingAccess);
+    assert_eq!(
+        image_failure(RepositoryError::DeserializationError(String::new())),
+        ImageFailure::Invalid
+    );
+}
+
 /// Time the real desktop image subscription against in-memory artwork.
 /// The fixed delay is per HTTP response. Socket setup and decoding are real.
 #[tokio::test]
@@ -11,7 +39,7 @@ async fn first_display_profile_poster_batch() {
     for delay_ms in [0, 60] {
         for run in 0..5 {
             let (manifests, items, blobs, first, all) =
-                poster_batch(28, delay_ms, false).await;
+                poster_batch(28, delay_ms, BatchScenario::Cold).await;
             println!(
                 "FIRST_DISPLAY poster_batch run={run} delay_ms={delay_ms} manifests={manifests} items={items} blobs={blobs} first_ms={first:.2} all_ms={all:.2}"
             );
@@ -19,10 +47,24 @@ async fn first_display_profile_poster_batch() {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchScenario {
+    Cold,
+    Cancel,
+    Interrupted,
+}
+
+#[tokio::test]
+async fn a_truncated_successful_response_retries_only_the_affected_poster() {
+    let (manifests, items, blobs, ..) =
+        poster_batch(2, 0, BatchScenario::Interrupted).await;
+    assert_eq!((manifests, items, blobs), (2, 3, 3));
+}
+
 async fn poster_batch(
     count: usize,
     delay_ms: u64,
-    cancel_one: bool,
+    scenario: BatchScenario,
 ) -> (usize, usize, usize, f64, f64) {
     use crate::{
         connection::testing::sign_in,
@@ -63,7 +105,8 @@ async fn poster_batch(
             )
         })
         .collect::<Vec<_>>();
-    let cancelled = cancel_one.then(|| requests[0].clone());
+    let cancelled =
+        (scenario == BatchScenario::Cancel).then(|| requests[0].clone());
     let cancellation = cancelled
         .clone()
         .map(|item| (state.image_service.clone(), item));
@@ -106,6 +149,7 @@ async fn poster_batch(
                     rkyv::util::AlignedVec::<16>::with_capacity(length);
                 body.resize(length, 0);
                 socket.read_exact(&mut body).await.unwrap();
+                let mut truncate = false;
                 let bytes = if manifest {
                     let batch = rkyv::from_bytes::<
                         ImageManifestRequest,
@@ -141,7 +185,8 @@ async fn poster_batch(
                     .unwrap()
                     .into_vec()
                 } else {
-                    stats[2].fetch_add(1, Relaxed);
+                    let first = stats[2].fetch_add(1, Relaxed) == 0;
+                    truncate = first && scenario == BatchScenario::Interrupted;
                     png
                 };
                 if delay_ms != 0 {
@@ -152,7 +197,13 @@ async fn poster_batch(
                     bytes.len()
                 );
                 socket.write_all(header.as_bytes()).await.unwrap();
-                socket.write_all(&bytes).await.unwrap();
+                // Keep the 200 and the original Content-Length, then drop the socket.
+                let body = if truncate {
+                    &bytes[..bytes.len() / 2]
+                } else {
+                    &bytes[..]
+                };
+                socket.write_all(body).await.unwrap();
             });
         }
     });
@@ -173,6 +224,19 @@ async fn poster_batch(
                         started.elapsed().as_secs_f64() * 1_000.
                     });
                     loaded += 1;
+                }
+                MetadataMessage::UnifiedImageLoadFailed(
+                    _,
+                    ImageFailure::Transient,
+                    _,
+                ) if scenario == BatchScenario::Interrupted => {
+                    drop(update_metadata(&mut state, msg));
+                    let deadline = state
+                        .image_service
+                        .next_retry(&requests)
+                        .expect("visible retry");
+                    tokio::time::sleep_until(deadline.into()).await;
+                    state.image_service.request_images(requests.clone());
                 }
                 MetadataMessage::UnifiedImageCancelled(ref item, _)
                     if Some(item) == cancelled.as_ref() =>
@@ -201,7 +265,8 @@ async fn poster_batch(
 
 #[tokio::test]
 async fn cancelled_poster_releases_only_its_own_interest_in_a_batch() {
-    let (manifests, items, blobs, ..) = poster_batch(28, 0, true).await;
+    let (manifests, items, blobs, ..) =
+        poster_batch(28, 0, BatchScenario::Cancel).await;
     assert_eq!((manifests, items, blobs), (2, 28, 27));
 }
 
@@ -221,7 +286,7 @@ async fn late_results_cannot_cancel_or_throttle_a_new_sign_in() {
         MetadataMessage::UnifiedImagePending(request.clone(), 10_000, previous),
         MetadataMessage::UnifiedImageLoadFailed(
             request.clone(),
-            "denied".into(),
+            ImageFailure::Refused,
             previous,
         ),
         MetadataMessage::UnifiedImageLoaded(

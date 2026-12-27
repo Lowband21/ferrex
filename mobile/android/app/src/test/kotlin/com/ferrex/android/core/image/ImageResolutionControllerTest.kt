@@ -178,6 +178,133 @@ class ImageResolutionControllerTest {
         controller.close()
     }
 
+    @Test fun overlappingWindowsKeepDeadlinesAndWaitForRenewalAfter401() = runTest {
+        val backdrop = key(35, BrowseImageCategory.Backdrop)
+        val expired = key(36, BrowseImageCategory.Poster)
+        val neighbour = key(37, BrowseImageCategory.Poster)
+        val resolver = FakeImageResolver()
+        resolver.resolveResults += mapOf(
+            backdrop to pending(backdrop, 7000),
+            expired to ImageResolution.Failed(expired, "renew", retryable = false, requiresAuthentication = true),
+        )
+        resolver.resolveResults += mapOf(neighbour to ready(neighbour, "neighbour"))
+        resolver.retryResults += mapOf(expired to ready(expired, "renewed"))
+        resolver.retryResults += mapOf(backdrop to ready(backdrop, "prepared"))
+        val controller = controller(resolver)
+        controller.setVisibleImages(scope, listOf(backdrop, expired))
+        advanceTimeBy(3000)
+        controller.setVisibleImages(scope, listOf(expired, backdrop, neighbour))
+        runCurrent()
+        assertEquals(listOf(neighbour), resolver.resolveRequests.last())
+        controller.retryVisibleNow(restored = false)
+        advanceTimeBy(1000)
+        assertTrue(resolver.retryRequests.isEmpty())
+        controller.retryVisibleNow()
+        runCurrent()
+        assertEquals(listOf(listOf(expired)), resolver.retryRequests)
+        assertEquals(7000L, controller.state.value.scheduledRetryAtMillis)
+        advanceTimeBy(3001)
+        assertEquals(listOf(backdrop), resolver.retryRequests.last())
+        assertTrue(controller.state.value.resolutions.values.all { it is ImageResolution.Ready })
+        controller.close()
+    }
+
+    @Test fun anExplicitWakeStillHonoursServerRetryAfter() = runTest {
+        val poster = key(39, BrowseImageCategory.Poster)
+        val resolver = FakeImageResolver()
+        resolver.resolveResults += mapOf(poster to ImageResolution.Failed(
+            poster, "busy", retryable = true, retryNotBeforeMillis = 12_000,
+        ))
+        resolver.retryResults += mapOf(poster to ready(poster, "new"))
+        val controller = controller(resolver)
+        controller.setVisibleImages(scope, listOf(poster))
+        advanceTimeBy(6000)
+        controller.retryVisibleNow()
+        advanceTimeBy(5999)
+        assertTrue(resolver.retryRequests.isEmpty())
+        advanceTimeBy(2)
+        assertEquals(listOf(listOf(poster)), resolver.retryRequests)
+        controller.close()
+    }
+
+    @Test fun aPendingBackdropCannotPostponeAnotherKeysDeadline() = runTest {
+        val poster = key(30, BrowseImageCategory.Poster)
+        val backdrop = key(31, BrowseImageCategory.Backdrop)
+        val resolver = FakeImageResolver()
+        resolver.resolveResults += mapOf(
+            poster to ImageResolution.Failed(poster, "temporary", retryable = true),
+            backdrop to pending(backdrop, 1000),
+        )
+        for (second in 2L..5L) {
+            resolver.retryResults += mapOf(backdrop to ImageResolution.Pending(backdrop, 1000, second * 1000))
+        }
+        resolver.retryResults += mapOf(poster to ready(poster, "poster"), backdrop to ready(backdrop, "backdrop"))
+        val controller = controller(resolver)
+        controller.setVisibleImages(scope, listOf(poster, backdrop))
+        advanceTimeBy(5000)
+        runCurrent()
+        assertEquals(List(4) { listOf(backdrop) } + listOf(listOf(poster, backdrop)), resolver.retryRequests)
+        assertEquals("poster", (controller.state.value.resolutions[poster] as ImageResolution.Ready).token)
+        assertNull(controller.state.value.scheduledRetryAtMillis)
+        controller.close()
+    }
+
+    @Test fun sameKeyCannotRetainAnotherAccountsReadyToken() = runTest {
+        val poster = key(32, BrowseImageCategory.Poster)
+        val resolver = FakeImageResolver()
+        resolver.resolveResults += mapOf(poster to ready(poster, "old"))
+        val controller = controller(resolver)
+        controller.setVisibleImages(scope, listOf(poster))
+        runCurrent()
+        val next = ServerCacheScope.from(scope.canonicalServerUrl, "another-user")
+        controller.setVisibleImages(next, listOf(poster))
+        assertNull(controller.state.value.resolutionFor(poster))
+        controller.close()
+    }
+
+    @Test fun badBlobRechecksOnlyItsOwnTokenOnceAndRejectsLateCallbacks() = runTest {
+        val poster = key(33, BrowseImageCategory.Poster)
+        val other = key(34, BrowseImageCategory.Poster)
+        val old = ready(poster, "bad")
+        val resolver = FakeImageResolver()
+        resolver.resolveResults += mapOf(poster to old, other to ready(other, "good"))
+        resolver.resolveResults += mapOf(poster to ready(poster, "replacement"))
+        val controller = controller(resolver)
+        controller.setVisibleImages(scope, listOf(poster, other))
+        runCurrent()
+        repeat(3) { controller.checkToken(old) }
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals("replacement", (controller.state.value.resolutionFor(poster) as ImageResolution.Ready).token)
+        controller.checkToken(old)
+        controller.retryVisibleNow()
+        advanceTimeBy(5000)
+        assertEquals(listOf(listOf(poster, other), listOf(poster)), resolver.resolveRequests)
+        assertTrue(resolver.retryRequests.isEmpty())
+        controller.close()
+    }
+
+    @Test fun unchangedBrokenTokenStopsAndAResolverExceptionCanRecover() = runTest {
+        val poster = key(35, BrowseImageCategory.Poster)
+        val bad = ready(poster, "bad")
+        val resolver = FakeImageResolver()
+        resolver.throwOnce = true
+        resolver.retryResults += mapOf(poster to bad)
+        resolver.resolveResults += mapOf(poster to bad)
+        val controller = controller(resolver)
+        controller.setVisibleImages(scope, listOf(poster))
+        runCurrent()
+        assertEquals(5000L, controller.state.value.scheduledRetryAtMillis)
+        advanceTimeBy(5001)
+        assertEquals(bad, controller.state.value.resolutionFor(poster))
+        controller.checkToken(bad)
+        advanceTimeBy(30_000)
+        assertTrue(controller.state.value.resolutionFor(poster) is ImageResolution.Placeholder)
+        assertEquals(2, resolver.resolveRequests.size)
+        assertEquals(1, resolver.retryRequests.size)
+        controller.close()
+    }
+
     private fun TestScope.controller(resolver: ImageResolver): ImageResolutionController = ImageResolutionController(
         resolver = resolver,
         coroutineScope = backgroundScope,
@@ -189,6 +316,7 @@ class ImageResolutionControllerTest {
     )
 
     private class FakeImageResolver : ImageResolver {
+        var throwOnce = false
         val resolveRequests = mutableListOf<List<ImageRequestKey>>()
         val retryRequests = mutableListOf<List<ImageRequestKey>>()
         val resolveResults = mutableListOf<Map<ImageRequestKey, ImageResolution>>()
@@ -199,6 +327,10 @@ class ImageResolutionControllerTest {
             requestedKeys: Collection<ImageRequestKey>,
         ): Map<ImageRequestKey, ImageResolution> {
             resolveRequests += requestedKeys.toList()
+            if (throwOnce) {
+                throwOnce = false
+                throw java.io.IOException("Interrupted read")
+            }
             return if (resolveResults.isEmpty()) emptyMap() else resolveResults.removeAt(0)
         }
 

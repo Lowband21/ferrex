@@ -2,9 +2,13 @@ package com.ferrex.android.core.api
 
 import com.ferrex.connectivity.DirectConnection
 import com.ferrex.connectivity.DirectConnectionStatus
+import com.ferrex.connectivity.DirectPathState
 import com.ferrex.connectivity.connectionIdentity
 import com.ferrex.connectivity.connectionProfile
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 
 /** Owns one selected public profile and its revocable, process-local route. */
 class ServerConfig : AutoCloseable {
@@ -15,7 +19,8 @@ class ServerConfig : AutoCloseable {
     val isConfigured: Boolean get() = serverUrl.isNotBlank()
     val identity: String get() = identity(serverUrl)
     val hasRoute: Boolean get() = !isDirect(serverUrl) || direct != null
-    @Volatile private var direct: ActiveRoute? = null
+    private val selection = MutableStateFlow<ActiveRoute?>(null)
+    private val direct: ActiveRoute? get() = selection.value
 
     @Synchronized
     fun setUrl(url: String) {
@@ -31,8 +36,8 @@ class ServerConfig : AutoCloseable {
         } else null
         retireDirect()
         serverUrl = profile
-        direct = next
         if (next != null) routes[identity] = next
+        selection.value = next
     }
 
     @Synchronized
@@ -59,10 +64,46 @@ class ServerConfig : AutoCloseable {
         direct?.handle?.networkChanged()
     }
 
+    /** Check the owning handle again on the receiving host's thread. */
+    internal suspend fun observePaths(changed: (path: DirectPathState, current: () -> Boolean) -> Unit) {
+        selection.collectLatest { route ->
+            if (route == null) return@collectLatest
+            var path = DirectPathState(0uL, false, false)
+            while (direct === route) {
+                path = try {
+                    route.handle.pathChanged(path)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IllegalStateException) {
+                    // A concurrent sign-out destroyed this handle.
+                    return@collectLatest
+                }
+                if (path.closed) return@collectLatest
+                changed(path) { direct === route }
+            }
+        }
+    }
+
+    /** Join any pending dial before starting the verification RTT. Never
+     * resolve a captured credential against a different loopback handle. */
+    internal suspend fun prepareVerification(server: String, baseUrl: String): Boolean {
+        if (!isDirect(server)) return true
+        val route = direct ?: return false
+        return try {
+            if (identity(route.profile) != identity(server) || route.baseUrl != baseUrl) return false
+            route.handle.connect()
+            direct === route
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun retireDirect() {
         val old = direct ?: return
         routes.remove(identity(old.profile), old)
-        direct = null
+        selection.value = null
         old.handle.stop()
         old.handle.destroy()
     }
@@ -77,7 +118,9 @@ class ServerConfig : AutoCloseable {
     companion object {
         // Native shells select one server. Entries only exist while an owning
         // ServerConfig holds the handle; a logical pin can never initiate a dial.
-        private class ActiveRoute(val profile: String, val handle: DirectConnection)
+        private class ActiveRoute(val profile: String, val handle: DirectConnection) {
+            val baseUrl: String = handle.baseUrl()
+        }
         private val routes = ConcurrentHashMap<String, ActiveRoute>()
 
         // The Rust parse of a direct link depends only on its text, but every call crosses JNA,
@@ -107,10 +150,16 @@ class ServerConfig : AutoCloseable {
             if (!isDirect(value)) return normalize(value)
             val active = routes[identity(value)] ?: throw java.io.IOException("The direct connection is closed")
             try {
-                if (active.handle.status() != DirectConnectionStatus.CLOSED) return active.handle.baseUrl()
+                if (active.handle.status() != DirectConnectionStatus.CLOSED) return active.baseUrl
             } catch (_: Exception) { /* Concurrent retirement is an unavailable route. */ }
             throw java.io.IOException("The direct connection is closed")
         }
+
+        /** A peer HTTP response, including a refused redirect, lacks this
+         * local marker. Plain server URLs never supply transport evidence. */
+        internal fun transportFailure(baseUrl: String, response: okhttp3.Response): Boolean =
+            response.code == 502 && response.header("X-Ferrex-Direct-Unavailable") == "1" &&
+                routes.values.any { it.baseUrl == baseUrl }
 
         /** Why a direct route failed, when the transport knows; null otherwise. */
         fun directProblem(value: String): String? {

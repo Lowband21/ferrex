@@ -228,12 +228,17 @@ pub mod connection {
                         snapshot: snapshot.clone(),
                         started_mono_us: crate::host_now().mono_us,
                     };
-                    state.connection.verified = Some(reply.snapshot.clone());
-                    ConnectionResult::Verified {
-                        snapshot: reply.shared(),
-                        lease: reply.lease,
-                        started_mono_us: reply.started_mono_us,
-                    }
+                    // Held verifications must go through the host's operation
+                    // fence before they can publish a native snapshot.
+                    let stepped = update(
+                        state,
+                        Message::Done {
+                            op,
+                            outcome: Outcome::Verified(Box::new(reply)),
+                        },
+                    );
+                    tasks.push(settle(state, stepped));
+                    continue;
                 }
             };
             let stepped = step(state, ConnectionEvent::Effect { op, result });

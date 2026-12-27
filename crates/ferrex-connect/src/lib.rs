@@ -23,8 +23,8 @@ pub mod tv_setup;
 pub use native::NativeConnection;
 
 pub use bridge::{
-    Bridge, BridgeStatus, IdentityMismatch, PathAcquisition, PathTiming,
-    TransferBytes,
+    Bridge, BridgePath, BridgeStatus, IdentityMismatch, PathAcquisition,
+    PathTiming, TransferBytes,
 };
 pub use ferrex_model::connection::{ConnectionDescriptor, ServerProfile};
 pub use iroh::{

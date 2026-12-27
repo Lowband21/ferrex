@@ -1123,6 +1123,9 @@ impl AuthManager {
                     e.without_url().to_string(),
                 ))
             })?;
+        if self.api_client.direct_transport_failed(&response) {
+            return Err(AuthError::Network(NetworkError::ServerUnavailable));
+        }
         self.parse_api_response(path, response).await
     }
 

@@ -13,7 +13,18 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.*
+
+internal fun imageRetryAfterMillis(value: String?): Long {
+    if (value == null) return 0L
+    value.toLongOrNull()?.let { return it.coerceIn(0, Int.MAX_VALUE.toLong()) * 1000 }
+    return runCatching {
+        val time = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+        (time.toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(0)
+    }.getOrDefault(0L)
+}
 
 interface ImageManifestTransport {
     suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>>
@@ -70,6 +81,7 @@ class OkHttpImageManifestTransport(
                             LibrarySyncFailure.Http(
                                 code = response.code,
                                 message = response.message.ifBlank { "HTTP ${response.code}" },
+                                retryAfterMillis = imageRetryAfterMillis(response.header("Retry-After")),
                             ),
                         )
                     }
@@ -98,7 +110,9 @@ class OkHttpImageManifestTransport(
             val request = NoReachabilityEvidence.tag(Request.Builder()).url("${serverConfig.requireUrl()}${Routes.MANIFEST}")
                 .header("Accept", "application/json").post(body.toString().toRequestBody("application/json".toMediaType())).build()
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.Http(response.code, "HTTP ${response.code}"))
+                if (!response.isSuccessful) return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.Http(
+                    response.code, "HTTP ${response.code}", imageRetryAfterMillis(response.header("Retry-After")),
+                ))
                 val source = response.body?.source() ?: return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.EmptyBody)
                 source.request(1024L * 1024 + 1)
                 if (source.buffer.size > 1024L * 1024) return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.Parse("Image manifest exceeded its bound"))

@@ -1,7 +1,8 @@
 use super::MetadataMessage;
 
 use crate::domains::metadata::{
-    ImageWakeReceiver, image_service::UnifiedImageService,
+    ImageWakeReceiver,
+    image_service::{ImageFailure, UnifiedImageService},
 };
 use crate::infra::cache::handle_from_encoded_bytes;
 use crate::infra::image_log::log_fetch_failure_once;
@@ -210,13 +211,13 @@ async fn decode_off_runtime(
     request: ImageRequest,
     bytes: Vec<u8>,
     epoch: u64,
-) -> Result<(iced::widget::image::Handle, u64), String> {
+) -> Result<(iced::widget::image::Handle, u64), ImageFailure> {
     // Resolve the service here: the registry is per thread in unit tests.
     let image_service = get_image_service();
     let permit = DECODE_SLOTS
         .acquire()
         .await
-        .map_err(|e| format!("Image decode gate closed: {e}"))?;
+        .map_err(|_| ImageFailure::Invalid)?;
 
     tokio::task::spawn_blocking(move || {
         // Keep the slot until the decode ends, even if the fetch is cancelled.
@@ -234,7 +235,7 @@ async fn decode_off_runtime(
         (handle, estimated_bytes)
     })
     .await
-    .map_err(|e| format!("Image decode task failed: {e}"))
+    .map_err(|_| ImageFailure::Invalid)
 }
 
 fn image_loader_stream_concurrent(
@@ -284,19 +285,42 @@ fn status_for<'a>(
     matches.next().is_none().then_some(status)
 }
 
+fn image_failure(
+    error: ferrex_player_foundation::repository::RepositoryError,
+) -> ImageFailure {
+    use ferrex_player_foundation::repository::RepositoryError as E;
+    match error {
+        E::RetryAfter { delay, .. } => ImageFailure::Throttled(delay),
+        E::HttpStatus { status: 401, .. } => ImageFailure::AwaitingAccess,
+        E::HttpStatus { status: 429, .. } => {
+            ImageFailure::Throttled(std::time::Duration::from_secs(30))
+        }
+        E::HttpStatus {
+            status: 408 | 425 | 500..=599,
+            ..
+        }
+        | E::QueryFailed(_) => ImageFailure::Transient,
+        E::HttpStatus {
+            status: 404 | 410, ..
+        } => ImageFailure::Invalid,
+        E::HttpStatus { .. } => ImageFailure::Refused,
+        _ => ImageFailure::Invalid,
+    }
+}
+
 impl ImageSource {
     async fn manifest(
         self: Arc<Self>,
         requests: Vec<ImageManifestItem>,
-    ) -> Result<Arc<ImageManifestResponse>, String> {
+    ) -> Result<Arc<ImageManifestResponse>, ImageFailure> {
         if self.server_url.is_empty() {
-            return Err("Content access verification requires a server".into());
+            return Err(ImageFailure::Refused);
         }
         self.api
             .post_image_manifest(ImageManifestRequest { requests })
             .await
             .map(Arc::new)
-            .map_err(|error| format!("Image manifest failed: {error}"))
+            .map_err(image_failure)
     }
 
     fn fill_slots(
@@ -360,7 +384,7 @@ impl ImageSource {
     async fn resolve(
         &self,
         request: ImageRequest,
-        response: Result<Arc<ImageManifestResponse>, String>,
+        response: Result<Arc<ImageManifestResponse>, ImageFailure>,
     ) -> MetadataMessage {
         let epoch = self.epoch;
         let result = match response {
@@ -377,10 +401,10 @@ impl ImageSource {
                         epoch,
                     );
                 }
-                Some(ImageManifestStatus::Missing { reason }) => {
-                    Err(reason.clone())
+                Some(ImageManifestStatus::Missing { .. }) => {
+                    Err(ImageFailure::Missing)
                 }
-                _ => Err("Invalid image manifest response".into()),
+                _ => Err(ImageFailure::Invalid),
             },
             Err(error) => Err(error),
         };
@@ -398,7 +422,7 @@ impl ImageSource {
         &self,
         request: &ImageRequest,
         token: &str,
-    ) -> Result<(iced::widget::image::Handle, u64), String> {
+    ) -> Result<(iced::widget::image::Handle, u64), ImageFailure> {
         if let Some(cache) = self.disk_cache.as_ref()
             && let Some(bytes) = cache.read_bytes(request).await
         {
@@ -423,15 +447,12 @@ impl ImageSource {
         let bytes =
             self.api.get_bytes(&blob_path, None).await.map_err(|e| {
                 log_fetch_failure_once(image_query, v1::images::BLOB_ITEM);
-                format!("Image download failed: {e}")
+                image_failure(e)
             })?;
         // Reject invalid responses before caching or decoding.
         if !encoded_image_is_readable(&bytes) {
             log_fetch_failure_once(image_query, v1::images::BLOB_ITEM);
-            return Err(format!(
-                "Image response is not readable ({} bytes)",
-                bytes.len()
-            ));
+            return Err(ImageFailure::Invalid);
         }
         if let Some(cache) = self.disk_cache.as_ref() {
             cache.write_bytes(request, &bytes).await;

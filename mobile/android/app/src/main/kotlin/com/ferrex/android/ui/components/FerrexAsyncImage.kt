@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -142,6 +143,7 @@ fun FerrexMediaArt(
     when (visualState) {
         is MediaArtVisualState.Loaded -> ResolvedMediaArt(
             url = visualState.url,
+            ready = resolution as? ImageResolution.Ready,
             imageLoader = imageLoader,
             contentDescription = contentDescription,
             modifier = baseModifier,
@@ -238,6 +240,7 @@ private fun defaultFallbackLabel(category: BrowseImageCategory): String = when (
 @Composable
 private fun ResolvedMediaArt(
     url: String,
+    ready: ImageResolution.Ready?,
     imageLoader: ImageLoader,
     contentDescription: String?,
     modifier: Modifier,
@@ -248,8 +251,14 @@ private fun ResolvedMediaArt(
     imageState: MediaArtImageState?,
     displayToken: Any?,
 ) {
+    val owner = LocalImageDelivery.current
+    val display = remember(owner, imageLoader, ready?.key, ready?.token, url) {
+        if (owner != null && ready != null && ready.url == url) owner.Display(ready) else null
+    }
+    DisposableEffect(display) { onDispose { display?.dispose() } }
+    val attempt = display?.attempt ?: 0
     val observer: ((AsyncImagePainter.State) -> Unit)? = if (imageState == null || imageBinding == null || displayToken == null) null else {
-        var decoded by remember(imageLoader, imageBinding.identity) { mutableStateOf<AsyncImagePainter.State?>(null) }
+        var decoded by remember(imageLoader, imageBinding.identity, attempt) { mutableStateOf<AsyncImagePainter.State?>(null) }
         LaunchedEffect(imageState, imageBinding, displayToken, decoded) { imageState.bind(imageBinding, decoded, imageLoader, displayToken) }
         val callback: (AsyncImagePainter.State) -> Unit = { state ->
             decoded = state
@@ -258,15 +267,27 @@ private fun ResolvedMediaArt(
         callback
     }
     Box(modifier = modifier) {
-        AsyncImage(
-            model = url,
-            imageLoader = imageLoader,
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            alignment = alignment,
-            modifier = Modifier.fillMaxSize(),
-            onState = observer,
-        )
+        // Reset only this failed painter. The immutable URL and Coil cache key stay stable.
+        key(display, attempt) {
+            AsyncImage(
+                model = url,
+                imageLoader = imageLoader,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                alignment = alignment,
+                modifier = Modifier.fillMaxSize(),
+                onState = { state ->
+                    if (display?.accepts(attempt) != false) {
+                        observer?.invoke(state)
+                        if (state is AsyncImagePainter.State.Error) display?.error(attempt, state.result.throwable)
+                        if (state is AsyncImagePainter.State.Success) display?.success(attempt)
+                    }
+                },
+            )
+        }
+        if (display?.failed == true) {
+            FerrexCompactMissingPoster(Modifier.fillMaxSize(), contentDescription ?: "Image unavailable")
+        }
         MediaArtBadges(badges = badges)
     }
 }

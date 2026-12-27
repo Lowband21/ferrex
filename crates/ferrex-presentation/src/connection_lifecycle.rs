@@ -72,7 +72,13 @@
 //! [`ConnectionEvent::Resumed`] and Retry reset the backoff and probe at once
 //! (unless a probe is already in flight, which then completes under the reset
 //! backoff). A report waiting while Ready is woken too. An ordinary network
-//! hint with no outstanding work leaves a healthy session alone.
+//! hint with no outstanding work leaves a healthy session alone. A 429
+//! keeps its scheduled delay across host wakeups.
+//!
+//! A confirmed direct route replacement can shorten one transport wait.
+//! If a check is already in flight its answer wins, and only a transport
+//! failure consumes the replacement to send a fresh check. A second failed
+//! route must respect backoff. Verification still supplies all authority.
 //!
 //! One fast transport miss on a periodic verification can be a stale pooled
 //! socket. With a confirmed lease and time for another verification, retry
@@ -564,6 +570,12 @@ pub enum ConnectionEvent {
     /// stored, the server is probed before `SignedOut { NoSession }`, so the
     /// login flow reads the server's setup again. Ignored with no server.
     CredentialsCleared,
+    /// This epoch's direct bridge installed a verified replacement. This
+    /// wakes transport recovery only. It conveys no access or login result.
+    DirectPathRestored {
+        /// The epoch of the host observing the route.
+        epoch: u64,
+    },
 }
 
 /// Work for the host. Requests carry their operation and the epoch they run
@@ -742,6 +754,8 @@ struct Pending {
     stage: Stage,
     /// Sent for a scheduled lease check, not as part of recovery or login.
     periodic: bool,
+    /// A replacement arrived while this read was awaiting an answer.
+    replaced: bool,
     /// The token generation it was sent with.
     credential: u64,
     /// `Now::mono_us` when it was asked for.
@@ -798,6 +812,11 @@ pub struct ConnectionLifecycle {
     picker: Option<OpId>,
     failures: u32,
     retry_at: Option<u64>,
+    /// Only transport failures can be shortened by a replacement route.
+    transport_wait: bool,
+    throttled: bool,
+    /// Prevent a succession of short-lived paths from spinning on failure.
+    replacement_used: bool,
     reverify_at: Option<u64>,
     /// The next Ready of this session reports `AuthorityRestored`.
     restore_pending: bool,
@@ -852,6 +871,9 @@ impl ConnectionLifecycle {
             picker: None,
             failures: 0,
             retry_at: None,
+            transport_wait: false,
+            throttled: false,
+            replacement_used: false,
             reverify_at: None,
             restore_pending: false,
             report_check: false,
@@ -881,6 +903,14 @@ impl ConnectionLifecycle {
             .as_ref()
             .filter(|_| !self.withdrawn)
             .map(|(_, grant)| *grant)
+    }
+
+    /// Check before publishing the native value carried by a read. The
+    /// event fence alone cannot undo a host's side effects.
+    pub fn awaits_read(&self, op: OpId) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.op == op)
     }
 
     fn mint(&mut self) -> OpId {
@@ -925,10 +955,13 @@ impl ConnectionLifecycle {
         };
         let op = OpId(self.next_op);
         self.reverify_at = None;
+        self.transport_wait = false;
+        self.throttled = false;
         self.pending = Some(Pending {
             op,
             stage,
             periodic: false,
+            replaced: false,
             credential: self.credential,
             sent_mono_us: now.mono_us,
             nonce,
@@ -982,6 +1015,9 @@ impl ConnectionLifecycle {
     /// and schedule (I2).
     fn next_epoch(&mut self, fx: &mut Vec<ConnectionEffect>) {
         self.epoch += 1;
+        self.transport_wait = false;
+        self.throttled = false;
+        self.replacement_used = false;
         self.pending = None;
         self.refresh = None;
         self.resend = None;
@@ -1052,6 +1088,8 @@ impl ConnectionLifecycle {
         self.report_check = false;
         self.false_alarms = 0;
         self.phase = Phase::Unavailable(cause);
+        self.transport_wait = false;
+        self.throttled = false;
         self.retry_at = None;
         if retry {
             let delay = self
@@ -1255,14 +1293,23 @@ impl ConnectionLifecycle {
         };
         match (pending.stage, failure) {
             (Stage::Read, _) => self.outage(OutageCause::Storage, false, now),
+            (_, F::Network) if pending.replaced && !self.replacement_used => {
+                // The old read did not answer. Start one fresh read on the
+                // new route, including a fresh nonce for a verification.
+                self.replacement_used = true;
+                self.send(pending.stage, now, fx);
+            }
             (Stage::Verify, F::Network) if self.can_recheck(pending, now) => {
+                self.transport_wait = true;
                 let delay =
                     self.seeded.between(MIN_RETRY_DELAY_US, BACKOFF_BASE_US);
                 self.failures = 1;
                 self.reverify_at = Some(now.mono_us.saturating_add(delay));
             }
             (_, _) if transient => {
-                self.outage(OutageCause::Unreachable, true, now)
+                self.outage(OutageCause::Unreachable, true, now);
+                self.transport_wait = failure == F::Network;
+                self.throttled = matches!(failure, F::Http { status: 429 });
             }
             (Stage::Validate, F::Http { status: 401 | 403 })
             | (Stage::Verify, F::Http { status: 401 }) => {
@@ -1365,6 +1412,7 @@ impl ConnectionLifecycle {
                     OutageCause::Unexpected
                 };
                 self.outage(cause, transient, now);
+                self.throttled = status == 429;
             }
             _ => {
                 self.resend = None;
@@ -1514,6 +1562,7 @@ impl ConnectionLifecycle {
         self.access = Some((snapshot, grant));
         self.withdrawn = false;
         self.phase = Phase::Ready;
+        self.replacement_used = false;
         self.failures = 0;
         self.retry_at = None;
         self.restore_pending = false;
@@ -1523,6 +1572,7 @@ impl ConnectionLifecycle {
 
     fn tick(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
         if self.retry_at.is_some_and(|at| now.mono_us >= at) {
+            self.replacement_used = false;
             self.recover(now, fx);
         }
         if self.phase == Phase::Ready
@@ -1542,6 +1592,9 @@ impl ConnectionLifecycle {
         now: Now,
         fx: &mut Vec<ConnectionEffect>,
     ) {
+        if self.throttled && self.retry_at.is_some_and(|at| now.mono_us < at) {
+            return;
+        }
         if self.resume_waiting_check(now, fx) {
             self.restore_pending = true;
             return;
@@ -1666,7 +1719,48 @@ impl ConnectionLifecycle {
         false
     }
 
+    fn direct_path_restored(
+        &mut self,
+        epoch: u64,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) {
+        if self.epoch != epoch
+            || self.replacement_used
+            || self.refresh.is_some()
+        {
+            return;
+        }
+        if let Some(pending) = &mut self.pending {
+            if pending.stage != Stage::Read {
+                pending.replaced = true;
+                self.restore_pending |= self.bound.is_some();
+            }
+            return;
+        }
+        if self.transport_wait
+            && self.phase == Phase::Unavailable(OutageCause::Unreachable)
+            && self.retry_at.is_some()
+        {
+            self.replacement_used = true;
+            self.recover(now, fx);
+        } else if self.phase == Phase::Ready {
+            // A loss and its replacement can be coalesced into this single
+            // notification. Recheck before signalling restored authority.
+            self.replacement_used = true;
+            self.restore_pending = true;
+            if self.transport_wait {
+                self.send(Stage::Verify, now, fx);
+            } else {
+                self.recover(now, fx);
+            }
+        }
+    }
+
     fn network_available(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
+        if self.throttled && self.retry_at.is_some_and(|at| now.mono_us < at) {
+            return;
+        }
         if self.resume_waiting_check(now, fx) {
             return;
         }
@@ -1986,6 +2080,9 @@ impl Controller for ConnectionLifecycle {
             _ if !self.started => {}
             ConnectionEvent::Effect { op, result } => {
                 self.effect(op, result, now, &mut fx)
+            }
+            ConnectionEvent::DirectPathRestored { epoch } => {
+                self.direct_path_restored(epoch, now, &mut fx)
             }
             ConnectionEvent::NetworkAvailable => {
                 self.network_available(now, &mut fx)

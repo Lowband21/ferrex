@@ -281,7 +281,7 @@ internal class ConnectionTestHost(val fake: FakeServer, signedIn: Boolean, cache
         signedIn = { server, identity -> lifecycle.signedIn(server, identity) },
         credentialsCleared = { lifecycle.credentialsCleared(it) })
     val connection = ConnectionHost(auth, api, authenticator, interceptor, http.newBuilder().cache(null).build(),
-        InMemoryCollectionSaveStore(), scope, collections = { save },
+        InMemoryCollectionSaveStore(), scope, config, collections = { save },
         accessLost = { lost ->
             libraries?.clearResidentAuthority()
             if (lost != null) libraryCache?.clearAllForScope(lost)

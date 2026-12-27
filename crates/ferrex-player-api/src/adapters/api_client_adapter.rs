@@ -69,6 +69,30 @@ fn map_query_with_status(error: anyhow::Error) -> RepositoryError {
     }
 }
 
+// Preserve the distinction between transport, HTTP, and invalid artwork.
+// A URL or a server error body must not escape into image logs.
+fn map_image_error(error: anyhow::Error) -> RepositoryError {
+    if let Some(RepositoryError::RetryAfter { status, delay }) =
+        error.downcast_ref::<RepositoryError>()
+    {
+        RepositoryError::RetryAfter {
+            status: *status,
+            delay: *delay,
+        }
+    } else if let Some(response) =
+        error.downcast_ref::<crate::api_client::HttpStatusError>()
+    {
+        RepositoryError::HttpStatus {
+            status: response.status.as_u16(),
+            detail: "Image request refused".into(),
+        }
+    } else if error.is::<reqwest::Error>() {
+        RepositoryError::QueryFailed("Image transfer interrupted".into())
+    } else {
+        RepositoryError::DeserializationError("Invalid image response".into())
+    }
+}
+
 fn map_creation_read_error(error: anyhow::Error) -> RepositoryError {
     if error
         .downcast_ref::<crate::api_client::HttpStatusError>()
@@ -584,7 +608,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .get_bytes(path, query)
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            .map_err(map_image_error)
     }
 
     async fn get_image(
@@ -603,16 +627,16 @@ impl ApiService for ApiClientAdapter {
         request: ImageManifestRequest,
     ) -> RepositoryResult<ImageManifestResponse> {
         let body = rkyv::to_bytes::<rkyv::rancor::Error>(&request)
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
+            .map_err(|e| RepositoryError::SerializationError(e.to_string()))?;
 
         let bytes = self
             .client
             .post_image_manifest(body.into_vec())
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
+            .map_err(map_image_error)?;
 
         rkyv::from_bytes::<ImageManifestResponse, rkyv::rancor::Error>(&bytes)
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            .map_err(|e| RepositoryError::DeserializationError(e.to_string()))
     }
 
     async fn content_cache_identity(&self) -> Option<(Uuid, String)> {

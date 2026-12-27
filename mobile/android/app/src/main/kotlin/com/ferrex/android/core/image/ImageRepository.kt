@@ -33,7 +33,7 @@ class ImageRepository(
     private val transport: ImageManifestTransport,
     private val cache: ImageDiskCache,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val clockMillis: () -> Long = ::imageClockMillis,
 ) : ImageCacheClearer, ImageResolver {
     override suspend fun resolveImages(
         scope: ServerCacheScope,
@@ -96,8 +96,27 @@ class ImageRepository(
     ): Map<ImageRequestKey, ImageResolution> {
         val distinct = keys.distinct()
         if (distinct.isEmpty()) return emptyMap()
-        val manifest = transport.fetchManifest(distinct)
+        // Keep the two wire formats sequential. A transient backdrop failure must not
+        // discard fresh poster tokens, but an access refusal still applies to the batch.
+        val (ordinary, sized) = distinct.partition { it.backdropSize == null }
+        val first = transport.fetchManifest(ordinary.ifEmpty { sized })
         if (!ContentAccessAuthority.isCurrent(scope)) return denied(distinct)
+        val manifest = if (first is LibrarySyncResult.Success && ordinary.isNotEmpty() && sized.isNotEmpty()) {
+            val second = transport.fetchManifest(sized)
+            if (!ContentAccessAuthority.isCurrent(scope)) return denied(distinct)
+            when (second) {
+                is LibrarySyncResult.Success -> LibrarySyncResult.Success(first.value + second.value)
+                is LibrarySyncResult.Failure -> {
+                    if (second.error.classification == RetryClassification.Retryable) {
+                        cache.recordManifestBatchSuccess(scope, batchKind, ordinary.size, first.value)
+                        val resolved = mergeManifest(scope, ordinary, first.value, previous)
+                        cache.recordManifestBatchFailure(scope, batchKind, sized.size, second.error)
+                        return resolved + staleOrFailure(scope, sized, second.error)
+                    }
+                    second
+                }
+            }
+        } else first
         return when (manifest) {
             is LibrarySyncResult.Success -> {
                 cache.recordManifestBatchSuccess(scope, batchKind, distinct.size, manifest.value)
@@ -158,22 +177,31 @@ class ImageRepository(
         if (!ContentAccessAuthority.isCurrent(scope)) return denied(keys)
         if (failure is LibrarySyncFailure.Http && failure.code in listOf(401, 403, 404)) {
             cache.clearManifestEntries(scope, keys)
-            return keys.associateWith { ImageResolution.Failed(it, "Image access is unavailable", retryable = false) }
+            return keys.associateWith { ImageResolution.Failed(it, "Image access is unavailable", retryable = false,
+                requiresAuthentication = failure.code == 401) }
         }
         cache.markStaleOffline(scope, failure.message)
+        val notBefore = (failure as? LibrarySyncFailure.Http)?.retryAfterMillis
+            ?.takeIf { it > 0 }?.let { clockMillis() + it }
         return keys.associateWith { key ->
             when (val cached = cache.readManifestEntry(scope, key)) {
-                is ManifestCacheRead.Valid -> cached.record.toResolution(scope, stale = true, offlineMessage = failure.message)
+                is ManifestCacheRead.Valid -> when (val old = cached.record.toResolution(scope, stale = true, offlineMessage = failure.message)) {
+                    is ImageResolution.Pending -> old.copy(retryAtMillis = maxOf(old.retryAtMillis, notBefore ?: old.retryAtMillis))
+                    is ImageResolution.Failed -> old.copy(retryNotBeforeMillis = notBefore)
+                    else -> old
+                }
                 is ManifestCacheRead.Corrupt -> ImageResolution.Failed(
                     key = key,
                     reason = "Corrupt image manifest cache was quarantined: ${cached.message}",
                     retryable = true,
                     stale = true,
+                    retryNotBeforeMillis = notBefore,
                 )
                 ManifestCacheRead.Missing -> ImageResolution.Failed(
                     key = key,
                     reason = "Image manifest unavailable: ${failure.message}",
                     retryable = failure.classification == RetryClassification.Retryable,
+                    retryNotBeforeMillis = notBefore,
                 )
             }
         }

@@ -31,7 +31,12 @@
 //! reports it here, under the epoch the root admitted it with (the one it ran
 //! under). [`Run`] says when one runs again.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use ferrex_connect::{BridgePath, NativeConnection};
 
 use ferrex_core::{
     domain::content_access::ContentAccessSnapshot,
@@ -159,6 +164,8 @@ pub struct ConnectionHost {
     pub(crate) wake_at_us: Option<u64>,
     /// `CLOCK_BOOTTIME - CLOCK_MONOTONIC` at the last ticker sample.
     pub(crate) gap_us: Option<u64>,
+    /// Last observation for this bridge, retained across epoch changes.
+    path: BridgePath,
     /// The stored session `ReadStoredSession` found, restored by the next
     /// `ValidateSession`.
     pub(crate) stored: Option<Box<StoredAuth>>,
@@ -181,7 +188,7 @@ pub struct ConnectionHost {
     /// accounts, the device identity): the flow waits for it to finish.
     pub(crate) resetting: bool,
     /// The typed snapshot of the verification just reported.
-    pub(crate) verified: Option<ContentAccessSnapshot>,
+    verified: Option<ContentAccessSnapshot>,
     /// The typed snapshot of the access the lifecycle accepted last.
     pub(crate) accepted: Option<ContentAccessSnapshot>,
     /// The open server picker's operation.
@@ -318,6 +325,12 @@ pub enum Message {
     StreamEnded { stream: Stream, end: StreamEnd },
     /// The platform reports the network available again.
     NetworkAvailable,
+    /// Confirmed loss or replacement on this host's current bridge.
+    DirectPath {
+        owner: Weak<NativeConnection>,
+        epoch: u64,
+        path: BridgePath,
+    },
     /// Whether the server has an account (`look_for_accounts`).
     Accounts { any: bool },
 }
@@ -461,6 +474,30 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::StreamEnded { stream, end } => {
             stream_ended(state, stream, end)
         }
+        Message::DirectPath { owner, epoch, path } => {
+            if state.connection.epoch() != epoch
+                || !state.direct_connection.as_ref().is_some_and(|current| {
+                    owner.ptr_eq(&Arc::downgrade(current))
+                })
+                || path == state.connection.path
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.connection.path = path;
+            if !path.available {
+                step(state, ConnectionEvent::Unreachable { epoch })
+            } else if path.generation > 1
+                || matches!(
+                    state.connection.state(),
+                    Some(ConnectionState::Unavailable { .. })
+                )
+            {
+                // Also wake a backoff if the very first dial failed.
+                step(state, ConnectionEvent::DirectPathRestored { epoch })
+            } else {
+                DomainUpdateResult::task(Task::none())
+            }
+        }
         Message::NetworkAvailable => {
             if let Some(connection) = &state.direct_connection {
                 connection.network_changed();
@@ -559,6 +596,12 @@ pub(crate) fn clock_acts(state: &State, boot_us: u64, mono_us: u64) -> bool {
 
 fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
     let host = &mut state.connection;
+    // Fence native writes before the lifecycle's own operation check.
+    if !matches!(outcome, Outcome::Reported(_))
+        && !host.controller.awaits_read(op)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     let result = match outcome {
         Outcome::Stored(stored) => {
             let server = server_key(&state.server_url);
@@ -656,6 +699,10 @@ fn step_at(
         host.connecting_step = None;
     }
     host.wake_at_us = step.wake_at_us;
+    state.image_service.pause_retries(matches!(
+        host.state(),
+        Some(ConnectionState::Unavailable { .. })
+    ));
     // A verification the lifecycle accepted: keep its typed snapshot.
     if let (Some(ConnectionState::Ready { access, .. }), Some(verified)) =
         (host.state(), host.verified.as_ref())
@@ -842,8 +889,18 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
         }
         ConnectionEffect::VerifyAccess { op, nonce, .. } => {
             let api = state.api_service.clone();
+            let direct = state.direct_connection.clone();
             timed(
-                async move { api.verify_content_access(nonce).await },
+                async move {
+                    if let Some(connection) = direct {
+                        // Join the bounded dial before starting the nonce RTT.
+                        connection
+                            .connect()
+                            .await
+                            .map_err(|_| ConnectionFailure::Network)?;
+                    }
+                    api.verify_content_access(nonce).await
+                },
                 op,
                 |reply| Outcome::Verified(Box::new(reply)),
             )
@@ -906,6 +963,7 @@ fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
     publish_access(state);
     let bind = crate::domains::ui::shell_ui::navigation::bind(state);
     crate::domains::ui::library_ui::all_libraries::invalidate(state);
+    crate::domains::ui::home_rows::runtime::images_restored(state);
     // A Home read issued during the outage is not waited for.
     crate::domains::ui::home_rows::runtime::layout::restart(state);
     DomainUpdateResult::task(Task::batch([
@@ -1445,6 +1503,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             clock_samples(*wake)
         }),
         signals(state),
+        direct_paths(state),
         setup_elsewhere(state),
         Subscription::run(network),
     ])
@@ -1523,6 +1582,46 @@ fn network() -> impl futures::Stream<Item = DomainMessage> {
 #[cfg(not(target_os = "linux"))]
 fn network() -> impl futures::Stream<Item = DomainMessage> {
     futures::stream::empty()
+}
+
+#[derive(Clone)]
+struct DirectPaths {
+    owner: Arc<NativeConnection>,
+    epoch: u64,
+    after: BridgePath,
+}
+
+impl std::hash::Hash for DirectPaths {
+    fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
+        Arc::as_ptr(&self.owner).hash(hasher);
+        self.epoch.hash(hasher);
+    }
+}
+
+fn direct_paths(state: &State) -> Subscription<DomainMessage> {
+    let Some(owner) = &state.direct_connection else {
+        return Subscription::none();
+    };
+    let data = DirectPaths {
+        owner: owner.clone(),
+        epoch: state.connection.epoch(),
+        after: state.connection.path,
+    };
+    Subscription::run_with(data, |data| {
+        futures::stream::unfold(data.clone(), |mut data| async move {
+            let path = data.owner.path_changed(data.after).await;
+            if path.closed {
+                return None;
+            }
+            data.after = path;
+            let event = Message::DirectPath {
+                owner: Arc::downgrade(&data.owner),
+                epoch: data.epoch,
+                path,
+            };
+            Some((message(event), data))
+        })
+    })
 }
 
 #[derive(Clone)]
@@ -1791,6 +1890,7 @@ mod tests {
         // The old session's verification arrives late: dropped (I2).
         let snapshot = testing::snapshot_for(user().id);
         drop(testing::deliver(&mut state, late, Ok(snapshot)));
+        assert!(state.connection.verified.is_none());
         assert!(matches!(
             state.connection.state(),
             Some(ConnectionState::SignedOut { .. })

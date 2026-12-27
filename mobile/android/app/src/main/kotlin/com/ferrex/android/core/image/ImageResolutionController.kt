@@ -5,11 +5,12 @@ import com.ferrex.android.core.library.toJavaUuidOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pure Kotlin state exposed to phone and TV surfaces that render manifest-resolved artwork.
@@ -29,10 +30,7 @@ data class ImageResolutionControllerState(
         resolutions[key] ?: resolutions.entries.firstOrNull { it.key.cacheKey == key.cacheKey }?.value
 }
 
-data class ImageResolutionRetryPlan(
-    val delayMillis: Long,
-    val keys: List<ImageRequestKey>,
-)
+internal fun imageClockMillis(): Long = System.nanoTime() / 1_000_000L
 
 data class ImageResolutionRetryPolicy(
     val failedOrMissingRetryDelayMillis: Long = DEFAULT_FAILED_OR_MISSING_RETRY_DELAY_MILLIS,
@@ -43,34 +41,17 @@ data class ImageResolutionRetryPolicy(
         require(minimumPendingRetryDelayMillis >= 0L) { "minimumPendingRetryDelayMillis must be non-negative" }
     }
 
-    fun nextRetryDelayMillis(
-        visibleKeys: Collection<ImageRequestKey>,
-        resolutions: Map<ImageRequestKey, ImageResolution>,
-        nowMillis: Long,
-    ): Long? = nextRetryPlan(visibleKeys, resolutions, nowMillis)?.delayMillis
-
-    fun nextRetryPlan(
-        visibleKeys: Collection<ImageRequestKey>,
-        resolutions: Map<ImageRequestKey, ImageResolution>,
-        nowMillis: Long,
-    ): ImageResolutionRetryPlan? {
-        val candidates = visibleKeys.mapNotNull { key ->
-            val resolution = resolutions[key] ?: resolutions.entries.firstOrNull { it.key.cacheKey == key.cacheKey }?.value
-            retryDelayFor(key, resolution, nowMillis)?.let { delayMillis -> key to delayMillis }
-        }
-        val nextDelay = candidates.minOfOrNull { it.second } ?: return null
-        val dueKeys = candidates.filter { it.second == nextDelay }.map { it.first }
-        return ImageResolutionRetryPlan(delayMillis = nextDelay, keys = dueKeys)
-    }
-
-    private fun retryDelayFor(key: ImageRequestKey, resolution: ImageResolution?, nowMillis: Long): Long? {
+    internal fun retryDelayFor(key: ImageRequestKey, resolution: ImageResolution?, nowMillis: Long): Long? {
         if (key.iid.toJavaUuidOrNull() == null) return null
         return when (resolution) {
             is ImageResolution.Pending -> maxOf(
                 minimumPendingRetryDelayMillis,
                 (resolution.retryAtMillis - nowMillis).coerceAtLeast(0L),
             )
-            is ImageResolution.Failed -> if (resolution.retryable) failedOrMissingRetryDelayMillis else null
+            is ImageResolution.Failed -> if (resolution.retryable) maxOf(
+                failedOrMissingRetryDelayMillis,
+                (resolution.retryNotBeforeMillis ?: nowMillis) - nowMillis,
+            ) else null
             is ImageResolution.Placeholder -> null
             is ImageResolution.Ready -> null
             null -> failedOrMissingRetryDelayMillis
@@ -87,183 +68,192 @@ class ImageResolutionController(
     private val resolver: ImageResolver,
     private val coroutineScope: CoroutineScope,
     private val retryPolicy: ImageResolutionRetryPolicy = ImageResolutionRetryPolicy(),
-    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val clockMillis: () -> Long = ::imageClockMillis,
     private val maximumReadyEntries: Int = Int.MAX_VALUE,
 ) {
     init { require(maximumReadyEntries > 0) }
     private val _state = MutableStateFlow(ImageResolutionControllerState())
     val state: StateFlow<ImageResolutionControllerState> = _state.asStateFlow()
 
-    private val readyCacheByScope = mutableMapOf<String, MutableMap<String, ImageResolution.Ready>>()
-    private var activeRequest: VisibleImageRequest? = null
-    private var activeJob: Job? = null
+    // Each visible window owns a single sequential resolver. Only a key that was
+    // actually attempted gets a new deadline when its result arrives.
+    private class Window(val scope: ServerCacheScope, val keys: List<ImageRequestKey>) {
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val resolved = mutableSetOf<ImageRequestKey>()
+        val deadlines = mutableMapOf<ImageRequestKey, Long>()
+        val failures = mutableMapOf<ImageRequestKey, Int>()
+        val revalidate = mutableSetOf<ImageRequestKey>()
+        val rejected = mutableMapOf<ImageRequestKey, String>()
 
-    @Volatile
-    private var generation: Long = 0L
-
-    fun setVisibleImages(scope: ServerCacheScope, visibleKeys: Collection<ImageRequestKey>) {
-        val distinctKeys = visibleKeys.distinctBy { it.cacheKey }
-        val request = VisibleImageRequest(scope, distinctKeys)
-        if (request == activeRequest) return
-
-        generation += 1
-        val requestGeneration = generation
-        activeRequest = request
-        activeJob?.cancel()
-
-        val retainedResolutions = mergeVisibleResolutions(
-            scope = scope,
-            visibleKeys = distinctKeys,
-            current = _state.value.resolutions,
-            updates = emptyMap(),
-        )
-        _state.value = ImageResolutionControllerState(
-            scope = scope,
-            visibleKeys = distinctKeys.toCollection(LinkedHashSet()),
-            resolutions = retainedResolutions,
-            resolving = distinctKeys.isNotEmpty(),
-            scheduledRetryAtMillis = null,
-        )
-
-        if (distinctKeys.isEmpty()) {
-            _state.value = _state.value.copy(resolving = false)
-            return
-        }
-
-        activeJob = coroutineScope.launch {
-            resolveThenRetry(request, requestGeneration)
+        // Adding a neighbour to the viewport cannot restart the retry budget
+        // of an image still on screen or shorten its server-provided delay.
+        fun retain(previous: Window) {
+            for (key in keys) {
+                if (key !in previous.resolved) continue
+                resolved.add(key)
+                previous.deadlines[key]?.let { deadlines[key] = it }
+                previous.failures[key]?.let { failures[key] = it }
+                if (key in previous.revalidate) revalidate.add(key)
+                previous.rejected[key]?.let { rejected[key] = it }
+            }
         }
     }
 
-    fun retryVisibleNow() {
-        val request = activeRequest ?: return
-        if (request.keys.isEmpty()) return
+    private val readyCache = linkedMapOf<String, ImageResolution.Ready>()
+    private var active: Window? = null
+    private var job: Job? = null
 
-        generation += 1
-        val requestGeneration = generation
-        activeJob?.cancel()
-        _state.value = _state.value.copy(resolving = true, scheduledRetryAtMillis = null)
-        activeJob = coroutineScope.launch {
-            retryThenSchedule(request, requestGeneration)
+    fun setVisibleImages(scope: ServerCacheScope, visibleKeys: Collection<ImageRequestKey>) {
+        val keys = visibleKeys.distinctBy { it.cacheKey }
+        if (active?.scope == scope && active?.keys == keys) return
+        job?.cancel()
+        val sameScope = active?.scope == scope
+        if (!sameScope) readyCache.clear()
+        val window = Window(scope, keys)
+        if (sameScope) active?.let(window::retain)
+        active = window
+        val retained = if (sameScope) _state.value.resolutions else emptyMap()
+        _state.value = ImageResolutionControllerState(
+            scope = scope,
+            visibleKeys = keys.toCollection(LinkedHashSet()),
+            resolutions = mergeVisibleResolutions(keys, retained, emptyMap()),
+            resolving = keys.size > window.resolved.size,
+            scheduledRetryAtMillis = window.deadlines.values.minOrNull(),
+        )
+        if (keys.isNotEmpty()) job = coroutineScope.launch { resolveWindow(window) }
+    }
+
+    /** An explicit access restoration can also retry an earlier authentication miss. */
+    fun retryVisibleNow(restored: Boolean = true) {
+        val window = active ?: return
+        val now = clockMillis()
+        for (key in window.keys) {
+            val value = _state.value.resolutionFor(key)
+            val retry = when (value) {
+                is ImageResolution.Failed -> value.retryable || restored && value.requiresAuthentication
+                is ImageResolution.Ready -> key in window.revalidate
+                null -> key in window.failures
+                else -> false
+            }
+            if (retry) {
+                window.failures.remove(key)
+                val notBefore = (value as? ImageResolution.Failed)?.retryNotBeforeMillis
+                window.deadlines[key] = maxOf(now, notBefore ?: now)
+            }
         }
+        window.wake.trySend(Unit)
+    }
+
+    internal fun current(ready: ImageResolution.Ready): Boolean {
+        val visible = _state.value.resolutions[ready.key] as? ImageResolution.Ready ?: return false
+        return visible.token == ready.token && visible.url == ready.url
+    }
+
+    /** A missing or undecodable blob can have an obsolete Ready record on disk.
+     * Bypass that record once per visible key. Coalesce concurrent card misses. */
+    internal fun checkToken(ready: ImageResolution.Ready) {
+        val window = active ?: return
+        if (!current(ready) || ready.key in window.rejected) return
+        window.rejected[ready.key] = ready.token
+        window.revalidate.add(ready.key)
+        window.deadlines[ready.key] = clockMillis() + 50
+        window.wake.trySend(Unit)
     }
 
     fun clearCachedReady(scope: ServerCacheScope? = null) {
-        if (scope == null) {
-            readyCacheByScope.clear()
-        } else {
-            readyCacheByScope.remove(scope.directoryName)
-        }
         val current = _state.value
         if (scope == null || current.scope?.directoryName == scope.directoryName) {
-            _state.value = current.copy(
-                resolutions = current.resolutions.filterValues { it !is ImageResolution.Ready },
-                scheduledRetryAtMillis = null,
-            )
+            readyCache.clear()
+            active?.resolved?.clear()
+            _state.value = current.copy(resolutions = current.resolutions.filterValues { it !is ImageResolution.Ready })
         }
     }
 
     fun close() {
-        generation += 1
-        activeJob?.cancel()
-        activeJob = null
-        activeRequest = null
-        readyCacheByScope.clear()
+        active = null
+        job?.cancel()
+        job = null
+        readyCache.clear()
         _state.value = ImageResolutionControllerState()
     }
 
-    private suspend fun resolveThenRetry(request: VisibleImageRequest, requestGeneration: Long) {
-        try {
-            val resolved = resolver.resolveImages(request.scope, request.keys)
-            applyResult(request, requestGeneration, resolved)
-            retryLoop(request, requestGeneration)
+    private suspend fun resolveWindow(window: Window) {
+        val initial = window.keys.filterNot { it in window.resolved }
+        if (initial.isNotEmpty()) resolve(window, initial, fresh = true)
+        while (active === window) {
+            val next = window.deadlines.values.minOrNull()
+            _state.value = _state.value.copy(resolving = false, scheduledRetryAtMillis = next)
+            if (next == null) {
+                window.wake.receive()
+                continue
+            }
+            val wait = next - clockMillis()
+            if (wait > 0) {
+                withTimeoutOrNull(wait) { window.wake.receive() }
+                continue
+            }
+            val now = clockMillis()
+            val due = window.keys.filter { (window.deadlines[it] ?: Long.MAX_VALUE) <= now }
+            val (fresh, retry) = due.partition { it in window.revalidate }
+            if (fresh.isNotEmpty()) resolve(window, fresh, fresh = true)
+            if (retry.isNotEmpty() && active === window) resolve(window, retry, fresh = false)
+        }
+    }
+
+    private suspend fun resolve(window: Window, keys: List<ImageRequestKey>, fresh: Boolean) {
+        _state.value = _state.value.copy(resolving = true, scheduledRetryAtMillis = null)
+        val result = try {
+            if (fresh) resolver.resolveImages(window.scope, keys)
+            else resolver.retryPendingOrFailed(window.scope, keys)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            markIdleIfCurrent(request, requestGeneration)
+        } catch (_: Exception) {
+            keys.associateWith { ImageResolution.Failed(it, "Image lookup failed", retryable = true) }
         }
-    }
-
-    private suspend fun retryThenSchedule(request: VisibleImageRequest, requestGeneration: Long) {
-        try {
-            val retried = resolver.retryPendingOrFailed(request.scope, request.keys)
-            applyResult(request, requestGeneration, retried)
-            retryLoop(request, requestGeneration)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            markIdleIfCurrent(request, requestGeneration)
-        }
-    }
-
-    private suspend fun retryLoop(request: VisibleImageRequest, requestGeneration: Long) {
-        while (isCurrent(request, requestGeneration)) {
-            val nowMillis = clockMillis()
-            val retryPlan = retryPolicy.nextRetryPlan(request.keys, _state.value.resolutions, nowMillis)
-            if (retryPlan == null) {
-                if (isCurrent(request, requestGeneration)) {
-                    _state.value = _state.value.copy(resolving = false, scheduledRetryAtMillis = null)
-                }
-                return
+        if (active !== window) return
+        val merged = mergeVisibleResolutions(window.keys, _state.value.resolutions, result).toMutableMap()
+        val now = clockMillis()
+        for (key in keys) {
+            window.resolved.add(key)
+            val value = merged[key]
+            window.deadlines.remove(key)
+            if (value is ImageResolution.Ready && window.rejected[key] == value.token && !value.stale) {
+                merged[key] = ImageResolution.Placeholder(key, "Image unavailable")
+                readyCache.remove(key.cacheKey)
+                window.revalidate.remove(key)
+                continue
             }
-
-            if (isCurrent(request, requestGeneration)) {
-                _state.value = _state.value.copy(
-                    resolving = false,
-                    scheduledRetryAtMillis = nowMillis + retryPlan.delayMillis,
-                )
+            if (value is ImageResolution.Ready && !value.stale) window.revalidate.remove(key)
+            if (value is ImageResolution.Ready && key !in window.revalidate) {
+                readyCache.remove(key.cacheKey)
+                readyCache[key.cacheKey] = value
+            } else {
+                readyCache.remove(key.cacheKey)
             }
-            delay(retryPlan.delayMillis)
-            if (!isCurrent(request, requestGeneration)) return
-            _state.value = _state.value.copy(resolving = true, scheduledRetryAtMillis = null)
-            val retried = resolver.retryPendingOrFailed(request.scope, retryPlan.keys)
-            applyResult(request, requestGeneration, retried)
+            val retryValue = when {
+                value is ImageResolution.Ready && key in window.revalidate -> null
+                result[key] == null && value !is ImageResolution.Ready -> null
+                else -> value
+            }
+            val delay = retryPolicy.retryDelayFor(key, retryValue, now)
+            if (delay == null) {
+                window.failures.remove(key)
+                continue
+            }
+            if (retryValue is ImageResolution.Pending) {
+                window.failures.remove(key)
+            } else {
+                val count = (window.failures[key] ?: 0) + 1
+                window.failures[key] = count
+                if (count > 3) continue
+            }
+            window.deadlines[key] = now + delay.coerceAtLeast(1)
         }
-    }
-
-    private fun applyResult(
-        request: VisibleImageRequest,
-        requestGeneration: Long,
-        result: Map<ImageRequestKey, ImageResolution>,
-    ) {
-        if (!isCurrent(request, requestGeneration)) return
-        rememberReady(request.scope, result)
-        _state.value = _state.value.copy(
-            resolutions = mergeVisibleResolutions(
-                scope = request.scope,
-                visibleKeys = request.keys,
-                current = _state.value.resolutions,
-                updates = result,
-            ),
-            resolving = false,
-            scheduledRetryAtMillis = null,
-        )
-    }
-
-    private fun markIdleIfCurrent(request: VisibleImageRequest, requestGeneration: Long) {
-        if (isCurrent(request, requestGeneration)) {
-            _state.value = _state.value.copy(resolving = false, scheduledRetryAtMillis = null)
-        }
-    }
-
-    private fun isCurrent(request: VisibleImageRequest, requestGeneration: Long): Boolean =
-        generation == requestGeneration && activeRequest == request
-
-    private fun rememberReady(scope: ServerCacheScope, result: Map<ImageRequestKey, ImageResolution>) {
-        val readyByKey = readyCacheByScope.getOrPut(scope.directoryName) { linkedMapOf() }
-        result.values.filterIsInstance<ImageResolution.Ready>().forEach { ready ->
-            readyByKey.remove(ready.key.cacheKey)
-            readyByKey[ready.key.cacheKey] = ready
-        }
-        while (readyCacheByScope.values.sumOf { it.size.toLong() } > maximumReadyEntries) {
-            val oldest = readyCacheByScope.entries.firstOrNull { it.value.isNotEmpty() } ?: break
-            oldest.value.remove(oldest.value.keys.first())
-            if (oldest.value.isEmpty()) readyCacheByScope.remove(oldest.key)
-        }
+        while (readyCache.size > maximumReadyEntries) readyCache.remove(readyCache.keys.first())
+        _state.value = _state.value.copy(resolutions = merged, resolving = false)
     }
 
     private fun mergeVisibleResolutions(
-        scope: ServerCacheScope,
         visibleKeys: Collection<ImageRequestKey>,
         current: Map<ImageRequestKey, ImageResolution>,
         updates: Map<ImageRequestKey, ImageResolution>,
@@ -271,13 +261,12 @@ class ImageResolutionController(
         if (visibleKeys.isEmpty()) return emptyMap()
         val currentByCacheKey = current.values.associateBy { it.key.cacheKey }
         val updatesByCacheKey = updates.values.associateBy { it.key.cacheKey }
-        val readyByCacheKey = readyCacheByScope[scope.directoryName].orEmpty()
         return visibleKeys.mapNotNull { key ->
             val resolution = updates[key]
                 ?: updatesByCacheKey[key.cacheKey]
                 ?: current[key]
                 ?: currentByCacheKey[key.cacheKey]
-                ?: readyByCacheKey[key.cacheKey]
+                ?: readyCache[key.cacheKey]
             resolution?.withRequestKey(key)?.let { key to it }
         }.toMap(LinkedHashMap())
     }
@@ -288,9 +277,4 @@ class ImageResolutionController(
         is ImageResolution.Failed -> copy(key = key)
         is ImageResolution.Placeholder -> copy(key = key)
     }
-
-    private data class VisibleImageRequest(
-        val scope: ServerCacheScope,
-        val keys: List<ImageRequestKey>,
-    )
 }

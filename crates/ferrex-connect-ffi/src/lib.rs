@@ -9,7 +9,7 @@ mod pin;
 pub use client_core::{CatalogIndexHandle, HomeHandle, SeriesWatchHandle};
 
 use ferrex_connect::{
-    BridgeStatus, NativeConnection, PathAcquisition, ServerProfile,
+    BridgePath, BridgeStatus, NativeConnection, PathAcquisition, ServerProfile,
     tv_setup::{
         self, SetupError, SetupListener, SetupRequest, SetupSession,
         SetupUpdate, on_runtime,
@@ -105,6 +105,17 @@ pub enum DirectConnectionStatus {
     Closed,
 }
 
+/// Changes to the installed route, independent of session authority.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct DirectPathState {
+    /// Number of identity-checked routes installed on this bridge.
+    pub generation: u64,
+    /// Whether a verified direct route is installed.
+    pub available: bool,
+    /// True once the bridge is permanently retired.
+    pub closed: bool,
+}
+
 /// What the bridge did when asked for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DirectPathUse {
@@ -177,6 +188,26 @@ impl DirectConnection {
                 DirectConnectionStatus::IdentityMismatch
             }
             BridgeStatus::Closed => DirectConnectionStatus::Closed,
+        }
+    }
+
+    /// Wait for the current bridge to change or close, without polling.
+    pub async fn path_changed(
+        &self,
+        after: DirectPathState,
+    ) -> DirectPathState {
+        let path = self
+            .0
+            .path_changed(BridgePath {
+                generation: after.generation,
+                available: after.available,
+                closed: after.closed,
+            })
+            .await;
+        DirectPathState {
+            generation: path.generation,
+            available: path.available,
+            closed: path.closed,
         }
     }
 

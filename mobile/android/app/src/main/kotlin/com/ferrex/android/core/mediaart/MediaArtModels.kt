@@ -242,7 +242,7 @@ sealed interface MediaArtVisualState {
                     resolution.offlineMessage?.let { add("Offline: $it") }
                 },
             )
-            is ImageResolution.Failed -> fallback?.toLoadedState(
+            is ImageResolution.Failed -> fallback?.takeIf { resolution.retryable }?.toLoadedState(
                 stateLabel = resolution.label,
                 statusLabel = "Failed",
                 stale = resolution.stale,

@@ -223,7 +223,7 @@ sealed interface LibrarySyncFailure {
         override val classification: RetryClassification = RetryClassification.Retryable
     }
 
-    data class Http(val code: Int, override val message: String) : LibrarySyncFailure {
+    data class Http(val code: Int, override val message: String, val retryAfterMillis: Long = 0) : LibrarySyncFailure {
         override val classification: RetryClassification = when (code) {
             401, 403 -> RetryClassification.AuthRequired
             404 -> RetryClassification.NotFound

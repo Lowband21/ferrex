@@ -28,6 +28,7 @@ pub struct Controller {
     pub layout: layout::StateData,
     pub actions: super::actions::StateData,
     image_at: Option<Instant>,
+    image_window: Vec<ferrex_core::player_prelude::ImageRequest>,
     pending_scroll: Option<f32>,
     row_info: Option<(uuid::Uuid, layout::SnapshotKey, String)>,
 }
@@ -39,6 +40,10 @@ pub enum Message {
         Result<ferrex_player_api::home_layout::HomeLayoutReadResponse, String>,
     ),
     RetryLayout,
+    RetryImages {
+        epoch: u64,
+        due: Instant,
+    },
     LayoutVisible(layout::DesktopVisibility),
     ToggleRowInfo {
         visit: uuid::Uuid,
@@ -409,6 +414,16 @@ pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
             initialize(state);
             take_scroll_task(state)
         }
+        Message::RetryImages { epoch, due } => {
+            // Even a wake already queued before navigation must remeasure
+            // current demand and pass the current authority fence.
+            if image_wake(state) == Some((epoch, due)) && due <= Instant::now()
+            {
+                controller_mut(state).image_at = None;
+                prefetch(state);
+            }
+            Task::none()
+        }
         Message::RetryLayout => {
             if active(state) && !layout::loading(state) {
                 layout::invalidate(state);
@@ -419,8 +434,45 @@ pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
         }
     }
 }
-pub fn prefetch(state: &mut State) {
+fn image_wake(state: &State) -> Option<(u64, Instant)> {
     if !active(state) {
+        return None;
+    }
+    let service = &state.image_service;
+    service
+        .next_retry(&controller(state).image_window)
+        .map(|at| (service.authority_epoch(), at))
+}
+
+fn image_timer(
+    (epoch, due): (u64, Instant),
+) -> impl futures::Stream<Item = DomainMessage> {
+    futures::stream::once(async move {
+        tokio::time::sleep_until(due.into()).await;
+        message(Message::RetryImages { epoch, due })
+    })
+}
+
+/// One cancellable wake for the earliest retry in the measured window.
+pub(crate) fn image_subscription(
+    state: &State,
+) -> iced::Subscription<DomainMessage> {
+    match image_wake(state) {
+        Some(key) => iced::Subscription::run_with(key, |key| image_timer(*key)),
+        None => iced::Subscription::none(),
+    }
+}
+
+pub(crate) fn images_restored(state: &mut State) {
+    state.image_service.authority_restored();
+    controller_mut(state).image_at = None;
+}
+
+pub fn prefetch(state: &mut State) {
+    if !active(state) || matches!(state.connection.state(), Some(ferrex_presentation::connection_lifecycle::ConnectionState::Unavailable { .. })) {
+        let home = controller_mut(state);
+        home.image_window.clear();
+        home.image_at = None;
         return;
     }
     let now = Instant::now();
@@ -429,10 +481,11 @@ pub fn prefetch(state: &mut State) {
     }) {
         return;
     }
-    state
-        .image_service
-        .request_images(layout::image_demands(state));
-    controller_mut(state).image_at = Some(now);
+    let window = layout::image_demands(state);
+    state.image_service.request_images(window.clone());
+    let home = controller_mut(state);
+    home.image_window = window;
+    home.image_at = Some(now);
 }
 
 pub fn row_info_open(state: &State, row_key: &str) -> bool {

@@ -305,6 +305,32 @@ class ConnectionHostTest {
     }
 
     /** A request outside the lifecycle that gets no answer: a probe, a verification, the same session restored. */
+    @Test fun anObsoleteProbeCannotOverwriteTheNewLoginFlowsSetup() {
+        val server = fake()
+        host = ConnectionTestHost(server, signedIn = true).startReady()
+        val old = host.connection.session.value!!.authority.epoch
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.route = { request ->
+            if (request.path == "/api/v1/setup/status" && entered.count > 0) {
+                entered.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                MockResponse().setBody("""{"status":"success","data":{"has_admin":false,"needs_setup":true}}""")
+            } else null
+        }
+        try {
+            host.connection.unreachable(old)
+            host.settle("old probe waiting") { entered.count == 0L }
+            host.connection.credentialsCleared()
+            host.settle("new setup answered") { host.state is ConnectionState.SignedOut }
+        } finally {
+            release.countDown()
+        }
+        host.settle("late response delivered") { host.http.dispatcher.runningCallsCount() == 0 && host.idle() }
+        assertTrue(host.connection.setup.value!!.canUsePasswordLogin)
+        assertNull(host.connection.session.value)
+    }
+
     @Test fun anUnansweredRequestOutsideTheLifecycleProbesAndRestoresTheSameSession() {
         val fake = fake()
         host = ConnectionTestHost(fake, signedIn = true).startReady()

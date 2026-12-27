@@ -16,6 +16,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FerrexApiClientAuthTest {
+    @Test fun ordinaryLoopbackServerCannotReportDirectTransportFailure() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(502).setHeader("X-Ferrex-Direct-Unavailable", "1"))
+            val base = server.url("/__ferrex_connect/example").toString()
+            val result = client(server).getSetupStatus(base)
+            assertTrue(result is ApiResult.HttpError && result.code == 502)
+        }
+    }
+
     @Test fun tvCredentialValidationUsesDeliveredBearerWithoutInvokingAuthenticator() = runTest {
         MockWebServer().use { server ->
             server.start(); server.enqueue(MockResponse().setResponseCode(401))

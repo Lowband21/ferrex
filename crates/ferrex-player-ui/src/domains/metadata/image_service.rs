@@ -10,7 +10,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -30,11 +30,28 @@ pub enum FirstDisplayHint {
     FastThenSlow,
 }
 
+/// The recovery policy for an unsuccessful manifest or image transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageFailure {
+    /// Retry a failed transfer under the ordinary cap.
+    Transient,
+    /// Wait at least this long before attempting the request again.
+    Throttled(Duration),
+    /// The manifest reports a missing image. Wait for an image-ready event.
+    Missing,
+    /// A bad token or unreadable image gets one manifest recheck.
+    Invalid,
+    /// Only verified session recovery can wake an authentication miss.
+    AwaitingAccess,
+    /// A non-retryable HTTP response, including forbidden access.
+    Refused,
+}
+
 #[derive(Debug, Clone)]
 pub enum LoadState {
     Loading,
     Loaded(Handle),
-    Failed(String),
+    Failed(ImageFailure),
     Pending { retry_after: Duration },
 }
 
@@ -50,6 +67,33 @@ pub struct ImageEntry {
     pub last_failure: Option<Instant>,
     pub first_display_hint: Option<FirstDisplayHint>,
     pub estimated_bytes: ByteSize,
+}
+
+impl ImageEntry {
+    /// The timer and queue admission must agree, including at the retry cap.
+    fn retry_at(&self) -> Option<Instant> {
+        let delay = match self.state {
+            LoadState::Pending { retry_after } => retry_after,
+            LoadState::Failed(ImageFailure::Transient)
+                if self.retry_count < IMAGE_MAX_RETRY_ATTEMPTS =>
+            {
+                IMAGE_RETRY_THROTTLE
+            }
+            LoadState::Failed(ImageFailure::Throttled(delay))
+                if self.retry_count < IMAGE_MAX_RETRY_ATTEMPTS =>
+            {
+                delay.max(IMAGE_RETRY_THROTTLE)
+            }
+            // One new manifest in case a blob was replaced or truncated.
+            LoadState::Failed(ImageFailure::Invalid)
+                if self.retry_count < 2 =>
+            {
+                IMAGE_RETRY_THROTTLE
+            }
+            _ => return None,
+        };
+        self.last_failure?.checked_add(delay)
+    }
 }
 
 #[derive(Debug)]
@@ -78,6 +122,7 @@ pub struct UnifiedImageService {
     // Single cache for all images
     cache: Arc<DashMap<ImageRequest, ImageEntry>>,
     authority_epoch: Arc<AtomicU64>,
+    retries_paused: Arc<AtomicBool>,
 
     // Priority queue for pending loads (using u8 priority, higher is better)
     queue: Arc<Mutex<PendingImages>>,
@@ -139,6 +184,7 @@ impl UnifiedImageService {
         let service = Self {
             cache: Arc::new(DashMap::new()),
             authority_epoch: Arc::new(AtomicU64::new(0)),
+            retries_paused: Arc::new(AtomicBool::new(false)),
             queue: Default::default(),
             loading: Arc::new(DashMap::new()),
             load_sender,
@@ -230,11 +276,19 @@ impl UnifiedImageService {
         }
         let retry = self.cache.get_mut(&request).is_some_and(|mut entry| {
             match entry.state {
-                LoadState::Pending { .. } => {
-                    entry.last_failure = None;
+                LoadState::Pending { .. }
+                | LoadState::Failed(
+                    ImageFailure::Missing
+                    | ImageFailure::Invalid
+                    | ImageFailure::Transient,
+                ) => {
+                    entry.state = LoadState::Pending {
+                        retry_after: Duration::ZERO,
+                    };
+                    entry.last_failure = Some(Instant::now());
+                    entry.retry_count = 0;
                     true
                 }
-                LoadState::Failed(_) => true,
                 _ => false,
             }
         });
@@ -419,6 +473,50 @@ impl UnifiedImageService {
         }
     }
 
+    pub(crate) fn pause_retries(&self, paused: bool) {
+        self.retries_paused.store(paused, Ordering::Release);
+    }
+
+    /// The same grant was verified again. Wake authentication misses and
+    /// reset the transport budget. Pending and throttled deadlines stay put.
+    pub(crate) fn authority_restored(&self) {
+        for mut entry in self.cache.iter_mut() {
+            match entry.state {
+                LoadState::Failed(ImageFailure::Transient) => {
+                    entry.retry_count = 0
+                }
+                LoadState::Failed(ImageFailure::AwaitingAccess) => {
+                    entry.state = LoadState::Pending {
+                        retry_after: Duration::ZERO,
+                    };
+                    entry.retry_count = 0;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn next_retry(
+        &self,
+        window: &[ImageRequest],
+    ) -> Option<Instant> {
+        if window.is_empty() || self.retries_paused.load(Ordering::Acquire) {
+            return None;
+        }
+        let queue = self.queue.lock().ok()?;
+        window
+            .iter()
+            .filter_map(|request| {
+                if queue.ordered.get_priority(request).is_some()
+                    || self.loading.contains_key(request)
+                {
+                    return None;
+                }
+                self.cache.get(request)?.retry_at()
+            })
+            .min()
+    }
+
     fn enqueue(
         &self,
         pending: &mut PendingImages,
@@ -438,47 +536,14 @@ impl UnifiedImageService {
                 return false;
             }
 
-            let is_failed = matches!(entry.state, LoadState::Failed(_));
-            let is_pending = matches!(entry.state, LoadState::Pending { .. });
-            let is_failed_404 = matches!(entry.state, LoadState::Failed(ref err) if err.contains("404"));
-
-            // For non-404 errors respect the max retry limit
-            if is_failed
-                && !is_failed_404
-                && entry.retry_count >= IMAGE_MAX_RETRY_ATTEMPTS
+            if matches!(
+                entry.state,
+                LoadState::Failed(_) | LoadState::Pending { .. }
+            ) && (self.retries_paused.load(Ordering::Acquire)
+                || entry.retry_at().is_none_or(|at| at > now))
             {
                 entry.last_accessed = now;
-                log::debug!(
-                    "Skipping image request for {:?} - exceeded max retries ({}/{})",
-                    request.iid,
-                    entry.retry_count,
-                    IMAGE_MAX_RETRY_ATTEMPTS
-                );
                 return false;
-            }
-
-            // Throttle repeated retries
-            // - For 404s: exponential backoff (750ms, 1500ms, 3000ms, 6000ms, 8000ms max)
-            // - For other failures: keep legacy throttle
-            if (is_failed || is_pending)
-                && let Some(last_failure) = entry.last_failure
-            {
-                let throttle =
-                    if let LoadState::Pending { retry_after } = entry.state {
-                        retry_after
-                    } else if is_failed_404 {
-                        // retry_count reflects the count before this request; cap growth
-                        let exp = entry.retry_count.min(4) as u32; // 2^0..2^4
-                        let base_ms: u64 = 750;
-                        let backoff_ms = base_ms.saturating_mul(1u64 << exp);
-                        Duration::from_millis(backoff_ms.min(8_000))
-                    } else {
-                        IMAGE_RETRY_THROTTLE
-                    };
-                if now.duration_since(last_failure) < throttle {
-                    entry.last_accessed = now;
-                    return false;
-                }
             }
 
             // Record first time we saw a request for this image
@@ -625,10 +690,7 @@ impl UnifiedImageService {
         }
     }
 
-    pub fn mark_failed(&self, request: &ImageRequest, error: String) {
-        // Check if this is a 404 error (image doesn't exist on server)
-        let is_404 = error.contains("404");
-
+    pub fn mark_failed(&self, request: &ImageRequest, error: ImageFailure) {
         let now = std::time::Instant::now();
         let retry_count = match self.cache.get_mut(request) {
             Some(mut entry) => {
@@ -643,7 +705,7 @@ impl UnifiedImageService {
                     );
                     entry.estimated_bytes = ByteSize::ZERO;
                 }
-                entry.state = LoadState::Failed(error.clone());
+                entry.state = LoadState::Failed(error);
                 entry.retry_count = entry.retry_count.saturating_add(1);
                 entry.last_failure = Some(now);
                 entry.retry_count
@@ -653,7 +715,7 @@ impl UnifiedImageService {
                 self.cache.insert(
                     request.clone(),
                     ImageEntry {
-                        state: LoadState::Failed(error.clone()),
+                        state: LoadState::Failed(error),
                         last_accessed: now,
                         loaded_at: None,
                         requested_at: Some(now),
@@ -669,32 +731,10 @@ impl UnifiedImageService {
             }
         };
 
-        // Log permanent failures for metadata aggregation
-        if retry_count >= IMAGE_MAX_RETRY_ATTEMPTS && !is_404 {
-            log::warn!(
-                "Image permanently failed after {} attempts: {:?} - {}{}",
-                retry_count,
-                request.iid,
-                error,
-                if is_404 { " [404]" } else { "" }
-            );
-        } else if is_404 {
-            log::debug!(
-                "Image temporarily unavailable ({} attempts so far): {:?}",
-                retry_count,
-                request.iid
-            );
-        } else {
-            log::debug!(
-                "Image failed (attempt {}/{}): {:?} - {}{}",
-                retry_count,
-                IMAGE_MAX_RETRY_ATTEMPTS,
-                request.iid,
-                error,
-                if is_404 { " [404]" } else { "" }
-            );
+        log::debug!("Image failed on attempt {retry_count}: {error:?}");
+        if self.finish_request(request) {
+            self.image_ready(request.clone());
         }
-        self.finish_request(request);
     }
 
     pub fn mark_pending(&self, request: &ImageRequest, retry_after_ms: u64) {
@@ -1451,6 +1491,97 @@ mod tests {
             assert_eq!(admitted, if direct { 48 } else { 128 });
             assert_eq!(service.queue_len(), 128 - admitted);
         }
+    }
+
+    #[test]
+    fn only_verified_access_can_wake_an_authentication_miss() {
+        use super::ImageFailure;
+        let (service, _wake) = UnifiedImageService::new(2);
+        let image = ImageRequest::new(
+            Uuid::new_v4(),
+            ImageSize::Poster(PosterSize::W185),
+        );
+        let window = std::slice::from_ref(&image);
+        service.mark_failed(&image, ImageFailure::AwaitingAccess);
+        service.image_ready(image.clone());
+        service.request_image(image.clone());
+        assert_eq!(service.queue_len(), 0);
+        assert_eq!(service.next_retry(window), None);
+        service.authority_restored();
+        assert!(service.next_retry(window).is_some());
+        service.request_image(image.clone());
+        assert_eq!(service.get_next_request(), Some(image));
+    }
+
+    #[test]
+    fn recovery_reopens_only_the_current_transient_budget() {
+        use super::{IMAGE_MAX_RETRY_ATTEMPTS, ImageFailure};
+        use std::time::Instant;
+        let (service, _wake) = UnifiedImageService::new(4);
+        let [transient, missing, invalid, refused, pending, throttled] =
+            std::array::from_fn(|_| {
+                ImageRequest::new(
+                    Uuid::new_v4(),
+                    ImageSize::Poster(PosterSize::W185),
+                )
+            });
+        let window = vec![
+            transient.clone(),
+            missing.clone(),
+            invalid.clone(),
+            refused.clone(),
+        ];
+        let old = Instant::now() - Duration::from_secs(12);
+        for (request, failure) in window.iter().zip([
+            ImageFailure::Transient,
+            ImageFailure::Missing,
+            ImageFailure::Invalid,
+            ImageFailure::Refused,
+        ]) {
+            for _ in 0..IMAGE_MAX_RETRY_ATTEMPTS {
+                service.mark_loading(request);
+                service.mark_failed(request, failure);
+            }
+            service.cache.get_mut(request).unwrap().last_failure = Some(old);
+        }
+        service.mark_pending(&pending, 60_000);
+        service.mark_failed(
+            &throttled,
+            ImageFailure::Throttled(Duration::from_secs(35)),
+        );
+        let waiting = [pending, throttled];
+        let due = service.next_retry(&waiting).unwrap();
+        assert_eq!(service.next_retry(&window), None);
+        service.request_images(window.clone());
+        assert_eq!(service.queue_len(), 0);
+        service.pause_retries(true);
+        service.authority_restored();
+        assert_eq!(service.next_retry(&window), None);
+        service.request_images(window.clone());
+        assert_eq!(service.queue_len(), 0);
+        service.pause_retries(false);
+        assert_eq!(service.next_retry(&waiting), Some(due));
+        assert!(service.next_retry(&window).unwrap() <= Instant::now());
+        service.request_images(window.clone());
+        assert_eq!(
+            service.next_retry(&window),
+            None,
+            "no wake for queued work"
+        );
+        assert_eq!(service.get_next_request(), Some(transient.clone()));
+        assert_eq!(service.queue_len(), 0);
+        service.mark_loading(&transient);
+        service.mark_loaded(&transient, rgba_handle(1, 1), 4);
+        service.authority_restored();
+        assert_eq!(service.next_retry(&window), None);
+        service.image_ready(refused);
+        assert_eq!(service.queue_len(), 0);
+        service.image_ready(missing.clone());
+        assert_eq!(service.get_next_request(), Some(missing));
+        service.revoke_content_access();
+        service.authority_restored();
+        assert_eq!(service.next_retry(&waiting), None);
+        assert!(service.get(&transient).is_none());
     }
 
     #[test]

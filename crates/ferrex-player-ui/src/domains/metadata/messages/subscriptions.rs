@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 /// Creates all metadata-related subscriptions
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
-    let mut subs = Vec::new();
+    let mut subs =
+        vec![crate::domains::ui::home_rows::runtime::image_subscription(
+            state,
+        )];
 
     // Runs while network actions are allowed, until it ends (D6).
     if state.is_authenticated

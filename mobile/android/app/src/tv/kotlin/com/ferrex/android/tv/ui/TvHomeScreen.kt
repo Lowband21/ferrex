@@ -843,10 +843,8 @@ internal fun TvHomeScreen(
                 HomeLibraryTab.Movies -> selectedMovieInfo?.id
                 HomeLibraryTab.Series -> selectedSeriesInfo?.id
             }
+            visibleImageState.retryVisibleNow()
             libraryRepository?.refreshLibraries(scope, selectedLibraryId)
-            if (imageRepository != null && imageKeys.isNotEmpty()) {
-                visibleImageState.retryVisibleNow()
-            }
             homeController?.load()?.await()
             refreshVisibleWatchState(detailResult)
             // A stored stack whose reads failed is read again (it waits in Rust until then).
@@ -1429,7 +1427,10 @@ internal fun TvHomeScreen(
     val sharing = remember(collectionSaveController, collectionState.authority) {
         collectionState.authority?.let { collectionSaveController?.sharingSession(it) }
     }
-    androidx.compose.runtime.CompositionLocalProvider(com.ferrex.android.ui.sharing.LocalSharingSession provides sharing) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.ferrex.android.ui.sharing.LocalSharingSession provides sharing,
+        com.ferrex.android.ui.components.LocalImageDelivery provides visibleImageState.delivery,
+    ) {
     TvUiScaled(homeRowsAdjust?.shown ?: homeRows) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand, remote = true) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections ||

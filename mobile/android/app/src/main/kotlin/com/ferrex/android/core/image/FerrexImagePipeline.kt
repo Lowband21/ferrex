@@ -12,7 +12,6 @@ import com.ferrex.android.core.api.NoReachabilityEvidence
 import com.ferrex.android.core.api.ServerConfig
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Scope-aware Coil pipeline for manifest-resolved immutable blob URLs.
@@ -29,7 +28,8 @@ class FerrexImagePipeline(
     private val imageDiskCache: ImageDiskCache,
     private val loaderInvalidations: ScopedImageLoaderInvalidations = ScopedImageLoaderInvalidations(),
 ) : ScopedImageLoaderClearer {
-    private val loaders = ConcurrentHashMap<String, ImageLoader>()
+    private class ScopedLoader(val scope: ServerCacheScope, val loader: ImageLoader)
+    private val loaders = mutableMapOf<String, ScopedLoader>()
     private val loaderLifetime = Any()
     private val blobCalls = ImageBlobCallGauge()
     private val blobHttpClient: OkHttpClient by lazy { imageHttpClient(authenticatedHttpClient, blobCalls) }
@@ -37,7 +37,13 @@ class FerrexImagePipeline(
 
     fun imageLoader(scope: ServerCacheScope): ImageLoader = synchronized(loaderLifetime) {
         check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
-        loaders.getOrPut(scope.directoryName) {
+        // A fresh login may share the disk namespace while the old loader
+        // still holds a retired bridge and an old access epoch.
+        loaders[scope.directoryName]?.let { previous ->
+            if (previous.scope == scope) return@synchronized previous.loader
+            clearImageLoaderState(previous.scope)
+        }
+        val loader = run {
             val seedCache = PosterSeedMemoryCache(MemoryCache.Builder(context.applicationContext)
                 .maxSizePercent(0.25).build(), scope, loaderInvalidations.generationFor(scope),
                 currentLoaderGeneration = { loaderInvalidations.generationFor(scope) }, blobCalls = blobCalls)
@@ -57,10 +63,12 @@ class FerrexImagePipeline(
                 .crossfade(true)
                 .build()
         }
+        loaders[scope.directoryName] = ScopedLoader(scope, loader)
+        loader
     }
 
     override fun clearImageLoaderState(scope: ServerCacheScope) = synchronized(loaderLifetime) {
-        loaders.remove(scope.directoryName)?.let { loader ->
+        loaders.remove(scope.directoryName)?.loader?.let { loader ->
             (loader.memoryCache as? PosterSeedMemoryCache)?.close()
             loader.shutdown()
         }

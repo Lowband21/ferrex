@@ -19,7 +19,11 @@ pub enum MetadataMessage {
 
     // Image loading
     UnifiedImageLoaded(ImageRequest, iced::widget::image::Handle, u64, u64),
-    UnifiedImageLoadFailed(ImageRequest, String, u64),
+    UnifiedImageLoadFailed(
+        ImageRequest,
+        super::image_service::ImageFailure,
+        u64,
+    ),
     UnifiedImageCancelled(ImageRequest, u64),
     UnifiedImagePending(ImageRequest, u64, u64),
     ImageBlobReady(ImageRequest),

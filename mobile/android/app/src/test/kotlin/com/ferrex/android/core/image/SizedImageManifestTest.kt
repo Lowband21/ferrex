@@ -216,6 +216,50 @@ class SizedImageManifestTest {
         }
     }
 
+    @Test fun bothManifestFormatsCarryAServersRetryDelay() = runBlocking {
+        MockWebServer().use { server ->
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "12")) }
+            server.start()
+            val scope = verifiedTestScope(server.url("/").toString(), "throttled")
+            val repo = ImageRepository(transport(server), ImageDiskCache(temporary.newFolder()), clockMillis = { 2000 })
+            for (key in mixedBatch.take(2)) {
+                val failed = repo.resolveImages(scope, listOf(key))[key] as ImageResolution.Failed
+                assertTrue(failed.retryable)
+                assertEquals(14_000L, failed.retryNotBeforeMillis)
+            }
+        }
+    }
+
+    @Test fun failedBackdropKeepsFreshPostersButAccessRefusalStillClearsTheBatch() = runBlocking {
+        MockWebServer().use { server ->
+            val status = AtomicReference(502)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = when {
+                    request.isLegacy() -> legacyReady(request)
+                    status.get() == 200 -> sizedReady(request)
+                    else -> MockResponse().setResponseCode(status.get())
+                }
+            }
+            server.start()
+            val scope = verifiedTestScope(server.url("/").toString(), "poster-user")
+            val cache = ImageDiskCache(temporary.newFolder())
+            val repository = ImageRepository(transport(server), cache)
+            val poster = mixedBatch.first()
+            cache.writeManifestEntry(scope, ImageManifestRecord(poster, ManifestImageStatus.Ready("old")))
+            val lookup = repository.resolveImages(scope, mixedBatch)
+            assertEquals(poster.cacheKey, (lookup[poster] as ImageResolution.Ready).token)
+            assertTrue((lookup[mixedBatch[1]] as ImageResolution.Failed).retryable)
+            status.set(200)
+            assertTrue(repository.retryPendingOrFailed(scope, mixedBatch).values.all { it is ImageResolution.Ready })
+            assertEquals(3, server.requestCount)
+            status.set(403)
+            val refused = repository.resolveImages(scope, mixedBatch)
+            assertTrue(refused.values.all { it is ImageResolution.Failed && !it.retryable })
+            assertEquals(ManifestCacheRead.Missing, cache.readManifestEntry(scope, poster))
+            assertNull(PosterOnlyIidFallback.url("ferrex://server/pinned", poster))
+        }
+    }
+
     private fun transport(server: MockWebServer, client: OkHttpClient = OkHttpClient()) =
         OkHttpImageManifestTransport(client, ServerConfig().apply { setUrl(server.url("/").toString()) })
 

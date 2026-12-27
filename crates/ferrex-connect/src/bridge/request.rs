@@ -31,6 +31,17 @@ impl Read {
         })
     }
 
+    fn session_read(&self) -> bool {
+        self.method == Method::GET
+            && matches!(
+                self.uri.path(),
+                "/api/v1/setup/status"
+                    | "/api/v1/users/me"
+                    | "/api/v1/users/me/permissions"
+                    | "/api/v1/users/me/content-access"
+            )
+    }
+
     pub(super) fn original_file(&self) -> bool {
         self.method == Method::GET
             && self
@@ -103,11 +114,26 @@ impl Shared {
         read: &mut Option<Read>,
     ) -> anyhow::Result<(DirectRoute, Response<Incoming>)> {
         let (route, mut sender) = self.stream().await?;
-        match sender.send_request(request.map(boxed)).await {
+        let sending = sender.send_request(request.map(boxed));
+        tokio::pin!(sending);
+        let response = if read.as_ref().is_some_and(Read::session_read) {
+            tokio::select! {
+                biased;
+                result = &mut sending => result,
+                _ = self.guard_read(&route) => sending.await,
+            }
+        } else {
+            sending.await
+        };
+        match response {
             Err(error) if !route.is_open() => {
                 let Some(read) = read.as_mut() else {
                     return Err(error.into());
                 };
+                // A new access challenge needs a new nonce and RTT window.
+                if read.headers.contains_key("x-ferrex-verification-nonce") {
+                    return Err(error.into());
+                }
                 read.retried = true;
                 let (replacement, mut sender) = self.stream().await?;
                 Ok((replacement, sender.send_request(read.request()).await?))

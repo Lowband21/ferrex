@@ -1,5 +1,6 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.api.ServerConfig
 import ferrex.common.ImageCategory
 
 /**
@@ -85,6 +86,8 @@ sealed interface ImageResolution {
         val reason: String,
         val retryable: Boolean,
         override val stale: Boolean = false,
+        val requiresAuthentication: Boolean = false,
+        val retryNotBeforeMillis: Long? = null,
     ) : ImageResolution {
         override val label: String = if (stale) "stale-offline-failed" else "failed"
     }
@@ -105,7 +108,8 @@ object PosterOnlyIidFallback {
      * profile, and episode still categories.
      */
     fun url(serverUrl: String, key: ImageRequestKey): String? {
-        if (key.category != BrowseImageCategory.Poster) return null
+        // A ready IID redirects. The pinned bridge deliberately refuses redirects.
+        if (key.category != BrowseImageCategory.Poster || ServerConfig.isDirect(serverUrl)) return null
         return "${artworkBase(serverUrl)}/api/v1/images/iid/${key.iid}"
     }
 }

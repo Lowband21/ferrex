@@ -1146,6 +1146,65 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
 }
 
 #[tokio::test]
+async fn desktop_home_retries_in_place_without_an_input_or_companion_tick() {
+    use crate::domains::{
+        metadata::image_service::ImageFailure, ui::windows::WindowKind,
+    };
+    let mut state = fixture().await;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    assert!(begin(&mut state).is_none());
+    let key = {
+        let home = snapshot(&state).unwrap();
+        home.occurrences(&home.wire().rows[0]).next().unwrap().0
+    };
+    let report = DesktopVisibility {
+        context: desktop_visibility_context(&state).unwrap(),
+        visible: vec![key],
+    };
+    let _ =
+        runtime::update(&mut state, runtime::Message::LayoutVisible(report));
+    let service = state.image_service.clone();
+    let image = service.get_next_request().expect("visible demand");
+    service.mark_loading(&image);
+    service.mark_failed(&image, ImageFailure::Transient);
+    let wake =
+        runtime::image_wake(&state).expect("failed demand has a deadline");
+    let mut timer = Box::pin(runtime::image_timer(wake));
+    let tick = tokio::time::timeout(Duration::from_secs(3), timer.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Library(
+        crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(message),
+    )) = tick
+    else {
+        panic!("image timer did not target Home");
+    };
+    drop(runtime::update(&mut state, message));
+    assert!(service.is_queued(&image));
+    assert!(
+        runtime::image_wake(&state).is_none(),
+        "no timer loop while queued"
+    );
+
+    service.remove_from_queue(&image);
+    service.mark_loading(&image);
+    service.mark_pending(&image, 60_000);
+    let (epoch, due) = runtime::image_wake(&state).unwrap();
+    assert!(due > std::time::Instant::now() + Duration::from_secs(55));
+    state.domains.ui.state.scope = Scope::BrowseAll;
+    assert!(runtime::image_wake(&state).is_none());
+    drop(runtime::update(
+        &mut state,
+        runtime::Message::RetryImages { epoch, due },
+    ));
+    assert!(!service.is_queued(&image));
+}
+
+#[tokio::test]
 async fn desktop_home_cards_stay_measurable_while_home_revalidates() {
     use crate::domains::ui::windows::WindowKind;
     let mut state = fixture().await;

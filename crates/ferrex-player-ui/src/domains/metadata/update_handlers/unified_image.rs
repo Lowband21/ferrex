@@ -45,12 +45,11 @@ where
 pub fn handle_unified_image_load_failed<C>(
     context: &mut C,
     request: ImageRequest,
-    error: String,
+    error: crate::domains::metadata::image_service::ImageFailure,
 ) -> Task<MetadataMessage>
 where
     C: UnifiedImageContext,
 {
-    log::error!("Unified image load failed: {:?} - {}", request, error);
     context.image_service().mark_failed(&request, error);
     Task::none()
 }

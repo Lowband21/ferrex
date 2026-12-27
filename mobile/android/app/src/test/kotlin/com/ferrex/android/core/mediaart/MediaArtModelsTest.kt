@@ -113,6 +113,12 @@ class MediaArtModelsTest {
             poster,
             ImageResolution.Ready(poster.requestKey!!, url = "http://blob", token = "token", stale = true, offlineMessage = "offline"),
         ) as MediaArtVisualState.Loaded
+        val denied = MediaArtVisualState.from(
+            poster,
+            ImageResolution.Failed(poster.requestKey!!, "Access refused", retryable = false),
+            fallback,
+        )
+        assertTrue(denied is MediaArtVisualState.Placeholder)
         val noFallbackFailed = MediaArtVisualState.from(
             poster,
             ImageResolution.Failed(poster.requestKey!!, reason = "manifest failed", retryable = true),

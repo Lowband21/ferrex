@@ -185,6 +185,14 @@ impl ConnectionLifecycleHandle {
         Self::default()
     }
 
+    /// Fence native read results before applying their side effects.
+    pub fn awaits_read(&self, op: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .awaits_read(ferrex_presentation::OpId(op))
+    }
+
     /// Apply one event at host time `now`.
     pub fn step(
         &self,

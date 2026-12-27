@@ -4,9 +4,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ferrex.android.core.image.ImageRepository
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -14,7 +17,8 @@ import com.ferrex.android.core.image.ImageResolutionController
 import com.ferrex.android.core.image.ImageResolutionControllerState
 import com.ferrex.android.core.library.ServerCacheScope
 
-class VisibleImageResolutionState(
+class VisibleImageResolutionState internal constructor(
+    internal val delivery: ImageDeliveryRetries?,
     val controllerState: ImageResolutionControllerState,
     val retryVisibleNow: () -> Unit,
 ) {
@@ -31,13 +35,35 @@ fun rememberVisibleImageResolutionState(
     maximumReadyEntries: Int = Int.MAX_VALUE,
 ): VisibleImageResolutionState {
     val controllerScope = rememberCoroutineScope()
-    val controller = remember(imageRepository, maximumReadyEntries) {
+    val controller = remember(scope, imageRepository, maximumReadyEntries) {
         imageRepository?.let { ImageResolutionController(it, controllerScope, maximumReadyEntries = maximumReadyEntries) }
     }
     val distinctKeys = visibleKeys.distinctBy { it.cacheKey }
 
+    val delivery = remember(controller) {
+        controller?.let { ImageDeliveryRetries(scope, it, controllerScope) }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, controller) {
+        // Registration on an already resumed screen delivers an initial ON_RESUME.
+        // Only a real return should wake failed work.
+        var paused = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) paused = true
+            if (event == Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                delivery?.wake(restored = false)
+                controller?.retryVisibleNow(restored = false)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(controller) {
-        onDispose { controller?.close() }
+        onDispose {
+            delivery?.close()
+            controller?.close()
+        }
     }
 
     // A renewed session can retain its disk namespace while changing admission epoch.
@@ -46,8 +72,7 @@ fun rememberVisibleImageResolutionState(
     }
 
     val controllerState = if (controller != null) {
-        val collected by controller.state.collectAsState()
-        collected
+        key(controller) { controller.state.collectAsState().value }
     } else {
         ImageResolutionControllerState(
             scope = scope,
@@ -57,6 +82,10 @@ fun rememberVisibleImageResolutionState(
 
     return VisibleImageResolutionState(
         controllerState = controllerState,
-        retryVisibleNow = { controller?.retryVisibleNow() },
+        delivery = delivery,
+        retryVisibleNow = {
+            delivery?.wake(restored = true)
+            controller?.retryVisibleNow()
+        },
     )
 }

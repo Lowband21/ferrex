@@ -376,6 +376,20 @@ impl ApiClient {
         Ok(client)
     }
 
+    /// The direct facade strips this marker from peer responses, including
+    /// upstream 502s. A conventional server cannot supply route evidence.
+    pub fn direct_transport_failed(
+        &self,
+        response: &reqwest::Response,
+    ) -> bool {
+        self.expected_server_id.is_some()
+            && response.status() == StatusCode::BAD_GATEWAY
+            && response
+                .headers()
+                .get("x-ferrex-direct-unavailable")
+                .is_some_and(|value| value == "1")
+    }
+
     /// Durable server namespace for credentials, caches and saved operations.
     pub fn scope_key(&self) -> &str {
         &self.scope_key
@@ -1306,6 +1320,31 @@ impl ApiClient {
         }
     }
 
+    async fn image_error(response: reqwest::Response) -> anyhow::Error {
+        let status = response.status().as_u16();
+        if matches!(status, 408 | 425 | 429 | 500..=599)
+            && let Some(value) = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+            && let Some(delay) =
+                value.parse::<u64>().ok().map(Duration::from_secs).or_else(
+                    || {
+                        let date =
+                            chrono::DateTime::parse_from_rfc2822(value).ok()?;
+                        Some(
+                            (date.to_utc() - chrono::Utc::now())
+                                .to_std()
+                                .unwrap_or_default(),
+                        )
+                    },
+                )
+        {
+            return ferrex_player_foundation::repository::RepositoryError::RetryAfter { status, delay }.into();
+        }
+        Self::response_error(response).await
+    }
+
     async fn response_error(response: reqwest::Response) -> anyhow::Error {
         HttpStatusError {
             status: response.status(),
@@ -1585,6 +1624,9 @@ impl ApiClient {
                     ))
                 }
             }
+            _ if reachability == Reachability::Quiet => {
+                Err(Self::image_error(response).await)
+            }
             _ => Err(Self::response_error(response).await),
         }
     }
@@ -1648,7 +1690,7 @@ impl ApiClient {
                 }
                 Ok(bytes.to_vec())
             }
-            _ => Err(Self::response_error(response).await),
+            _ => Err(Self::image_error(response).await),
         }
     }
 
@@ -2417,6 +2459,9 @@ impl ApiClient {
             .send()
             .await
             .map_err(|_| ConnectionFailure::Network)?;
+        if self.direct_transport_failed(&response) {
+            return Err(ConnectionFailure::Network);
+        }
         let status = response.status();
         if !status.is_success() {
             return Err(ConnectionFailure::Http {
@@ -2498,6 +2543,9 @@ impl ApiClient {
             .send()
             .await
             .map_err(|_| ConnectionFailure::Network)?;
+        if self.direct_transport_failed(&response) {
+            return Err(ConnectionFailure::Network);
+        }
         let status = response.status();
         if !status.is_success() {
             return Err(ConnectionFailure::Http {
@@ -3842,6 +3890,53 @@ mod tests {
                 }
                 _ => client.post_no_content("empty", &()).await.unwrap(),
             }
+        }
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn image_requests_preserve_retry_after_without_reporting_an_outage() {
+        use crate::{adapters::ApiClientAdapter, services::api::ApiService};
+        use ferrex_player_foundation::repository::RepositoryError;
+        let (url, server) =
+            fake_server_with_headers(2, "Retry-After: 73\r\n", |_| {
+                ("503 Busy", "text/plain", "service is busy")
+            });
+        let client = Arc::new(ApiClient::new(url));
+        client.set_token(Some(fake_token("current"))).await;
+        let mut signals = client.connection_signals();
+        let adapter = ApiClientAdapter::new(client.clone());
+        let expected = Duration::from_secs(73);
+        assert!(matches!(adapter.get_bytes("image", None).await,
+            Err(RepositoryError::RetryAfter { status: 503, delay }) if delay == expected));
+        let error = client.post_image_manifest(Vec::new()).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<RepositoryError>(),
+            Some(RepositoryError::RetryAfter {status:503, delay}) if *delay == expected));
+        assert!(signals.try_recv().is_err());
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_bound_bridge_can_report_a_transport_failure_with_http_502()
+     {
+        use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+        let (url, server) = fake_server_with_headers(
+            4,
+            "X-Ferrex-Direct-Unavailable: 1\r\n",
+            |_| ("502 Bad Gateway", "text/plain", "no answer"),
+        );
+        let mut client = ApiClient::new(url);
+        client.set_token(Some(fake_token("current"))).await;
+        for expected in [
+            ConnectionFailure::Http { status: 502 },
+            ConnectionFailure::Network,
+        ] {
+            assert_eq!(client.probe_setup_status().await.err(), Some(expected));
+            assert_eq!(
+                client.verify_content_access("fixture".into()).await.err(),
+                Some(expected)
+            );
+            client.expected_server_id = Some(Uuid::nil());
         }
         server.join().unwrap();
     }

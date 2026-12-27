@@ -4,7 +4,10 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.util.Base64
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,7 +35,15 @@ class NativeConnectionTest {
         http.readTimeout = 2_000
         assertEquals(502, http.responseCode)
         http.disconnect()
+        val watcher = async(start = CoroutineStart.UNDISPATCHED) {
+            first.pathChanged(DirectPathState(0uL, false, false))
+        }
+        assertFalse(watcher.isCompleted)
         first.stop()
+        val closed = withTimeout(2_000L) { watcher.await() }
+        assertTrue(closed.closed)
+        assertFalse(closed.available)
+        assertEquals(0uL, closed.generation)
         first.networkChanged() // A late callback cannot revive the retired route.
         assertEquals(DirectConnectionStatus.CLOSED, first.status())
         first.shutdown()

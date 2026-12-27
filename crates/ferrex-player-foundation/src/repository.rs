@@ -27,6 +27,13 @@ pub enum RepositoryError {
     #[error("Request failed with status {status}: {detail}")]
     HttpStatus { status: u16, detail: String },
 
+    /// The server asked the caller to wait before repeating this read.
+    #[error("HTTP {status} requested a delay of {delay:?}")]
+    RetryAfter {
+        status: u16,
+        delay: std::time::Duration,
+    },
+
     /// Serialized data could not be decoded into the expected type.
     #[error("Deserialization failed: {0}")]
     DeserializationError(String),

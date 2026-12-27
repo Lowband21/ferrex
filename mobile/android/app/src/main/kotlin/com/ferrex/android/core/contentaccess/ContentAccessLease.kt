@@ -48,6 +48,8 @@ internal fun verifyContentAccess(client: OkHttpClient, server: String, bearer: S
     return try {
         val started = clock().monoUs
         client.newCall(request).execute().use { response ->
+            if (com.ferrex.android.core.api.ServerConfig.transportFailure(server, response))
+                return failed(ConnectionFailure.Network)
             if (!response.isSuccessful) return failed(ConnectionFailure.Http(response.code.toUShort()))
             if (response.cacheResponse != null) return failed(ConnectionFailure.Invalid)
             val element = json.parseToJsonElement(response.body?.string().orEmpty())

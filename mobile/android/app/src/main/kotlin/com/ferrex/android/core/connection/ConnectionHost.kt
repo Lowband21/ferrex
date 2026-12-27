@@ -114,6 +114,7 @@ class ConnectionHost(
     /** Where the lifecycle's persisted slot lives (I5). */
     private val slot: CollectionSaveStore,
     private val scope: CoroutineScope,
+    private val serverConfig: ServerConfig,
     private val collections: () -> CollectionSaveController? = { null },
     /** Native consequences of losing a published grant: resident data and the scope's caches. */
     private val accessLost: (ServerCacheScope?) -> Unit = {},
@@ -123,7 +124,7 @@ class ConnectionHost(
     /** Suspended time so far: the suspend-inclusive clock minus uptime, in microseconds. */
     private val suspendedUs: () -> Long = { (SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()) * 1_000L },
     private val seed: Long = SecureRandom().nextLong(),
-    private val refreshNetwork: () -> Unit = {},
+    private val refreshNetwork: () -> Unit = serverConfig::networkChanged,
     private val resolveLink: suspend (String) -> String = {
         com.ferrex.connectivity.resolveConnectionLink(it).savedEndpoint
     },
@@ -188,6 +189,20 @@ class ConnectionHost(
     fun start() {
         if (started) return
         started = true
+        scope.launch {
+            serverConfig.observePaths { path, current ->
+                val observed = epoch
+                post {
+                    if (!current() || epoch != observed) return@post
+                    // Ignore a normal first dial. A first success *after*
+                    // startup failed can already shorten a transport wait.
+                    if (!path.available) step(ConnectionEvent.Unreachable(observed))
+                    else if (path.generation > 1uL || view.value?.state is ConnectionState.Unavailable) {
+                        step(ConnectionEvent.DirectPathRestored(observed))
+                    }
+                }
+            }
+        }
         scope.launch {
             val stored = withContext(io) { slot.load() } ?: ByteArray(0)
             post {
@@ -433,6 +448,9 @@ class ConnectionHost(
                     val bearer = credential.bearer
                     if (bearer == null)
                         return@request ConnectionResult.Failed(ConnectionFailure.Http(401.toUShort())) to {}
+                    if (!serverConfig.prepareVerification(effect.server, credential.baseUrl) ||
+                        !interceptor.isCurrent(credential))
+                        return@request ConnectionResult.Failed(ConnectionFailure.Network) to {}
                     val answer = verifyContentAccess(verification, credential.baseUrl, bearer, effect.nonce, clock,
                         com.ferrex.android.core.api.ServerConfig.expectedServerId(effect.server))
                     answer.result to { if (interceptor.isCurrent(credential)) verified = answer.snapshot }
@@ -494,7 +512,9 @@ class ConnectionHost(
                 else -> outcome.getOrElse { ConnectionResult.Failed(ConnectionFailure.Invalid) to {} }
             }
             post {
-                keep()
+                // The lifecycle will also discard obsolete effects, but the
+                // host must fence its setup, identity and snapshot writes first.
+                if (handle.awaitsRead(op)) keep()
                 step(ConnectionEvent.Effect(op, result))
             }
         }

@@ -59,6 +59,18 @@ pub enum BridgeStatus {
     Closed,
 }
 
+/// One bridge's transport history. A replacement can go from Direct back
+/// to Direct between reads of the watch channel.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BridgePath {
+    /// Increases once per newly installed, identity-checked route.
+    pub generation: u64,
+    /// Transport only. The session must still verify its own authority.
+    pub available: bool,
+    /// No further changes can arrive.
+    pub closed: bool,
+}
+
 /// Bytes crossing the direct HTTP streams, including HTTP protocol overhead.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct TransferBytes {
@@ -108,6 +120,9 @@ struct Shared {
     network_changed: tokio::sync::Notify,
     tasks: TaskTracker,
     status: watch::Sender<BridgeStatus>,
+    generation: AtomicU64,
+    handoff: watch::Sender<Option<(u64, Instant)>>,
+    checking: Mutex<()>,
     received: AtomicU64,
     sent: AtomicU64,
     authority: String,
@@ -179,6 +194,9 @@ impl Bridge {
             network_changed: tokio::sync::Notify::new(),
             tasks: TaskTracker::new(),
             status,
+            generation: AtomicU64::new(0),
+            handoff: watch::channel(None).0,
+            checking: Mutex::new(()),
             received: AtomicU64::new(0),
             sent: AtomicU64::new(0),
             authority: local.to_string(),
@@ -258,6 +276,26 @@ impl Bridge {
         self.shared.status.subscribe()
     }
 
+    /// Wait for confirmed loss, a newly verified route or shutdown. The
+    /// generation and status are sampled under the same watch lock.
+    pub async fn path_changed(&self, after: BridgePath) -> BridgePath {
+        let mut status = self.subscribe();
+        loop {
+            let path = {
+                let current = status.borrow_and_update();
+                BridgePath {
+                    generation: self.shared.generation.load(Ordering::Relaxed),
+                    available: *current == BridgeStatus::Direct,
+                    closed: *current == BridgeStatus::Closed,
+                }
+            };
+            if path.closed || path != after {
+                return path;
+            }
+            status.changed().await.expect("bridge owns sender");
+        }
+    }
+
     /// Attach one passive observer before connecting. The recorder can be
     /// cleared without closing the bridge. Read its revision before each
     /// acquisition (zero disables sampling) and return it only for checking
@@ -279,6 +317,13 @@ impl Bridge {
     /// Ask iroh to refresh local routes without replacing a healthy stream,
     /// opening a connection, or changing the authenticated peer.
     pub fn network_changed(&self) {
+        let current = self.shared.status.borrow();
+        if *current == BridgeStatus::Direct {
+            self.shared.handoff.send_replace(Some((
+                self.shared.generation.load(Ordering::Relaxed),
+                Instant::now(),
+            )));
+        }
         self.shared.network_changed.notify_one();
     }
 
@@ -348,12 +393,16 @@ impl Shared {
     // worker. Serialize the check and publication through the watch sender.
     fn set_status(&self, status: BridgeStatus) {
         self.status.send_if_modified(|current| {
-            if *current == BridgeStatus::Closed || *current == status {
-                false
-            } else {
-                *current = status;
-                true
+            if *current == BridgeStatus::Closed {
+                return false;
             }
+            if status == BridgeStatus::Direct {
+                self.generation.fetch_add(1, Ordering::Relaxed);
+            } else if *current == status {
+                return false;
+            }
+            *current = status;
+            true
         });
     }
 
@@ -539,6 +588,14 @@ impl Drop for PendingConnection {
     }
 }
 
+// Only the loopback facade can mark a failure to reach the peer. A peer's
+// own HTTP 502 (or a refused redirect) is still an HTTP answer.
+const TRANSPORT_HEADER: &str = "x-ferrex-direct-unavailable";
+
+#[derive(Debug, thiserror::Error)]
+#[error("direct request interrupted")]
+struct TransportFailure;
+
 async fn forward(
     mut request: Request<Incoming>,
     state: Arc<Shared>,
@@ -564,7 +621,9 @@ async fn forward(
         request.headers_mut().insert(header::HOST, hyper::header::HeaderValue::from_static("ferrex"));
         let client_upgrade = hyper::upgrade::on(&mut request);
         let mut read = request::Read::capture(&request);
-        let (route, mut response) = state.send(request, &mut read).await?;
+        let (route, mut response) = state.send(request, &mut read).await
+            .map_err(|_| anyhow::Error::new(TransportFailure))?;
+        response.headers_mut().remove(TRANSPORT_HEADER);
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
             let peer_upgrade = hyper::upgrade::on(&mut response);
             let cancel = state.cancel.clone();
@@ -585,9 +644,12 @@ async fn forward(
         }
         Ok::<_, anyhow::Error>(resume::response(state, route, response, read))
     }.await;
-    let mut response = result.unwrap_or_else(|_| {
-        Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
+    let mut response = result.unwrap_or_else(|error| {
+        let mut reply = Response::builder().status(StatusCode::BAD_GATEWAY);
+        if error.is::<TransportFailure>() {
+            reply = reply.header(TRANSPORT_HEADER, "1");
+        }
+        reply
             .body(
                 Full::new(Bytes::from_static(
                     b"Ferrex direct connection unavailable",

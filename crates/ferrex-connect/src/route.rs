@@ -135,6 +135,22 @@ impl DirectRoute {
             })
     }
 
+    /// Include acknowledgements as well as response data. When pinned,
+    /// activity on a relay or a different path is no evidence of progress.
+    pub(crate) fn direct_bytes_received(&self) -> u64 {
+        let paths = self.connection.paths();
+        match self.path {
+            Some(id) => {
+                paths.get(id).map_or(0, |path| path.stats().udp_rx.bytes)
+            }
+            None => paths
+                .iter()
+                .filter(|path| path.is_ip())
+                .map(|path| path.stats().udp_rx.bytes)
+                .sum(),
+        }
+    }
+
     pub(crate) fn same_connection(&self, other: &Self) -> bool {
         self.connection.stable_id() == other.connection.stable_id()
     }

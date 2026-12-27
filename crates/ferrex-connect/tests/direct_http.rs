@@ -16,8 +16,8 @@ use axum::{
     routing::get,
 };
 use ferrex_connect::{
-    Bridge, BridgeStatus, ConnectionDescriptor, PathAcquisition, PathTiming,
-    direct_endpoint,
+    Bridge, BridgePath, BridgeStatus, ConnectionDescriptor, PathAcquisition,
+    PathTiming, direct_endpoint,
 };
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
@@ -102,6 +102,28 @@ impl Server {
                 }),
             )
             .route("/file", get(file))
+            .route("/api/v1/setup/status", get(|| async { "ready" }))
+            .route(
+                "/api/v1/users/me",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(1800)).await;
+                    "slow answer"
+                }),
+            )
+            .route("/api/v1/users/me/content-access", get(interrupted))
+            .route(
+                "/peer-502",
+                get(|| async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        [("x-ferrex-direct-unavailable", "1")],
+                    )
+                }),
+            )
+            .route(
+                "/redirect",
+                get(|| async { axum::response::Redirect::temporary("/file") }),
+            )
             .route("/api/v1/stream/{id}", get(playback::stream))
             .route("/api/v1/stream/{id}/ticket", get(interrupted))
             .route(
@@ -690,6 +712,165 @@ async fn wrong_peer_key_never_receives_an_http_request() {
     assert!(!result.succeeded);
     assert!(timings.try_recv().is_err());
     bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn a_new_route_wakes_the_host_even_when_it_missed_the_loss() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    bridge.connect().await.unwrap();
+    let first = bridge.path_changed(BridgePath::default()).await;
+    assert_eq!(first.generation, 1);
+    assert!(first.available);
+    let client = reqwest::Client::new();
+    // A nonce-bearing challenge must come back to the lifecycle for a
+    // fresh nonce and clock sample if its route is lost.
+    let answer = client
+        .get(format!(
+            "{}/api/v1/users/me/content-access",
+            bridge.base_url()
+        ))
+        .header("x-ferrex-verification-nonce", "fixture")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 502);
+    assert_eq!(answer.headers()["x-ferrex-direct-unavailable"], "1");
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 1);
+    bridge.connect().await.unwrap();
+    let next = tokio::time::timeout(
+        Duration::from_secs(1),
+        bridge.path_changed(first),
+    )
+    .await
+    .unwrap();
+    assert!(next.available);
+    assert_eq!(next.generation, 2);
+    // Neither a genuine upstream 502 nor the redirect fence counts as loss.
+    for path in ["/peer-502", "/redirect"] {
+        let answer = client
+            .get(format!("{}{path}", bridge.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 502);
+        assert!(!answer.headers().contains_key("x-ferrex-direct-unavailable"));
+    }
+    bridge.close().await;
+    assert!(bridge.path_changed(next).await.closed);
+    server.close().await;
+}
+
+#[tokio::test]
+async fn a_slow_session_handler_on_a_responsive_path_does_not_replace_the_socket()
+ {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    bridge.connect().await.unwrap();
+    let original = server
+        .state
+        .current
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .stable_id();
+    let mut status = bridge.subscribe();
+    bridge.network_changed();
+    let reply = reqwest::get(format!("{}/api/v1/users/me", bridge.base_url()))
+        .await
+        .unwrap();
+    assert_eq!(reply.text().await.unwrap(), "slow answer");
+    assert!(!status.has_changed().unwrap());
+    assert_eq!(*status.borrow_and_update(), BridgeStatus::Direct);
+    assert_eq!(
+        server
+            .state
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .stable_id(),
+        original
+    );
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn handoff_during_a_stalled_session_read_shares_one_verified_replacement()
+{
+    let server = Server::start().await;
+    let target: SocketAddr = server.descriptor.addresses[0].parse().unwrap();
+    let proxy = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut descriptor = server.descriptor.clone();
+    descriptor.addresses = vec![proxy.local_addr().unwrap().to_string()];
+    let cut = Arc::new(AtomicBool::new(false));
+    let blocked = cut.clone();
+    let proxy_task = tokio::spawn(async move {
+        let mut peer = None;
+        let mut bytes = vec![0; 65536];
+        loop {
+            let (length, from) = proxy.recv_from(&mut bytes).await.unwrap();
+            // Simulate a NAT that discarded the binding for an existing
+            // session. A fresh QUIC handshake can open a new binding.
+            if blocked.load(Ordering::SeqCst) {
+                if from == target || length < 1200 || bytes[0] & 0x80 == 0 {
+                    continue;
+                }
+                blocked.store(false, Ordering::SeqCst);
+            }
+            let to = if from == target {
+                peer
+            } else {
+                peer = Some(from);
+                Some(target)
+            };
+            if let Some(to) = to {
+                let _ = proxy.send_to(&bytes[..length], to).await;
+            }
+        }
+    });
+    let bridge = Bridge::start(descriptor).await.unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/setup/status", bridge.base_url());
+    assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+    let first = bridge.path_changed(BridgePath::default()).await;
+    // A short interruption should recover on the original session.
+    cut.store(true, Ordering::SeqCst);
+    bridge.network_changed();
+    let (answer, _) = tokio::join!(client.get(&url).send(), async {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        cut.store(false, Ordering::SeqCst);
+    });
+    assert_eq!(answer.unwrap().status(), 200);
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 1);
+    cut.store(true, Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let reads = (0..6).map(|_| client.get(&url).send());
+        let (results, _) =
+            tokio::join!(futures_util::future::join_all(reads), async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                for _ in 0..5 {
+                    bridge.network_changed();
+                }
+            });
+        for result in results {
+            assert_eq!(result.unwrap().text().await.unwrap(), "ready");
+        }
+        let next = bridge.path_changed(first).await;
+        assert!(next.available);
+        assert_eq!(next.generation, 2);
+    })
+    .await
+    .expect("stalled checks waited for QUIC idle timeout");
+    println!("handoff to six recovered checks in {:?}", start.elapsed());
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 2);
+    bridge.close().await;
+    proxy_task.abort();
     server.close().await;
 }
 

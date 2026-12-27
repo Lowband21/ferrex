@@ -2,7 +2,8 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::{
-    Bridge, BridgeStatus, ConnectionDescriptor, PathTiming, TransferBytes,
+    Bridge, BridgePath, BridgeStatus, ConnectionDescriptor, PathTiming,
+    TransferBytes,
 };
 
 pub(crate) fn runtime() -> anyhow::Result<&'static tokio::runtime::Runtime> {
@@ -62,6 +63,11 @@ impl NativeConnection {
     pub fn status(&self) -> BridgeStatus {
         self.bridge.status()
     }
+    /// Cancellable observation, independent of optional timing samples.
+    pub async fn path_changed(&self, after: BridgePath) -> BridgePath {
+        self.bridge.path_changed(after).await
+    }
+
     pub fn transferred(&self) -> TransferBytes {
         self.bridge.transferred()
     }

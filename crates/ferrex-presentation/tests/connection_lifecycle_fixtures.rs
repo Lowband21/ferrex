@@ -192,6 +192,103 @@ fn network() -> ConnectionResult {
 }
 
 #[test]
+fn a_replacement_during_verification_is_consumed_once_on_transport_failure() {
+    let mut t = Trace::new(
+        "direct replacement",
+        "the bridge beats the old verification",
+    );
+    t.ready();
+    let authority = t.authority();
+    let epoch = authority.epoch;
+    t.send(ConnectionEvent::Resumed { slept_us: SECOND });
+    let old = t.op(Kind::Verify);
+    let old_answer = t.verified();
+    assert!(t.life.awaits_read(old));
+    for _ in 0..3 {
+        t.send(ConnectionEvent::DirectPathRestored { epoch });
+        t.assert_quiet("the old check can still succeed");
+    }
+    t.answer(Kind::Verify, network());
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    assert!(!t.life.awaits_read(old));
+    assert!(t.life.awaits_read(t.op(Kind::Verify)));
+    let nonce = |t: &Trace| match t.newest(Kind::Verify) {
+        ConnectionEffect::VerifyAccess { nonce, .. } => nonce.clone(),
+        _ => unreachable!(),
+    };
+    let current = nonce(&t);
+    assert!(t.steps.iter().flat_map(|step| &step.effects).any(|effect|
+        matches!(effect, ConnectionEffect::VerifyAccess {op, nonce, ..} if *op == old && *nonce != current)));
+    t.send(ConnectionEvent::Effect {
+        op: old,
+        result: old_answer,
+    });
+    t.assert_quiet("a late verification cannot restore access");
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+    assert_eq!(t.authority(), authority);
+}
+
+#[test]
+fn a_replacement_wakes_only_current_transport_backoff_and_cannot_spin() {
+    let mut t = Trace::new(
+        "direct transport backoff",
+        "a warm replacement ends a long wait",
+    );
+    t.ready();
+    let epoch = t.authority().epoch;
+    t.send(ConnectionEvent::Unreachable { epoch });
+    for _ in 0..6 {
+        t.answer(Kind::Probe, network());
+        t.at(t.next_retry());
+        t.send(ConnectionEvent::Tick);
+    }
+    t.answer(Kind::Probe, network());
+    let due = t.next_retry();
+    t.send(ConnectionEvent::DirectPathRestored { epoch: epoch + 1 });
+    t.assert_quiet("another session's route");
+    assert_eq!(t.next_retry(), due);
+    t.send(ConnectionEvent::DirectPathRestored { epoch });
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.send(ConnectionEvent::DirectPathRestored { epoch });
+    t.assert_quiet("already used a replacement");
+    t.answer(Kind::Probe, network());
+    let retry = t.next_retry();
+    t.send(ConnectionEvent::DirectPathRestored { epoch });
+    t.assert_quiet("a sequence of failing routes must back off");
+    t.at(retry);
+    t.send(ConnectionEvent::Tick);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    t.answer(Kind::Validate, validated(ACCOUNT));
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+}
+
+#[test]
+fn replacement_does_not_override_http_answers_or_credential_refusal() {
+    for status in [429, 502, 503, 403] {
+        let mut t =
+            Trace::new("real response", "a new transport conveys no access");
+        t.ready();
+        let epoch = t.authority().epoch;
+        t.send(ConnectionEvent::Resumed { slept_us: SECOND });
+        t.send(ConnectionEvent::DirectPathRestored { epoch });
+        t.answer(Kind::Verify, http(status));
+        let wake = t.wake();
+        t.send(ConnectionEvent::DirectPathRestored { epoch });
+        t.assert_quiet("a real response keeps its policy");
+        assert_eq!(t.wake(), wake);
+        if status == 429 {
+            t.send(ConnectionEvent::NetworkAvailable);
+            t.assert_quiet("still throttled");
+            t.send(ConnectionEvent::Resumed { slept_us: SECOND });
+            t.assert_quiet("wake cannot bypass a throttle");
+            assert_eq!(t.wake(), wake);
+        }
+    }
+}
+
+#[test]
 fn restored_connectivity_wakes_a_held_report_once_without_retiring_the_authority()
  {
     for event in [
