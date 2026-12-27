@@ -2,7 +2,8 @@
 
 package com.ferrex.android.ui.home
 
-import com.ferrex.android.ui.connections.TurnablePoster
+import com.ferrex.android.ui.connections.PhonePoster
+import com.ferrex.android.ui.connections.PosterShape
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -140,6 +141,7 @@ internal fun LibraryDestinationContent(
     onPlay: ((LibraryMediaCard) -> Unit)? = null,
     onRepairSeriesCache: (() -> Unit)? = null,
     onConnections: ((LibraryMediaCard) -> Unit)? = null,
+    onSave: ((LibraryMediaCard) -> Unit)? = null,
     seriesMetadataLoading: Boolean = false,
     seriesMetadataError: String? = null,
     onRetryQuery: () -> Unit = onSyncSelected,
@@ -158,6 +160,10 @@ internal fun LibraryDestinationContent(
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = 16.dp).testTag(FerrexQaTags.Phone.Libraries)) {
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val columns = policy.columns(wide = layout == PhoneLibraryViewMode.Wide)
+        // Four 48 dp rows need a 128 dp cover. A tap always opens Details,
+        // so leave that duplicate out when it would cover the title.
+        val compactMenu = layout == PhoneLibraryViewMode.Posters &&
+            policy.railCardWidth() < 128.dp && selection != null && onSave != null
         Column(Modifier.fillMaxSize()) {
             if (shellPanels == null && personalFolder == null) {
                 FlowRow(
@@ -221,15 +227,21 @@ internal fun LibraryDestinationContent(
                             val open={ if(selection?.active==true) select() else onSelect(card) }
                             val selectedModifier=Modifier.semantics {selected=chosen}.then(if(chosen) Modifier.border(2.dp,MaterialTheme.colorScheme.primary) else Modifier)
 
-                            TurnablePoster(card.title, onConnections?.takeUnless { selection?.active == true }?.let { links -> { links(card) } },
-                                identity = card.route.stableKey) {
+                            val explore = onConnections?.takeUnless { selection?.active == true }
+                            val directSelect = select.takeIf { explore == null && selection != null }
+                            PhonePoster(card.title, scope to card.route, explore?.let { links -> { links(card) } },
+                                onDetails = open.takeUnless { compactMenu }, onSave = onSave?.let { save -> { save(card) } },
+                                onSelect = select.takeIf { selection != null },
+                                shape = if (layout == PhoneLibraryViewMode.Wide) PosterShape.Wide else PosterShape.Portrait,
+                            ) { actions ->
                                 if (layout == PhoneLibraryViewMode.Wide) {
                                     FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
                                         mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                         MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
                                         card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
                                         onDetails = open, onPlay = onPlay?.takeUnless {selection?.active==true}?.let { play -> { play(card) } },
-                                        modifier=selectedModifier.combinedClickable(onClick=open,onLongClick=select,onLongClickLabel="Select ${card.title}",role=Role.Button),
+                                        modifier = selectedModifier.then(actions).combinedClickable(onClick = open,
+                                            onLongClick = directSelect, onLongClickLabel = directSelect?.let { "Select ${card.title}" }, role = Role.Button),
                                         availability = if (onPlay == null) "Open Details to choose playback" else null,
                                         testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
                                 } else {
@@ -237,7 +249,8 @@ internal fun LibraryDestinationContent(
                                         mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                         card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
                                         layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
-                                        state = MobileMediaCardState(), onClick = open, onLongClick=select, modifier=selectedModifier,
+                                        state = MobileMediaCardState(), onClick = open, onLongClick = directSelect,
+                                        modifier = selectedModifier.then(actions),
                                         testTag = "browse-member-${card.stableKey}")
                                 }
                             }

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -112,6 +113,21 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         target.dispatchKeyEvent(KeyEvent(start, start, KeyEvent.ACTION_DOWN, code, 0))
         target.dispatchKeyEvent(KeyEvent(start, release, KeyEvent.ACTION_UP, code, 0))
         settle()
+    }
+
+    private var downTime = 0L
+
+    /** One physical pointer stream through the actual window and scroll containers. */
+    fun touch(action: Int, x: Float, y: Float) {
+        val time = android.os.SystemClock.uptimeMillis()
+        if (action == MotionEvent.ACTION_DOWN) downTime = time
+        val event = MotionEvent.obtain(downTime, time, action, x, y, 0)
+        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        try {
+            root.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
     }
 
     /** Taps the control tagged [tag], which must be on screen and enabled. */

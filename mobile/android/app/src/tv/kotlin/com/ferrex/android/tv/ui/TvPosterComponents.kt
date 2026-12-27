@@ -2,6 +2,7 @@ package com.ferrex.android.tv.ui
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
+import com.ferrex.android.ui.connections.PosterShape
 import com.ferrex.android.ui.connections.TurnablePoster
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -164,7 +165,10 @@ internal fun TvPosterRow(
                     onRemoteKey(entry, event.nativeKeyEvent)
                 } else Modifier
                 TurnablePoster(entry.title, onConnections?.takeIf { active && entry.route != null }
-                    ?.let { links -> { links(entry) } }, tv = true, identity = entry.route?.stableKey ?: entry.stableKey) {
+                    ?.let { links -> { links(entry) } }, onDetails = { onSelect(entry) },
+                    identity = scope to (entry.route ?: entry.stableKey),
+                    shape = if (wide) PosterShape.Landscape else PosterShape.Portrait,
+                ) {
                     TvPosterCard(
                         entry = entry,
                         enabled = active,

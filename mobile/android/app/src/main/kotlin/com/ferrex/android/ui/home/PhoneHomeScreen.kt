@@ -1052,14 +1052,30 @@ internal fun PhoneHomeScreen(
             if (current()) playResolved(detail, entered)
         }
     }
-    fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false, explore: Boolean = false) {
+    // Saving from a poster only presents the existing chooser. The origin
+    // checks its occurrence first, then we check the live grant and frame.
+    val posterAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
+    val canSavePoster = posterAuthority != null && collectionState.authority == posterAuthority &&
+        collectionState.layer == null && connections?.source == null && connections != null
+    fun savePoster(route: MediaRouteArgs, title: String) {
+        val controller = collectionSaveController ?: return
+        val now = controller.state.value
+        if (!canSavePoster || connections?.current() != true || connections.visible ||
+            now.authority != posterAuthority || now.inspection != null || now.layer != null ||
+            route.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } != true) return
+        val target = CollectionMediaId.saveTarget(route) ?: return
+        homePlayRequest = null
+        controller.open(CollectionSaveTarget(target, title, CollectionCaller(route, selectedDestination.name)))
+    }
+    fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false,
+                       onAdmitted: (() -> Unit)? = null) {
         val controls = if (fromCollection) collectionLibrary.query.controls else browseQuery.controls
         val sourceOrder = controls?.state?.value?.order ?: return
         if (!(if (fromCollection) collectionViewCurrent() else browseViewCurrent()) || controls.admitted(sourceOrder) != true || sourceOrder.items.none {
             it.media_id.id == card.route.mediaId && it.media_id.kind == card.route.mediaType.routeValue && it.library_id == card.route.libraryId
         }) return
-        if (explore) {
-            connections?.openPoster(card.route, card.imageKey, card.backdropKey)
+        if (onAdmitted != null) {
+            onAdmitted()
             return
         }
         if (card.route.mediaType != BrowseMediaType.Series) {
@@ -1361,6 +1377,11 @@ internal fun PhoneHomeScreen(
         }
     }
     val homeActions = HomePresentationActions(
+        onSave = if (canSavePoster) { row, item, target, title ->
+            if (homeActionAllowed() && HomeFeatureState.isCurrentConnection(homeController, state, scope, row, item, target)) {
+                savePoster(target, title)
+            }
+        } else null,
         onConnections = connections?.takeIf { it.source == null }?.let { links ->
             { row, item, target ->
                 if (homeActionAllowed() && links.current()) {
@@ -1812,9 +1833,12 @@ internal fun PhoneHomeScreen(
                         },
                         selectedLibraryId = selectedBrowseLibraryId,
                         onSelect = { openBrowseCard(it, false) },
-                        onConnections = connections?.takeIf { it.source == null }?.let {
-                            { card -> openBrowseCard(card, false, explore = true) }
+                        onConnections = connections?.takeIf { it.source == null }?.let { links ->
+                            { card -> openBrowseCard(card, false) { links.openPoster(card.route, card.imageKey, card.backdropKey) } }
                         },
+                        onSave = if (canSavePoster) { card ->
+                            openBrowseCard(card, false) { savePoster(card.route, card.title) }
+                        } else null,
                         onSyncSelected = {
                             if (selectedTab == HomeLibraryTab.Movies) syncSelectedLibrary()
                             else coroutineScope.launch { if (browseViewCurrent()) browseQuery.controls?.refreshApplied() }

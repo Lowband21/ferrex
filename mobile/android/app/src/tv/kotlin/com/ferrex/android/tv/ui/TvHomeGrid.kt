@@ -7,6 +7,7 @@ import com.ferrex.android.tv.ui.foundation.RememberTvGridDisappearanceRecovery
 import com.ferrex.android.tv.ui.foundation.cancelTvFocusEntryOnNavigation
 
 import androidx.activity.compose.BackHandler
+import com.ferrex.android.ui.connections.PosterShape
 import com.ferrex.android.ui.connections.TurnablePoster
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -922,7 +923,10 @@ private fun <T> TvLibraryCells(
                     val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { isEntry })
                     val entry = remember(card) { entryFor(card) }
                     val posterContent = posterFor(card)
-                    TurnablePoster(entry.title, onConnections?.let { links -> { if (current()) links(card) } }, tv = true, identity = entry.route?.stableKey ?: entry.stableKey) {
+                    TurnablePoster(entry.title, onConnections?.let { links -> { if (current()) links(card) } },
+                        onDetails = { if (current()) onSelect(card) }, identity = scope to (entry.route ?: entry.stableKey),
+                        shape = if (wide) PosterShape.Wide else PosterShape.Portrait,
+                    ) {
                         if (wide) {
                             val playKey = "$itemKey:play"
                             val canPlay = onPlay != null && playable(card)

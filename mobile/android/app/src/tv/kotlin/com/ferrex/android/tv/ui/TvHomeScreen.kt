@@ -1543,6 +1543,13 @@ internal fun TvHomeScreen(
             onBuild = if (builderAvailable) ({
                 if (admittedCollectionAuthority() == collectionState.authority && !modalVisible) builderOpen = true
             }) else null,
+            onConnections = connections?.takeIf { it.source != null && inspection != null }?.let { links ->
+                {
+                    val live = controller.state.value.inspection
+                    if (live != null && inspection != null && live.id == inspection.id && live.collectionId == inspection.collectionId &&
+                        admittedCollectionAuthority() != null && !modalVisible) links.open()
+                }
+            },
             directoryPreview=collectionState.preview,directoryList=collectionDirectoryList,directoryRestorer=directoryFocus,
             onPreview={id,_ -> if(admittedCollectionAuthority()!=null && childScreen==TvHomeChild.Collections) controller.preview(id)},
             memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},showHeader=false) }

@@ -34,7 +34,8 @@ import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.ui.components.BrowseIcon
-import com.ferrex.android.ui.connections.ConnectionCorner
+import com.ferrex.android.ui.connections.PhonePoster
+import com.ferrex.android.ui.connections.PosterShape
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.presentation.core.BarControl
 import com.ferrex.presentation.core.BarRoom
@@ -130,15 +131,18 @@ internal fun PhoneCompactDetail(
                         val target = if (open == null) Modifier else Modifier
                             .testTag("phone-detail-connection-art")
                             .clickable(role = Role.Button, onClickLabel = "Connections for ${page.title}", onClick = open)
-                        Box(Modifier.width(policy.detailPosterWidth).clip(RoundedCornerShape(8.dp)).then(target)) {
-                            FerrexDetailMediaObject(
-                                art = art, presentation = media.copy(
-                                    sizing = DetailMediaSizing(policy.detailPosterWidth, artHeight, artHeight, aspect),
-                                    badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
-                                imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
-                                modifier = Modifier.fillMaxWidth(), showPlaceholderText = false,
-                            )
-                            if (open != null) ConnectionCorner(Modifier.align(Alignment.BottomEnd).padding(4.dp))
+                        PhonePoster(page.title, page.route ?: page.stableKey, open,
+                            onSave = composition.onSave?.takeIf { composition.saveEnabled }, shape = PosterShape.Full,
+                        ) { actions ->
+                            Box(Modifier.width(policy.detailPosterWidth).clip(RoundedCornerShape(8.dp)).then(actions).then(target)) {
+                                FerrexDetailMediaObject(
+                                    art = art, presentation = media.copy(
+                                        sizing = DetailMediaSizing(policy.detailPosterWidth, artHeight, artHeight, aspect),
+                                        badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
+                                    imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
+                                    modifier = Modifier.fillMaxWidth(), showPlaceholderText = false,
+                                )
+                            }
                         }
                     }
                     val identity: @Composable () -> Unit = {

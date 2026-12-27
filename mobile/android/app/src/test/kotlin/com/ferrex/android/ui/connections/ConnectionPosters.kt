@@ -59,7 +59,7 @@ internal class ConnectionPosters(private val library: String) {
         Triple("lighthouse", "The Lighthouse", "2019"),
         Triple("the-fall", "The Fall", "2006"),
     )
-    private val libraryCards = films.mapIndexed { index, (_, title, year) ->
+    val libraryCards = films.mapIndexed { index, (_, title, year) ->
         val id = "00000000-0000-4000-8000-00000000001$index"
         val route = MediaRouteArgs(BrowseMediaType.Movie, id, library, BrowseSourceSurface.HomeShelf)
         LibraryMediaCard(id, title, year, "Films", route,
@@ -156,17 +156,28 @@ internal class ConnectionPosters(private val library: String) {
     }
 
     @Composable
-    fun Home(entry: ConnectionEntry) {
+    fun Home(entry: ConnectionEntry, overrides: HomePresentationActions? = null, dialog: Boolean = false) {
         val session = remember(entry) { session(entry.scope) }
-        val actions = actions(entry) { _, _ -> error("Unexpected front action") }
+        val actions = overrides ?: actions(entry) { _, _ -> error("Unexpected front action") }.copy(
+            onSave = { _, _, _, _ -> error("Unexpected Save") },
+        )
         HomeBackground {
-            AuthenticatedPhoneShell(PhoneShellDestination.Home, {}, connection = health, modalVisible = entry.visible,
+            AuthenticatedPhoneShell(PhoneShellDestination.Home, {}, connection = health, modalVisible = entry.visible || dialog,
                 onManageHome = {}) { padding ->
                 HomeDestinationContent(rememberLazyListState(), padding, session, health, null,
                     LibraryFreshness.Fresh(libraryCards.size, 1), home, images, true, loader, entry.scope,
                     {}, actions.onDetails, {}, {}, {}, {}, {}, actions)
             }
         }
+    }
+
+    fun arrival(route: MediaRouteArgs): DetailLoadResult.Movie {
+        val card = cards.first()
+        check(route.mediaId == card.route.mediaId)
+        return DetailLoadResult.Movie(route, MovieDetail(route.mediaId, library, card.title,
+            "Linguist Louise Banks is asked to speak with the visitors aboard one of twelve ships that have appeared around the world.",
+            "2016-11-11", 116, null, null, "PG-13", listOf("Science Fiction", "Drama"), null, "Released",
+            null, "file", "arrival.mkv", DetailImageSet(poster = card.imageKey, backdrop = card.backdropKey)))
     }
 
     fun bladeRunner(route: MediaRouteArgs): DetailLoadResult.Movie {

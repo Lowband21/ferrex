@@ -36,6 +36,8 @@ internal fun browseIconPath(name: String): android.graphics.Path {
         "browse" -> "M3 4h4v16H3ZM9 4h4v16H9ZM15 5l4-1 3 15-4 1ZM3 8h4M9 8h4"
         "search" -> "M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0"
         "connections" -> "M6.5 13.4 9.5 7.6M12.5 7.6 17.4 15.4M8 16.4 16 17.6M8 16a3 3 0 1 1-6 0a3 3 0 1 1 6 0M14 5a3 3 0 1 1-6 0a3 3 0 1 1 6 0M22 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0"
+        "bookmark" -> "M6 4h12v17l-6-4-6 4Z"
+        "select" -> "M3 3h18v18H3ZM7 12l3 3 7-7"
         "collections" -> "M7 7h14v14H7ZM17 7V3H3v14h4M12 7v7l2-1.5 2 1.5V7"
         "image" -> "M3 3h18v18H3ZM3 17l5-5 4 4 3-3 6 6M17 7a1 1 0 1 1-2 0 1 1 0 0 1 2 0"
         "menu" -> "M3 6h18M3 12h18M3 18h18"

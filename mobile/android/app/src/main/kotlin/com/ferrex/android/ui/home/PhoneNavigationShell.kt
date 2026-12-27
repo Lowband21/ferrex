@@ -206,7 +206,7 @@ internal fun AuthenticatedPhoneShell(
                                     ) { if (!nowPlayingSelected && inspectionTitle == null) select(selectedDestination) }
                                     Spacer(Modifier.weight(1f))
                                     if (inspectionTitle != null && onConnections != null && safeWidth >= PhoneShellHeaderHeight * 6)
-                                        ShellIconButton("connections", "Connections", enabled = !modalVisible, onClick = onConnections)
+                                        CollectionConnectionsButton(safeWidth - PhoneShellHeaderHeight * 5, !modalVisible, onConnections)
                                     ShellIconButton("search", "Search media", enabled = !modalVisible, selected = rootSearch) { select(PhoneShellDestination.Search) }
                                     Box {
                                         val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
@@ -393,6 +393,29 @@ private fun AuthenticatedConnectionUi.connectionColor(): Color = when {
     online -> ModernBrowseTheme.Teal
     checking -> ModernBrowseTheme.Muted
     else -> MaterialTheme.colorScheme.error
+}
+
+// The collection header has five fixed cells for navigation and search.
+// Use the remaining width for a name, preserving the icon at larger type.
+@Composable
+private fun CollectionConnectionsButton(room: Dp, enabled: Boolean, open: () -> Unit) {
+    val label = "Connections"
+    val style = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val size = rememberTextMeasurer().measure(label, style, maxLines = 1, softWrap = false).size
+    val density = LocalDensity.current
+    val width = with(density) { size.width.toDp() } + 16.dp
+    if (room < width || with(density) { size.height.toDp() } > PhoneShellHeaderHeight) {
+        ShellIconButton("connections", label, enabled = enabled, onClick = open)
+        return
+    }
+    val ink = if (enabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted.copy(alpha = .4f)
+    Row(Modifier.height(PhoneShellHeaderHeight).headerCell()
+        .clickable(enabled = enabled, role = Role.Button, onClick = open)
+        .testTag("phone-header-connections").padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (room >= width + 24.dp) BrowseIcon("connections", size = 18.dp, tint = ink)
+        Text(label, style = style, color = ink, maxLines = 1)
+    }
 }
 
 @Composable

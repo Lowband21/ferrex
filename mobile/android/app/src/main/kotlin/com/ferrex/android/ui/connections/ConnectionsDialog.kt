@@ -168,7 +168,8 @@ internal fun ConnectionDialog(
                     // Home may still have both images in memory. Only the
                     // active, verified reply can bring them into this window.
                     val allowed = entry.images
-                    ConnectionBackground(images, loader, backdrop?.takeIf { it in allowed }, cover?.takeIf { it in allowed })
+                    ConnectionBackground(entry.scope, images, loader, backdrop?.takeIf { it in allowed },
+                        cover?.takeIf { it in allowed })
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
                         .padding(if (tv) 16.dp else 0.dp).fillMaxSize()) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),

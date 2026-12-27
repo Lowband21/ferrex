@@ -6,19 +6,28 @@ import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
 import android.view.KeyEvent.KEYCODE_DPAD_LEFT
 import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+import android.view.KeyEvent.KEYCODE_DPAD_UP
 import android.view.KeyEvent.KEYCODE_MENU
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.ferrex.android.core.collections.CollectionSaveController
+import com.ferrex.android.core.connection.SaveServer
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.search.*
 import com.ferrex.android.core.watch.WatchRepositoryState
+import com.ferrex.android.tv.ui.TvCollectionsScreen
 import com.ferrex.android.tv.ui.TvMediaDetailScreen
 import com.ferrex.android.tv.ui.TvNavigationShell
 import com.ferrex.android.tv.ui.TvSidebarBack
 import com.ferrex.android.tv.ui.TvUiScaled
 import com.ferrex.android.tv.ui.detail.TvCouchPage
+import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
+import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -34,6 +43,75 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 internal class TvConnectionsTest : ConnectionsScreenFixture() {
+    private fun collection() = show(true, shelf = { art ->
+        art.HomeBackground {
+            TvUiScaled(3) {
+                val jobs = rememberCoroutineScope()
+                val controller = remember { CollectionSaveController(SaveServer(), jobs) }
+                val collection = remember { shelfState(art) }
+                val back = remember { FocusRequester() }
+                CompositionLocalProvider(LocalTvFocusAllowed provides !entry.visible) {
+                    TvNavigationShell("collections", "After dark", enabled = true, modalVisible = entry.visible,
+                        headerFocus = remember { FocusRequester() }, onDestination = {}, onDiagnostics = {},
+                        back = TvSidebarBack("Back to Collections", back) {}, onConnections = entry::open) { inset ->
+                        TvCollectionsScreen(collection, controller, art.images, art.loader, entry.scope,
+                            remember { TvFocusRestorer("night") }, rememberLazyGridState(), { _, _ -> },
+                            { error("Member opened") }, {}, { member -> art.cards.find { it.route.mediaId == member.mediaId.id } },
+                            contentPadding = inset, showHeader = false, wide = false, onConnections = entry::open)
+                    }
+                }
+            }
+        }
+    })
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun exploreTheCollectionFromTheViewControlsAndReturnToTheSameAction() {
+        collection().use { screen ->
+            screen.picture("design-tv-collection")
+            assertTrue("Label the action beside Posters", screen.visible("Connections"))
+            val path = mutableListOf(screen.focused())
+            screen.press(KEYCODE_DPAD_UP)
+            repeat(2) {
+                path.add(screen.focused())
+                if ("Connections" !in screen.focused().orEmpty()) screen.press(KEYCODE_DPAD_RIGHT)
+            }
+            screen.picture("design-tv-collection-focus")
+            assertEquals(0, reads)
+            assertTrue("Collection focus: $path, ${screen.focused()}", "Connections" in screen.focused().orEmpty())
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-patterns")
+            assertEquals(connectionOrigin(null, shelfId)?.get("source"), requests.single()["source"])
+            assertNull(entry.trail!!.current.cover)
+            assertTrue(screen.visible("Denis Villeneuve · Director"))
+            screen.press(KEYCODE_BACK)
+            screen.picture("design-tv-collection-back")
+            assertNull(entry.trail)
+            assertTrue("Returned to ${screen.focused()}", "Connections" in screen.focused().orEmpty())
+            assertEquals(1, reads)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun theCollectionSidebarStillOpensTheWholeShelf() {
+        collection().use { screen ->
+            screen.press(KEYCODE_DPAD_LEFT)
+            repeat(14) {
+                if ("Connections" !in screen.focused().orEmpty()) screen.press(KEYCODE_DPAD_DOWN)
+            }
+            screen.picture("design-tv-collection-sidebar")
+            assertTrue("Connections" in screen.focused().orEmpty())
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals(connectionOrigin(null, shelfId)?.get("source"), requests.single()["source"])
+            screen.press(KEYCODE_BACK)
+            assertNull(entry.trail)
+            assertTrue("Connections" in screen.focused().orEmpty())
+            assertEquals(0, writes)
+        }
+    }
+
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
     fun televisionShowsAFullTitlePage() {

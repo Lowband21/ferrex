@@ -39,11 +39,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import com.ferrex.android.core.browse.HomeBackdropStageState
+import com.ferrex.android.core.browse.HomeBackdropStageStatus
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
+import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.*
+import com.ferrex.android.core.theaterplate.TheaterPlateSourceContext
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.theaterplate.rememberTheaterPlateResolvedBackdropState
 import com.ferrex.android.ui.theme.ModernBrowseTheme as Colors
 import kotlinx.serialization.json.JsonObject
 
@@ -491,19 +496,37 @@ internal class ConnectionArtwork(
  * The scrim stays in place while the image loads or a cover turns. */
 @Composable
 internal fun ConnectionBackground(
+    scope: ServerCacheScope,
     images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?,
     backdrop: ImageRequestKey?,
     cover: ImageRequestKey?,
 ) {
     val scene = backdrop?.let { images[it] as? ImageResolution.Ready }
-    val light = scene ?: cover?.let { images[it] as? ImageResolution.Ready }
+    val poster = cover?.let { images[it] as? ImageResolution.Ready }
     Box(Modifier.fillMaxWidth().fillMaxHeight(.76f).background(Brush.verticalGradient(
         listOf(Colors.DetailsAction, Colors.Drawer, Colors.Canvas),
     ))) {
-        if (light != null && loader != null) {
-            AsyncImage(model = light.url, imageLoader = loader, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(), alpha = if (scene != null) .54f else .14f)
+        if (loader == null) return@Box
+        if (scene != null) {
+            AsyncImage(model = scene.url, imageLoader = loader, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(), alpha = .54f)
+        } else if (poster != null) {
+            // A poster can have lettering as tall as the whole heading. Use
+            // the same palette as Home, never the enlarged text. Discard the
+            // earlier analysis as soon as its image or authority changes.
+            key(scope, loader, poster) {
+                val state = rememberTheaterPlateResolvedBackdropState(
+                    scope, HomeBackdropStageState(HomeBackdropStageStatus.Ready, null, poster),
+                    loader, TheaterPlateSourceContext.missingBackdrop(),
+                )
+                val color = state.analysis.palette.accent
+                Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(
+                    Color(color.r, color.g, color.b).copy(alpha = .38f), Color.Transparent,
+                ))))
+            }
+        }
+        if (scene != null || poster != null) {
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
                 Colors.Canvas.copy(alpha = .77f), Colors.Canvas.copy(alpha = .46f), Colors.Canvas,
             ))))
@@ -537,20 +560,36 @@ private fun Poster(
         }.clip(RoundedCornerShape(6.dp))
         .background(Brush.linearGradient(listOf(Colors.DetailsAction, Colors.Canvas)))
         .clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
-        if (angle >= 90) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BrowseIcon("connections", size = 32.dp, tint = Colors.Teal)
-                Box(Modifier.height(2.dp).width(22.dp).background(Colors.Teal))
-            }
-        } else {
+        // Keep the same loaded image through the flip. Darken the lower edge
+        // where the poster meets the line leading to its credit.
+        if (angle < 90) {
             Text(initials(item.title), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.headlineSmall, color = Colors.Muted)
-            if (ready != null && loader != null) {
-                AsyncImage(model = ready.url, imageLoader = loader, contentDescription = null,
-                    contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        if (ready != null && loader != null) {
+            AsyncImage(model = ready.url, imageLoader = loader, contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        if (angle >= 90) {
+            val tall = art?.category != BrowseImageCategory.Episode
+            val showCover = ready != null && loader != null
+            if (showCover) {
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                    0f to Colors.Canvas.copy(alpha = if (tall) .28f else .66f),
+                    .7f to Colors.Canvas.copy(alpha = .92f),
+                    1f to Colors.Canvas,
+                )))
             }
+            val mark = if (showCover && tall) Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                else Modifier
+            BrowseIcon("connections", modifier = mark, size = 30.dp, tint = Colors.Teal)
         }
     }
+}
+
+internal fun ConnectionCoverage.episodeCredits(): String {
+    val unit = if (episodes == 1) "episode" else "episodes"
+    return "$episodesWithCredits/$episodes $unit · $guests with guest credits"
 }
 
 @Composable
@@ -560,13 +599,12 @@ internal fun Coverage(data: ConnectionCoverage) {
         Text("Credits in your library", style = MaterialTheme.typography.labelLarge, color = Colors.Muted)
         with(data) {
             val totals = listOfNotNull(
-                if (movies > 0) "$filmsWithCredits/$movies films" else null,
+                if (movies > 0) "$filmsWithCredits/$movies ${if (movies == 1) "film" else "films"}" else null,
                 if (series > 0) "$seriesWithCredits/$series series" else null,
-                if (episodes > 0) "$episodesWithCredits/$episodes episodes" else null,
+                if (episodes > 0) episodeCredits() else null,
             )
             Text(totals.joinToString("   ·   ").ifEmpty { "No titles with recorded credits" },
                 style = MaterialTheme.typography.bodySmall, color = Colors.Muted)
-            if (episodes > 0) Text("$guests episodes with guest credits", style = MaterialTheme.typography.bodySmall, color = Colors.Muted)
         }
     }
 }

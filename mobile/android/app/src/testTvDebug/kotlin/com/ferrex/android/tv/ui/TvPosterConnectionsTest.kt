@@ -6,6 +6,7 @@ import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
 import android.view.KeyEvent.KEYCODE_DPAD_LEFT
 import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+import android.view.KeyEvent.KEYCODE_DPAD_UP
 import android.view.KeyEvent.KEYCODE_MENU
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -59,13 +60,14 @@ class TvPosterConnectionsTest {
         val focus = TvFocusRestorer("browse")
         val grid = LazyGridState()
         val played = mutableListOf<LibraryMediaCard>()
+        val details = mutableListOf<LibraryMediaCard>()
         val connections = mutableListOf<LibraryMediaCard>()
         RenderedScreen {
             FerrexTheme {
                 RememberTvFocusEntry(focus)
                 Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas).padding(22.dp)) {
                     TvBrowseMediaGrid(posters.cards, BrowseViewMode.Wide, posters.images, posters.loader,
-                        scope, focus, grid, true, onSelect = { error("Details") }, presentation = { null },
+                        scope, focus, grid, true, onSelect = { details.add(it) }, presentation = { null },
                         onPlay = { played.add(it) }, playable = { true }, playLabel = { "Play" },
                         onConnections = { connections.add(it) })
                 }
@@ -77,7 +79,14 @@ class TvPosterConnectionsTest {
             screen.hold(KEYCODE_DPAD_CENTER)
             assertTrue(screen.visible("Connections"))
             screen.picture("design-browse-tv-turn")
-            screen.press(KEYCODE_BACK)
+            assertTrue("Wide Browse must name the film", screen.visible("Arrival"))
+            assertTrue(screen.chosen("Connections for Arrival"))
+            screen.press(KEYCODE_DPAD_UP)
+            assertTrue(screen.chosen("Details for Arrival"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals(posters.cards.first(), details.single())
+            assertEquals(play, screen.focused())
+            screen.press(KEYCODE_MENU, KEYCODE_DPAD_UP, KEYCODE_BACK)
             assertFalse(screen.visible("Connections"))
             assertEquals(play, screen.focused())
             assertTrue(played.isEmpty() && connections.isEmpty())
@@ -90,8 +99,13 @@ class TvPosterConnectionsTest {
         }
     }
 
+    private fun RenderedScreen.chosen(description: String): Boolean = nodes().any { node ->
+        node.config.getOrNull(SemanticsProperties.Selected) == true &&
+            description in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+    }
+
     private fun RenderedScreen.showsReverse(title: String): Boolean =
-        (visible("Connections") || visible("Explore")) && nodes().any { node ->
+        visible("Connections") && visible("Details") && nodes().any { node ->
             "Connections for $title" in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
         }
 
@@ -155,15 +169,31 @@ class TvPosterConnectionsTest {
 
             val neighbor = nextFilmLeft()
             screen.picture("design-home-tv")
+            // The caption below the focused cover stays visible during the turn.
+            val first = screen.nodes().filter { node ->
+                node.config.getOrNull(SemanticsProperties.TestTag) != null &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains("Arrival") }
+            }.minBy { it.boundsInRoot.top }.boundsInRoot
+            fun captionPixels() = (first.left.toInt() + 4 until first.right.toInt() - 4 step 3).flatMap { x ->
+                ((first.top + first.width * 1.5f).toInt() + 6 until first.bottom.toInt() - 3 step 2).map { y -> screen.pixel(x, y) }
+            }
+            val caption = captionPixels()
+            assertTrue(caption.distinct().size > 2)
             screen.press(KEYCODE_DPAD_CENTER)
             assertEquals(posters.cards.first().stableKey, details.single())
             screen.press(KEYCODE_MENU)
             screen.picture("design-home-tv-turn")
             assertTrue(screen.showsReverse("Arrival"))
             assertEquals(neighbor, nextFilmLeft(), 1f)
-            assertTrue(screen.visible("Arrival"))
+            assertTrue(screen.chosen("Connections for Arrival"))
+            screen.press(KEYCODE_DPAD_UP)
+            screen.picture("design-home-tv-details")
+            assertTrue(screen.chosen("Details for Arrival"))
+            assertTrue("The menu covered the caption", caption == captionPixels())
+            screen.press(KEYCODE_DPAD_DOWN)
+            assertTrue(screen.chosen("Connections for Arrival"))
             screen.press(KEYCODE_DPAD_RIGHT)
-            assertFalse(screen.visible("Explore") || screen.visible("Connections"))
+            assertFalse(screen.visible("Connections"))
             assertTrue(requests.isEmpty())
             val selected = requireNotNull(restorer.restorationState.lastTarget(restorer.screen))
             screen.hold(KEYCODE_DPAD_CENTER)

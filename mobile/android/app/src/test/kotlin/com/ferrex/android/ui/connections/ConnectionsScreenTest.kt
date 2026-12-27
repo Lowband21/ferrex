@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.MediaRouteArgs
+import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.detail.DetailLoadResult
@@ -48,9 +49,21 @@ internal abstract class ConnectionsScreenFixture {
     protected var admitted = true
     protected val requests = mutableListOf<JsonObject>()
 
+    protected val shelfId = "00000000-0000-4000-8000-000000000003"
+    protected fun shelfState(art: ConnectionPosters): CollectionSaveState {
+        val members = art.cards.mapIndexed { index, card ->
+            val id = CollectionMediaId("movie", card.route.mediaId)
+            CollectionMember(id.itemKey, id, card.title, card.subtitle, index)
+        }
+        return CollectionSaveState(inspection = CollectionInspection("night", shelfId, "After dark",
+            CollectionCaller(null, "collections"), loading = false, snapshot = CollectionSnapshot(shelfId, members, 1)))
+    }
+
     protected fun show(
         tv: Boolean, cinema: Boolean = false, path: Boolean = false, pair: Boolean = false,
         narrow: Boolean = false, fromPoster: Boolean = false,
+        homeRoute: (@Composable (ConnectionPosters) -> Unit)? = null,
+        shelf: (@Composable (ConnectionPosters) -> Unit)? = null,
         tvDetails: (@Composable (ConnectionPosters, ConnectionEntry, DetailLoadResult.Movie, () -> Unit) -> Unit)? = null,
     ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
@@ -63,13 +76,13 @@ internal abstract class ConnectionsScreenFixture {
         } else if (cinema) buildJsonObject {
             putJsonObject("source") { putJsonObject("work") { put("Movie", film) } }
             if (pair) putJsonObject("other") { putJsonObject("work") { put("Movie", "00000000-0000-4000-8000-000000000009") } }
-        } else connectionOrigin(null, "00000000-0000-4000-8000-000000000003")!!
+        } else connectionOrigin(null, shelfId)!!
         val next = JsonObject(root + ("topic" to JsonPrimitive("keyword:radio")))
         val saved = ConnectionInterest("keyword:radio", true, grant)
         val link = ConnectionLink(SearchMediaId(SearchMediaType.Movie, film), library)
         val card = ConnectionCard("Signal", "97 min", listOf("Radio operator"), link, emptyList())
         val coverage = ConnectionCoverage(4, 3, 0, 0, 0, 0, 0)
-        val posters = if (cinema) ConnectionPosters(library) else null
+        val posters = if (cinema || shelf != null) ConnectionPosters(library) else null
         fun option(label: String, view: String) = ConnectionAction(label, JsonObject(root + ("view" to JsonPrimitive(view))))
         fun suggestion(index: Int, title: String, duration: String, reason: String): ConnectionCard {
             val id = "00000000-0000-4000-8000-00000000001$index"
@@ -144,6 +157,16 @@ internal abstract class ConnectionsScreenFixture {
                 requests.add(request)
                 pending?.await()
                 if (failRead) return ApiResult.HttpError(404, "Unavailable")
+                if (shelf != null) {
+                    val answer = ConnectionGroup("credits", "Denis Villeneuve · Director",
+                        "2 of 3 here · 1 of 6 elsewhere. Shared by Arrival and Blade Runner 2049.",
+                        emptyList(), listOf(ConnectionAction("See all matches", next)),
+                        ConnectionInterest("director:9", true, grant))
+                    return ApiResult.Success(ConnectionPage("After dark",
+                        "Patterns in 3 titles compared with the rest of your library.",
+                        listOf(option("Filters", "filters"), option("Following", "following")), listOf(answer),
+                        coverage = ConnectionCoverage(9, 8, 6, 2, 1, 1, 1), authority = grant))
+                }
                 if (path) return ApiResult.Success(trace(request))
                 if (pair) return ApiResult.Success(between(request))
                 if (fromPoster) return ApiResult.Success(requireNotNull(posters).suggestions(request, grant))
@@ -180,7 +203,7 @@ internal abstract class ConnectionsScreenFixture {
         }
         val trails = mutableStateMapOf<ULong, ConnectionTrail>()
         entry = ConnectionEntry(scope, ConnectionReader(backend), 1uL, root.takeUnless { fromPoster }, trails) { admitted }
-        if (!fromPoster) entry.open() else if (tv) {
+        if (shelf == null && !fromPoster) entry.open() else if (shelf == null && tv) {
             val card = requireNotNull(posters).cards.first()
             entry.openPoster(card.route, card.imageKey, card.backdropKey)
         }
@@ -191,7 +214,9 @@ internal abstract class ConnectionsScreenFixture {
                 if (!inDetails.value) {
                     val density = if (narrow) Density(3f, 1.6f) else LocalDensity.current
                     CompositionLocalProvider(LocalDensity provides density) {
-                        if (fromPoster && !tv) requireNotNull(posters).Home(entry)
+                        if (shelf != null) shelf(requireNotNull(posters))
+                        else if (homeRoute != null) homeRoute(requireNotNull(posters))
+                        else if (fromPoster && !tv) requireNotNull(posters).Home(entry)
                         ConnectionDialog(entry, tv, images, posters?.loader) {
                             opened.add(it)
                             inDetails.value = true
@@ -200,7 +225,7 @@ internal abstract class ConnectionsScreenFixture {
                     }
                 } else if (fromPoster) {
                     val art = requireNotNull(posters)
-                    val movie = remember { art.bladeRunner(opened.single()) }
+                    val movie = remember { if (homeRoute != null) art.arrival(opened.single()) else art.bladeRunner(opened.single()) }
                     val details = remember {
                         ConnectionEntry(scope, entry.reader, 2uL, connectionOrigin(movie.route, null), trails) { inDetails.value && admitted }
                     }
@@ -234,6 +259,13 @@ internal abstract class ConnectionsScreenFixture {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 internal class ConnectionsScreenTest : ConnectionsScreenFixture() {
+    @Test
+    fun guestCreditsCountEpisodes() {
+        val totals = ConnectionCoverage(2, 1, 6, 2, 1, 1, 1)
+        assertEquals("2/6 episodes · 1 with guest credits", totals.episodeCredits())
+        assertEquals("1/1 episode · 1 with guest credits", totals.copy(episodes = 1, episodesWithCredits = 1).episodeCredits())
+    }
+
     @Test
     fun knownCreditsAndExactDestinationsCanBeNamedWithoutChangingTheRequest() {
         val credit = ConnectionGroup("credits", "Lisa Cholodenko · Director", "Shared credit", emptyList(), emptyList())

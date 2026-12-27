@@ -136,6 +136,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     builderLabel: String = "Build a collection",
     builderSummary: String = "",
     onBuild: (() -> Unit)? = null,
+    onConnections: (() -> Unit)? = null,
 ) {
     RememberTvFocusEntry(restorer)
     val inspection=state.inspection
@@ -175,7 +176,9 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             .padding(top = 12.dp, bottom = TvCompactGeometry.pageVerticalInset),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!showHeader && inspection != null) TvCompactText(inspection.title, TvCompactTextRole.Heading, maxLines = 2)
+        if (!showHeader && inspection != null && onConnections == null) {
+            TvCompactText(inspection.title, TvCompactTextRole.Heading, maxLines = 2)
+        }
         if (showHeader) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
             TvCompactText(inspection?.title ?: "Collections",TvCompactTextRole.Heading, Modifier.weight(1f), maxLines=1)
@@ -244,6 +247,9 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             TvButtonRow(actions = listOfNotNull(
                 TvButtonAction("wide", "Wide", TvActionRole.Cache, selected=showWide) { rememberedWide = true; onWideChanged(true) },
                 TvButtonAction("posters", "Posters", TvActionRole.Cache, selected=!showWide) { rememberedWide = false; onWideChanged(false) },
+                onConnections?.takeIf { inspection != null }?.let { open ->
+                    TvButtonAction("connections", "Connections", TvActionRole.Cache, onSelect = open)
+                },
                 visibility,
             ), focusRestorer=restorer,surfaceKey="collection-view",autoFocus=lastSurface=="collection-view",compact=true,
                 entryFocusRequester=toolbarEntry,onMoveDown={runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)},onMoveUp=onFocusHeader)

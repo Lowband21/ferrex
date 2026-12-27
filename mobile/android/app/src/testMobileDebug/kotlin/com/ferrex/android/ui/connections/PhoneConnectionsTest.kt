@@ -2,10 +2,27 @@ package com.ferrex.android.ui.connections
 
 import android.app.Application
 import android.view.KeyEvent.KEYCODE_BACK
+import android.view.MotionEvent.*
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import com.ferrex.android.core.browse.CollectionViewMode
+import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.connection.SaveServer
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.collections.CollectionSaveDialog
+import com.ferrex.android.ui.collections.PhoneCollectionsScreen
+import com.ferrex.android.ui.home.AuthenticatedPhoneShell
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.*
@@ -22,6 +39,116 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
+    private fun collection(narrow: Boolean = false) = show(false, narrow = narrow, shelf = { art ->
+        art.HomeBackground {
+            val jobs = rememberCoroutineScope()
+            val controller = remember { CollectionSaveController(SaveServer(), jobs) }
+            val collection = remember { shelfState(art) }
+            AuthenticatedPhoneShell(PhoneShellDestination.Collections, {}, inspectionTitle = "After dark",
+                connection = art.health, modalVisible = entry.visible, onConnections = entry::open) { inset ->
+                PhoneCollectionsScreen(collection, controller, art.images, art.loader, entry.scope.canonicalServerUrl,
+                    rememberLazyGridState(), { _, _ -> }, { member -> art.cards.find { it.route.mediaId == member.mediaId.id } },
+                    { error("Member opened") }, { error("Play") }, modifier = Modifier.padding(inset),
+                    layout = CollectionViewMode.Posters, imageScope = entry.scope)
+            }
+        }
+    })
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun startFromTheCollectionHeaderAndReturnToItsMembers() {
+        collection().use { screen ->
+            screen.picture("design-phone-collection")
+            assertTrue("Name the collection action", screen.visible("Connections"))
+            assertEquals(0, reads)
+            screen.tap("phone-header-connections")
+            screen.picture("design-phone-patterns")
+            assertEquals(connectionOrigin(null, shelfId)?.get("source"), requests.single()["source"])
+            assertNull(entry.trail!!.current.cover)
+            assertTrue(screen.visible("Denis Villeneuve · Director"))
+            screen.select("Back")
+            screen.picture("design-phone-collection-back")
+            assertNull(entry.trail)
+            assertTrue(screen.visible("After dark"))
+            admitted = false
+            screen.tap("phone-header-connections")
+            assertNull(entry.trail)
+            assertEquals(1, reads)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun theCollectionActionStillFitsBesideSearchAtLargeType() {
+        collection(narrow = true).use { screen ->
+            screen.picture("design-phone-collection-narrow")
+            assertTrue(screen.says("phone-header-more").orEmpty().contains("More actions"))
+            assertTrue(screen.says("phone-header-connections").orEmpty().contains("Connections"))
+            screen.tap("phone-header-connections")
+            assertEquals(connectionOrigin(null, shelfId)?.get("source"), requests.single()["source"])
+            screen.select("Back")
+            assertNull(entry.trail)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun previewSaveCancelThenVisitTheFirstFilm() {
+        val server = SaveServer()
+        val saves = object : CollectionTransport by server {
+            override suspend fun destinations(authority: CollectionAuthority) =
+                com.ferrex.android.core.api.ApiResult.Success(listOf(
+                    CollectionSummary(CollectionIdentity("636f6c6c-0000-4000-8000-000000000001"),
+                        "Weekend", "manual", CollectionOwner("user", authority.userId), CollectionVersion(1))))
+        }
+        show(false, cinema = true, fromPoster = true, homeRoute = { art ->
+            val jobs = rememberCoroutineScope()
+            val controller = remember {
+                CollectionSaveController(saves, jobs, clock = { com.ferrex.presentation.core.Now(1_000_000uL, 1_762_700_000_000L) })
+                    .also { it.bind(CollectionAuthority(entry.scope.canonicalServerUrl, entry.scope.userId!!, "preview")) }
+            }
+            val current = controller.state.collectAsState().value
+            val actions = art.actions(entry) { _, key ->
+                val card = art.cards.single { it.stableKey == key }
+                opened += card.route
+                inDetails.value = true
+            }.copy(onSave = { _, _, route, title ->
+                controller.open(CollectionSaveTarget(requireNotNull(CollectionMediaId.saveTarget(route)), title,
+                    CollectionCaller(route, PhoneShellDestination.Home.name)))
+            })
+            art.Home(entry, actions, current.layer != null)
+            CollectionSaveDialog(current, controller) { error("Unexpected open collection") }
+        }).use { screen ->
+            fun choose(row: Int) {
+                val card = screen.holdArrival()
+                val x = card.right + 65f
+                val y = card.top + card.width * (.25f + row * .5f)
+                screen.touch(ACTION_MOVE, x, y)
+                screen.settle()
+                screen.touch(ACTION_UP, x, y)
+                screen.settle()
+            }
+            choose(1)
+            screen.picture("design-phone-save-choice")
+            assertTrue(screen.visible("Weekend"))
+            screen.press(KEYCODE_BACK)
+            screen.picture("design-phone-save-cancel")
+            assertTrue(screen.visible("Science fiction"))
+            assertTrue(server.adds.isEmpty())
+            choose(0)
+            screen.picture("design-phone-arrival-page")
+            assertTrue(screen.visible("Arrival"))
+            assertEquals("00000000-0000-4000-8000-000000000010", opened.single().mediaId)
+            screen.tap("phone-detail-back")
+            screen.picture("design-phone-after-details")
+            assertTrue(screen.visible("Science fiction"))
+            assertEquals(0, reads)
+            assertEquals(0, writes)
+        }
+    }
+
     // Check actual pixels in the scrolling content. Layout can report a full
     // width even when a drawing layer clips the last part of the reveal.
     private fun RenderedScreen.assertOpenLine() {
@@ -93,20 +220,112 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
         }
     }
 
+    private fun RenderedScreen.arrival() = nodes().first { node ->
+        node.config.getOrNull(SemanticsActions.OnLongClick)?.label == "Turn over, Arrival" &&
+            node.boundsInRoot.width > 0 && node.boundsInRoot.height > 0
+    }
+
+    private fun RenderedScreen.holdArrival() = arrival().boundsInRoot.also { card ->
+        touch(ACTION_DOWN, card.center.x, card.top + card.width * .6f)
+        advanceFrames(android.view.ViewConfiguration.getLongPressTimeout() / 16 + 3)
+        settle()
+    }
+
+    @Test
+    fun enoughRoomForASelectionEvenOnASmallPoster() {
+        val menu = PosterMenu(PosterShape.Portrait, PosterAction.entries)
+        val height = menu.height(104f, 220f, 48f)
+        assertEquals(192f, height)
+        val drag = PosterHold(menu, height, Offset(43f, 70f), 8f)
+        drag.move(Offset(44f, 68f))
+        assertNull(drag.release(Offset(44f, 68f)))
+        drag.move(Offset(-100f, 49f))
+        assertEquals(PosterAction.Save, drag.selected)
+        drag.move(Offset(230f, 133f))
+        assertEquals(PosterAction.Select, drag.selected)
+        drag.move(Offset(280f, 202f))
+        assertNull(drag.selected)
+        drag.move(Offset(-162f, 185f))
+        assertNull(drag.release(Offset(-162f, 127f)))
+        assertEquals(PosterAction.Connections, drag.release(Offset(-162f, 175f)))
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun aHoldWithoutAPickAndAnInterruptedHoldBothReturnToThePoster() {
+        show(false, cinema = true, fromPoster = true, narrow = true).use { screen ->
+            val card = screen.holdArrival()
+            screen.touch(ACTION_UP, card.center.x, card.top + card.width * .6f)
+            screen.settle()
+            screen.holdArrival()
+            screen.touch(ACTION_MOVE, card.right + 48, card.top + card.width * 1.2f)
+            screen.settle()
+            screen.picture("design-home-phone-large-turn")
+            screen.touch(ACTION_CANCEL, card.right + 48, card.top + card.width * 1.2f)
+            screen.settle()
+            assertEquals(0, reads)
+            val face = screen.arrival().config
+            assertTrue(face.getOrNull(SemanticsActions.CustomActions).orEmpty().any { it.label == "Save to collection" })
+            assertTrue(face[SemanticsActions.OnLongClick].action!!.invoke())
+            screen.settle()
+            assertTrue(screen.visible("Connections"))
+            screen.press(KEYCODE_BACK)
+            assertFalse(screen.visible("Connections"))
+            assertEquals(0, reads)
+            val explore = screen.arrival().config[SemanticsActions.CustomActions].single { it.label == "Connections" }
+            assertTrue(explore.action())
+            screen.settle()
+            assertEquals(1, reads)
+            assertTrue(entry.visible)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun leavingTheActiveFrameWhileHoldingCannotOpenTheOldFilm() {
+        show(false, cinema = true, fromPoster = true).use { screen ->
+            val card = screen.holdArrival()
+            val x = card.right + 100f
+            val y = card.top + card.width * 1.25f
+            screen.touch(ACTION_MOVE, x, y)
+            screen.settle()
+            admitted = false
+            screen.touch(ACTION_UP, x, y)
+            screen.settle()
+            assertFalse(entry.visible)
+            assertTrue(entry.images.isEmpty())
+            assertEquals(0, reads)
+            assertEquals(0, writes)
+        }
+    }
+
     @Test
     @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
     fun followTheDirectorFromHomeThroughDetailsAndBack() {
         show(false, cinema = true, fromPoster = true).use { screen ->
             screen.picture("design-home-phone")
-            screen.select("Turn over, Arrival")
-            screen.picture("design-home-phone-turn")
-            screen.select("Show poster, Arrival")
-            screen.select("Turn over, Arrival")
-            screen.press(KEYCODE_BACK)
-            assertFalse(screen.visible("Connections"))
+            val card = screen.holdArrival()
+            screen.picture("design-home-phone-hold")
+            val x = card.right + 65f
+            screen.touch(ACTION_MOVE, x, card.top + card.width * .28f)
+            screen.settle()
+            screen.picture("design-home-phone-details")
+            screen.touch(ACTION_MOVE, x, card.top + card.width * .75f)
+            screen.settle()
+            screen.picture("design-home-phone-save")
+            screen.touch(ACTION_MOVE, x, card.bottom + 30)
+            screen.touch(ACTION_UP, x, card.bottom + 30)
+            screen.settle()
+            assertFalse(entry.visible)
             assertEquals(0, reads)
-            screen.select("Turn over, Arrival")
-            screen.select("Connections")
+            screen.holdArrival()
+            val y = card.top + card.width * 1.25f
+            screen.touch(ACTION_MOVE, x, y)
+            screen.settle()
+            screen.picture("design-home-phone-turn")
+            assertEquals(0, reads)
+            screen.touch(ACTION_UP, x, y)
+            screen.settle()
             screen.picture("design-phone-arrival")
             val origin = entry.trail!!.current
             assertEquals("00000000-0000-4000-8000-000000000010", origin.cover?.iid)
@@ -122,6 +341,17 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             screen.picture("design-phone-blade-runner")
             assertTrue(screen.visible("Back to Connections"))
             assertEquals("00000000-0000-4000-8000-000000000011", opened.single().mediaId)
+            val detailArt = screen.nodes().first {
+                it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag) == "phone-detail-connection-art"
+            }.boundsInRoot
+            screen.touch(ACTION_DOWN, detailArt.center.x, detailArt.center.y)
+            screen.advanceFrames(android.view.ViewConfiguration.getLongPressTimeout() / 16 + 30)
+            screen.touch(ACTION_MOVE, detailArt.right + 96, detailArt.bottom - 62)
+            screen.settle()
+            screen.picture("design-phone-title-turn")
+            screen.touch(ACTION_CANCEL, detailArt.right + 96, detailArt.bottom - 62)
+            screen.settle()
+            assertEquals(1, reads)
             screen.tap("phone-detail-connection-art")
             screen.picture("design-phone-credits")
             assertEquals(connectionOrigin(opened.single(), null)?.get("source"), requests.last()["source"])
