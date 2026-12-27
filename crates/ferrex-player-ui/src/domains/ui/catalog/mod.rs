@@ -43,6 +43,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(4);
 pub(crate) struct Controller {
     surface: Option<Surface>,
     pending: Option<playback::Session>,
+    /// A library that was just added, until the server names it as one of
+    /// this account. Then the first search for its videos begins.
+    added: Option<String>,
 }
 
 impl fmt::Debug for Controller {
@@ -1104,6 +1107,12 @@ pub(crate) fn update(
                     {
                         s.reset();
                     }
+                    if let Some(id) = state.catalog.added.take()
+                        && s.controls.owned.contains(&id)
+                    {
+                        let scan = Message::Click(s.token(), Action::Scan(id));
+                        return update(state, scan);
+                    }
                 }
                 CatalogData::Children(children) => {
                     let Some(page) = children.page else {
@@ -1156,13 +1165,13 @@ pub(crate) fn update(
                 CatalogData::Managed(result) => {
                     s.next = answer.next;
                     match result {
-                        CatalogManaged::Created { .. } => {
+                        CatalogManaged::Created { library } => {
                             let epoch = s.authority.authority.epoch;
                             s.unavailable();
+                            state.catalog.added = Some(library);
                             state.domains.ui.state.toast_manager.push(
                                 super::feedback_ui::ToastNotification::success(
-                                    "The library is added. Open it and press \
-                                     “Look for new videos”.",
+                                    "The library is added.",
                                 ),
                                 Duration::from_secs(5),
                             );

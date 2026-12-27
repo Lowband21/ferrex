@@ -405,7 +405,12 @@ pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
     }
     crate::remote::catalog_output(state, false);
     super::clear_selection(state);
-    state.catalog = Default::default();
+    // A library that was just added comes with a new grant.
+    let added = state.catalog.added.take();
+    state.catalog = Controller {
+        added,
+        ..Default::default()
+    };
     let player = &mut state.domains.player.state;
     if player.catalog_playback {
         player.stop_native_playback();

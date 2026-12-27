@@ -502,8 +502,8 @@ async fn inactive_personal_libraries() {
             .iter()
             .all(|row| !row.personal && row.name != "Personal Videos")
     );
-    settings(&mut state).await;
     assert!(!has_page(&state));
+    settings(&mut state).await;
     // A stale event cannot ask for a new library either.
     let new = Message::Click(surface(&state).token(), Action::New);
     send(&mut state, new).await;
@@ -539,9 +539,7 @@ async fn desktop_client_catalog_trial() {
     assert!(!surface(&state).creating());
     assert!(!visible(&state) && own(&state).count() == 1);
     assert!(surface(&state).page.is_none());
-    click(&mut state, "Personal Videos").await;
-    click(&mut state, "personal-scan").await;
-    assert!(surface(&state).page.is_none());
+    // The first search began by itself.
     browse(&mut state).await;
     click(&mut state, "Lake").await;
     let (target, old) = cover(&state);

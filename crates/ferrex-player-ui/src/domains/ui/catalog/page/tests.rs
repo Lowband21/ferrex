@@ -4,8 +4,10 @@ use super::*;
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{
-        settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
-        update::update_ui, views::settings,
+        settings_ui::SettingsUiMessage,
+        shell_ui::{UiShellMessage, navigation},
+        update::update_ui,
+        views::settings,
     },
     testing::{connection, tour::Tour},
 };
@@ -20,6 +22,7 @@ use serde_json::{Value, json};
 
 const FAMILY: Uuid = Uuid::from_u128(3);
 const CONCERTS: Uuid = Uuid::from_u128(4);
+const HOLIDAYS: Uuid = Uuid::from_u128(5);
 
 /// Somebody opened the page, and the server has not answered yet.
 fn asking() -> State {
@@ -33,7 +36,7 @@ fn asking() -> State {
     access.permitted_library_ids = vec![LibraryId(FAMILY), LibraryId(CONCERTS)];
     state.content_access = Some(access_receipt(access));
     connection::sign_in(&mut state);
-    state.domains.ui.state.view = ViewState::UserSettings;
+    drop(navigation::open_settings(&mut state));
     state.domains.settings.current_section = SettingsSection::PersonalVideos;
 
     drop(synchronize(&mut state));
@@ -47,26 +50,37 @@ fn signed_in() -> State {
     state
 }
 
+/// A library as the server names it.
+fn library(id: Uuid, name: &str) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "family": "personal_videos",
+        "enabled": true,
+        "private": true,
+    })
+}
+
+/// The server names every library that may be seen.
 fn name_libraries(state: &mut State) {
-    let library = |id: Uuid, name: &str| {
-        json!({
-            "id": id,
-            "name": name,
-            "family": "personal_videos",
-            "enabled": true,
-            "private": true,
-        })
-    };
+    let access = state.content_access.as_deref().expect("some access");
+    let all = [
+        (FAMILY, "Family videos"),
+        (CONCERTS, "Concerts"),
+        (HOLIDAYS, "Holidays"),
+    ];
+    let named = all.into_iter().filter(|(id, _)| {
+        access.permitted_library_ids.contains(&LibraryId(*id))
+    });
+    let (owned, libraries): (Vec<_>, Vec<_>) =
+        named.map(|(id, name)| (id, library(id, name))).unzip();
     let directory = json!({
-        "access": state.content_access.as_deref(),
-        "libraries": [
-            library(FAMILY, "Family videos"),
-            library(CONCERTS, "Concerts"),
-        ],
+        "access": access,
+        "libraries": libraries,
         "controls": {
             "create": true,
             "scan": true,
-            "owned": [FAMILY, CONCERTS],
+            "owned": owned,
         },
     });
     answer(state, None, directory);
@@ -237,6 +251,42 @@ async fn a_search_for_new_videos_keeps_its_page_until_it_is_done() {
     let notice = surface_of(&state).notice.as_deref();
     assert_eq!(notice, Some("3 videos are new or changed."));
     open(&mut state, "Concerts");
+}
+
+#[tokio::test]
+async fn a_new_library_is_searched_without_another_press() {
+    let mut state = signed_in();
+    press(&mut state, "Add videos");
+    let folders = json!({
+        "result": "folders",
+        "parent": "",
+        "entries": [{"name": "Camera", "selectable": true}],
+        "more": false,
+    });
+    answer(&mut state, None, folders);
+    send(&mut state, Action::Name("Holidays".into()));
+    send(&mut state, Action::Choose("Camera".into()));
+    send(&mut state, Action::Register);
+    let session = surface_of(&state).session().expect("a session");
+    let create = session.create("Holidays", vec!["Camera".into()]);
+    let created = json!({
+        "result": "created",
+        "library": library(HOLIDAYS, "Holidays"),
+    });
+    answer(&mut state, Some(create.expect("a request")), created);
+
+    // Only a new grant lets anybody see it.
+    let access = state.content_access.as_deref().cloned();
+    let mut access = access.expect("some access");
+    access.permitted_library_ids.push(LibraryId(HOLIDAYS));
+    access.corpus_revision += 1;
+    drop(connection::reverify(&mut state, Ok(access)));
+    drop(synchronize(&mut state));
+    name_libraries(&mut state);
+    let s = surface_of(&state);
+    let chosen = s.selected().map(|folder| folder.name.as_str());
+    assert_eq!(chosen, Some("Holidays"));
+    assert!(s.occupied(), "the search is on its way");
 }
 
 #[tokio::test]
