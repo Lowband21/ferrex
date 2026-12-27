@@ -1,6 +1,8 @@
 # Settings that NixOS declares and the console changes, and what is left of a
 # household when its database is lost.
 
+import time
+
 
 def set_to(key, value, **how):
     change = {"revision": None, "changes": [{"key": key, "value": value}]}
@@ -28,23 +30,37 @@ def identity():
 
 
 def lose_the_database(also=REPORT):
+    """Returns after how many seconds the server answers again."""
     machine.succeed(
         "systemctl stop ferrex-server ferrex-db-migrate ferrex-db-extensions",
         f"rm -r {also}",
         "sudo -u postgres dropdb ferrex",
         "sudo -u postgres createdb -O ferrex ferrex",
-        "systemctl start ferrex-server",
     )
+    began = time.monotonic()
+    machine.succeed("systemctl start ferrex-server")
     is_up()
+    return time.monotonic() - began
 
 
-def everything_is_back():
+def back_up():
+    ask("POST", "/admin/backups")
+    with machine.nested("waiting for the backup"):
+        for _ in range(60):
+            backups = ask("GET", "/admin/backups")
+            if backups["list"] and not backups["busy"]:
+                break
+            machine.sleep(1)
+    assert backups["list"][0]["holds"]["people"] == 2, backups
+
+
+def everything_is_back(*libraries):
     # The browser is still signed out, but the password is the old one.
     machine.succeed("rm -f /tmp/anna /tmp/ben")
     assert sign_in("anna")["access"]["everything"]
     assert not sign_in("ben")["access"]["everything"]
     assert names("/admin/people", "accounts") == ["Anna", "Ben"]
-    assert names("/admin/libraries", "all") == ["Films", "Series"]
+    assert names("/admin/libraries", "all") == list(libraries)
     every = setting("scanning.watch.every")
     assert (every["value"], every["origin"]) == ("4m", "set"), every
     assert identity() == known
@@ -103,14 +119,7 @@ with subtest("A library, a person and a backup"):
         f"SELECT id, '{library}', gen_random_uuid(), 'Metropolis', 600, "
         "'As it is', false FROM ferrex.users WHERE username = 'ben'"
     )
-    ask("POST", "/admin/backups")
-    with machine.nested("waiting for the backup"):
-        for _ in range(60):
-            backups = ask("GET", "/admin/backups")
-            if backups["list"] and not backups["busy"]:
-                break
-            machine.sleep(1)
-    assert backups["list"][0]["holds"]["people"] == 2, backups
+    back_up()
 
 # Both are newer than the backup, so they only lie in the server's files.
 add_library("Series")
@@ -119,18 +128,50 @@ machine.sleep(3)
 
 with subtest("Without its database the server takes the last backup"):
     # The backup has the key for remote access in it, too.
-    lose_the_database(also=KEY)
-    everything_is_back()
+    took = lose_the_database(also=KEY)
+    everything_is_back("Films", "Series")
     watched = "SELECT title FROM ferrex.playback_history"
     assert database(watched) == "Metropolis"
+    print(f"TRIAL the server is back after {took:.0f} s with a backup")
 
 with subtest("Without backups it still has its files"):
     machine.succeed("rm -rf /var/lib/ferrex/backups")
-    lose_the_database()
-    everything_is_back()
+    took = lose_the_database()
+    everything_is_back("Films", "Series")
     assert database("SELECT count(*) FROM ferrex.playback_history") == "0"
+    print(f"TRIAL the server is back after {took:.0f} s without a backup")
 
 with subtest("What used to need Redis does not"):
     machine.fail("systemctl is-active redis-ferrex")
+
+with subtest("A choice goes along when a folder changes its library"):
+    more = "/srv/media/more"
+    machine.succeed(f"mkdir -p {more}/Dune", f"echo Hi > {more}/Dune/a.mkv")
+    libraries = ask("GET", "/admin/libraries")["all"]
+    [films] = [one["id"] for one in libraries if one["name"] == "Films"]
+    both = a_library("Films", folders=["/srv/media/films", more])
+    ask("PUT", f"/admin/libraries/{films}", both)
+    # Without the internet nobody can look up a title to choose it.
+    database(
+        "INSERT INTO ferrex.match_verdicts "
+        "(library_id, place, path, verdict, subject, tmdb_id, title) VALUES "
+        f"('{films}', 'Dune/a.mkv', '{more}/Dune/a.mkv', "
+        "'choose', 'film', 841, 'Dune')"
+    )
+    back_up()
+    ask("PUT", f"/admin/libraries/{films}", a_library("Films"))
+    add_library("Evening", kind="films", folders=[more])
+    chosen = (
+        "SELECT l.name, v.place, v.tmdb_id FROM ferrex.match_verdicts v "
+        "JOIN ferrex.libraries l ON l.id = v.library_id"
+    )
+    assert database(chosen) == "Evening|Dune/a.mkv|841", database(chosen)
+    machine.sleep(3)
+    # In the backup it is still in the first library.
+    lose_the_database()
+    everything_is_back("Evening", "Films", "Series")
+    restored = "SELECT summary FROM ferrex.server_changes ORDER BY changed_at"
+    assert "restored the backup" in database(restored), database(restored)
+    assert database(chosen) == "Evening|Dune/a.mkv|841", database(chosen)
 
 machine.fail("journalctl -u ferrex-server -o cat | grep -i 'panicked'")

@@ -57,17 +57,21 @@ def setting(key):
     return next(one for one in every if one["key"] == key)
 
 
-def add_library(name, regular=True):
-    library = {
+def a_library(name, **other):
+    """One as somebody wants it, with the folder of its name."""
+    return {
         "name": name,
         "kind": name.lower(),
         "folders": [f"/srv/media/{name.lower()}"],
         "on": True,
         "watches": False,
-        "regular": regular,
+        "regular": True,
         "every_minutes": 60,
-    }
-    ask("POST", "/admin/libraries", library)
+    } | other
+
+
+def add_library(name, **other):
+    ask("POST", "/admin/libraries", a_library(name, **other))
 
 
 def database(words):
