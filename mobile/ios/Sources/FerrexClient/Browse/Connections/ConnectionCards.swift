@@ -101,6 +101,58 @@ struct ConnectionBackdrop: View {
     }
 }
 
+/// Let the person and the job stay together at large text sizes. Spoken
+/// labels use the same order, including the scope of a two-pick match.
+struct ConnectionFacts: View {
+    let block: MediaConnections.Evidence
+    var primary = false
+    var showScope = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if showScope && !block.scope.isEmpty {
+                Text(block.scope)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ShellPalette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(block.facts.indices, id: \.self) { i in
+                let fact = block.facts[i]
+                let role = Text(fact.label)
+                    .font(.subheadline)
+                    .foregroundStyle(primary ? ShellPalette.accent : ShellPalette.muted)
+                let value = Text(fact.value)
+                    .font(primary ? .title2.bold() : .callout.weight(.semibold))
+                    .foregroundStyle(ShellPalette.text)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        role.frame(minWidth: 76, alignment: .leading)
+                        value
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 2) {
+                        role
+                        value
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension MediaConnections.Group {
+    var primary: MediaConnections.Evidence? { shared?.first }
+    var additional: [MediaConnections.Evidence] { Array((shared ?? []).dropFirst()) }
+
+    var hasExplanation: Bool {
+        !detail.isEmpty && !["Shared credit", "Shared subject", "Other titles with this connection",
+                            "Shared genre and other details", "A theme suggested by keywords or the synopsis"].contains(detail)
+    }
+}
+
 struct ConnectionHeading: View {
     let group: MediaConnections.Group
     let index: Int
@@ -121,19 +173,41 @@ struct ConnectionHeading: View {
     var body: some View {
         let heading = ConnectionCopy.heading(group)
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 10) {
-                if count > 1 { Text(ConnectionStyle.number(index)).monospacedDigit() }
-                Capsule().frame(width: 26, height: 2)
-                Text(heading?.lead.uppercased() ?? kind).tracking(1.3)
-            }
-            .accessibilityElement(children: .combine)
-            .font(.caption.bold())
-            .foregroundStyle(ShellPalette.accent)
-            if title != group.title || count > 1 {
-                Text(heading?.title ?? group.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            }
-            if heading == nil && !group.detail.isEmpty {
-                Text(group.detail).font(.subheadline).foregroundStyle(ShellPalette.muted)
+            if let primary = group.primary {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if count > 1 {
+                            Text(ConnectionStyle.number(index)).monospacedDigit().foregroundStyle(ShellPalette.accent)
+                                .accessibilityHidden(true)
+                        }
+                        Text(primary.scope).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.headline)
+                    ConnectionFacts(block: primary, primary: true, showScope: false)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                ForEach(group.additional.indices, id: \.self) { i in
+                    ConnectionFacts(block: group.additional[i])
+                }
+                if group.hasExplanation {
+                    Text(group.detail).font(.subheadline).foregroundStyle(ShellPalette.muted)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    if count > 1 { Text(ConnectionStyle.number(index)).monospacedDigit() }
+                    Capsule().frame(width: 26, height: 2)
+                    Text(heading?.lead.uppercased() ?? kind).tracking(1.3)
+                }
+                .accessibilityElement(children: .combine)
+                .font(.caption.bold())
+                .foregroundStyle(ShellPalette.accent)
+                if title != group.title || count > 1 {
+                    Text(heading?.title ?? group.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                }
+                if heading == nil && !group.detail.isEmpty {
+                    Text(group.detail).font(.subheadline).foregroundStyle(ShellPalette.muted)
+                }
             }
         }
     }
@@ -212,6 +286,12 @@ struct ConnectionStep: View {
 }
 
 extension MediaConnections.Card {
+    /// Earlier servers sent just the flat lines. On newer pages all of
+    /// those credits may already have been moved to the shared heading.
+    func fallbackReasons(hasSharedFacts: Bool) -> [String] {
+        !hasSharedFacts && (evidence?.isEmpty ?? true) ? reasons : []
+    }
+
     /// A two-pick clue ends with the full label of an action for that
     /// connection. A title can itself contain a middle dot.
     func evidenceSource(_ reason: String) -> String? {
@@ -255,6 +335,7 @@ struct ConnectionTitle: View {
     let expanded: Bool
     let turn: () -> Void
     let details: () -> Void
+    var hasSharedFacts = false
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
@@ -271,10 +352,16 @@ struct ConnectionTitle: View {
                 if !card.subtitle.isEmpty {
                     Text(card.subtitle).font(.subheadline).foregroundStyle(ShellPalette.muted)
                 }
-                ForEach(card.reasons.indices, id: \.self) { i in Evidence(reason: card.reasons[i], card: card) }
+                let captions = card.fallbackReasons(hasSharedFacts: hasSharedFacts)
+                ForEach(captions.indices, id: \.self) { i in Evidence(reason: captions[i], card: card) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
+        }
+        if let blocks = card.evidence {
+            ForEach(blocks.indices, id: \.self) { i in
+                ConnectionFacts(block: blocks[i])
+            }
         }
         if card.open?.route != nil {
             let buttons = type.isAccessibilitySize
@@ -366,6 +453,7 @@ struct ConnectionReverse<Controls: View>: View {
     let card: MediaConnections.Card
     let origin: String
     let reason: String
+    var selected: MediaConnections.Evidence? = nil
     @ViewBuilder let controls: () -> Controls
     @AccessibilityFocusState private var focus: Bool
 
@@ -380,12 +468,18 @@ struct ConnectionReverse<Controls: View>: View {
             .accessibilityHidden(true)
             Rectangle().fill(ShellPalette.accent).frame(height: 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
-                if origin != reason {
-                    Text(origin).font(.subheadline).foregroundStyle(ShellPalette.muted)
+                if let selected {
+                    ConnectionFacts(block: selected)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($focus)
+                } else {
+                    if origin != reason {
+                        Text(origin).font(.subheadline).foregroundStyle(ShellPalette.muted)
+                    }
+                    Evidence(reason: reason).foregroundStyle(ShellPalette.accent)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($focus)
                 }
-                Evidence(reason: reason).foregroundStyle(ShellPalette.accent)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($focus)
                 if !card.actions.contains(where: { ConnectionCopy.startsFrom($0, card) }) {
                     Text(card.title).font(.title3.bold())
                 }

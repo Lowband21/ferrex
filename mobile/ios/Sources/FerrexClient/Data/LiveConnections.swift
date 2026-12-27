@@ -112,12 +112,23 @@ enum MediaConnections {
         }
     }
 
+    struct Fact: Decodable, Sendable {
+        let label: String
+        let value: String
+    }
+
+    struct Evidence: Decodable, Sendable {
+        let scope: String
+        let facts: [Fact]
+    }
+
     struct Card: Decodable, Sendable {
         let title: String
         let subtitle: String
         let reasons: [String]
         let open: Link?
         let actions: [Action]
+        var evidence: [Evidence]? = nil
     }
 
     struct Group: Decodable, Sendable {
@@ -127,6 +138,7 @@ enum MediaConnections {
         let items: [Card]
         let actions: [Action]
         let interest: Interest?
+        var shared: [Evidence]? = nil
     }
 
     struct Coverage: Decodable, Sendable {

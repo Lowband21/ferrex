@@ -243,17 +243,27 @@ private struct ConnectionsVisit: View {
             HStack(alignment: .top, spacing: 10) {
                 if path { ConnectionStep(index: position, count: group.items.count) }
                 VStack(alignment: .leading, spacing: 8) {
+                    if position > 0, let primary = group.primary {
+                        ConnectionFacts(block: primary)
+                    }
                     ConnectionTitle(card: card, images: images, canTurn: canTurn, expanded: turned == place,
-                                    turn: { toggle(place) }, details: { open(card, at: place) })
+                                    turn: { toggle(place) }, details: { open(card, at: place) },
+                                    hasSharedFacts: group.primary != nil)
                     if !canTurn { actions(card.actions, context: card.title, from: place, card: card) }
                 }
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.leading, group.primary == nil ? 0 : 12)
+            .overlay(alignment: .leading) {
+                if group.primary != nil {
+                    Rectangle().fill(ShellPalette.accent).frame(width: 2).accessibilityHidden(true)
+                }
+            }
             .fixedSize(horizontal: false, vertical: true)
             .id(place)
             if canTurn && turned == place {
-                ConnectionReverse(card: card, origin: page.title, reason: group.title) {
+                ConnectionReverse(card: card, origin: page.title, reason: group.title, selected: group.primary) {
                     actions(card.actions, context: card.title, from: place, card: card)
                 }
                 .padding(.bottom, 6)

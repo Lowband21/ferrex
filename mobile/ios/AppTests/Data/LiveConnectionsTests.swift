@@ -427,6 +427,56 @@ final class LiveConnectionsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSharedTeamAndOneFilmsOwnCreditStaySeparateAtLargeType() async throws {
+        let json = """
+        {"kind":"credits","title":"A team","detail":"Shared credit","actions":[],
+         "shared":[{"scope":"Shared by the starting film and both matches","facts":[
+             {"label":"Director","value":"Alex · Jr. + Co."},{"label":"Cast","value":"Devi Shore"}]}],
+         "items":[{"title":"Blue Hour","subtitle":"Film","actions":[],"reasons":["Old caption"],
+             "open":{"mediaId":{"Movie":"\(LibraryFixtures.id(0x101))"},"libraryId":"\(CorpusSession.movies)"},
+             "evidence":[{"scope":"Also with The Signal","facts":[
+                 {"label":"Director of Photography","value":"Sana Roy"}]}]},
+             {"title":"Small Hours","subtitle":"Film","actions":[],"reasons":["Devi Shore · Cast"],
+             "open":{"mediaId":{"Movie":"\(LibraryFixtures.id(0x102))"},"libraryId":"\(CorpusSession.movies)"}}]}
+        """
+        let group = try JSONDecoder().decode(MediaConnections.Group.self, from: Data(json.utf8))
+        let primary = try XCTUnwrap(group.primary)
+        XCTAssertEqual(primary.facts.map(\.label), ["Director", "Cast"])
+        XCTAssertEqual(primary.facts.map(\.value), ["Alex · Jr. + Co.", "Devi Shore"])
+        XCTAssertFalse(group.hasExplanation)
+        let second = try XCTUnwrap(group.items.last)
+        XCTAssertNil(second.evidence)
+        XCTAssertEqual(second.fallbackReasons(hasSharedFacts: false), ["Devi Shore · Cast"])
+        XCTAssertTrue(second.fallbackReasons(hasSharedFacts: true).isEmpty)
+        let first = try XCTUnwrap(group.items.first)
+        XCTAssertTrue(first.fallbackReasons(hasSharedFacts: false).isEmpty)
+        XCTAssertNotNil(first.open?.route)
+        XCTAssertEqual(first.evidence?.first?.scope, "Also with The Signal")
+        let images = BrowseFixtureImages()
+        for (width, size) in [(CGFloat(390), DynamicTypeSize.large), (CGFloat(320), .accessibility2)] {
+            let view = VStack(alignment: .leading, spacing: 10) {
+                ConnectionHeading(group: group, index: 0, count: 2, title: "The Signal")
+                ForEach(group.items.indices, id: \.self) { index in
+                    ConnectionTitle(card: group.items[index], images: images, canTurn: true,
+                                    expanded: false, turn: {}, details: {}, hasSharedFacts: group.primary != nil)
+                }
+            }
+            .padding(16)
+            .background(ShellPalette.canvas)
+            .foregroundStyle(ShellPalette.text)
+            .environment(\.dynamicTypeSize, size)
+            .fixedSize(horizontal: false, vertical: true)
+            let image = await hostedImage(view, width: width)
+            XCTAssertLessThanOrEqual(image.size.width, width + 1)
+            XCTAssertGreaterThan(image.size.height, 150)
+            let capture = XCTAttachment(image: image)
+            capture.name = "Shared team and separate credit at \(Int(width))"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+    }
+
     private let pagePath = "api/v1/discovery/connections"
     private let followPath = "api/v1/discovery/interests"
 
