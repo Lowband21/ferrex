@@ -81,22 +81,6 @@ pub fn story_choice<'a>(
         .into()
 }
 
-fn story_button(quiet: bool, status: button::Status) -> button::Style {
-    use iced::Color;
-    let (background, words) = match status {
-        button::Status::Disabled => (Color::from_rgb8(22, 31, 38), theme::OFF),
-        button::Status::Hovered => (Color::from_rgb8(42, 65, 77), Color::WHITE),
-        button::Status::Pressed => (Color::from_rgb8(50, 79, 92), Color::WHITE),
-        button::Status::Active if quiet => (Color::TRANSPARENT, theme::QUIET),
-        button::Status::Active => (Color::from_rgb8(24, 40, 50), Color::WHITE),
-    };
-    button::Style {
-        background: Some(background.into()),
-        text_color: words,
-        ..Default::default()
-    }
-}
-
 /// The line around the one that a remote is on, as in every menu over a film.
 fn with_remote(
     mut style: button::Style,
@@ -225,7 +209,7 @@ fn panel_button(
 ) -> iced::widget::Button<'static, PlayerMessage> {
     button(text(label).size(16.0 * scale))
         .padding([8.0 * scale, 12.0 * scale])
-        .style(theme::button_player)
+        .style(theme::button_raised)
 }
 
 /// Helper function to create a control button with icon
@@ -725,7 +709,7 @@ impl PlayerDomainState {
                         .style(if row.is_current {
                             theme::button_player_active
                         } else {
-                            theme::button_transparent
+                            theme::button_menu_item
                         })
                         .padding(12.0 * scale)
                         .width(Length::Fill),
@@ -995,11 +979,12 @@ impl PlayerDomainState {
         .push(quality)
         .push(about)
         .push(self.story.available.then(|| {
+            let word = container(text("Story").size(15.0 * scale));
             hinted(
-                button(text("Story").size(15.0 * scale))
-                    .style(theme::button_player)
+                button(word.center_y(40.0 * scale))
+                    .style(theme::button_transparent)
                     .on_press(PlayerMessage::Story(StoryAction::Open))
-                    .padding(8.0 * scale),
+                    .padding([0.0, 8.0 * scale]),
                 "Story replay (R)",
                 tooltip::Position::Top,
                 scale,
@@ -1638,7 +1623,7 @@ impl PlayerDomainState {
                         .size(font_size),
                 )
                 .padding(pad)
-                .style(|_, status| story_button(false, status))
+                .style(theme::button_raised)
                 .on_press(PlayerMessage::ToggleMute),
             );
         }
@@ -1647,8 +1632,8 @@ impl PlayerDomainState {
             strip = strip.push(
                 button(text(label).size(font_size))
                     .padding(pad)
-                    .style(move |_, status| {
-                        let style = story_button(false, status);
+                    .style(move |theme, status| {
+                        let style = theme::button_raised(theme, status);
                         with_remote(style, focus == Some(i), scale)
                     })
                     .on_press(PlayerMessage::Story(action)),

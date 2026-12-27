@@ -182,13 +182,13 @@ pub(crate) fn container_news(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// What can wait: a hint, a few facts. Its ground is solid, because a little
+/// white over a dark panel comes out as a plain grey.
 pub fn container_subtle(_theme: &iced::Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(
-            1.0, 1.0, 1.0, 0.05,
-        ))),
+        background: Some(Color::from_rgb8(16, 28, 35).into()),
         border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.1),
+            color: Color::from_rgb8(51, 67, 76),
             width: 1.0,
             ..Border::default()
         },
@@ -220,64 +220,97 @@ pub const OFF: Color = Color::from_rgb8(146, 159, 164);
 pub(crate) const CURRENT: Color = Color::from_rgb8(31, 54, 60);
 
 // Button styles
-pub fn button_player(
-    _theme: &iced::Theme,
+
+/// What can be pressed in a panel, with the ground and the words it has at
+/// rest. Without a ground it gets one only under a hand.
+fn in_panel(
+    ground: Option<Color>,
+    words: Color,
     status: button::Status,
 ) -> button::Style {
-    let (fill, ink) = match status {
-        button::Status::Active => (0.1, 1.0),
-        button::Status::Hovered => (0.2, 1.0),
-        button::Status::Pressed => (0.3, 1.0),
-        button::Status::Disabled => (0.05, 0.3),
+    let (ground, words) = match status {
+        button::Status::Active => (ground, words),
+        button::Status::Hovered => {
+            (Some(Color::from_rgb8(42, 65, 77)), Color::WHITE)
+        }
+        button::Status::Pressed => {
+            (Some(Color::from_rgb8(50, 79, 92)), Color::WHITE)
+        }
+        button::Status::Disabled => {
+            (ground.map(|_| Color::from_rgb8(22, 31, 38)), OFF)
+        }
     };
     button::Style {
-        background: Some(Color::WHITE.scale_alpha(fill).into()),
-        text_color: Color::WHITE.scale_alpha(ink),
+        background: ground.map(Background::Color),
+        text_color: words,
         ..Default::default()
     }
 }
 
-/// Contextual Play uses the same copper/ink role as title playback actions.
-pub fn button_play(
-    theme: &iced::Theme,
+/// A command in a panel.
+pub(crate) fn button_raised(
+    _theme: &iced::Theme,
     status: button::Status,
 ) -> button::Style {
-    let mut style = button_player(theme, status);
-    style.background = Some(Background::Color(match status {
+    in_panel(Some(Color::from_rgb8(24, 40, 50)), Color::WHITE, status)
+}
+
+/// A quiet command, such as Close.
+pub fn button_ghost(
+    _theme: &iced::Theme,
+    status: button::Status,
+) -> button::Style {
+    in_panel(None, QUIET, status)
+}
+
+/// A row in the list of a panel.
+pub fn button_menu_item(
+    _theme: &iced::Theme,
+    status: button::Status,
+) -> button::Style {
+    in_panel(None, Color::WHITE, status)
+}
+
+/// Contextual Play uses the same copper/ink role as title playback actions.
+pub fn button_play(
+    _theme: &iced::Theme,
+    status: button::Status,
+) -> button::Style {
+    let copper = match status {
         button::Status::Hovered => Color::from_rgb8(199, 138, 99),
         button::Status::Pressed => Color::from_rgb8(174, 114, 75),
         _ => Color::from_rgb8(183, 122, 83),
-    }));
-    style.text_color = Color::from_rgb8(11, 21, 26);
-    style
+    };
+    button::Style {
+        background: Some(copper.into()),
+        text_color: Color::from_rgb8(11, 21, 26),
+        ..Default::default()
+    }
 }
 
+/// What is on, or plays now. In the queue of a single film nothing can be
+/// pressed, and what plays there still has to stand out.
 pub fn button_player_active(
     _theme: &iced::Theme,
     status: button::Status,
 ) -> button::Style {
-    match status {
-        button::Status::Active => button::Style {
-            background: Some(Background::Color(with_alpha(accent(), 0.01))),
-            text_color: accent_hover(),
-            border: Border {
-                color: with_alpha(accent(), 0.1),
-                width: 1.0,
-                ..Border::default()
-            },
-            ..Default::default()
+    let (ground, line, words) = match status {
+        button::Status::Active | button::Status::Disabled => {
+            (0.01, 0.1, accent_hover())
+        }
+        button::Status::Hovered | button::Status::Pressed => {
+            (0.2, 0.6, brighten(accent_hover(), 0.1))
+        }
+    };
+    button::Style {
+        background: Some(with_alpha(accent(), ground).into()),
+        text_color: words,
+        border: Border {
+            color: with_alpha(accent(), line),
+            width: 1.0,
+            ..Border::default()
         },
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(with_alpha(accent(), 0.4))),
-            text_color: brighten(accent_hover(), 0.1),
-            border: Border {
-                color: with_alpha(accent(), 0.6),
-                width: 1.0,
-                ..Border::default()
-            },
-            ..Default::default()
-        },
-        _ => button_player(_theme, status),
+        ..Default::default()
     }
 }
 
@@ -299,74 +332,6 @@ pub fn button_transparent(
             Color::WHITE
         },
         ..Default::default()
-    }
-}
-
-pub fn button_ghost(
-    _theme: &iced::Theme,
-    status: button::Status,
-) -> button::Style {
-    match status {
-        button::Status::Active => button::Style {
-            background: Some(Background::Color(Color::TRANSPARENT)),
-            text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.8),
-            border: Border::default(),
-            ..Default::default()
-        },
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                1.0, 1.0, 1.0, 0.1,
-            ))),
-            text_color: Color::WHITE,
-            border: Border::default(),
-            ..Default::default()
-        },
-        button::Status::Pressed => button::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                1.0, 1.0, 1.0, 0.2,
-            ))),
-            text_color: Color::WHITE,
-            border: Border::default(),
-            ..Default::default()
-        },
-        button::Status::Disabled => button::Style {
-            background: Some(Background::Color(Color::TRANSPARENT)),
-            text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.3),
-            border: Border::default(),
-            ..Default::default()
-        },
-    }
-}
-
-pub fn button_menu_item(
-    _theme: &iced::Theme,
-    status: button::Status,
-) -> button::Style {
-    match status {
-        button::Status::Active => button::Style {
-            background: Some(Background::Color(Color::TRANSPARENT)),
-            text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.9),
-            border: Border::default(),
-            ..Default::default()
-        },
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(with_alpha(accent(), 0.2))),
-            text_color: Color::WHITE,
-            border: Border::default(),
-            ..Default::default()
-        },
-        button::Status::Pressed => button::Style {
-            background: Some(Background::Color(with_alpha(accent(), 0.3))),
-            text_color: Color::WHITE,
-            border: Border::default(),
-            ..Default::default()
-        },
-        button::Status::Disabled => button::Style {
-            background: Some(Background::Color(Color::TRANSPARENT)),
-            text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.3),
-            border: Border::default(),
-            ..Default::default()
-        },
     }
 }
 
@@ -578,5 +543,51 @@ pub fn scrollable_dark(
         vertical_rail: rail,
         horizontal_rail: rail,
         ..scrollable::default(theme, status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is seen where one color lies on another. The renderer mixes light,
+    /// so a little white counts for more than its share.
+    fn on(top: Option<Background>, ground: Color) -> Color {
+        let Some(Background::Color(top)) = top else {
+            return ground;
+        };
+        let (over, under) = (top.into_linear(), ground.into_linear());
+        let mixed = |i: usize| over[i] * top.a + under[i] * (1.0 - top.a);
+        Color::from_linear_rgba(mixed(0), mixed(1), mixed(2), 1.0)
+    }
+
+    #[test]
+    fn words_in_a_panel_can_be_read_on_every_ground() {
+        use button::Status::{Active, Disabled, Hovered, Pressed};
+        type Style = fn(&iced::Theme, button::Status) -> button::Style;
+        let theme = &iced::Theme::Dark;
+        let panel =
+            on(container_settings_panel(theme).background, Color::BLACK);
+        let styles: [(&str, Style); 5] = [
+            ("a command", button_raised),
+            ("a quiet command", button_ghost),
+            ("a row", button_menu_item),
+            ("what plays now", button_player_active),
+            ("the one that leads", button_play),
+        ];
+        for (name, style) in styles {
+            for status in [Active, Hovered, Pressed, Disabled] {
+                let style = style(theme, status);
+                let ground = on(style.background, panel);
+                let contrast = style.text_color.relative_contrast(ground);
+                assert!(contrast >= 4.5, "{name}, {status:?}: {contrast}");
+            }
+        }
+        let plate = on(container_subtle(theme).background, panel);
+        for words in [text_muted(theme), text_dim(theme)] {
+            let words = on(words.color.map(Background::Color), plate);
+            let contrast = words.relative_contrast(plate);
+            assert!(contrast >= 4.5, "words on a plate: {contrast}");
+        }
     }
 }

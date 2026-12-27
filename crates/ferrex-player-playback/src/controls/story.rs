@@ -1,7 +1,7 @@
 //! The desktop player and the couch share one set of read-only shortcuts.
 //! Nothing here takes keyboard focus, opens a menu or creates a replay until
 //! a viewer chooses an action.
-use super::{hinted, story_button, story_choice, with_remote};
+use super::{hinted, story_choice, with_remote};
 use crate::{
     messages::PlayerMessage,
     state::PlayerDomainState,
@@ -19,8 +19,9 @@ use iced::{
 };
 use lucide_icons::Icon;
 
-/// What a list leaves free at its right for the block that scrolls it.
-const SCROLLER: f32 = 6.0;
+/// What a list leaves free at its right: the 10 of the block that scrolls it,
+/// and a gap in front of that.
+const SCROLLER: f32 = 13.0;
 
 fn hint<'a>(
     item: Element<'a, PlayerMessage>,
@@ -52,7 +53,7 @@ fn header<'a>(
         };
         line = line.push(Space::new().width(Length::Fill)).push(
             button(text(close).size(15.0 * scale))
-                .style(|_, status| story_button(true, status))
+                .style(theme::button_ghost)
                 .padding([5.0 * scale, 9.0 * scale])
                 .on_press(PlayerMessage::Story(StoryAction::Back)),
         );
@@ -212,8 +213,10 @@ impl PlayerDomainState {
             .style(move |theme, status| {
                 if leads {
                     theme::button_play(theme, status)
+                } else if quiet {
+                    theme::button_ghost(theme, status)
                 } else {
-                    story_button(quiet, status)
+                    theme::button_raised(theme, status)
                 }
             })
             .padding([10.0 * scale, 12.0 * scale])
@@ -500,7 +503,7 @@ impl PlayerDomainState {
         };
         let hide = hint(
             button(icon_text(Icon::EyeOff).size(15. * s))
-                .style(|_, status| story_button(true, status))
+                .style(theme::button_ghost)
                 .on_press(message(OnPause::Hide))
                 .padding(5. * s)
                 .into(),
@@ -512,7 +515,7 @@ impl PlayerDomainState {
         );
         let dismiss = hint(
             button(icon_text(Icon::X).size(15. * s))
-                .style(|_, status| story_button(true, status))
+                .style(theme::button_ghost)
                 .on_press(message(OnPause::Dismiss))
                 .padding(5. * s)
                 .into(),
@@ -523,8 +526,9 @@ impl PlayerDomainState {
         // Play leads on this screen, so not even the first of these two
         // takes its copper.
         let primary = button(text(card.label).size(15. * s))
-            .style(move |_, status| {
-                with_remote(story_button(false, status), focus == Some(0), s)
+            .style(move |theme, status| {
+                let style = theme::button_raised(theme, status);
+                with_remote(style, focus == Some(0), s)
             })
             .padding([if narrow { 5. } else { 7. } * s, 10. * s])
             .on_press(message(card.action));
@@ -553,8 +557,8 @@ impl PlayerDomainState {
         if let (Some(action), Some((_, label))) = (secondary, card.secondary) {
             actions = actions.push(
                 button(text(label).size(14. * s))
-                    .style(move |_, status| {
-                        let style = story_button(true, status);
+                    .style(move |theme, status| {
+                        let style = theme::button_ghost(theme, status);
                         with_remote(style, focus == Some(1), s)
                     })
                     .padding([6. * s, 8. * s])
