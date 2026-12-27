@@ -1,4 +1,9 @@
-# Ferrex
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/assets/brand/ferrex-dark.svg">
+    <img src="design/assets/brand/ferrex.svg" alt="Ferrex" width="282">
+  </picture>
+</h1>
 
 Ferrex is a self-hosted media server with native players for desktop, Android, Android TV and iPhone. Keep films and series on your own storage, browse them from the couch and resume on another screen.
 
