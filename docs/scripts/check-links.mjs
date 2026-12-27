@@ -56,7 +56,7 @@ for (const { path, links } of pages.values()) {
 // Keep these globs away from dependency trees and generated client output.
 const sources = globSync([
   '*.md', 'docs/*.md', '.github/*.md', '.github/ISSUE_TEMPLATE/*.yml', '.env.example',
-  'crates/*/*.md', 'crates/*/tests/*.md', 'crates/ferrex-player-ui/src/domains/settings/server_playback.rs',
+  'crates/*/*.md', 'crates/*/tests/*.md', 'crates/ferrex-console/src/activity.rs',
   'mobile/*/*.md', 'mobile/shared/codegen/*.md', 'packaging/*/*.md', 'nix/*/*.md',
   'flatpak/*.metainfo.xml', 'unraid/*.xml', 'nix/image.nix', 'nix/modules/ferrex-server.nix',
 ], { cwd: '..' });
