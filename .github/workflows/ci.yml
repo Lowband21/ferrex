@@ -83,6 +83,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            postgresql \
+            postgresql-contrib \
+            libpq-dev \
             pkg-config \
             libavcodec-dev \
             libavformat-dev \
@@ -120,6 +123,26 @@ jobs:
 
       - name: SQLx prepare --check (offline cache)
         run: ./scripts/dev/sqlx-db.sh prepare-check
+
+      - name: Channel repository and connected playback tests with disposable PostgreSQL
+        env:
+          RUST_MIN_STACK: "67108864"
+        run: |
+          if ! command -v initdb >/dev/null; then
+            pg_bin="$(pg_config --bindir)"
+            export PATH="$pg_bin:$PATH"
+          fi
+          FERREX_SQLX_DB_STATE_DIR="$(mktemp -d /tmp/ferrex-tests.XXXXXXXX)"
+          export FERREX_SQLX_DB_STATE_DIR
+          export FERREX_SQLX_DB_ENV_FILE="$FERREX_SQLX_DB_STATE_DIR/env"
+          ./scripts/dev/sqlx-db.sh start
+          trap './scripts/dev/sqlx-db.sh destroy' EXIT
+          source "$FERREX_SQLX_DB_ENV_FILE"
+          export SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL_ADMIN"
+          cargo test --locked -p ferrex-core --lib -- database::repositories::channels::
+          cargo test --locked -p ferrex-core --features test-utils --test companion_connected_commands -- \
+            channel_next:: connected_playback_recovery_personal_skip connected_playback_recovery_finite_next \
+            connected_transfer_recovery_personal connected_personal_recovery_transfer
 
   dependencies:
     name: Dependencies

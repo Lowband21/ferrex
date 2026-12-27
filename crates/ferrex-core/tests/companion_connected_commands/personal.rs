@@ -4,7 +4,7 @@ use ferrex_core::{
     api::types::channels::*,
     database::repositories::channels::PostgresChannelRepository,
 };
-fn negotiation() -> ChannelNegotiation {
+pub(super) fn negotiation() -> ChannelNegotiation {
     ChannelNegotiation {
         collection_source_version: Some(1),
         personal_channels_version: Some(1),

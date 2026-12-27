@@ -27,19 +27,20 @@ pub(super) struct StoredPersonal {
 }
 
 impl StoredPersonal {
+    // A saved position can belong to an earlier delivery. A failed load
+    // must reopen this occurrence even if that position is near the end.
+    pub(super) fn mark_current_interrupted(&mut self) {
+        self.navigation.interrupted_occurrence = self
+            .session
+            .current_turn
+            .as_ref()
+            .and_then(|turn| turn.items.get(self.session.item_index as usize))
+            .map(|item| item.occurrence_id);
+    }
+
     fn release_delivery(&mut self) {
-        // Exit acknowledges a paused session to existing players. Remember
-        // which delivery failed separately, so a late watch checkpoint cannot
-        // complete that occurrence on the next cold resume.
         if self.session.status == PersonalSessionStatus::NeedsAttention {
-            self.navigation.interrupted_occurrence = self
-                .session
-                .current_turn
-                .as_ref()
-                .and_then(|turn| {
-                    turn.items.get(self.session.item_index as usize)
-                })
-                .map(|item| item.occurrence_id);
+            self.mark_current_interrupted();
         }
         self.session.ticket = None;
         self.session.status = PersonalSessionStatus::Paused;

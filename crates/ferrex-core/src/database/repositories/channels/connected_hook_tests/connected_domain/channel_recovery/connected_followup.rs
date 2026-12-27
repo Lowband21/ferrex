@@ -700,12 +700,21 @@ async fn personal_skip_keeps_resumable_turn_and_real_skip_sample_never_completes
         else {
             unreachable!()
         };
+        if no_load {
+            empty_schedule::clear_future_sources(
+                &repo,
+                f.owner,
+                ticket.ticket.channel_id,
+                negotiation(),
+            )
+            .await?;
+        }
         let request = PersonalChannelCommandRequest {
             command_id: Uuid::now_v7(),
             device_id: device,
             expected_mode_revision: *mode_revision,
             expected_session_revision: Some(*session_revision),
-            expected_definition_revision: if no_load { None } else { Some(1) },
+            expected_definition_revision: None,
             command: PersonalChannelCommand::SkipTurn {
                 ticket: ticket.clone(),
                 observation: Some(PersonalChannelPlaybackObservation {
@@ -772,6 +781,7 @@ async fn personal_skip_keeps_resumable_turn_and_real_skip_sample_never_completes
         } else {
             assert_eq!(receipt.outcome, DomainOutcome::Prepared);
             let c = context_from_prepared(prepared.unwrap());
+            assert_eq!(occurrence_of(&c), occurrence_of(&old));
             assert_eq!(
                 repo.current_domain_context_in_transaction(
                     &mut tx, &f.corpus, device, &c
@@ -1636,6 +1646,16 @@ async fn unused_issuance_channel_step_keeps_advancement_and_resumes_the_new_item
         assert_eq!(domain_snapshot(&f).await?, recovered_state);
         assert_eq!(viewing(&before, old_id), viewing(&recovered_state, old_id));
         // Canonical no-load steps have no new issuance to retain.
+        if personal {
+            empty_schedule::clear_future_sources(
+                &repo,
+                f.owner,
+                channel_of(&recovered),
+                negotiation(),
+            )
+            .await?;
+        }
+        let before_no_load = domain_snapshot(&f).await?;
         let mut tx = domain_tx(&f, &repo).await?;
         let (origin, no_load) = if personal {
             let DomainContext::Personal {
@@ -1668,6 +1688,7 @@ async fn unused_issuance_channel_step_keeps_advancement_and_resumes_the_new_item
                 )
                 .await?,
             );
+            assert_eq!(receipt.outcome, DomainOutcome::Waiting);
             assert!(p.is_none());
             (
                 PlaybackIssuanceOrigin::PersonalSkip {
@@ -1710,7 +1731,7 @@ async fn unused_issuance_channel_step_keeps_advancement_and_resumes_the_new_item
             .is_err()
         );
         tx.rollback().await?;
-        assert_eq!(domain_snapshot(&f).await?, recovered_state);
+        assert_eq!(domain_snapshot(&f).await?, before_no_load);
         assert_eq!(
             issued.command_id,
             match &request.origin {

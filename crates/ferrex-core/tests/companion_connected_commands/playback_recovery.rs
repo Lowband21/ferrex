@@ -119,7 +119,7 @@ async fn issuance(
         request.clone(),
     ))
     .await?;
-    let packet = Box::pin(channel_next::packet(&f, &request, false)).await?;
+    let packet = Box::pin(channel_next::packet(&f, &request)).await?;
     let ChannelStartReply::Prepare { permit, .. } =
         Box::pin(f.repo.authorize_connected_channel_next(
             f.receiver,

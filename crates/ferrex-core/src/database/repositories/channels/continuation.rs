@@ -1749,13 +1749,19 @@ impl PostgresChannelRepository {
     }
 }
 
+enum ParkReason {
+    Suspended,
+    Waiting,
+    NoDispatch,
+}
+
 impl PostgresChannelRepository {
     async fn park_channel_on(
         &self,
         tx: &mut Tx<'_>,
         owner: Uuid,
         id: Uuid,
-        waiting: bool,
+        reason: ParkReason,
     ) -> DomainResult<()> {
         let mut mode = self.lock_mode(owner, tx).await?;
         mode.active_channel_id = None;
@@ -1771,10 +1777,13 @@ impl PostgresChannelRepository {
         if Self::personal_kind_on(tx, owner, id).await? {
             let mut stored = self.load_personal_on(tx, owner, id).await?;
             stored.session.ticket = None;
-            stored.session.status = if waiting {
-                PersonalSessionStatus::Waiting
-            } else {
-                PersonalSessionStatus::Paused
+            stored.session.status = match reason {
+                ParkReason::Waiting => PersonalSessionStatus::Waiting,
+                ParkReason::Suspended => PersonalSessionStatus::Paused,
+                ParkReason::NoDispatch => {
+                    stored.mark_current_interrupted();
+                    PersonalSessionStatus::Paused
+                }
             };
             bump_counter(&mut stored.session.revision)?;
             bump_counter(&mut stored.session.scheduler_revision)?;
@@ -1921,8 +1930,13 @@ impl PostgresChannelRepository {
             .await?;
         ledger::suspend_viewing_on(tx, corpus.account_id(), id).await?;
         if let Some(channel) = channel_id(&request.expected) {
-            self.park_channel_on(tx, corpus.account_id(), channel, false)
-                .await?;
+            self.park_channel_on(
+                tx,
+                corpus.account_id(),
+                channel,
+                ParkReason::Suspended,
+            )
+            .await?;
         }
         let payload = self
             .capture_token_on(
@@ -2208,7 +2222,13 @@ impl PostgresChannelRepository {
                     if current.session.current_turn.is_some() {
                         return Err(DomainHookError::Superseded);
                     }
-                    self.park_channel_on(tx, owner, *channel_id, true).await?;
+                    self.park_channel_on(
+                        tx,
+                        owner,
+                        *channel_id,
+                        ParkReason::Waiting,
+                    )
+                    .await?;
                     Ok((None, None, DomainOutcome::Waiting))
                 }
             }
@@ -3141,7 +3161,8 @@ impl PostgresChannelRepository {
         }
         ledger::suspend_viewing_on(tx, owner, row.viewing_id).await?;
         if let Some(channel) = channel_id(&request.expected) {
-            self.park_channel_on(tx, owner, channel, false).await?;
+            self.park_channel_on(tx, owner, channel, ParkReason::NoDispatch)
+                .await?;
         }
         let payload = self
             .capture_token_on(
@@ -3268,7 +3289,8 @@ impl PostgresChannelRepository {
         // Keep lifetime history even when this issuance redelivered a previously
         // observed viewing. Only the now-proven unused delivery is revoked.
         ledger::suspend_viewing_on(tx, owner, row.viewing_id).await?;
-        self.park_channel_on(tx, owner, channel, false).await?;
+        self.park_channel_on(tx, owner, channel, ParkReason::NoDispatch)
+            .await?;
         let payload = self
             .capture_token_on(
                 tx,
@@ -3734,7 +3756,8 @@ impl PostgresChannelRepository {
         }
         ledger::suspend_viewing_on(tx, owner, row.viewing_id).await?;
         if let Some(channel) = channel_id(&request.expected) {
-            self.park_channel_on(tx, owner, channel, false).await?;
+            self.park_channel_on(tx, owner, channel, ParkReason::NoDispatch)
+                .await?;
         }
         let payload = self
             .capture_token_on(

@@ -1,6 +1,11 @@
 //! Changed transactional/auth boundaries for the actual canonical manual Next caller.
 use super::*;
-use ferrex_core::api::types::channels::*;
+#[path = "../support/empty_schedule.rs"]
+mod empty_schedule;
+use ferrex_core::{
+    api::types::channels::*,
+    database::repositories::channels::PostgresChannelRepository,
+};
 
 pub(super) async fn finite_source(
     pool: &PgPool,
@@ -69,7 +74,6 @@ pub(super) async fn finite_source(
 pub(super) async fn packet(
     f: &Fixture,
     request: &SubmitCommand,
-    no_load: bool,
 ) -> Result<AuthorizeChannelNext> {
     let source = Box::pin(authorize(f, request)).await?;
     assert!(source.prepared.is_none());
@@ -97,8 +101,6 @@ pub(super) async fn packet(
                 else {
                     unreachable!()
                 };
-                request.expected_definition_revision =
-                    if no_load { None } else { Some(1) };
                 request.command = PersonalChannelCommand::SkipTurn {
                     ticket: observation.ticket.clone(),
                     observation: Some(observation),
@@ -142,6 +144,20 @@ async fn next_case(pool: &PgPool, personal: bool, no_load: bool) -> Result<()> {
         Box::pin(finite_source(pool, !no_load)).await?
     };
     if personal {
+        if no_load {
+            let Some(PlaybackContext::PersonalChannel { ticket, .. }) =
+                &f.snapshot.context
+            else {
+                unreachable!()
+            };
+            empty_schedule::clear_future_sources(
+                &PostgresChannelRepository::new(pool.clone()),
+                f.owner,
+                ticket.ticket.channel_id,
+                super::personal::negotiation(),
+            )
+            .await?;
+        }
         // Both canonical outcome scenarios share this disposable database.
         sqlx::query(
             "UPDATE libraries SET name=$1 WHERE name='Connected controls'",
@@ -185,7 +201,7 @@ async fn next_case(pool: &PgPool, personal: bool, no_load: bool) -> Result<()> {
         request.clone(),
     ))
     .await?;
-    let packet = Box::pin(packet(&f, &request, no_load)).await?;
+    let packet = Box::pin(packet(&f, &request)).await?;
     let before =
         Box::pin(queue_resume::return_mutation_facts(pool, &f)).await?;
     let mut wrong = packet.clone();
@@ -418,7 +434,7 @@ async fn connected_channel_next_due_queue_refuses_at_admission_and_again_after_n
         request.clone(),
     ))
     .await?;
-    let mut packet = Box::pin(packet(&f, &request, true)).await?;
+    let mut packet = Box::pin(packet(&f, &request)).await?;
     let queued = boundary::movie(&pool, &f, 590).await?;
     Box::pin(f.repo.submit_connected_command(
         f.controller,

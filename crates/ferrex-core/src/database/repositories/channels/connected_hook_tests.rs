@@ -1,5 +1,7 @@
 //! Caller-owned atomicity, receipt replay and source-negotiation checks.
 mod connected_domain;
+#[path = "../../../../tests/support/empty_schedule.rs"]
+mod empty_schedule;
 use super::*;
 use crate::{
     database::{
