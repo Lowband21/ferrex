@@ -49,7 +49,7 @@ internal class FerrexTrackSelector(context: Context,
 
     override fun release() {
         manager.unregisterAudioDeviceCallback(routeChanges)
-        spatializerChanges?.close()
+        if (Build.VERSION.SDK_INT >= 32) spatializerChanges?.close()
         super.release()
     }
 

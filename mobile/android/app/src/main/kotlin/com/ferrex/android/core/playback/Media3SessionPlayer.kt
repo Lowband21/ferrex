@@ -606,6 +606,7 @@ internal fun FilmStart.soundtrackOf(tracks: Tracks): UInt? {
 }
 
 /** Only native user overrides become semantic overrides. Inherited account mode stays refreshable. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun captureTrackIntent(params: androidx.media3.common.TrackSelectionParameters,
     transferred: PlaybackTrackPreferences?, defaults: PlaybackDefaults?): PlaybackTrackPreferences {
     fun manualLanguage(type: Int, previous: String?): String? {

@@ -107,6 +107,8 @@ jobs:
           -Pferrex.rustBuild=direct
           --no-daemon
           --continue
+        env:
+          FERREX_CHANNEL_CAPTURE_DIR: ${{ runner.temp }}/channels
 
       - name: Lint
         if: ${{ !cancelled() }}

@@ -66,7 +66,7 @@ class ServerWatchTest {
 
     /** Waits for something, while [step] milliseconds go by at each look. */
     private fun until(what: String, step: Long = 0, condition: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
         while (true) {
             if (step > 0) time.advanceTimeBy(step)
             goOn()

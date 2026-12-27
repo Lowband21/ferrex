@@ -49,7 +49,7 @@ class CollectionBuilderPhoneTest {
             val jobs = rememberCoroutineScope()
             val controller = remember { CollectionSaveController(SaveServer(), jobs) }
             if (opened) PhoneCollectionBuilderScreen(PaddingValues(), builder, true) { opened = false }
-            else PhoneCollectionsScreen(controller.state.value, controller, emptyMap(), null,
+            else PhoneCollectionsScreen(controller.state.collectAsState().value, controller, emptyMap(), null,
                 "https://library.invalid", rememberLazyGridState(), { _, _ -> }, { null }, {}, {},
                 builderEntry = { PhoneBuilderEntry(builder) { opened = true } })
         }.use { screen ->

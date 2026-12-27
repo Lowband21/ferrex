@@ -52,28 +52,37 @@ class ChannelRecoveryInputTest {
     @Test @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
     fun tvRecoveryOwnsInitialFocusAndDpadActionsAndBack() {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val clock = BroadcastFrameClock()
+        val dispatcher = StandardTestDispatcher()
+        val recomposer = Recomposer(dispatcher + clock)
+        val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
+        var frameNumber = 0L
+        fun settle() {
+            Snapshot.sendApplyNotifications()
+            dispatcher.scheduler.runCurrent()
+            clock.sendFrame(++frameNumber * 32_000_000L)
+            dispatcher.scheduler.runCurrent()
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+        }
         var retries = 0; var skips = 0; var exits = 0; var discards = 0; var singles = 0; var reports = 0
         val last = ChannelRecovery(ChannelLineupAction.Kind.SkipLast, 12, 3, 1, 7, 8, "episode", null)
         val status = mutableStateOf(ChannelPlayerStatus("Weeknight favorites", "This programme couldn’t start.",
             false, false, position = 2, total = 3, recovery = last.copy(skip = ChannelLineupAction.Kind.NextTurn)))
-        activity.get().setContent { CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
+        activity.get().setContent(parent = recomposer) { CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
             FerrexTheme { ChannelRecoveryDialog {
                 ChannelStatusChrome(status.value, { retries++ }, { skips++ }, { exits++ }, { discards++ }, tv = true,
                     onSkipTitle = { singles++ }, onDiagnostics = { reports++ })
             } }
         } }
         activity.visible()
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
+        repeat(4) { settle() }
         val dialog = requireNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
         val root = requireNotNull(dialog.window).decorView
         root.dispatchWindowFocusChanged(true)
-        fun frame() {
-            Snapshot.sendApplyNotifications()
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
-            val view = root
-            view.measure(View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
-            view.layout(0, 0, 1280, 720)
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+        fun frame() = repeat(4) {
+            settle()
+            root.measure(View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, 1280, 720)
         }
         fun key(code: Int) {
             dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
@@ -121,7 +130,12 @@ class ChannelRecoveryInputTest {
             key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(2, retries)
             dialog.onBackPressedDispatcher.onBackPressed(); frame(); assertEquals(2, exits)
             capture(root, "channel-recovery-tv.png")
-        } finally { activity.pause().stop().destroy() }
+        } finally {
+            recomposer.cancel()
+            runner.cancel()
+            dispatcher.scheduler.runCurrent()
+            activity.pause().stop().destroy()
+        }
     }
     @Test fun phoneRecoveryRendersAtNarrowWidthWithLargeText() {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()

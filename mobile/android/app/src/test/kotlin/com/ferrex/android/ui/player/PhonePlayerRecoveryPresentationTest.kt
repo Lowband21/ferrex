@@ -11,11 +11,12 @@ import org.junit.Test
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [28])
 class PhonePlayerRecoveryPresentationTest {
-    @Test fun decoderFailuresDistinguishUnavailableMediaFromReclaimedResources() {
+    @Test fun decoderFailuresOfferAnotherTryWithoutTechnicalDetails() {
         val failed = androidx.media3.common.PlaybackException("MediaCodecVideoRenderer technical details", null,
             androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED).toPlaybackFailure()
         assertEquals(PlaybackFailureKind.Decoder, failed.kind)
-        assertFalse(failed.userRetryable)
+        assertTrue(failed.userRetryable)
+        assertFalse(failed.autoRetryable)
         assertFalse(failed.message.contains("MediaCodec"))
         val reclaimed = androidx.media3.common.PlaybackException("goldfish resource details", null,
             androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED).toPlaybackFailure()

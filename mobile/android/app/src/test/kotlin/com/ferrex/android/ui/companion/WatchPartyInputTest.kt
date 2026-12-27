@@ -386,10 +386,11 @@ class WatchPartyInputTest {
             party.welcome(boot, if (connection != null) 3u else 2u)
             if (connection != null) party.openDevices() else party.open()
             scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
+            val shown = roster?.let { party.state.value.copy(current = it) }
             controller.get().setContent(parent = recomposer) {
                 FerrexTheme {
-                    if (roster == null) WatchPartyHost(party, playing, tv, connection)
-                    else WatchPartyDialog(party, party.state.value.copy(current = roster), playing, tv)
+                    if (shown == null) WatchPartyHost(party, playing, tv, connection)
+                    else WatchPartyDialog(party, shown, playing, tv)
                 }
             }
             controller.visible()

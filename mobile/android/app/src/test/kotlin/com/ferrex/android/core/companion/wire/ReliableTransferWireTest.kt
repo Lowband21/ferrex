@@ -143,7 +143,7 @@ class ReliableTransferWireTest {
         } finally { server.shutdown() }
     }
 
-    @Test fun httpCapabilityNegotiatesCommandsBeforeWelcomeAndAfterLegacyWelcomeWithoutEnablingNativeCalls() = runBlocking {
+    @Test fun httpCapabilityNegotiatesCommandsAndAuthorityReadsBeforeWelcomeAndAfterLegacyWelcome() = runBlocking {
         val server = MockWebServer(); server.start()
         try {
             for ((supported, live) in listOf(false to 0, true to 0, true to 1)) {
@@ -156,12 +156,15 @@ class ReliableTransferWireTest {
                 val sent = server.takeRequest()
                 assertEquals("/api/v1/companion/connected/commands" + if (supported) "?reliable_transfer_version=2" else "", sent.path)
                 assertEquals(supported, active.reliableControllerAvailable()); assertFalse(active.reliableAvailable())
+                // Its own authority is a plain HTTP read; only the capability gates it, not the socket.
                 val count = server.requestCount
+                if (supported) server.enqueue(MockResponse().setResponseCode(404))
                 assertTrue(active.receiverAuthority(ReceiverKey(active.authority.controllerDeviceSessionId!!, wireId(22).value)) is CompanionHttpResult.Failure)
-                assertEquals(count, server.requestCount)
+                if (supported) assertEquals("/api/v1/companion/connected/receivers/${wireId(22).value}/authority", server.takeRequest().path)
+                assertEquals(count + if (supported) 1 else 0, server.requestCount)
                 assertArrayEquals(prepared.originalBytes(), sent.body.readByteArray())
             }
-            assertEquals(6, server.requestCount)
+            assertEquals(8, server.requestCount)
         } finally { server.shutdown() }
     }
 

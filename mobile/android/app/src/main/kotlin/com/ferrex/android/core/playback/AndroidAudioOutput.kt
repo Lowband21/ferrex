@@ -1,6 +1,7 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.ferrex.android.core.playback
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -23,6 +24,7 @@ internal class AndroidAudioOutput(context: Context) {
 
     fun fit(format: Format): AudioOutputFit = runCatching { fit(format, true) }.getOrDefault(AudioOutputFit.UNKNOWN)
     fun pcmFit(format: Format): AudioOutputFit = runCatching { fit(format, false) }.getOrDefault(AudioOutputFit.UNKNOWN)
+    @SuppressLint("WrongConstant") // Media3 names the platform's own encodings.
     private fun fit(format: Format, allowPassthrough: Boolean): AudioOutputFit {
         if (format.channelCount <= 0) return AudioOutputFit.UNKNOWN
         val mask = Util.getAudioTrackChannelConfig(format.channelCount)

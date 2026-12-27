@@ -363,7 +363,7 @@ class PlaybackFoundationTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun progressAuthFailureShowsRecoveryWithoutInvalidatingSession() = runTest {
+    fun progressAuthFailureEndsOnlyTheSessionItBelongsTo() = runTest {
         val reporter = RecordingProgressReporter(ApiResult.HttpError(401, "expired"))
         val invalidations = mutableListOf<PlaybackFailure>()
         val controller = playbackController(
@@ -378,8 +378,8 @@ class PlaybackFoundationTest {
         advanceUntilIdle()
 
         assertEquals(1, reporter.calls.size)
-        assertTrue(invalidations.isEmpty())
-        assertEquals(PlaybackFailureKind.Unauthorized, (controller.state.value as PlaybackPlayerState.Error).failure.kind)
+        assertEquals(PlaybackFailureKind.Unauthorized, invalidations.single().kind)
+        assertEquals(PlaybackPlayerState.SessionInvalidated(invalidations.single()), controller.state.value)
     }
 
     @Test

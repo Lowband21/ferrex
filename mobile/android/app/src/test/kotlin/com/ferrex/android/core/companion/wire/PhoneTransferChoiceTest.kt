@@ -47,6 +47,7 @@ class PhoneTransferChoiceTest {
                             "/api/v1/companion/grants" -> reply(selected)
                             "/api/v1/companion/connected/grants" -> reply(grant)
                             "/api/v1/companion/connected/grants/${grant.grantId.value}/state" -> reply(idle)
+                            "/api/v1/companion/connected/grants/${grant.grantId.value}/session" -> reply<PlaybackSession?>(null)
                             "/api/v1/companion/connected/grants/${grant.grantId.value}/queue" -> reply(QueueSnapshot(1, 1, emptyList(), emptyList(), null, false))
                             "/api/v1/companion/connected/commands?reliable_transfer_version=2" -> {
                                 plays += connectedJson.decodeFromString<SubmitCommand>(request.body.readUtf8())

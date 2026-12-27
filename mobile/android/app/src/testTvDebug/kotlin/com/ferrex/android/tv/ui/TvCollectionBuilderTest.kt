@@ -39,7 +39,7 @@ class TvCollectionBuilderTest {
                 val controller = remember { CollectionSaveController(SaveServer(), jobs) }
                 val directory = remember { TvFocusRestorer("collections") }
                 if (opened) TvCollectionBuilder(draft, remember { TvFocusRestorer("builder") }, PaddingValues()) { opened = false }
-                else TvCollectionsScreen(controller.state.value, controller, emptyMap(), null, draft.artwork.scope,
+                else TvCollectionsScreen(controller.state.collectAsState().value, controller, emptyMap(), null, draft.artwork.scope,
                     directory, rememberLazyGridState(), { _, _ -> }, {}, {}, { null }, PaddingValues(),
                     builderLabel = draft.builderLabel, builderSummary = draft.builderSummary, onBuild = { opened = true })
             }

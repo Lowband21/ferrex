@@ -7,4 +7,9 @@
     <issue id="SuspiciousIndentation">
         <ignore path="src/main/java/ferrex" />
     </issue>
+    <!-- Compose's check also reports these two, which do assign `value`. -->
+    <issue id="ProduceStateDoesNotAssignValue">
+        <ignore path="src/main/kotlin/com/ferrex/android/ui/home/CatalogSurface.kt" />
+        <ignore path="src/main/kotlin/com/ferrex/android/ui/home/PhoneLibraryPresentation.kt" />
+    </issue>
 </lint>
