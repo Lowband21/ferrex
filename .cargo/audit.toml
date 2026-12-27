@@ -7,4 +7,8 @@ ignore = [
   # Only curve25519-dalek's AVX-512 code, which version 4 builds with a nightly
   # compiler. Ferrex builds with stable Rust.
   "RUSTSEC-2026-0620",
+  # The player asks the desktop about the network and for file dialogs over the
+  # session bus, where only the user's own programs can send it such a message.
+  # The fix is in zbus 6.9, a later major version than `ashpd` 0.11 accepts.
+  "RUSTSEC-2026-0724",
 ]

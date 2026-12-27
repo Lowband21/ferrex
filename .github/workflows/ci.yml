@@ -210,7 +210,9 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew update
-          brew install pkg-config ffmpeg
+          # Ferrex's FFmpeg bindings know versions up to 8. Homebrew's `ffmpeg` is newer.
+          brew install pkg-config ffmpeg@8
+          echo "PKG_CONFIG_PATH=$(brew --prefix ffmpeg@8)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - uses: moonrepo/setup-rust@v1
         if: runner.os != 'Windows'
@@ -276,6 +278,9 @@ jobs:
       - name: Input editing regressions
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          # Unoptimised views need more than the 2 MiB a test's thread gets.
+          RUST_MIN_STACK: "33554432"
         run: |
           input_test_state="$(mktemp -d)"
           trap 'rm -rf "$input_test_state"' EXIT
