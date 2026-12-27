@@ -779,17 +779,23 @@ async fn an_interrupted_restore_counts_as_a_whole_or_not_at_all(
     Ok(())
 }
 
-/// Stops everything else that uses this database, as its own end would.
+/// Stops everything else that uses this database, as its own end would. All
+/// of it on one connection: for each one that was stopped the pool makes a new
+/// one, and there would always be another to stop.
 async fn cut_off_others(pool: &PgPool) -> Result<()> {
     let ended = "SELECT count(pg_terminate_backend(pid)) \
                  FROM pg_stat_activity \
                  WHERE datname = current_database() \
                    AND backend_type = 'client backend' \
                    AND pid <> pg_backend_pid()";
-    while sqlx::query_scalar::<_, i64>(ended).fetch_one(pool).await? > 0 {
+    let mut own = pool.acquire().await?;
+    loop {
+        let left: i64 = sqlx::query_scalar(ended).fetch_one(&mut *own).await?;
+        if left == 0 {
+            return Ok(());
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Ok(())
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
