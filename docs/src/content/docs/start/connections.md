@@ -13,7 +13,8 @@ Start with a film, series, episode or [collection](/start/collections/). Ferrex 
 On Home or Browse, open a poster as usual for details or playback. To explore from an available title, turn the poster over and choose **Connections**.
 
 - **Desktop** — Hover over the poster and click the connected dots. You can also right-click or focus the poster and press **Shift+F10**. In **TV mode**, use **Menu** or **X** on your controller.
-- **Android phone and iPhone** — Tap the connected dots in the corner of the poster, then tap the back of the poster. Small Android cards can say **Explore**. On [iPhone](/start/players/#phone-and-tv), use a signed build.
+- **Android phone** — Tap the connected dots in the corner of the poster, then tap the back of the poster. Small cards can say **Explore**.
+- **iPhone** — In a [signed build](/start/players/#phone-and-tv), hold the poster until it turns. Slide to **Connections** and lift when the row is highlighted. To cancel, slide above or below the menu and lift. With VoiceOver, choose **Connections** from the poster’s actions.
 - **Android TV** — Focus the poster, then hold **OK** and release it, or press **Menu**. Press **OK** on the reverse.
 
 Already on a title page? Choose **Connections** there or select the marked artwork. A season starts with the whole series. On Android TV, press **Menu**, or use **Connections** under **More options** when it’s available. In the desktop player’s TV mode, look under **More options** or use the sidebar.
