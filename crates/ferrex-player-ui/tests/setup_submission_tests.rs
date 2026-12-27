@@ -1,13 +1,13 @@
 //! Run with XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME set to fresh
 //! directories below the system temporary directory before process startup.
 //! State::new constructs real services; never run these against a user profile.
+use ferrex_player_api::auth::SetupStatus;
 use ferrex_player_auth::messages::AuthMessage;
 use ferrex_player_auth::security::secure_credential::SecureCredential;
 use ferrex_player_auth::types::{AuthenticationFlow, SetupStep};
 use ferrex_player_ui::common::messages::DomainMessage;
 use ferrex_player_ui::domains::auth::update_handlers as handlers;
 use ferrex_player_ui::domains::ui::views::auth::view_auth;
-use ferrex_player_ui::infra::api_client::SetupStatus;
 use ferrex_player_ui::state::State;
 use futures::StreamExt;
 use std::io::{Read, Write};

@@ -116,7 +116,12 @@ async fn stale_native_decisions_and_authority_cannot_use_prepared_admission() {
         },
     )
     .await;
-    state.content_access.as_mut().unwrap().corpus_revision += 1;
+    let mut changed = state.content_access.as_deref().cloned().unwrap();
+    changed.corpus_revision += 1;
+    drop(crate::connection::testing::reverify(
+        &mut state,
+        Ok(changed),
+    ));
     assert!(dispatch(&mut state, &p).1.is_err());
     assert!(api.discovery_requests().is_empty());
     assert!(state.domains.ui.state.exploration.pending().is_none());

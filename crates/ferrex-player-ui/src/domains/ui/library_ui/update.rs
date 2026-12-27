@@ -814,7 +814,7 @@ mod filter_contract_tests {
             media: None,
         };
         *state.media_repo.write() = Some(
-            crate::infra::repository::MediaRepo::new(
+            ferrex_player_repository::MediaRepo::new(
                 rkyv::to_bytes::<rkyv::rancor::Error>(&vec![library]).unwrap(),
             )
             .unwrap(),

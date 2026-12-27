@@ -2,22 +2,21 @@
 //! absent from local metadata, then the native Details and Back controls run.
 use super::collection_save_tests::{Step, click_control, stage};
 use super::*;
-use crate::domains::ui::{
-    collections::{self, CollectionsMessage},
-    types::ViewState,
-};
-use crate::infra::{
-    ApiClient,
-    adapters::ApiClientAdapter,
-    repository::{
-        CatalogueOrigin, CatalogueReceipt, MediaRepo, QualifiedMediaQuery,
-    },
-    services::api::ApiService,
-    testing::stubs::TestApiService,
-};
 use ferrex_core::{
     api::types::{collections::*, media_references::*},
     player_prelude::{AuthToken, MediaID, MediaOps},
+};
+use ferrex_player_api::ApiClient;
+use ferrex_player_repository::{
+    CatalogueOrigin, CatalogueReceipt, MediaRepo, QualifiedMediaQuery,
+};
+use ferrex_player_ui::domains::ui::{
+    collections::{self, CollectionsMessage},
+    types::ViewState,
+};
+use ferrex_player_ui::infra::{
+    adapters::ApiClientAdapter, services::api::ApiService,
+    testing::stubs::TestApiService,
 };
 use std::{
     io::{Read, Write},
@@ -317,10 +316,10 @@ fn native_collection_missing_metadata_retry_details_and_back() {
     let key = member.item_key.clone();
     detail.items_preview = vec![member];
     state.domains.ui.state.scope =
-        crate::domains::ui::shell_ui::Scope::Collections;
-    state
-        .tab_manager
-        .set_active_tab(crate::domains::ui::tabs::TabId::Collections);
+        ferrex_player_ui::domains::ui::shell_ui::Scope::Collections;
+    state.tab_manager.set_active_tab(
+        ferrex_player_ui::domains::ui::tabs::TabId::Collections,
+    );
     drop(collections::open_collection_detail(&mut state, collection));
     let size = Size::new(1280.0, 900.0);
     state = stage(

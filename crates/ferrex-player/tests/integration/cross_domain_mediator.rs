@@ -5,9 +5,11 @@
 
 use ferrex_core::domain::users::rbac::UserPermissions;
 use ferrex_core::player_prelude::LibraryId;
-use ferrex_player::common::messages::{CrossDomainEvent, DomainUpdateResult};
-use ferrex_player::domains::ui::shell_ui::Scope;
-use ferrex_player::state::State;
+use ferrex_player_ui::common::messages::{
+    CrossDomainEvent, DomainUpdateResult,
+};
+use ferrex_player_ui::domains::ui::shell_ui::Scope;
+use ferrex_player_ui::state::State;
 use iced::Task;
 use uuid::Uuid;
 
@@ -23,7 +25,7 @@ async fn test_user_logout_clears_authentication() {
         Some(UserPermissions::default());
 
     // Process the UserLoggedOut event through handle_event
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::UserLoggedOut,
     );
@@ -42,7 +44,7 @@ async fn test_user_logout_clears_authentication() {
 /// Test that AuthCommandRequested event is routed to auth domain
 #[tokio::test]
 async fn test_auth_command_routing() {
-    use ferrex_player::domains::auth::messages::AuthCommand;
+    use ferrex_player_auth::messages::AuthCommand;
 
     let mut state = State::default();
     let initial_state = state.domains.auth.state.is_authenticated;
@@ -54,7 +56,7 @@ async fn test_auth_command_routing() {
     };
 
     // Process the event through handle_event
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::AuthCommandRequested(command.clone()),
     );
@@ -70,9 +72,7 @@ async fn test_auth_command_routing() {
 /// Test that AuthCommandCompleted routes results back to settings domain
 #[tokio::test]
 async fn test_auth_command_completion_routing() {
-    use ferrex_player::domains::auth::messages::{
-        AuthCommand, AuthCommandResult,
-    };
+    use ferrex_player_auth::messages::{AuthCommand, AuthCommandResult};
 
     let mut state = State::default();
 
@@ -87,7 +87,7 @@ async fn test_auth_command_completion_routing() {
     let initial_auth_state = state.is_authenticated;
 
     // Process completion event
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::AuthCommandCompleted(change_command, success_result),
     );
@@ -103,7 +103,7 @@ async fn test_auth_command_completion_routing() {
 
     let error_result = AuthCommandResult::Error("Invalid PIN".to_string());
 
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::AuthCommandCompleted(pin_command, error_result),
     );
@@ -129,7 +129,7 @@ async fn test_library_selection_updates_state() {
     );
 
     // Process LibrarySelected event
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::LibrarySelected(library_id),
     );
@@ -151,7 +151,7 @@ async fn test_library_select_home_clears_selection() {
     state.domains.ui.state.scope = Scope::Library(LibraryId::new());
 
     // Process LibrarySelectHome event
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::LibrarySelectHome,
     );
@@ -182,9 +182,10 @@ async fn test_mediator_processes_multiple_events() {
     // Simulate what the mediator does
     let mut tasks = vec![update_result.task];
     for event in update_result.events {
-        let task = ferrex_player::common::messages::cross_domain::handle_event(
-            &mut state, event,
-        );
+        let task =
+            ferrex_player_ui::common::messages::cross_domain::handle_event(
+                &mut state, event,
+            );
         tasks.push(task);
     }
 
@@ -217,7 +218,7 @@ async fn test_user_authenticated_updates_state() {
     let permissions = UserPermissions::default();
 
     // Process UserAuthenticated event
-    let _ = ferrex_player::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::UserAuthenticated(user.clone(), permissions.clone()),
     );
@@ -248,10 +249,11 @@ mod event_ordering_tests {
 
         // Process in order
         for event in &events {
-            let _ = ferrex_player::common::messages::cross_domain::handle_event(
-                &mut state,
-                event.clone(),
-            );
+            let _ =
+                ferrex_player_ui::common::messages::cross_domain::handle_event(
+                    &mut state,
+                    event.clone(),
+                );
         }
 
         // Final state should reflect the last event

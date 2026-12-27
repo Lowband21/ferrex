@@ -2,12 +2,6 @@
 //! No credentials, alternate client, automatic inference, or product result writes.
 mod inbox;
 
-use crate::{
-    common::messages::{ContentTaskAuthority, DomainMessage},
-    infra::content_access::ContentAccessReceipt,
-    infra::services::{api::ApiService, auth::AuthService},
-    state::State,
-};
 use chrono::{DateTime, Utc};
 use ferrex_core::{
     api::types::{
@@ -16,6 +10,12 @@ use ferrex_core::{
     domain::content_access::ContentAccessSnapshot,
 };
 use ferrex_player_ui::domains::ui::exploration::{self, diagnostics};
+use ferrex_player_ui::{
+    common::messages::{ContentTaskAuthority, DomainMessage},
+    infra::content_access::ContentAccessReceipt,
+    infra::services::{api::ApiService, auth::AuthService},
+    state::State,
+};
 use iced::Subscription;
 use iced::futures::SinkExt;
 use inbox::{Inbox, digest};
@@ -52,7 +52,7 @@ impl Binding {
         }
     }
     fn matches(&self, s: &ContentAccessReceipt) -> bool {
-        s.is_current(crate::infra::content_access::now())
+        s.is_current(ferrex_player_ui::infra::content_access::now())
             && Self::from_snapshot(self.server_url.clone(), s) == *self
     }
 }
@@ -580,7 +580,7 @@ mod tests {
     async fn server(
         responses: Vec<(String, String)>,
     ) -> (
-        crate::infra::adapters::api_client_adapter::ApiClientAdapter,
+        ferrex_player_ui::infra::adapters::api_client_adapter::ApiClientAdapter,
         Arc<Mutex<Vec<(String, Value)>>>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -640,7 +640,7 @@ mod tests {
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
         });
-        let client = Arc::new(crate::infra::api_client::ApiClient::new(url));
+        let client = Arc::new(ferrex_player_api::ApiClient::new(url));
         // Synthetic loopback-only session. Never inspect a real auth store.
         client
             .set_token(Some(ferrex_core::player_prelude::AuthToken {
@@ -654,7 +654,7 @@ mod tests {
             }))
             .await;
         let api =
-            crate::infra::adapters::api_client_adapter::ApiClientAdapter::new(
+            ferrex_player_ui::infra::adapters::api_client_adapter::ApiClientAdapter::new(
                 client,
             );
         (api, calls, handle)

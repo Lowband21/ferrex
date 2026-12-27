@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use iced::{Subscription, Task, window};
 
-use crate::common::messages::DomainMessage;
-use crate::common::quit::{Message, Stage};
-use crate::domains::ui::{shell_ui::UiShellMessage, windows::WindowKind};
-use crate::state::State;
+use ferrex_player_ui::common::messages::DomainMessage;
+use ferrex_player_ui::common::quit::{Message, Stage};
+use ferrex_player_ui::domains::ui::{
+    shell_ui::UiShellMessage, windows::WindowKind,
+};
+use ferrex_player_ui::state::State;
 
 const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(4);
 static RUNTIME_FINISHED: AtomicBool = AtomicBool::new(false);
@@ -83,7 +85,7 @@ pub(super) fn handles(state: &State, message: &DomainMessage) -> bool {
                 true
             }
             DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Shell(
+                ferrex_player_ui::domains::ui::messages::UiMessage::Shell(
                     UiShellMessage::RawWindowClosed(id),
                 ),
             ) => state.windows.get(WindowKind::Main) == Some(*id),
@@ -114,9 +116,11 @@ pub(crate) fn intercept(
             Some(begin(state, "app_request"))
         }
         DomainMessage::AppQuit(Message::Poll) => Some(poll(state)),
-        DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(
-            UiShellMessage::RawWindowClosed(id),
-        )) if state.windows.get(WindowKind::Main) == Some(*id) => {
+        DomainMessage::Ui(
+            ferrex_player_ui::domains::ui::messages::UiMessage::Shell(
+                UiShellMessage::RawWindowClosed(id),
+            ),
+        ) if state.windows.get(WindowKind::Main) == Some(*id) => {
             // A platform that bypasses CloseRequested has already removed its
             // surface. Still bound native teardown before releasing the GPU graph.
             Some(begin(state, "window_destroyed_without_request"))
@@ -133,7 +137,7 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
     arm_watchdog();
     log::info!("FERREX_QUIT milestone=begin source={source} watchdog_ms=4000");
     let window = state.windows.get(WindowKind::Main);
-    state.app_quit = Some(crate::common::quit::State {
+    state.app_quit = Some(ferrex_player_ui::common::quit::State {
         window,
         stage: Stage::ReleasingMpv,
         native_error: false,
@@ -298,7 +302,7 @@ mod tests {
         for message in [
             DomainMessage::AppQuit(Message::Request),
             DomainMessage::Event(
-                crate::common::messages::CrossDomainEvent::SetWindowMode(
+                ferrex_player_ui::common::messages::CrossDomainEvent::SetWindowMode(
                     window::Mode::Fullscreen,
                 ),
             ),

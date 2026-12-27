@@ -1,7 +1,5 @@
-use crate::{
-    domains::library::messages::LibraryMessage,
-    infra::services::api::ApiService,
-};
+use crate::infra::services::api::ApiService;
+use ferrex_player_library::messages::LibraryMessage;
 
 use ferrex_core::player_prelude::{LibraryId, SeriesID};
 use iced::Task;

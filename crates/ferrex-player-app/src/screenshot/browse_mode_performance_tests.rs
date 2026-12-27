@@ -1,7 +1,8 @@
 //! Comparable real production view/layout CPU profiles for both Browse modes.
 //! Fixture preparation and accepted index installation are outside redraw timing.
 use super::*;
-use crate::domains::ui::{
+use ferrex_core::player_prelude::{LibraryType, MediaIDLike};
+use ferrex_player_ui::domains::ui::{
     library_ui::LibraryUiMessage,
     shell_ui::Scope,
     tabs::{TabId, TabState},
@@ -10,7 +11,6 @@ use crate::domains::ui::{
         library_surface::{SurfaceId, ViewMode},
     },
 };
-use ferrex_core::player_prelude::{LibraryType, MediaIDLike};
 use iced::advanced::{
     renderer::Headless,
     widget::{Operation, operation},
@@ -104,13 +104,15 @@ impl Operation for ResultsViewport {
 fn ordered_ids(state: &State, id: SurfaceId) -> Vec<uuid::Uuid> {
     match id {
         SurfaceId::BrowseAll => {
-            crate::domains::ui::library_ui::all_libraries::applied(state)
-                .unwrap()
-                .index
-                .groups()
-                .into_iter()
-                .flat_map(|group| group.iter().map(|m| m.media_id.to_uuid()))
-                .collect()
+            ferrex_player_ui::domains::ui::library_ui::all_libraries::applied(
+                state,
+            )
+            .unwrap()
+            .index
+            .groups()
+            .into_iter()
+            .flat_map(|group| group.iter().map(|m| m.media_id.to_uuid()))
+            .collect()
         }
         SurfaceId::Library(library) => {
             match state.tab_manager.get_tab(TabId::Library(library)).unwrap() {
@@ -172,7 +174,7 @@ fn sample(
     scroll: Option<(iced::advanced::widget::Id, f32)>,
 ) -> (user_interface::Cache, f64, serde_json::Value) {
     let before =
-        crate::domains::ui::views::library_surface::wide_text_profile(state);
+        ferrex_player_ui::domains::ui::views::library_surface::wide_text_profile(state);
     let start = Instant::now();
     let mut ui = UserInterface::build(
         library::view_library(state),
@@ -200,7 +202,10 @@ fn sample(
     let elapsed = start.elapsed().as_secs_f64() * 1000.;
     // Verify the actual result list outside the timing interval, including
     // after the navigation reducer changes the active scope or preferences.
-    let id = crate::domains::ui::views::library_surface::current_surface(state)
+    let id =
+        ferrex_player_ui::domains::ui::views::library_surface::current_surface(
+            state,
+        )
         .expect("Browse surface");
     let mode = state.domains.ui.state.library_surfaces.preferences.mode(id);
     let mut results = ResultsViewport {
@@ -214,7 +219,7 @@ fn sample(
     );
     let cache = ui.into_cache();
     let after =
-        crate::domains::ui::views::library_surface::wide_text_profile(state);
+        ferrex_player_ui::domains::ui::views::library_surface::wide_text_profile(state);
     (
         cache,
         elapsed,
@@ -281,12 +286,12 @@ fn browse_modes_and_scopes_scale_profile() {
                     let size =
                         Size::new(if i % 2 == 0 { 1440. } else { 1400. }, 900.);
                     set_viewport(&mut state, id, size, 0.);
-                    state.domains.ui.state.hovered_media_id = (i%2==0).then(||crate::infra::shader_widgets::poster::PosterInstanceKey::new(accepted[0],None));
+                    state.domains.ui.state.hovered_media_id = (i%2==0).then(||ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey::new(accepted[0],None));
                     // Production frame reducer; no timer-only substitute view.
                     drop(crate::update::update(
                         &mut state,
                         DomainMessage::Ui(
-                            crate::domains::ui::messages::UiMessage::FrameTick(
+                            ferrex_player_ui::domains::ui::messages::UiMessage::FrameTick(
                                 Instant::now(),
                             ),
                         ),
@@ -422,7 +427,7 @@ fn write_profile(name: &str, results: serde_json::Value) {
 
 /// Full post-reducer tail cost of the messages a pointer storm used to emit.
 fn reducer_tail_profile() -> serde_json::Value {
-    use crate::domains::ui::interaction_ui::InteractionMessage;
+    use ferrex_player_ui::domains::ui::interaction_ui::InteractionMessage;
     const MESSAGES: usize = 1000;
     let (mut state, id, _) = setup(10_000, "All");
     state.domains.ui.state.library_surfaces.preferences.browse = ViewMode::Wide;
@@ -450,7 +455,10 @@ fn reducer_tail_profile() -> serde_json::Value {
 
 /// Ten-foot concrete-library scene construction and one D-pad move.
 fn tenfoot_scene_profile(titles: usize) -> serde_json::Value {
-    use crate::{
+    use ferrex_core::api::types::catalog_indices::{
+        CatalogPartitionCount, CatalogPartitionCounts,
+    };
+    use ferrex_player_ui::{
         common::focus::{SpatialAction, SpatialDirection},
         domains::ui::{
             library_ui::all_libraries::{self, AppliedIndex},
@@ -459,9 +467,6 @@ fn tenfoot_scene_profile(titles: usize) -> serde_json::Value {
                 tenfoot::browse,
             },
         },
-    };
-    use ferrex_core::api::types::catalog_indices::{
-        CatalogPartitionCount, CatalogPartitionCounts,
     };
     let (mut state, id, _) = setup(titles, "Movies");
     let SurfaceId::Library(library) = id else {
@@ -507,7 +512,7 @@ fn tenfoot_scene_profile(titles: usize) -> serde_json::Value {
         .preferences
         .libraries
         .insert(library, ViewMode::Wide);
-    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.interface_mode = ferrex_player_ui::state::InterfaceMode::TenFoot;
     state.domains.ui.state.tenfoot_shell.header_focus = None;
     let targets = browse::scene(&state).targets.len();
     assert!(targets >= 2 * titles, "scene must register every title");
@@ -607,14 +612,14 @@ fn browse_title_index_refresh_profile() {
 #[ignore = "requires the native WGPU renderer and isolated XDG directories"]
 fn native_media_keyboard_return_and_save_focus() {
     use super::collection_save_tests::{Step, stage_live};
-    use crate::domains::ui::{
-        channels::authoring::personal::model::GlobalItem,
-        shell_ui::UiShellMessage, types::ViewState, windows::WindowKind,
-    };
     use ferrex_core::player_prelude::{MediaID, MovieID, UserWatchState};
     use ferrex_player_ui::common::{
         focus::FocusMessage,
         input_focus::{Action, Placement},
+    };
+    use ferrex_player_ui::domains::ui::{
+        channels::authoring::personal::model::GlobalItem,
+        shell_ui::UiShellMessage, types::ViewState, windows::WindowKind,
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -748,7 +753,9 @@ fn native_media_keyboard_return_and_save_focus() {
 #[ignore = "requires the native WGPU renderer and isolated XDG directories"]
 fn native_media_pointer_return_at_depth() {
     use super::collection_save_tests::{Step, stage_live};
-    use crate::domains::ui::{shell_ui::UiShellMessage, types::ViewState};
+    use ferrex_player_ui::domains::ui::{
+        shell_ui::UiShellMessage, types::ViewState,
+    };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let temp = tempfile::tempdir().unwrap();

@@ -2,9 +2,9 @@
 
 use chrono::Utc;
 use ferrex_core::player_prelude::{User, UserPermissions};
-use ferrex_player::common::messages::DomainUpdateResult;
-use ferrex_player::state::State;
 use ferrex_player_auth::messages as auth_msgs;
+use ferrex_player_ui::common::messages::DomainUpdateResult;
+use ferrex_player_ui::state::State;
 use uuid::Uuid;
 
 fn make_user() -> User {
@@ -38,7 +38,7 @@ async fn login_success_emits_authentication_complete() {
     let perms = make_permissions(user.id);
 
     let result: DomainUpdateResult =
-        ferrex_player::domains::auth::update::update_auth(
+        ferrex_player_ui::domains::auth::update::update_auth(
             &mut state,
             auth_msgs::AuthMessage::LoginSuccess(user.clone(), perms.clone()),
         );
@@ -48,12 +48,12 @@ async fn login_success_emits_authentication_complete() {
     let mut has_auth_complete = false;
     for ev in &result.events {
         match ev {
-            ferrex_player::common::messages::CrossDomainEvent::UserAuthenticated(u, p) => {
+            ferrex_player_ui::common::messages::CrossDomainEvent::UserAuthenticated(u, p) => {
                 has_user_auth = true;
                 assert_eq!(u.id, user.id);
                 assert_eq!(p.user_id, perms.user_id);
             }
-            ferrex_player::common::messages::CrossDomainEvent::AuthenticationComplete => {
+            ferrex_player_ui::common::messages::CrossDomainEvent::AuthenticationComplete => {
                 has_auth_complete = true;
             }
             _ => {}
@@ -77,7 +77,7 @@ async fn watch_state_loaded_does_not_emit_authentication_complete() {
     state.domains.auth.state.is_authenticated = true;
 
     let result_ok: DomainUpdateResult =
-        ferrex_player::domains::auth::update::update_auth(
+        ferrex_player_ui::domains::auth::update::update_auth(
             &mut state,
             auth_msgs::AuthMessage::WatchStatusLoaded(Ok(
                 ferrex_core::player_prelude::UserWatchState::default(),
@@ -89,7 +89,7 @@ async fn watch_state_loaded_does_not_emit_authentication_complete() {
     );
 
     let result_err: DomainUpdateResult =
-        ferrex_player::domains::auth::update::update_auth(
+        ferrex_player_ui::domains::auth::update::update_auth(
             &mut state,
             auth_msgs::AuthMessage::WatchStatusLoaded(
                 Err("neterr".to_string()),
@@ -103,8 +103,8 @@ async fn watch_state_loaded_does_not_emit_authentication_complete() {
 
 #[tokio::test]
 async fn unconfirmed_logout_and_local_reset_invalidate_playback_and_auth_ui() {
-    use ferrex_player::common::messages::CrossDomainEvent;
     use ferrex_player_auth::types::AuthenticationFlow;
+    use ferrex_player_ui::common::messages::CrossDomainEvent;
     for message in [
         auth_msgs::AuthMessage::LogoutFailed(
             "Server sign-out unavailable".into(),
@@ -114,7 +114,7 @@ async fn unconfirmed_logout_and_local_reset_invalidate_playback_and_auth_ui() {
         let mut state = State::default();
         state.is_authenticated = true;
         state.domains.auth.state.is_authenticated = true;
-        let result = ferrex_player::domains::auth::update::update_auth(
+        let result = ferrex_player_ui::domains::auth::update::update_auth(
             &mut state, message,
         );
         assert!(!state.is_authenticated);

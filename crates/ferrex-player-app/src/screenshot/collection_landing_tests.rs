@@ -1,7 +1,12 @@
 //! Content-first collection revisit with production effects and retained drafts.
 use super::collection_save_tests::{Step, click_control, stage};
 use super::*;
-use crate::{
+use ferrex_core::api::types::collections::{
+    CollectionManualAddItem, CollectionMediaScope, ListCollectionsRequest,
+    ManualAddCollectionItemsRequest, UpdateCollectionRequest,
+};
+use ferrex_core::player_prelude::{MediaID, MovieLike};
+use ferrex_player_ui::{
     domains::ui::{
         collections::{self, CollectionsMessage},
         tabs::TabId,
@@ -9,11 +14,6 @@ use crate::{
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
-use ferrex_core::api::types::collections::{
-    CollectionManualAddItem, CollectionMediaScope, ListCollectionsRequest,
-    ManualAddCollectionItemsRequest, UpdateCollectionRequest,
-};
-use ferrex_core::player_prelude::{MediaID, MovieLike};
 use sha2::Digest;
 use std::sync::Arc;
 
@@ -102,8 +102,8 @@ fn native_collection_shared_library_read_and_return() {
         .map(|library| {
             (
                 library.id,
-                crate::infra::repository::CatalogueReceipt {
-                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                ferrex_player_repository::CatalogueReceipt {
+                    origin: ferrex_player_repository::CatalogueOrigin::Online,
                     authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
@@ -117,7 +117,7 @@ fn native_collection_shared_library_read_and_return() {
         .unwrap()
         .set_catalogue_receipts(receipts);
     assert!(
-        !crate::domains::ui::views::library::catalogue_cards(&state)
+        !ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
             .unwrap()
             .is_empty()
     );
@@ -125,7 +125,7 @@ fn native_collection_shared_library_read_and_return() {
     // Use the catalogue's grant for the summary probe. Curated titles
     // resolve locally and the two uncatalogued examples stay unavailable.
     api.set_home_rows_fixture(
-        crate::infra::testing::stubs::api::HomeRowsFixture {
+        ferrex_player_ui::infra::testing::stubs::api::HomeRowsFixture {
             stamp:
                 ferrex_core::api::types::catalog_indices::AllLibraryIndexStamp {
                     account_id: grant.account_id,
@@ -139,14 +139,15 @@ fn native_collection_shared_library_read_and_return() {
         },
     );
     state.api_service = api.clone();
-    let movie = crate::domains::ui::views::library::catalogue_cards(&state)
-        .unwrap()
-        .iter()
-        .find_map(|card| match card.media?.media_id {
-            MediaID::Movie(id) => Some(id),
-            _ => None,
-        })
-        .expect("curated movie fixture");
+    let movie =
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap()
+            .iter()
+            .find_map(|card| match card.media?.media_id {
+                MediaID::Movie(id) => Some(id),
+                _ => None,
+            })
+            .expect("curated movie fixture");
     let movie_title = state
         .domains
         .ui
@@ -183,7 +184,7 @@ fn native_collection_shared_library_read_and_return() {
         state,
         &[Step::Message(DomainMessage::Ui(
             UiShellMessage::SelectDestination(
-                crate::domains::ui::shell_ui::Destination::Home,
+                ferrex_player_ui::domains::ui::shell_ui::Destination::Home,
             )
             .into(),
         ))],
@@ -212,7 +213,7 @@ fn native_collection_shared_library_read_and_return() {
     // Reuse a second curated local movie plus the two deliberate missing-details
     // members. This visual run uses no network assets or live service.
     let additional_movie =
-        crate::domains::ui::views::library::catalogue_cards(&state)
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
             .unwrap()
             .iter()
             .find_map(|card| match card.media?.media_id {
@@ -263,7 +264,7 @@ fn native_collection_shared_library_read_and_return() {
             .len(),
         4
     );
-    use crate::domains::ui::collections::{
+    use ferrex_player_ui::domains::ui::collections::{
         commands::CollectionWorkspaceCommand as Command,
         model::CollectionViewOrder,
     };
@@ -453,20 +454,21 @@ fn native_collection_shared_library_read_and_return() {
     );
     // Extend only this final focus case with the remaining curated titles.
     // The target must be absent from the top-of-list virtual window.
-    let extra = crate::domains::ui::views::library::catalogue_cards(&state)
-        .unwrap()
-        .into_iter()
-        .filter_map(|card| {
-            let media = card.media?.media_id;
-            (media != MediaID::Movie(movie)
-                && media != MediaID::Movie(additional_movie))
-            .then_some(CollectionManualAddItem {
-                media_id: media,
-                title_override: Some(card.title),
-                position: None,
+    let extra =
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap()
+            .into_iter()
+            .filter_map(|card| {
+                let media = card.media?.media_id;
+                (media != MediaID::Movie(movie)
+                    && media != MediaID::Movie(additional_movie))
+                .then_some(CollectionManualAddItem {
+                    media_id: media,
+                    title_override: Some(card.title),
+                    position: None,
+                })
             })
-        })
-        .collect();
+            .collect();
     executor::block_on(api.manual_add_collection_items(
         collection,
         ManualAddCollectionItemsRequest {
@@ -493,10 +495,10 @@ fn native_collection_shared_library_read_and_return() {
         .get(8)
         .expect("enough curated members for off-screen focus")
         .clone();
-    use crate::domains::ui::views::library_surface::{
+    use ferrex_player_ui::domains::ui::views::library_surface::{
         self, SurfaceId, SurfaceState, ViewMode,
     };
-    let geometry = crate::domains::ui::views::collections::geometry(
+    let geometry = ferrex_player_ui::domains::ui::views::collections::geometry(
         &state,
         ViewMode::Wide,
     );
@@ -570,7 +572,7 @@ fn native_collection_shared_library_read_and_return() {
     // A settled, matching-content visual comparison is separate from the
     // missing-details and off-screen focus acceptance fixtures above.
     let comparison_members: std::collections::HashSet<_> =
-        crate::domains::ui::views::library::catalogue_cards(&state)
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
             .unwrap()
             .iter()
             .take(3)
@@ -609,14 +611,18 @@ fn native_collection_shared_library_read_and_return() {
         ("15-toolbar-large-text", size, 1.5),
     ] {
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state =
             stage(state, &[], &evidence.join(format!("{name}.png")), bounds);
         reachability.push(collection_toolbar_reachability(&state, bounds));
     }
     // The production refresh updates shared poster runtime scale as well.
     state.domains.ui.state.scaling_context.set_user_scale(1.0);
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     fs::write(
         evidence.join("toolbar-reachability.json"),
         serde_json::to_vec_pretty(&reachability).unwrap(),
@@ -641,7 +647,7 @@ fn collection_toolbar_reachability(
     );
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut controls = vec![];
     for (label, direct) in [
@@ -753,7 +759,7 @@ fn inspect_details_return_focus<
             state,
             state
                 .windows
-                .get(crate::domains::ui::windows::WindowKind::Main)
+                .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
                 .unwrap(),
         ),
         size,
@@ -794,7 +800,7 @@ fn inspect_details_return_focus<
     );
     assert_eq!(messages.len(), 1, "Enter must emit exactly one intent");
     assert!(
-        matches!(&messages[0], DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::MemberAction { collection_id, play: false, .. })) if *collection_id == collection),
+        matches!(&messages[0], DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::MemberAction { collection_id, play: false, .. })) if *collection_id == collection),
         "Enter must emit Details, never Play: {messages:?}"
     );
 }
@@ -809,10 +815,12 @@ fn offscreen_focus_stage(
     output: &Path,
     enter: bool,
 ) -> State {
-    state.windows = crate::domains::ui::windows::WindowManager::default();
-    let theme = crate::domains::ui::theme::MediaServerTheme::theme_for_state(
-        &state, None,
-    );
+    state.windows =
+        ferrex_player_ui::domains::ui::windows::WindowManager::default();
+    let theme =
+        ferrex_player_ui::domains::ui::theme::MediaServerTheme::theme_for_state(
+            &state, None,
+        );
     let retained = std::cell::RefCell::new(Some(state));
     let preset = iced::Preset::new("OffscreenCollectionFocus", move || {
         let state = retained.borrow_mut().take().unwrap();
@@ -900,7 +908,7 @@ fn native_collection_toolbar026_focus_reflow() {
         .unwrap()
         .detail_state(id)
     {
-        crate::domains::ui::tabs::CollectionDetailLoadState::Loaded(detail) => {
+        ferrex_player_ui::domains::ui::tabs::CollectionDetailLoadState::Loaded(detail) => {
             detail
         }
         other => panic!("detail: {other:?}"),
@@ -946,7 +954,7 @@ fn toolbar026_reflow_with_program<
     };
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut renderer = executor::block_on(<Pg::Renderer as Headless>::new(
         iced::Font::with_name("Inter"),
@@ -1068,7 +1076,7 @@ fn toolbar026_reflow_with_program<
             matches!(
                 &after[..],
                 [DomainMessage::Ui(
-                    crate::domains::ui::messages::UiMessage::Collections(
+                    ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                         CollectionsMessage::ToggleDetails(_)
                     )
                 )]
@@ -1083,7 +1091,7 @@ fn toolbar026_reflow_with_program<
                 }
                 _ => collections::state::CollectionToolbarPanel::More,
             };
-            matches!(&after[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::Open(panel),..}))] if *panel==expected)
+            matches!(&after[..],[DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::Open(panel),..}))] if *panel==expected)
         };
         let safe = safe_focus && safe_message;
         evidence.push(serde_json::json!({"target":target,"from":from,"to":to,"retained":retained,"before":before_text,"after":after_text,"safe":safe,"expected_focus":expected_id,"focused_after":format!("{:?}",focused.0)}));
@@ -1113,7 +1121,7 @@ fn toolbar026_reflow_with_program<
 fn native_collection_toolbar026_shared_focus_identity() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
-    use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+    use ferrex_player_ui::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
     use iced::advanced::renderer::Headless;
     use iced_test::{
         core::{clipboard, mouse},
@@ -1211,7 +1219,7 @@ fn native_collection_toolbar026_responsive_access() {
         .unwrap()
         .detail_state(id)
     {
-        crate::domains::ui::tabs::CollectionDetailLoadState::Loaded(detail) => {
+        ferrex_player_ui::domains::ui::tabs::CollectionDetailLoadState::Loaded(detail) => {
             detail
         }
         other => panic!("expected seeded detail: {other:?}"),
@@ -1239,7 +1247,9 @@ fn native_collection_toolbar026_responsive_access() {
     ];
     for (name, size, scale) in cases {
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state = stage(
             state,
             &[],
@@ -1254,7 +1264,7 @@ fn native_collection_toolbar026_responsive_access() {
         let program = app::application_with_presets(config.clone(), vec![]);
         let window = state
             .windows
-            .get(crate::domains::ui::windows::WindowKind::Main)
+            .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
             .unwrap();
         let mut ui = iced_test::Simulator::with_size(
             Program::settings(&program),
@@ -1265,10 +1275,12 @@ fn native_collection_toolbar026_responsive_access() {
             .unwrap();
         ui.typewrite("Copper");
         let messages: Vec<_> = ui.into_messages().collect();
-        assert!(messages.iter().any(|m|matches!(m,DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Workspace {command:collections::commands::CollectionWorkspaceCommand::Query(q),..})) if q=="Copper")));
+        assert!(messages.iter().any(|m|matches!(m,DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Workspace {command:collections::commands::CollectionWorkspaceCommand::Query(q),..})) if q=="Copper")));
         for message in messages {
             if let DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Collections(m),
+                ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
+                    m,
+                ),
             ) = message
             {
                 let _ = collections::update_collections_ui(&mut state, m);
@@ -1375,7 +1387,9 @@ fn native_collection_toolbar026_responsive_access() {
     );
     for (name, size, scale) in cases {
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state = stage(
             state,
             &[],
@@ -1466,7 +1480,7 @@ fn toolbar026_click(state: &mut State, size: Size, focus_id: &'static str) {
         );
         let window = state
             .windows
-            .get(crate::domains::ui::windows::WindowKind::Main)
+            .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
             .unwrap();
         let mut ui = iced_test::Simulator::with_size(
             Program::settings(&program),
@@ -1479,7 +1493,9 @@ fn toolbar026_click(state: &mut State, size: Size, focus_id: &'static str) {
     assert_eq!(messages.len(), 1, "{focus_id}: {messages:?}");
     for message in messages {
         if let DomainMessage::Ui(
-            crate::domains::ui::messages::UiMessage::Collections(message),
+            ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
+                message,
+            ),
         ) = message
         {
             let _ = collections::update_collections_ui(state, message);
@@ -1497,7 +1513,7 @@ fn toolbar026_probe(
     );
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut controls = vec![];
     let mut centers = vec![];
@@ -1547,17 +1563,17 @@ fn toolbar026_probe(
             if unknown {
                 assert!(messages.is_empty(), "Unknown must disable Cancel");
             } else {
-                assert!(matches!(&messages[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Workspace {command:collections::commands::CollectionWorkspaceCommand::CancelEdit,..}))]));
+                assert!(matches!(&messages[..],[DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Workspace {command:collections::commands::CollectionWorkspaceCommand::CancelEdit,..}))]));
             }
         }
         if key == "collection-toolbar-check" {
-            assert!(matches!(&messages[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::CheckOriginal,..}))]));
+            assert!(matches!(&messages[..],[DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::CheckOriginal,..}))]));
         }
         if key == "collection-toolbar-edit" {
             assert!(matches!(
                 &messages[..],
                 [DomainMessage::Ui(
-                    crate::domains::ui::messages::UiMessage::Collections(
+                    ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                         CollectionsMessage::LoadEditSnapshot(_)
                     )
                 )]
@@ -1569,7 +1585,7 @@ fn toolbar026_probe(
             assert!(matches!(
                 &messages[..],
                 [DomainMessage::Ui(
-                    crate::domains::ui::messages::UiMessage::Collections(
+                    ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                         CollectionsMessage::ChangeViewMode { .. }
                     )
                 )]
@@ -1580,7 +1596,7 @@ fn toolbar026_probe(
                 matches!(
                     &messages[..],
                     [DomainMessage::Ui(
-                        crate::domains::ui::messages::UiMessage::Collections(
+                        ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                             CollectionsMessage::SubmitEdits(_)
                         )
                     )]
@@ -1627,7 +1643,7 @@ fn toolbar026_popup_header(state: &State, size: Size, query: bool) {
     );
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut ui = iced_test::Simulator::with_size(
         Program::settings(&program),
@@ -1700,14 +1716,14 @@ fn toolbar026_popup_header(state: &State, size: Size, query: bool) {
         back_ui
             .click(iced::widget::Id::new("collection-toolbar-panel-back"))
             .unwrap();
-        assert!(matches!(&back_ui.into_messages().collect::<Vec<_>>()[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::Open(collections::state::CollectionToolbarPanel::Actions),..}))]));
+        assert!(matches!(&back_ui.into_messages().collect::<Vec<_>>()[..],[DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::Open(collections::state::CollectionToolbarPanel::Actions),..}))]));
     }
     ui.click(iced::widget::Id::new("collection-toolbar-panel-close"))
         .unwrap();
     assert!(matches!(
         &ui.into_messages().collect::<Vec<_>>()[..],
         [DomainMessage::Ui(
-            crate::domains::ui::messages::UiMessage::Collections(
+            ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                 CollectionsMessage::Toolbar {
                     action: collections::state::CollectionToolbarAction::Close,
                     ..
@@ -1724,7 +1740,7 @@ fn toolbar026_scroll_menu(state: &State, size: Size, output: &Path) {
     );
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut ui = iced_test::Simulator::with_size(
         Program::settings(&program),
@@ -1794,14 +1810,15 @@ fn toolbar026_scroll_menu(state: &State, size: Size, output: &Path) {
         .expect("scrolled action is visible");
     ui.point_at(visible.center());
     ui.simulate(iced_test::simulator::click());
-    let theme = crate::domains::ui::theme::MediaServerTheme::theme_for_state(
-        state, None,
-    );
+    let theme =
+        ferrex_player_ui::domains::ui::theme::MediaServerTheme::theme_for_state(
+            state, None,
+        );
     assert!(ui.snapshot(&theme).unwrap().matches_image(output).unwrap());
     assert!(ui.into_messages().any(|m| matches!(
         m,
         DomainMessage::Ui(
-            crate::domains::ui::messages::UiMessage::Collections(
+            ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                 CollectionsMessage::ToggleDetails(_)
             )
         )
@@ -1811,7 +1828,7 @@ fn toolbar026_scroll_menu(state: &State, size: Size, output: &Path) {
 fn toolbar026_client(
     state: &State,
 ) -> (
-    crate::infra::ApiClient,
+    ferrex_player_api::ApiClient,
     std::thread::JoinHandle<Vec<String>>,
 ) {
     use ferrex_core::player_prelude::AuthToken;
@@ -1851,7 +1868,7 @@ fn toolbar026_client(
         }
         requests
     });
-    let client = crate::infra::ApiClient::new(url);
+    let client = ferrex_player_api::ApiClient::new(url);
     executor::block_on(client.set_token(Some(AuthToken {
         access_token: "toolbar026-fixture".into(),
         refresh_token: "toolbar026-fixture".into(),
@@ -1931,7 +1948,7 @@ fn toolbar026_focus_with_program<
     .task;
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut ui = UserInterface::build(
         program.view(state, window),
@@ -1942,7 +1959,7 @@ fn toolbar026_focus_with_program<
     apply_native_operations!(open, ui);
     if panel == P::Query {
         let theme =
-            crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+            ferrex_player_ui::domains::ui::theme::MediaServerTheme::theme_for_state(
                 state, None,
             );
         ui.draw(
@@ -2041,7 +2058,7 @@ fn toolbar026_focus_with_program<
             assert!(matches!(
                 &navigation[..],
                 [DomainMessage::Ui(
-                    crate::domains::ui::messages::UiMessage::Collections(
+                    ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                         CollectionsMessage::Toolbar {
                             action: A::FocusNext(false),
                             ..
@@ -2060,7 +2077,7 @@ fn toolbar026_focus_with_program<
             .task;
             let window = state
                 .windows
-                .get(crate::domains::ui::windows::WindowKind::Main)
+                .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
                 .unwrap();
             ui = UserInterface::build(
                 program.view(state, window),
@@ -2083,7 +2100,7 @@ fn toolbar026_focus_with_program<
                         viewport.contains(center),
                         "Tab must reveal its action: {bounds:?} {viewport:?} {offset:?}"
                     );
-                    let theme=crate::domains::ui::theme::MediaServerTheme::theme_for_state(state,None);
+                    let theme=ferrex_player_ui::domains::ui::theme::MediaServerTheme::theme_for_state(state,None);
                     ui.draw(
                         &mut renderer,
                         &theme,
@@ -2141,7 +2158,7 @@ fn toolbar026_focus_with_program<
             .task;
             let window = state
                 .windows
-                .get(crate::domains::ui::windows::WindowKind::Main)
+                .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
                 .unwrap();
             ui = UserInterface::build(
                 program.view(state, window),
@@ -2167,7 +2184,7 @@ fn toolbar026_focus_with_program<
                 assert!(matches!(
                     &activation[..],
                     [DomainMessage::Ui(
-                        crate::domains::ui::messages::UiMessage::Collections(
+                        ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                             CollectionsMessage::Toolbar {
                                 action: A::Close,
                                 ..
@@ -2175,7 +2192,7 @@ fn toolbar026_focus_with_program<
                         )
                     )]
                 ));
-                let theme=crate::domains::ui::theme::MediaServerTheme::theme_for_state(state,None);
+                let theme=ferrex_player_ui::domains::ui::theme::MediaServerTheme::theme_for_state(state,None);
                 ui.draw(
                     &mut renderer,
                     &theme,
@@ -2216,7 +2233,7 @@ fn toolbar026_focus_with_program<
         let cache = ui.into_cache();
         let window = state
             .windows
-            .get(crate::domains::ui::windows::WindowKind::Main)
+            .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
             .unwrap();
         ui = UserInterface::build(
             program.view(state, window),
@@ -2237,7 +2254,7 @@ fn toolbar026_focus_with_program<
         matches!(
             &messages[..],
             [DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Collections(
+                ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                     CollectionsMessage::Toolbar {
                         action: A::Close,
                         ..
@@ -2258,7 +2275,7 @@ fn toolbar026_focus_with_program<
     .task;
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut ui = UserInterface::build(
         program.view(state, window),
@@ -2276,12 +2293,12 @@ fn toolbar026_focus_with_program<
         &mut messages,
     );
     assert!(
-        matches!(&messages[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:A::Open(p),..}))] if *p==expected_panel)
+        matches!(&messages[..],[DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:A::Open(p),..}))] if *p==expected_panel)
             || (panel == P::OriginalSave
                 && matches!(
                     &messages[..],
                     [DomainMessage::Ui(
-                        crate::domains::ui::messages::UiMessage::Collections(
+                        ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                             CollectionsMessage::Toolbar {
                                 action: A::CheckOriginal,
                                 ..
@@ -2294,7 +2311,7 @@ fn toolbar026_focus_with_program<
     drop(ui);
     for message in messages {
         if let DomainMessage::Ui(
-            crate::domains::ui::messages::UiMessage::Collections(m),
+            ferrex_player_ui::domains::ui::messages::UiMessage::Collections(m),
         ) = message
         {
             let _ = collections::update_collections_ui(state, m);
@@ -2307,13 +2324,13 @@ fn toolbar026_focus_with_program<
 #[test]
 #[ignore = "requires native renderer and isolated XDG directories"]
 fn native_collection_edit035_candidate_return_and_undo() {
-    use crate::domains::ui::views::library_surface::{
-        self, ItemKey, SurfaceId, ViewMode,
-    };
     use collections::{
         commands::CollectionWorkspaceCommand as C, model::CollectionViewOrder,
     };
     use ferrex_core::api::types::collection_authoring::*;
+    use ferrex_player_ui::domains::ui::views::library_surface::{
+        self, ItemKey, SurfaceId, ViewMode,
+    };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let output =
@@ -2337,7 +2354,7 @@ fn native_collection_edit035_candidate_return_and_undo() {
         .unwrap()
         .detail_state(id)
     {
-        crate::domains::ui::tabs::CollectionDetailLoadState::Loaded(d) => d,
+        ferrex_player_ui::domains::ui::tabs::CollectionDetailLoadState::Loaded(d) => d,
         _ => panic!("loaded detail"),
     };
     detail.summary.owner.owner_type =
@@ -2419,8 +2436,8 @@ fn native_collection_edit035_candidate_return_and_undo() {
         .map(|library| {
             (
                 library.id,
-                crate::infra::repository::CatalogueReceipt {
-                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                ferrex_player_repository::CatalogueReceipt {
+                    origin: ferrex_player_repository::CatalogueOrigin::Online,
                     authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
@@ -2434,7 +2451,8 @@ fn native_collection_edit035_candidate_return_and_undo() {
         .unwrap()
         .set_catalogue_receipts(receipts);
     let catalogue =
-        crate::domains::ui::views::library::catalogue_cards(&state).unwrap();
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap();
     let original = published.members[0].clone();
     let candidate_media = catalogue
         .iter()
@@ -2614,7 +2632,7 @@ fn native_collection_edit035_candidate_return_and_undo() {
 /// credentials, catalogue authority, qualified snapshots or Save completions.
 mod edit035_service {
     use super::*;
-    use crate::domains::ui::{
+    use ferrex_player_ui::domains::ui::{
         shell_ui::{Scope, UiShellMessage},
         views::library_surface::{self},
     };
@@ -2632,17 +2650,19 @@ mod edit035_service {
         match message {
             DomainMessage::ContentScoped { message, .. } => event(message),
             DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Shell(
+                ferrex_player_ui::domains::ui::messages::UiMessage::Shell(
                     UiShellMessage::NavigateBack,
                 ),
             ) => Some(json!({"kind":"native_back"})),
             DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Shell(
+                ferrex_player_ui::domains::ui::messages::UiMessage::Shell(
                     UiShellMessage::ViewCollection(id),
                 ),
             ) => Some(json!({"kind":"native_collection_entry","id":id})),
             DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Collections(m),
+                ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
+                    m,
+                ),
             ) => collection_event(m),
             _ => None,
         }
@@ -2722,7 +2742,7 @@ mod edit035_service {
                 "active_tab":format!("{:?}",state.tab_manager.active_tab_id()),
                 "history":format!("{:?}",state.domains.ui.state.navigation.view()),
                 "directory":{"scroll_y":directory_scroll,"query":null,"order":"server summary order","mode":"fixed collection cards","anchor":null,"focus":null,"limitation":"Directory has no query/sort/mode controls or retained anchor/focus identity; null is unavailable, not a verified widget focus."},
-                "retained_browse":{"query":crate::domains::ui::library_ui::browse_query_view(state),"search_draft":state.domains.search.state.query,"sort_by":format!("{:?}",state.domains.ui.state.sort_by),"sort_order":format!("{:?}",state.domains.ui.state.sort_order),"mode":surfaces.preferences.mode(library_surface::SurfaceId::Library(self.library)),"scroll_y":browse.map_or(0.0,|s|s.scroll_y),"anchor":browse.and_then(|s|s.anchor.as_ref()).map(|k|k.0.clone()),"focus":browse.and_then(|s|s.focused.as_ref()).map(|k|k.0.clone())}
+                "retained_browse":{"query":ferrex_player_ui::domains::ui::library_ui::browse_query_view(state),"search_draft":state.domains.search.state.query,"sort_by":format!("{:?}",state.domains.ui.state.sort_by),"sort_order":format!("{:?}",state.domains.ui.state.sort_order),"mode":surfaces.preferences.mode(library_surface::SurfaceId::Library(self.library)),"scroll_y":browse.map_or(0.0,|s|s.scroll_y),"anchor":browse.and_then(|s|s.anchor.as_ref()).map(|k|k.0.clone()),"focus":browse.and_then(|s|s.focused.as_ref()).map(|k|k.0.clone())}
             });
             let collection = match state.domains.ui.state.view {
                 ViewState::CollectionDetail { collection_id } => {
@@ -2738,9 +2758,11 @@ mod edit035_service {
                 serde_json::from_slice::<Value>(s.request_bytes()).unwrap()
             });
             let catalogue =
-                crate::domains::ui::views::library::catalogue_cards(state)
-                    .map_or(0, |v| v.len());
-            *self.latest.borrow_mut() = json!({"origin_context":origin_context,"directory":directory.map(|t|t.summaries.iter().map(|c|json!({"id":c.identity.id,"title":c.title})).collect::<Vec<_>>()),"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,crate::domains::auth::types::AuthenticationFlow::PreAuthLogin {..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id})),"libraries":state.domains.library.state.libraries.len(),"catalogue":catalogue,"collection":collection,"editing":w.is_some_and(|w|w.is_editing()),"loading":w.is_some_and(|w|w.edit_loading),"error":w.and_then(|w|w.error.as_ref()),"rows":rows,"original_request":request,"original_body":w.and_then(|w|w.original_save()).map(|s|String::from_utf8(s.request_bytes().to_vec()).expect("JSON request bytes")),"published":w.and_then(|w|w.published()).map(|p|json!({"revision":p.detail.summary.version.revision,"complete":p.complete,"members":p.members.iter().map(|m|m.media_id).collect::<Vec<_>>()}))});
+                ferrex_player_ui::domains::ui::views::library::catalogue_cards(
+                    state,
+                )
+                .map_or(0, |v| v.len());
+            *self.latest.borrow_mut() = json!({"origin_context":origin_context,"directory":directory.map(|t|t.summaries.iter().map(|c|json!({"id":c.identity.id,"title":c.title})).collect::<Vec<_>>()),"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin {..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id})),"libraries":state.domains.library.state.libraries.len(),"catalogue":catalogue,"collection":collection,"editing":w.is_some_and(|w|w.is_editing()),"loading":w.is_some_and(|w|w.edit_loading),"error":w.and_then(|w|w.error.as_ref()),"rows":rows,"original_request":request,"original_body":w.and_then(|w|w.original_save()).map(|s|String::from_utf8(s.request_bytes().to_vec()).expect("JSON request bytes")),"published":w.and_then(|w|w.published()).map(|p|json!({"revision":p.detail.summary.version.revision,"complete":p.complete,"members":p.members.iter().map(|m|m.media_id).collect::<Vec<_>>()}))});
         }
     }
     impl<P: Program<State = State, Message = DomainMessage, Theme = Theme>>
@@ -2990,11 +3012,9 @@ mod edit035_service {
     #[test]
     #[ignore = "requires root-reviewed continuation; committed Live is read-only and Manual gets one explicit Save"]
     fn native_collection_edit035_continue_after_live() {
-        use crate::domains::auth::{
-            manager::DeviceIdentity, messages::AuthMessage,
-        };
         use collections::commands::CollectionWorkspaceCommand as C;
         use ferrex_core::api::types::collections::CollectionId;
+        use ferrex_player_auth::{DeviceIdentity, messages::AuthMessage};
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _context = runtime.enter();
         let manifest_path = PathBuf::from(
@@ -3232,7 +3252,7 @@ mod edit035_service {
         emulator.update(
             &program,
             DomainMessage::Ui(
-                crate::domains::ui::window_ui::WindowUiMessage::WindowResized(
+                ferrex_player_ui::domains::ui::window_ui::WindowUiMessage::WindowResized(
                     size,
                 )
                 .into(),

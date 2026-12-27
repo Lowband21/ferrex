@@ -16,7 +16,7 @@ use crate::{
             windows::focus::SEARCH_WINDOW_INPUT_ID,
         },
     },
-    infra::{api_types::Media, repository::media_repo::MediaRepo},
+    infra::api_types::Media,
     testing::stage::Stage,
 };
 use ferrex_core::{
@@ -26,6 +26,7 @@ use ferrex_player_api::testing::{
     media_fixtures::movie_reference, stubs::api::edit_receipt,
 };
 use ferrex_player_kit::focus;
+use ferrex_player_repository::media_repo::MediaRepo;
 use iced::{
     Element, Rectangle, Size,
     advanced::widget::Operation,

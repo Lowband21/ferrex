@@ -222,10 +222,10 @@ fn normalize(p: &mut Preferences) {
 mod tests {
     use super::*;
     use crate::{
-        domains::settings::tuning::CACHES,
-        infra::{cache::PlayerDiskImageCache, units::ByteSize},
+        domains::settings::tuning::CACHES, infra::cache::PlayerDiskImageCache,
     };
     use ferrex_core::infra::cache::ImageCacheRoot;
+    use ferrex_player_foundation::units::ByteSize;
     use std::sync::Arc;
 
     #[tokio::test]

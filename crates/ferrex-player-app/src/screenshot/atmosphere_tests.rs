@@ -1,8 +1,8 @@
 //! Connected real-renderer gate: production flip, detail return and isolated Save.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
-    design_preview::{DesignPreviewConfig, boot},
+use crate::design_preview::{DesignPreviewConfig, boot};
+use ferrex_player_ui::{
     domains::ui::{collection_save::SavePhase, types::ViewState},
     infra::design_preview::{DesignPreviewMessage, atmosphere::Action},
 };

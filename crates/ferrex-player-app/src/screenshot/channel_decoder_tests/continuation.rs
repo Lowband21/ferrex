@@ -2,7 +2,7 @@
 //! Existing typed movie/episode identities resolve through production paths;
 //! these clips and lineup are not the five-item authored program or library video.
 use super::*;
-use crate::infra::services::api::ApiService;
+use ferrex_player_ui::infra::services::api::ApiService;
 use ferrex_core::{
     application::channels::{channel_content_hash, channel_lineup_hash},
     player_prelude::{EpisodeLike, Media, MovieLike},
@@ -95,7 +95,7 @@ fn exercise_channel_end(interrupted: bool) {
         .map(|e| (e.media_id, e.title.clone()))
         .collect();
     api.set_channel_acceptance_fixture(
-        crate::infra::testing::stubs::api::ChannelAcceptanceConfig {
+        ferrex_player_ui::infra::testing::stubs::api::ChannelAcceptanceConfig {
             owner_id,
             device_id: channels.device_id,
             accepted_preview: accepted.clone(),
@@ -501,7 +501,7 @@ fn exercise_channel_end(interrupted: bool) {
     );
     let layout = || {
         DomainMessage::Ui(
-            crate::domains::ui::shell_ui::UiShellMessage::ToggleInterfaceMode
+            ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::ToggleInterfaceMode
                 .into(),
         )
     };

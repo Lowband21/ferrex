@@ -1,7 +1,9 @@
 //! Native episode inspection and exact playback intent; media kickoff is withheld.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+use ferrex_model::{EpisodeID, MediaID};
+use ferrex_player_ui::{
     domains::{
         player::messages::PlayerMessage,
         ui::{
@@ -12,8 +14,6 @@ use crate::{
     },
     infra::testing::stubs::TestApiService,
 };
-use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
-use ferrex_model::{EpisodeID, MediaID};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize)]
@@ -191,7 +191,8 @@ fn playback_intent_stage(
     size: Size,
     observed: Arc<Mutex<WithheldPlayback>>,
 ) -> State {
-    state.windows = crate::domains::ui::windows::WindowManager::default();
+    state.windows =
+        ferrex_player_ui::domains::ui::windows::WindowManager::default();
     let retained = std::cell::RefCell::new(Some(state));
     let preset = iced::Preset::new("EpisodeIntentKickoffWithheld", move || {
         (retained.borrow_mut().take().unwrap(), iced::Task::none())
@@ -342,7 +343,7 @@ fn native_episode_inspection_and_bound_playback_intents() {
             ViewState::SeriesDetail { series_id: current } if current == series_id
         ));
         assert_eq!(
-            crate::domains::ui::shell_ui::navigation::selected_season(
+            ferrex_player_ui::domains::ui::shell_ui::navigation::selected_season(
                 state, series_id
             ),
             Some(season.id)
@@ -467,7 +468,9 @@ fn native_episode_inspection_and_bound_playback_intents() {
     state.domains.media.state.user_watch_state = Some(saved);
     let original_scaling = state.domains.ui.state.scaling_context;
     state.domains.ui.state.scaling_context.set_user_scale(1.5);
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     assert_eq!(
         state.domains.ui.state.scaled_layout.scale,
         state.domains.ui.state.scaling_context.effective_scale(),
@@ -525,7 +528,9 @@ fn native_episode_inspection_and_bound_playback_intents() {
     );
     // The production refresh also updates global poster runtime scale.
     state.domains.ui.state.scaling_context = original_scaling;
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     fs::write(evidence.join("proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "services": "isolated in-memory API and existing synthetic series/episode presets",
         "episode_id": id,

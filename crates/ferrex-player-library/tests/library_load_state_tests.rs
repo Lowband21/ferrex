@@ -5,13 +5,13 @@ use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use ferrex_player_library::{
     LibrariesLoadState, LibraryDomainState,
     messages::LibraryMessage,
-    repository::{Accessor, MediaRepo, ReadWrite},
     types::LibrariesBootstrapPayload,
     update::{LibraryUpdateContext, update_library},
     update_handlers::library_loaded::{
         LibrariesLoadedContext, handle_libraries_loaded,
     },
 };
+use ferrex_player_repository::{Accessor, MediaRepo, ReadWrite};
 use parking_lot::RwLock;
 use rkyv::{rancor::Error as RkyvError, util::AlignedVec};
 use std::{path::PathBuf, sync::Arc};

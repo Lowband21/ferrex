@@ -9,8 +9,6 @@
 pub mod messages;
 /// Repository snapshot DTOs used to hydrate cache/index state.
 pub mod repo_snapshot;
-/// Compatibility re-exports for the extracted repository crate.
-pub mod repository;
 /// Payloads that are loaded alongside the libraries.
 pub mod types;
 /// UI-agnostic library reducer logic.
@@ -24,7 +22,7 @@ use ferrex_core::player_prelude::{
 };
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_foundation::domain::DomainTask;
-use repository::accessor::{Accessor, ReadWrite};
+use ferrex_player_repository::accessor::{Accessor, ReadWrite};
 use std::{collections::HashMap, sync::Arc};
 #[cfg(feature = "demo")]
 use std::{collections::HashSet, path::PathBuf};
@@ -275,9 +273,11 @@ pub enum LibrariesLoadState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::{accessor::ReadWrite, media_repo::MediaRepo};
     use chrono::{Duration, Utc};
     use ferrex_core::player_prelude::ScanStageLatencySummary;
+    use ferrex_player_repository::{
+        accessor::ReadWrite, media_repo::MediaRepo,
+    };
     use parking_lot::RwLock;
     use std::sync::Arc;
 

@@ -1,9 +1,7 @@
 use iced::Task;
 
-use crate::{
-    domains::library::messages::LibraryMessage,
-    infra::api_types::DemoResetRequest, state::State,
-};
+use crate::{infra::api_types::DemoResetRequest, state::State};
+use ferrex_player_library::messages::LibraryMessage;
 
 pub fn handle_fetch_demo_status(state: &mut State) -> Task<LibraryMessage> {
     state.domains.library.state.demo_controls.is_loading = true;

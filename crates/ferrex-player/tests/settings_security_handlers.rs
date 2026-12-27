@@ -1,9 +1,9 @@
-use ferrex_player::common::messages::CrossDomainEvent;
-use ferrex_player::domains::auth::messages::commands::AuthCommand;
-use ferrex_player::domains::auth::security::secure_credential::SecureCredential;
-use ferrex_player::domains::settings::messages::SettingsMessage;
-use ferrex_player::domains::settings::update;
-use ferrex_player::state::State;
+use ferrex_player_auth::messages::commands::AuthCommand;
+use ferrex_player_auth::security::secure_credential::SecureCredential;
+use ferrex_player_settings::messages::SettingsMessage;
+use ferrex_player_ui::common::messages::CrossDomainEvent;
+use ferrex_player_ui::domains::settings::update;
+use ferrex_player_ui::state::State;
 
 #[tokio::test]
 async fn pin_set_and_change_emit_distinct_auth_commands() {

@@ -85,7 +85,7 @@ for crate in "${non_ui_crates[@]}"; do
   check_manifest \
     "$manifest" \
     "$app_layer_dependency_pattern" \
-    "$crate depends on the player facade/app/UI layer; lower crates must not depend upward"
+    "$crate depends on the player binary, app or UI layer; lower crates must not depend upward"
   check_sources \
     "$src_dir" \
     "$runtime_source_pattern" \
@@ -93,7 +93,7 @@ for crate in "${non_ui_crates[@]}"; do
   check_sources \
     "$src_dir" \
     "$app_layer_source_pattern" \
-    "$crate imports the player facade/app/UI layer; lower crates must not depend upward"
+    "$crate imports the player binary, app or UI layer; lower crates must not depend upward"
 done
 
 settings_manifest="$repo_root/crates/ferrex-player-settings/Cargo.toml"
@@ -109,7 +109,7 @@ check_manifest_with_allowlist \
 check_manifest \
   "$settings_manifest" \
   "$app_layer_dependency_pattern" \
-  "ferrex-player-settings depends on the player facade/app/UI layer; lower crates must not depend upward"
+  "ferrex-player-settings depends on the player binary, app or UI layer; lower crates must not depend upward"
 check_sources_with_allowlist \
   "$settings_src_dir" \
   "$runtime_source_pattern" \
@@ -118,7 +118,7 @@ check_sources_with_allowlist \
 check_sources \
   "$settings_src_dir" \
   "$app_layer_source_pattern" \
-  "ferrex-player-settings imports the player facade/app/UI layer; lower crates must not depend upward"
+  "ferrex-player-settings imports the player binary, app or UI layer; lower crates must not depend upward"
 
 check_manifest \
   "$repo_root/crates/ferrex-player-foundation/Cargo.toml" \

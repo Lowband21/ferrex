@@ -7,7 +7,6 @@
 mod acceptance;
 mod guide;
 use super::*;
-use crate::domains::ui::channels::ChannelDraft;
 pub(crate) use acceptance::acceptance_fixture;
 #[cfg(test)]
 pub(crate) use acceptance::{
@@ -18,6 +17,7 @@ use ferrex_core::api::types::channels::{
     ChannelPolicy, ChannelPreview, ChannelPreviewRequest, ChannelSession,
     ChannelSessionStatus, ChannelSource,
 };
+use ferrex_player_ui::domains::ui::channels::ChannelDraft;
 
 fn id(index: u128) -> Uuid {
     Uuid::from_u128(0x64910000000000000000000000000000 + index)
@@ -150,7 +150,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
     );
     if scenario == PlayerScenario::DesktopChannelsUpcoming {
         s.text_probe_fixture = true;
-        let api = crate::infra::preset_stubs::TestApiService::new(
+        let api = ferrex_player_ui::infra::preset_stubs::TestApiService::new(
             "http://127.0.0.1:9",
         );
         api.set_content_access_snapshot(

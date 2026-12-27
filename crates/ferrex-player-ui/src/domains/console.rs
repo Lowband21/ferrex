@@ -10,7 +10,7 @@ use crate::{
     connection,
     domains::{
         auth::types::AuthenticationFlow,
-        library::{messages::LibraryMessage, startup},
+        library::startup,
         ui::{shell_ui::UiShellMessage, types::ViewState},
     },
     infra::{panes, services::api::ApiService},
@@ -29,6 +29,7 @@ use ferrex_console::{
 };
 use ferrex_player_console::{Effect, Window};
 use ferrex_player_kit::{Kit, focus};
+use ferrex_player_library::messages::LibraryMessage;
 use iced::{
     Element, Subscription, Task,
     advanced::widget::operate,

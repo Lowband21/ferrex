@@ -5,16 +5,18 @@ use super::{
     collection_save_tests::{Step, stage},
     *,
 };
-use crate::domains::ui::{
+use ferrex_core::api::types::collection_authoring::*;
+use ferrex_core::{api::types::collections::*, player_prelude::AuthToken};
+use ferrex_player_api::ApiClient;
+use ferrex_player_ui::domains::ui::{
     collections::{self, CollectionsMessage as C, state::BrowseSavePhase},
     shell_ui::{Destination, Scope},
     tabs::{CollectionsTabState, TabId, TabState},
     types::ViewState,
 };
-use crate::infra::ApiClient;
-use crate::infra::{services::api::ApiService, testing::stubs::TestApiService};
-use ferrex_core::api::types::collection_authoring::*;
-use ferrex_core::{api::types::collections::*, player_prelude::AuthToken};
+use ferrex_player_ui::infra::{
+    services::api::ApiService, testing::stubs::TestApiService,
+};
 use serde_json::json;
 use std::{
     io::{Read, Write},
@@ -42,8 +44,8 @@ fn receipts(state: &mut State) {
         .map(|library| {
             (
                 library.id,
-                crate::infra::repository::CatalogueReceipt {
-                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                ferrex_player_repository::CatalogueReceipt {
+                    origin: ferrex_player_repository::CatalogueOrigin::Online,
                     authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
@@ -76,7 +78,7 @@ where
     .unwrap();
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let key = |named| {
         let key = iced::keyboard::Key::Named(named);
@@ -110,7 +112,7 @@ where
         matches!(
             messages.as_slice(),
             [DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Collections(
+                ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                     C::BrowseSaveFocusNext(false)
                 )
             )]
@@ -160,7 +162,7 @@ where
         matches!(
             messages.as_slice(),
             [DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Collections(
+                ferrex_player_ui::domains::ui::messages::UiMessage::Collections(
                     C::CancelBrowseSave
                 )
             )]
@@ -252,7 +254,8 @@ fn native_shared_card_and_full_shell_naming_materials() {
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let cards =
-        crate::domains::ui::views::library::catalogue_cards(&state).unwrap();
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap();
     let selected: Vec<_> = cards
         .into_iter()
         .filter(|card| {
@@ -359,7 +362,9 @@ fn native_shared_card_and_full_shell_naming_materials() {
         identities
     );
     state.domains.ui.state.scaling_context.set_user_scale(1.5);
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     state = stage(
         state,
         &[],
@@ -368,7 +373,9 @@ fn native_shared_card_and_full_shell_naming_materials() {
     );
     assert_eq!(state.domains.ui.state.size_provider.scale, 1.5);
     state.domains.ui.state.scaling_context.set_user_scale(1.0);
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     // Missing real fields stay absent; no new lookup or invented metadata.
     if let Ok(ferrex_core::player_prelude::Media::Movie(mut missing)) =
         state.domains.ui.state.repo_accessor.get(&movie)
@@ -596,7 +603,9 @@ fn native_shared_card_and_full_shell_naming_materials() {
         size,
     );
     state.domains.ui.state.scaling_context.set_user_scale(1.5);
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     state = stage(
         state,
         &[],

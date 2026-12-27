@@ -1,5 +1,6 @@
 //! Collection continuation composes below production navigation and Save.
-use crate::{
+use ferrex_model::MediaID;
+use ferrex_player_ui::{
     common::messages::{CrossDomainEvent, DomainMessage},
     domains::ui::{
         collection_save::{CollectionSaveMessage, SavePresence},
@@ -11,7 +12,6 @@ use crate::{
     infra::design_preview::{DesignPreviewMessage, collection_continuation::*},
     state::State,
 };
-use ferrex_model::MediaID;
 use iced::{
     Task,
     widget::{operation::scroll_to, scrollable::AbsoluteOffset},
@@ -29,7 +29,7 @@ fn session_mut(s: &mut State) -> Option<&mut Session> {
     s.design_preview.as_mut()?.continuation.as_mut()
 }
 fn account(state: &State) -> String {
-    use crate::domains::auth::types::AuthenticationFlow;
+    use ferrex_player_auth::types::AuthenticationFlow;
     let user = match &state.domains.auth.state.auth_flow {
         AuthenticationFlow::Authenticated { user, .. } => Some(user.id),
         _ => None,
@@ -59,7 +59,7 @@ fn capture(state: &State) -> BrowseContext {
     let (scroll, home_carousel) = match state.tab_manager.active_tab() {
         TabState::Collections(tab) => (
             if let ViewState::CollectionDetail { collection_id } = ui.view {
-                Some((crate::domains::ui::collections::collection_detail_scroll_id(collection_id),tab.detail_scroll.get(&collection_id).copied().unwrap_or(0.0)))
+                Some((ferrex_player_ui::domains::ui::collections::collection_detail_scroll_id(collection_id),tab.detail_scroll.get(&collection_id).copied().unwrap_or(0.0)))
             } else {
                 None
             },
@@ -437,7 +437,7 @@ fn update_scoped(
             else {
                 return Task::none();
             };
-            use crate::domains::ui::playback_ui::PlaybackMessage;
+            use ferrex_player_ui::domains::ui::playback_ui::PlaybackMessage;
             let action = match media {
                 MediaID::Movie(_) => PlaybackMessage::PlayMediaWithId(media),
                 MediaID::Series(id) => {
@@ -495,14 +495,14 @@ fn update_scoped(
             // Revisit through the existing account/generation-fenced reads;
             // never restore cached items from the captured browse origin.
             let detail =
-                crate::domains::ui::collections::start_collection_detail_load(
+                ferrex_player_ui::domains::ui::collections::start_collection_detail_load(
                     state, id,
                 );
             let items =
-                crate::domains::ui::collections::start_collection_items_load(
+                ferrex_player_ui::domains::ui::collections::start_collection_items_load(
                     state, id, None, false,
                 );
-            return Task::batch([restore_task,open,detail,items,crate::domains::ui::collections::restore_collection_detail_scroll(state,id)]);
+            return Task::batch([restore_task,open,detail,items,ferrex_player_ui::domains::ui::collections::restore_collection_detail_scroll(state,id)]);
         }
         Action::Resume | Action::Return => {
             let s = session_mut(state).unwrap();
@@ -558,7 +558,7 @@ fn update_scoped(
             let valid = if state.domains.search.state.presentation.is_open() {
                 state.domains.search.state.results.iter().any(|r| {
                     r.media_ref.as_ref().and_then(
-                        crate::domains::ui::collection_save::search_media_id,
+                        ferrex_player_ui::domains::ui::collection_save::search_media_id,
                     ) == Some(media)
                 })
             } else {
@@ -663,7 +663,7 @@ pub(crate) fn before_navigation(
             _ => None,
         };
         if let Some(media) = media {
-            crate::domains::ui::collections::remember_collection_member_focus(
+            ferrex_player_ui::domains::ui::collections::remember_collection_member_focus(
                 state,
                 collection_id,
                 media,
@@ -674,7 +674,7 @@ pub(crate) fn before_navigation(
         DomainMessage::Ui(UiMessage::CollectionSave(
             CollectionSaveMessage::Choose(_)
             | CollectionSaveMessage::Activate(
-                crate::domains::ui::collection_save::SaveActionKind::ChangeDestination,
+                ferrex_player_ui::domains::ui::collection_save::SaveActionKind::ChangeDestination,
             )
             | CollectionSaveMessage::Dismiss,
         )) => {
@@ -692,7 +692,7 @@ pub(crate) fn before_navigation(
             }
         }
         DomainMessage::Search(
-            crate::domains::search::SearchMessage::SelectCurrent,
+            ferrex_player_ui::domains::search::SearchMessage::SelectCurrent,
         ) if route == Route::ReferenceSearch
             && !state.domains.search.state.save_focused =>
         {
@@ -704,7 +704,7 @@ pub(crate) fn before_navigation(
                     .get_selected()
                     .and_then(|result| {
                         result.media_ref.as_ref().and_then(
-                        crate::domains::ui::collection_save::search_media_id,
+                        ferrex_player_ui::domains::ui::collection_save::search_media_id,
                     )
                     });
             let search = state.domains.search.state.clone();
@@ -715,10 +715,10 @@ pub(crate) fn before_navigation(
             }
         }
         DomainMessage::Search(
-            crate::domains::search::SearchMessage::SelectResult(media),
+            ferrex_player_ui::domains::search::SearchMessage::SelectResult(media),
         ) if route == Route::ReferenceSearch => {
             let selected =
-                crate::domains::ui::collection_save::search_media_id(media);
+                ferrex_player_ui::domains::ui::collection_save::search_media_id(media);
             let search = state.domains.search.state.clone();
             if let Some(context) = session_mut(state)?.reference_search.as_mut()
             {
@@ -742,7 +742,7 @@ pub(crate) fn before_navigation(
             if route == Route::ReferenceSearch =>
         {
             let selected =
-                crate::domains::ui::collection_save::search_media_id(media);
+                ferrex_player_ui::domains::ui::collection_save::search_media_id(media);
             let search = state.domains.search.state.clone();
             if let Some(context) = session_mut(state)?.reference_search.as_mut()
             {
@@ -766,11 +766,11 @@ pub(crate) fn before_navigation(
         }
         DomainMessage::Ui(UiMessage::CollectionSave(
             CollectionSaveMessage::Activate(
-                crate::domains::ui::collection_save::SaveActionKind::ViewCollection,
+                ferrex_player_ui::domains::ui::collection_save::SaveActionKind::ViewCollection,
             ),
         )) if state.domains.ui.state.collection_save.visible
             && state.domains.ui.state.collection_save.offers(
-                crate::domains::ui::collection_save::SaveActionKind::ViewCollection,
+                ferrex_player_ui::domains::ui::collection_save::SaveActionKind::ViewCollection,
             ) =>
         {
             let id = state
@@ -871,7 +871,7 @@ pub(crate) fn after_navigation(
         let save = &state.domains.ui.state.collection_save;
         let visible = save.visible;
         let next = save.offers(
-            crate::domains::ui::collection_save::SaveActionKind::NextPage,
+            ferrex_player_ui::domains::ui::collection_save::SaveActionKind::NextPage,
         );
         let projection = save.projection().filter(|p| {
             p.media == media && p.choosing && p.destination != Some(destination)
@@ -884,7 +884,7 @@ pub(crate) fn after_navigation(
                 session_mut(state).unwrap().review_save = None;
                 CollectionSaveMessage::Choose(destination)
             } else if next {
-                CollectionSaveMessage::Activate(crate::domains::ui::collection_save::SaveActionKind::NextPage)
+                CollectionSaveMessage::Activate(ferrex_player_ui::domains::ui::collection_save::SaveActionKind::NextPage)
             } else {
                 session_mut(state).unwrap().review_save = None;
                 return Task::none();
@@ -917,9 +917,9 @@ pub(crate) fn after_navigation(
                             state,
                         )
                     } else {
-                        crate::domains::ui::windows::focus::focus_active_search_input(state)
+                        ferrex_player_ui::domains::ui::windows::focus::focus_active_search_input(state)
                     };
-                    return Task::batch([scroll_to(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,AbsoluteOffset{x:0.0,y}),focus]);
+                    return Task::batch([scroll_to(ferrex_player_ui::domains::search::types::SEARCH_RESULTS_SCROLL_ID,AbsoluteOffset{x:0.0,y}),focus]);
                 }
             }
         }
@@ -928,7 +928,7 @@ pub(crate) fn after_navigation(
         if let ViewState::CollectionDetail { collection_id } =
             state.domains.ui.state.view
         {
-            return Task::batch([crate::domains::ui::collections::restore_collection_detail_scroll(state,collection_id),crate::domains::ui::collections::restore_collection_member_focus(state,collection_id)]);
+            return Task::batch([ferrex_player_ui::domains::ui::collections::restore_collection_detail_scroll(state,collection_id),ferrex_player_ui::domains::ui::collections::restore_collection_member_focus(state,collection_id)]);
         }
     }
     Task::none()
@@ -941,10 +941,6 @@ pub(crate) fn owns_keyboard(state: &State) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::search::{
-        SearchMessage, SearchResponse, types::SearchMediaTab,
-    };
-    use crate::domains::ui::shell_ui::navigation;
     use crate::{
         app::{
             AppConfig,
@@ -952,6 +948,10 @@ mod tests {
         },
         design_preview::{DesignPreviewConfig, boot_from_preset},
     };
+    use ferrex_player_ui::domains::search::{
+        SearchMessage, SearchResponse, types::SearchMediaTab,
+    };
+    use ferrex_player_ui::domains::ui::shell_ui::navigation;
     fn state() -> State {
         // Navigation and selection use the real catalog without the visual preview's local posters.
         let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
@@ -1036,7 +1036,7 @@ mod tests {
         let _ = update(&mut s, Action::Request(Operation::Append));
         let ticket = session(&s).unwrap().pending.clone().unwrap();
         s.api_service = std::sync::Arc::new(
-            crate::infra::testing::stubs::TestApiService::new(
+            ferrex_player_ui::infra::testing::stubs::TestApiService::new(
                 "http://127.0.0.1:9",
             ),
         );
@@ -1063,9 +1063,11 @@ mod tests {
         let media = s.domains.library.state.repo_accessor.get(&id).unwrap();
         s.domains.search.state.query = "Castle".into();
         s.domains.search.state.set_media_tab(SearchMediaTab::Series);
-        drop(crate::domains::ui::search_sessions::result_route(
-            &mut s, true,
-        ));
+        drop(
+            ferrex_player_ui::domains::ui::search_sessions::result_route(
+                &mut s, true,
+            ),
+        );
         s.domains.search.state.results = vec![SearchResponse {
             media_ref: Some(media.clone()),
             title: "Castle".into(),
@@ -1141,7 +1143,7 @@ mod tests {
         let _cx = rt.enter();
         let mut s = state();
         let destination = session(&s).unwrap().destination;
-        let _=crate::update::update(&mut s,DomainMessage::Ui(crate::domains::ui::collections::CollectionsMessage::DetailScrolled(destination,91.).into()));
+        let _=crate::update::update(&mut s,DomainMessage::Ui(ferrex_player_ui::domains::ui::collections::CollectionsMessage::DetailScrolled(destination,91.).into()));
         begin(&mut s);
         let pool = session(&s).unwrap().pool.clone();
         session_mut(&mut s).unwrap().focus = 3;
@@ -1161,7 +1163,7 @@ mod tests {
         assert_eq!(session(&s).unwrap().route, Route::Exploration);
         assert_eq!(session(&s).unwrap().focus, 3);
         assert_eq!(
-            crate::domains::ui::collections::collections_tab(&s)
+            ferrex_player_ui::domains::ui::collections::collections_tab(&s)
                 .unwrap()
                 .detail_scroll
                 .get(&destination),
@@ -1319,7 +1321,7 @@ mod tests {
         for message in [
             CollectionSaveMessage::Choose(destination),
             CollectionSaveMessage::Activate(
-                crate::domains::ui::collection_save::SaveActionKind::Submit,
+                ferrex_player_ui::domains::ui::collection_save::SaveActionKind::Submit,
             ),
         ] {
             let task = crate::update::update(
@@ -1339,7 +1341,7 @@ mod tests {
         );
         assert!(
             s.domains.ui.state.collection_save.offers(
-                crate::domains::ui::collection_save::SaveActionKind::Undo,
+                ferrex_player_ui::domains::ui::collection_save::SaveActionKind::Undo,
             )
         );
         let focus = session(&s).unwrap().focus;
@@ -1347,20 +1349,22 @@ mod tests {
             &mut s,
             DomainMessage::Ui(
                 CollectionSaveMessage::Activate(
-                    crate::domains::ui::collection_save::SaveActionKind::ViewCollection,
+                    ferrex_player_ui::domains::ui::collection_save::SaveActionKind::ViewCollection,
                 )
                 .into(),
             ),
         );
         assert_eq!(session(&s).unwrap().route, Route::Collection);
-        let tab = crate::domains::ui::collections::collections_tab(&s).unwrap();
+        let tab =
+            ferrex_player_ui::domains::ui::collections::collections_tab(&s)
+                .unwrap();
         assert!(matches!(
             tab.detail_state(destination),
-            crate::domains::ui::tabs::state::CollectionDetailLoadState::Loading
+            ferrex_player_ui::domains::ui::tabs::state::CollectionDetailLoadState::Loading
         ));
         assert!(matches!(
             tab.item_state(destination).load_state,
-            crate::domains::ui::tabs::state::CollectionItemsLoadState::Loading
+            ferrex_player_ui::domains::ui::tabs::state::CollectionItemsLoadState::Loading
         ));
         assert_eq!(
             s.domains.ui.state.collection_save.view.recent.len(),
@@ -1369,10 +1373,11 @@ mod tests {
         );
         assert!(!s.domains.ui.state.collection_save.visible);
         rt.block_on(complete(&mut s, task));
-        let items = &crate::domains::ui::collections::collections_tab(&s)
-            .unwrap()
-            .item_state(destination)
-            .items;
+        let items =
+            &ferrex_player_ui::domains::ui::collections::collections_tab(&s)
+                .unwrap()
+                .item_state(destination)
+                .items;
         assert_eq!(
             items.len(),
             3,

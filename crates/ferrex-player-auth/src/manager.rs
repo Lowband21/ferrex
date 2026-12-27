@@ -38,7 +38,7 @@ use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
 use ferrex_player_api::ApiClient;
 use ferrex_player_api::admin::AdminSession;
 
-pub use ferrex_player_api::auth::{
+use ferrex_player_api::auth::{
     AutoLoginScope, DeviceAuthStatus, DeviceLoginRequest,
     DeviceTrustPolicyResponse, PinLoginRequest, PinPolicyResponse,
     PlayerAuthResult, SetPinRequest,

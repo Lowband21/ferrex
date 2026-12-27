@@ -1,6 +1,6 @@
 //! Read-only real-service bootstrap probe. Root executes after source review.
 use super::*;
-use crate::domains::ui::{collections, shell_ui::UiShellMessage};
+use ferrex_player_ui::domains::ui::{collections, shell_ui::UiShellMessage};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::{cell::RefCell, rc::Rc};
@@ -12,7 +12,7 @@ struct Harness<P> {
 }
 impl<P> Harness<P> {
     fn observe(&self, state: &State, label: &str) {
-        let value = json!({"stage":label,"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,crate::domains::auth::types::AuthenticationFlow::PreAuthLogin{..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id,"policy_revision":g.policy_revision})),"libraries":state.domains.library.state.libraries.len(),"global_error":state.domains.ui.state.error_message,"monitor_denied":state.scan_monitor.denied,"monitor_error":state.scan_monitor.last_error,"scan_eligible":crate::domains::library::update_handlers::scan_monitor::eligible(state),"active_scans":state.domains.library.state.active_scans.len(),"active_tab":format!("{:?}",state.tab_manager.active_tab_id()),"collections":collections::collections_tab(state).map_or(0,|t|t.summaries.len())});
+        let value = json!({"stage":label,"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin{..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id,"policy_revision":g.policy_revision})),"libraries":state.domains.library.state.libraries.len(),"global_error":state.domains.ui.state.error_message,"monitor_denied":state.scan_monitor.denied,"monitor_error":state.scan_monitor.last_error,"scan_eligible":ferrex_player_ui::domains::library::update_handlers::scan_monitor::eligible(state),"active_scans":state.domains.library.state.active_scans.len(),"active_tab":format!("{:?}",state.tab_manager.active_tab_id()),"collections":collections::collections_tab(state).map_or(0,|t|t.summaries.len())});
         *self.latest.borrow_mut() = value.clone();
         self.events.borrow_mut().push(value);
         fs::write(
@@ -170,9 +170,7 @@ fn capture<
 #[test]
 #[ignore = "root-reviewed read-only035 service bootstrap; private credentials and isolated native XDG required"]
 fn native_restricted_bootstrap_has_no_scan_banner() {
-    use crate::domains::auth::{
-        manager::DeviceIdentity, messages::AuthMessage,
-    };
+    use ferrex_player_auth::{DeviceIdentity, messages::AuthMessage};
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let manifest_path = PathBuf::from(
@@ -281,7 +279,7 @@ fn native_restricted_bootstrap_has_no_scan_banner() {
     emulator.update(
         &program,
         DomainMessage::Ui(
-            crate::domains::ui::window_ui::WindowUiMessage::WindowResized(size)
+            ferrex_player_ui::domains::ui::window_ui::WindowUiMessage::WindowResized(size)
                 .into(),
         ),
     );
@@ -340,7 +338,7 @@ fn native_restricted_bootstrap_has_no_scan_banner() {
     };
     let before = completions();
     for _ in 0..3 {
-        emulator.update(&program,DomainMessage::Library(crate::domains::library::messages::LibraryMessage::FetchActiveScans));
+        emulator.update(&program,DomainMessage::Library(ferrex_player_library::messages::LibraryMessage::FetchActiveScans));
     }
     settle(&mut emulator, &program, &mut receiver, 300).unwrap();
     assert_eq!(before, completions());

@@ -2,7 +2,7 @@
 
 use iced::{Element, Theme};
 
-use crate::{common::messages::DomainMessage, state::State};
+use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
 /// Render the app shell for the given window.
 pub fn view(
@@ -13,7 +13,7 @@ pub fn view(
     if state.design_preview.is_some()
         && state
             .windows
-            .get(crate::domains::ui::windows::WindowKind::Main)
+            .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
             == Some(window_id)
     {
         crate::design_preview::view(state, content)

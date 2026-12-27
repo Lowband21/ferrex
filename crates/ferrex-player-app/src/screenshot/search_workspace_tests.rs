@@ -1,15 +1,15 @@
 //! Native result reachability, resize and caller-restoration gate.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::domains::search::{
-    SearchMessage, SearchPresentation, SearchResponse, types::SearchMediaTab,
-};
-use crate::domains::ui::{messages::UiMessage, types::ViewState};
-use crate::infra::api_types::Media;
 use ferrex_core::{
     api::types::semantic_discovery::*, query::types::SearchField,
 };
 use ferrex_model::{MediaID, MovieID};
+use ferrex_player_ui::domains::search::{
+    SearchMessage, SearchPresentation, SearchResponse, types::SearchMediaTab,
+};
+use ferrex_player_ui::domains::ui::{messages::UiMessage, types::ViewState};
+use ferrex_player_ui::infra::api_types::Media;
 
 fn fixture() -> State {
     search_fixture(SearchPresentation::Overlay)
@@ -60,13 +60,15 @@ fn search_fixture(presentation: SearchPresentation) -> State {
     if presentation == SearchPresentation::Page {
         // A desktop results page owns a navigation frame. Use the real
         // entry path so Back has a caller and a session to restore.
-        drop(crate::domains::ui::search_surface::open_overlay(
+        drop(ferrex_player_ui::domains::ui::search_surface::open_overlay(
             &mut state,
             Some(query.clone()),
         ));
-        drop(crate::domains::ui::search_sessions::result_route(
-            &mut state, true,
-        ));
+        drop(
+            ferrex_player_ui::domains::ui::search_sessions::result_route(
+                &mut state, true,
+            ),
+        );
     }
     let search = &mut state.domains.search.state;
     search.query = query;
@@ -81,8 +83,10 @@ fn assert_last_visible(state: &State, size: Size) {
     let mut simulator = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            state,
+        )
+        .unwrap(),
     );
     let last = state.domains.search.state.results.len() - 1;
     let target = simulator
@@ -158,7 +162,7 @@ fn native_search_match_sections() {
     assert_eq!(search.results[0].title, "Arrival");
     // Controlled evidence exercises the boundary and does not assert film credits.
     for (index, row) in search.results.iter_mut().enumerate() {
-        use crate::domains::search::presentation::{
+        use ferrex_player_ui::domains::search::presentation::{
             SearchMatchPresentation, SearchResultSection,
         };
         row.search_match = Some(SearchMatchPresentation {
@@ -181,7 +185,9 @@ fn native_search_match_sections() {
     ] {
         state.domains.search.state.reset_result_positions();
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state = stage(
             state,
             &[Step::Frames(4)],
@@ -193,7 +199,7 @@ fn native_search_match_sections() {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 size,
-                crate::domains::ui::views::components::view_search_overlay(
+                ferrex_player_ui::domains::ui::views::components::view_search_overlay(
                     &state,
                 )
                 .unwrap(),
@@ -201,7 +207,7 @@ fn native_search_match_sections() {
             ui.tap_key(iced::keyboard::key::Named::ArrowDown);
             for message in ui.into_messages() {
                 if let DomainMessage::Search(message) = message {
-                    drop(crate::domains::search::update::update(
+                    drop(ferrex_player_ui::domains::search::update::update(
                         &mut state, message,
                     ));
                 }
@@ -220,7 +226,9 @@ fn native_search_match_sections() {
         "Exact · Alternate title: Premier Contact".into();
     search.reset_result_positions();
     state.domains.ui.state.scaling_context.set_user_scale(1.);
-    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+        &mut state,
+    );
     stage(
         state,
         &[Step::Frames(4)],
@@ -256,7 +264,9 @@ fn native_search_material_variants() {
         ("4k", Size::new(3840., 2160.), 1.),
     ] {
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state = stage(
             state,
             &[Step::Frames(4)],
@@ -450,7 +460,7 @@ fn grouped_fixture() -> State {
 fn discovery_fixture() -> State {
     let mut state = fixture();
     state.domains.ui.state.search_sessions.workspace =
-        crate::domains::ui::search_sessions::Workspace::Builder;
+        ferrex_player_ui::domains::ui::search_sessions::Workspace::Builder;
     state
         .domains
         .search
@@ -510,7 +520,9 @@ fn discovery_fixture() -> State {
         model: NEMOTRON_MODEL.into(),
     };
     state.domains.search.state.results =
-        crate::domains::search::SearchService::discovery_results(&proposal);
+        ferrex_player_ui::domains::search::SearchService::discovery_results(
+            &proposal,
+        );
     state.domains.search.state.discovery = Some(proposal);
     state.domains.search.state.total_results = 2;
     state.domains.search.state.loaded_groups = 2;
@@ -571,7 +583,7 @@ fn native_discovery_eligibility() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         assert!(
@@ -611,7 +623,7 @@ fn native_discovery_eligibility() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         assert!(
@@ -801,7 +813,9 @@ fn terminal_failure_fixture() -> State {
 #[test]
 #[ignore = "native terminal discovery failure recovery composition"]
 fn native_discovery_terminal_failure_recovery() {
-    use crate::domains::ui::exploration::{self, Message as Explore};
+    use ferrex_player_ui::domains::ui::exploration::{
+        self, Message as Explore,
+    };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence =
@@ -824,7 +838,7 @@ fn native_discovery_terminal_failure_recovery() {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 size,
-                crate::domains::ui::views::components::view_search_overlay(
+                ferrex_player_ui::domains::ui::views::components::view_search_overlay(
                     &state,
                 )
                 .unwrap(),
@@ -883,7 +897,7 @@ fn native_discovery_terminal_failure_recovery() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         ui.point_at(iced::Point::new(size.width - 26., size.height * 0.7));
@@ -927,8 +941,10 @@ fn native_discovery_terminal_failure_recovery() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(646., 369.),
-        crate::domains::ui::views::components::view_search_overlay(&filtered)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &filtered,
+        )
+        .unwrap(),
     );
     assert!(
         ui.find(iced_test::selector::id("exploration-retry-failed"))
@@ -963,8 +979,10 @@ fn native_discovery_terminal_failure_recovery() {
     let mut empty_ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(924., 538.),
-        crate::domains::ui::views::components::view_search_overlay(&empty)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &empty,
+        )
+        .unwrap(),
     );
     assert!(
         empty_ui
@@ -989,7 +1007,9 @@ fn native_discovery_terminal_failure_recovery() {
 
 #[test]
 fn exploration_text_focus_keeps_query_editing_with_an_inspector_open() {
-    use crate::domains::ui::exploration::{self, Message as Explore};
+    use ferrex_player_ui::domains::ui::exploration::{
+        self, Message as Explore,
+    };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let mut state = reviewed_fixture();
@@ -998,11 +1018,13 @@ fn exploration_text_focus_keeps_query_editing_with_an_inspector_open() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(1620., 1080.),
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     ui.click(iced_test::selector::id(
-        crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+        ferrex_player_ui::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
     ))
     .unwrap();
     ui.typewrite("jk");
@@ -1024,7 +1046,9 @@ fn exploration_text_focus_keeps_query_editing_with_an_inspector_open() {
 #[test]
 #[ignore = "native reviewed discovery inspector and Save composition"]
 fn native_reviewed_discovery_controls() {
-    use crate::domains::ui::exploration::{self, Message as Explore};
+    use ferrex_player_ui::domains::ui::exploration::{
+        self, Message as Explore,
+    };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence =
@@ -1051,7 +1075,7 @@ fn native_reviewed_discovery_controls() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         ui.click(iced_test::selector::id(format!("exploration-keep:{first}")))
@@ -1094,7 +1118,7 @@ fn native_reviewed_discovery_controls() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         ui.click(iced_test::selector::id("exploration-preview"))
@@ -1167,8 +1191,10 @@ fn native_reviewed_discovery_controls() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     ui.click(iced_test::selector::id("exploration-create"))
         .unwrap();
@@ -1259,7 +1285,9 @@ fn native_advisory_citation_compatibility() {
         let identities: Vec<_> =
             proposal.choices.iter().map(|c| c.media_id).collect();
         state.domains.search.state.results =
-            crate::domains::search::SearchService::discovery_results(&proposal);
+            ferrex_player_ui::domains::search::SearchService::discovery_results(
+                &proposal,
+            );
         state.domains.search.state.discovery = Some(proposal);
         state.domains.search.state.total_results = 2;
         state.domains.search.state.loaded_groups = 2;
@@ -1276,7 +1304,7 @@ fn native_advisory_citation_compatibility() {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 size,
-                crate::domains::ui::views::components::view_search_overlay(
+                ferrex_player_ui::domains::ui::views::components::view_search_overlay(
                     &state,
                 )
                 .unwrap(),
@@ -1302,7 +1330,7 @@ fn native_advisory_citation_compatibility() {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 size,
-                crate::domains::ui::views::components::view_search_overlay(
+                ferrex_player_ui::domains::ui::views::components::view_search_overlay(
                     &state,
                 )
                 .unwrap(),
@@ -1328,7 +1356,7 @@ fn native_advisory_citation_compatibility() {
             assert!(messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::CardScrolled(k, y)) if k == &key && *y > 0.)));
             for message in messages {
                 if let DomainMessage::Search(message) = message {
-                    let _ = crate::domains::search::update::update(
+                    let _ = ferrex_player_ui::domains::search::update::update(
                         &mut state, message,
                     );
                 }
@@ -1343,7 +1371,7 @@ fn native_advisory_citation_compatibility() {
             let mut catalog = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 size,
-                crate::domains::ui::views::components::view_search_overlay(
+                ferrex_player_ui::domains::ui::views::components::view_search_overlay(
                     &state,
                 )
                 .unwrap(),
@@ -1361,7 +1389,7 @@ fn native_advisory_citation_compatibility() {
                 "the applied inner scroll must retain a readable catalog line"
             );
             drop(catalog);
-            let _ = crate::domains::search::update::update(
+            let _ = ferrex_player_ui::domains::search::update::update(
                 &mut state,
                 SearchMessage::ToggleExplanation(group.clone()),
             );
@@ -1436,7 +1464,7 @@ fn native_discovery_contract_versions() {
         text: "Its unresolved discoveries fit the mysterious side of this science-fiction evening.".into(),
     });
     state.domains.search.state.results =
-        crate::domains::search::SearchService::discovery_results(
+        ferrex_player_ui::domains::search::SearchService::discovery_results(
             state.domains.search.state.discovery.as_ref().unwrap(),
         );
     for (name, version, rationale_version) in [
@@ -1499,7 +1527,7 @@ fn native_discovery_contract_versions() {
                 proposal.choices[0].interpretation.clear();
             }
             state.domains.search.state.results =
-                crate::domains::search::SearchService::discovery_results(
+                ferrex_player_ui::domains::search::SearchService::discovery_results(
                     proposal,
                 );
             if name == "v5-catalog-fallback" {
@@ -1521,7 +1549,7 @@ fn native_discovery_contract_versions() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         assert_eq!(
@@ -1720,12 +1748,17 @@ fn native_search_media_tabs() {
         }
     };
     let api = std::sync::Arc::new(
-        crate::infra::preset_stubs::TestApiService::new("http://127.0.0.1:9"),
+        ferrex_player_ui::infra::preset_stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ),
     );
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_global_search_response(page(SearchMediaTab::Movies));
     state.domains.search.service = std::sync::Arc::new(
-        crate::domains::search::SearchService::new(Some(api.clone()), None),
+        ferrex_player_ui::domains::search::SearchService::new(
+            Some(api.clone()),
+            None,
+        ),
     );
     let size = Size::new(1620., 1080.);
     state = stage(
@@ -1752,7 +1785,7 @@ fn native_search_media_tabs() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         ui.tap_key(iced::keyboard::key::Named::ArrowDown);
@@ -1763,7 +1796,7 @@ fn native_search_media_tabs() {
         )));
         for message in messages {
             if let DomainMessage::Search(message) = message {
-                drop(crate::domains::search::update::update(
+                drop(ferrex_player_ui::domains::search::update::update(
                     &mut state, message,
                 ));
             }
@@ -1773,8 +1806,10 @@ fn native_search_media_tabs() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
     ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
@@ -1817,8 +1852,10 @@ fn native_search_media_tabs() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     assert!(
         ui.find(iced_test::selector::id("search-result:1"))
@@ -1887,7 +1924,9 @@ fn native_search_media_tabs() {
     ] {
         state.domains.search.state.reset_result_positions();
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state = stage(
             state,
             &[Step::Frames(4)],
@@ -1922,8 +1961,10 @@ fn native_search_grouped_cards() {
     let mut simulator = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let episode = simulator
         .find(iced_test::selector::id("search-result:2"))
@@ -1941,7 +1982,9 @@ fn native_search_grouped_cards() {
     assert!(!messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::ResultsScrolled(y) | SearchMessage::ResultsViewport { offset: y, .. }) if *y > 0.)));
     for message in messages {
         if let DomainMessage::Search(message) = message {
-            let _ = crate::domains::search::update::update(&mut state, message);
+            let _ = ferrex_player_ui::domains::search::update::update(
+                &mut state, message,
+            );
         }
     }
     // Selection must reveal the last episode inside both nested viewports.
@@ -1950,8 +1993,10 @@ fn native_search_grouped_cards() {
     let mut keyboard = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     keyboard.tap_key(iced::keyboard::key::Named::ArrowDown);
     let messages: Vec<_> = keyboard.into_messages().collect();
@@ -1961,7 +2006,9 @@ fn native_search_grouped_cards() {
     )));
     for message in messages {
         if let DomainMessage::Search(message) = message {
-            let _ = crate::domains::search::update::update(&mut state, message);
+            let _ = ferrex_player_ui::domains::search::update::update(
+                &mut state, message,
+            );
         }
     }
     assert_eq!(state.domains.search.state.selected_index, Some(9));
@@ -1974,8 +2021,10 @@ fn native_search_grouped_cards() {
     let mut simulator = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let last = simulator
         .find(iced_test::selector::id("search-result:9"))
@@ -2001,7 +2050,9 @@ fn native_search_grouped_cards() {
         ("horizontal", Size::new(1280., 700.), 1.),
     ] {
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state.domains.search.state.selected_index = Some(1);
         state.domains.search.state.card_scroll_offsets.clear();
         state = stage(
@@ -2043,7 +2094,7 @@ fn search_detail_hydrates_only_a_current_authorized_card() {
             .is_err()
     );
     let authority = state.content_access.take();
-    let _ = crate::domains::search::update::update(
+    let _ = ferrex_player_ui::domains::search::update::update(
         &mut state,
         SearchMessage::SelectResult(media.clone()),
     );
@@ -2061,7 +2112,7 @@ fn search_detail_hydrates_only_a_current_authorized_card() {
         SearchPresentation::Overlay
     );
     state.content_access = authority;
-    let _ = crate::domains::search::update::update(
+    let _ = ferrex_player_ui::domains::search::update::update(
         &mut state,
         SearchMessage::SelectResult(media),
     );
@@ -2076,9 +2127,9 @@ fn search_detail_hydrates_only_a_current_authorized_card() {
     );
     // Losing verified access must also clear the suspended Search caller.
     // Back cannot resurrect the hydrated card or its original result list.
-    let _ = crate::common::messages::cross_domain::handle_event(
+    let _ = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
-        crate::common::messages::CrossDomainEvent::UserLoggedOut,
+        ferrex_player_ui::common::messages::CrossDomainEvent::UserLoggedOut,
     );
     assert!(state.domains.search.state.results.is_empty());
     assert!(
@@ -2134,11 +2185,11 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
         ui.click(iced_test::selector::id(
-            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+            ferrex_player_ui::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
         ))
         .unwrap();
         ui.typewrite("jk");
@@ -2268,7 +2319,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
 
     // A separate builder workspace can receive a final choice without a card.
     state.domains.ui.state.search_sessions.workspace =
-        crate::domains::ui::search_sessions::Workspace::Builder;
+        ferrex_player_ui::domains::ui::search_sessions::Workspace::Builder;
     for row in &mut state.domains.search.state.results {
         row.discovery_interpretation = Some("A considered suggestion with room to inspect the complete explanation. This deliberately long interpretation must wrap naturally instead of being clipped by a fixed-height result widget.".repeat(2));
         row.discovery_facts =
@@ -2357,7 +2408,9 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         ("07-discover-4k", Size::new(3840.0, 2160.0), 1.0),
     ] {
         state.domains.ui.state.scaling_context.set_user_scale(scale);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
         state = stage(
             state,
             &[Step::Frames(12)],
@@ -2397,8 +2450,10 @@ fn inspect_why(
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let why = format!("search-why:{group}");
     if ui
@@ -2437,8 +2492,10 @@ fn inspect_why(
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let rationale = state
         .domains
@@ -2511,7 +2568,7 @@ fn inspect_why(
         // The inner scroll offset belongs to the widget tree. Rebuilding a
         // State-only stage resets it, so snapshot this exact interacted tree.
         let theme =
-            crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+            ferrex_player_ui::domains::ui::theme::MediaServerTheme::theme_for_state(
                 &state, None,
             );
         let catalog_path = path.with_file_name(format!(
@@ -2543,7 +2600,7 @@ fn inspect_review_reason(
     path: &Path,
     size: Size,
 ) -> State {
-    use crate::domains::ui::exploration::{
+    use ferrex_player_ui::domains::ui::exploration::{
         presentation::why, view::why as panel,
     };
     let retained = review_decisions(&state);
@@ -2552,8 +2609,10 @@ fn inspect_review_reason(
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let trigger = panel::trigger_id(&target);
     let button = ui.find(iced_test::selector::id(trigger.clone())).unwrap();
@@ -2582,8 +2641,10 @@ fn inspect_review_reason(
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let visible = ui
         .find(iced_test::selector::id(panel::panel_id(&target)))
@@ -2635,10 +2696,12 @@ fn review_decisions(state: &State) -> Vec<u8> {
 #[test]
 #[ignore = "native reliability interpretation, considered pool and exact review"]
 fn native_reliability_reviewed_membership() {
-    use crate::domains::ui::exploration::{self, Message as Explore};
     use ferrex_core::api::types::semantic_discovery::{
         DiscoveryComparisonProfile, DiscoveryComparisonRequest,
         DiscoveryComparisonResult, DiscoveryConsideredSort,
+    };
+    use ferrex_player_ui::domains::ui::exploration::{
+        self, Message as Explore,
     };
     use uuid::Uuid;
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -2861,7 +2924,7 @@ fn native_reliability_reviewed_membership() {
         total: 5,
     };
     state.domains.search.state.results =
-        crate::domains::search::SearchService::discovery_results(
+        ferrex_player_ui::domains::search::SearchService::discovery_results(
             current.record.proposal.as_ref().unwrap(),
         );
     state.domains.search.state.discovery = current.record.proposal.clone();
@@ -2932,8 +2995,10 @@ fn native_reliability_reviewed_membership() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let primary = ui
         .find(iced_test::selector::id("search-result:0"))
@@ -3003,8 +3068,10 @@ fn native_reliability_reviewed_membership() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     assert!(
         ui.find("Model estimate · 82% fit")
@@ -3122,8 +3189,10 @@ fn native_reliability_reviewed_membership() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     ui.click(iced_test::selector::id("exploration-create"))
         .unwrap();
@@ -3306,8 +3375,10 @@ fn native_reliability_reviewed_membership() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     assert!(
         ui.find(iced_test::selector::id("discovery-considered-pool"))
@@ -3429,8 +3500,10 @@ fn native_reliability_reviewed_membership() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap(),
     );
     let confidence = ui
         .find(iced_test::selector::id(format!(
@@ -3492,7 +3565,7 @@ fn native_reliability_reviewed_membership() {
 #[test]
 #[ignore = "requires native WGPU renderer and isolated XDG directories"]
 fn native_search_route_detail_back() {
-    use crate::domains::ui::search_sessions::{self, Route};
+    use ferrex_player_ui::domains::ui::search_sessions::{self, Route};
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence =
@@ -3582,7 +3655,7 @@ fn native_search_route_detail_back() {
 #[ignore = "native WGPU with isolated XDG and capture directories"]
 fn native_collection_builder_and_lookup_destinations() {
     use super::collection_save_tests::stage_live;
-    use crate::domains::ui::{
+    use ferrex_player_ui::domains::ui::{
         search_sessions::{Focus, Workspace},
         shell_ui::Destination,
     };
@@ -3617,7 +3690,8 @@ fn native_collection_builder_and_lookup_destinations() {
         }
         state.api_service = api.clone();
         if remote {
-            state.interface_mode = crate::state::InterfaceMode::TenFoot;
+            state.interface_mode =
+                ferrex_player_ui::state::InterfaceMode::TenFoot;
         }
         state = stage_live(
             state,

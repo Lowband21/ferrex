@@ -1,7 +1,7 @@
-//! Compatibility shim for the extracted `ferrex-player-library` data domain.
+//! Desktop library updates and Iced subscriptions.
 
-pub mod messages;
 pub mod startup;
+pub mod subscriptions;
 pub mod update;
 pub mod update_handlers;
 
@@ -9,7 +9,7 @@ pub mod update_handlers;
 pub use ferrex_player_library::DemoControlsState;
 pub use ferrex_player_library::{
     LibrariesLoadState, LibraryDomain, LibraryDomainState,
-    LibraryExternalEvent, repo_snapshot, repository, types,
+    LibraryExternalEvent, repo_snapshot, types,
 };
 
 impl LibraryExternalEvent for crate::common::messages::CrossDomainEvent {

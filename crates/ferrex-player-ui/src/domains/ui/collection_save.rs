@@ -1922,7 +1922,7 @@ mod tests {
         let library = libraries[0].id;
         if state.media_repo.read().is_none() {
             *state.media_repo.write() = Some(
-                crate::infra::repository::media_repo::MediaRepo::new(
+                ferrex_player_repository::media_repo::MediaRepo::new(
                     rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
                 )
                 .unwrap(),
@@ -2084,7 +2084,7 @@ mod tests {
         let libraries = api.fetch_libraries().await.unwrap();
         let library = libraries[0].id;
         *state.media_repo.write() = Some(
-            crate::infra::repository::media_repo::MediaRepo::new(
+            ferrex_player_repository::media_repo::MediaRepo::new(
                 rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
             )
             .unwrap(),

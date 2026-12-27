@@ -20,8 +20,8 @@ use crate::{
     state::State,
 };
 
-use super::messages::LibraryMessage;
 use crate::domains::auth::types::AuthenticationFlow;
+use ferrex_player_library::messages::LibraryMessage;
 use iced::Task;
 use std::{
     collections::{HashMap, HashSet},
@@ -1203,9 +1203,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn movie_additions_stream_then_batch_replacement_deduplicates() {
-        use crate::infra::{
-            api_types::LibraryType, repository::media_repo::MediaRepo,
-        };
+        use crate::infra::api_types::LibraryType;
+        use ferrex_player_repository::media_repo::MediaRepo;
 
         let mut state = State::new("http://localhost:3000".to_string());
         *state.media_repo.write() = Some(MediaRepo::new_empty());
@@ -1290,13 +1289,12 @@ mod tests {
             domains::ui::library_ui::{
                 LibraryUiMessage as L, query_state, update_library_ui,
             },
-            infra::{
-                api_types::LibraryType, repository::media_repo::MediaRepo,
-            },
+            infra::api_types::LibraryType,
         };
         use ferrex_player_api::{
             services::api::ApiService, testing::TestApiService,
         };
+        use ferrex_player_repository::media_repo::MediaRepo;
         use futures::StreamExt;
         let api =
             std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));

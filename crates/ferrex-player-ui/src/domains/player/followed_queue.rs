@@ -578,7 +578,7 @@ mod tests {
         );
         libraries[0].media = Some(vec![Media::Movie(Box::new(movie.clone()))]);
         let series_repo = state.media_repo.write().replace(
-            crate::infra::repository::media_repo::MediaRepo::new(
+            ferrex_player_repository::media_repo::MediaRepo::new(
                 rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
             )
             .unwrap(),

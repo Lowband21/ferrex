@@ -589,7 +589,7 @@
           playerCheckArgs = playerCommonArgs // {
             CARGO_PROFILE = "dev";
             CARGO_PROFILE_DEV_DEBUG = "0";
-            buildPhaseCargoCommand = "cargoWithProfile check --locked -p ferrex-player --lib --bins";
+            buildPhaseCargoCommand = "cargoWithProfile check --locked -p ferrex-player --bins";
             doCheck = false;
           };
           ferrexPlayerDefaultCheck = craneLibPlayer.mkCargoDerivation (playerCheckArgs // {

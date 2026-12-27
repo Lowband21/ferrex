@@ -1,14 +1,14 @@
 //! Retained production journey, with actual native keyboard and canonical isolated API.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
-    app::presets::collection_continuation as fixture,
+use crate::app::presets::collection_continuation as fixture;
+use ferrex_core::api::types::collections::ListCollectionItemsRequest;
+use ferrex_player_ui::{
     domains::ui::collection_save::{CollectionSaveFocus, SavePhase},
     infra::{
         design_preview::collection_continuation::*, services::api::ApiService,
     },
 };
-use ferrex_core::api::types::collections::ListCollectionItemsRequest;
 use uuid::Uuid;
 fn session(s: &State) -> &Session {
     s.design_preview
@@ -47,7 +47,7 @@ fn focused_bounds(s: &State, size: Size) -> serde_json::Value {
     );
     let window = s
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
@@ -163,13 +163,14 @@ fn native_accumulated_collection_scope_reference_and_exact_resume() {
     let (mut s, _) = crate::design_preview::boot(&config, &preview);
     let (_, api) = fixture::fixture(&config);
     s.api_service = api.clone();
-    s.domains.search.service =
-        std::sync::Arc::new(crate::domains::search::SearchService::new(
+    s.domains.search.service = std::sync::Arc::new(
+        ferrex_player_ui::domains::search::SearchService::new(
             Some(api.clone()),
             Some(std::sync::Arc::new(
                 s.domains.ui.state.repo_accessor.clone(),
             )),
-        ));
+        ),
+    );
     let size = Size::new(1440., 1000.);
     s = stage(
         s,
@@ -273,10 +274,9 @@ fn native_accumulated_collection_scope_reference_and_exact_resume() {
         .results
         .iter()
         .position(|r| {
-            r.media_ref
-                .as_ref()
-                .and_then(crate::domains::ui::collection_save::search_media_id)
-                == Some(castle)
+            r.media_ref.as_ref().and_then(
+                ferrex_player_ui::domains::ui::collection_save::search_media_id,
+            ) == Some(castle)
         })
         .expect(
             "production Search request must return canonical fixture Castle",
@@ -369,7 +369,7 @@ fn native_accumulated_collection_scope_reference_and_exact_resume() {
     );
     assert_eq!(session(&s).route, Route::Collection);
     assert_eq!(
-        crate::domains::ui::collections::collections_tab(&s)
+        ferrex_player_ui::domains::ui::collections::collections_tab(&s)
             .unwrap()
             .item_states
             .get(&destination)
@@ -576,10 +576,12 @@ fn native_collection_continuation_checkpoint_keyboard_reveal_and_no_alternative(
         })
         .collect::<Vec<_>>();
     let mut detail = runtime
-        .block_on(crate::domains::ui::collections::load_collection_detail(
-            api.clone(),
-            destination,
-        ))
+        .block_on(
+            ferrex_player_ui::domains::ui::collections::load_collection_detail(
+                api.clone(),
+                destination,
+            ),
+        )
         .unwrap();
     detail.summary.item_count = 5;
     detail.summary.materialization.item_count = 5;
@@ -644,22 +646,23 @@ fn native_preview_authority_blocks_missing_expired_and_wrong_account() {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
     let window = iced::window::Id::unique();
-    state
-        .windows
-        .set(crate::domains::ui::windows::WindowKind::Main, window);
+    state.windows.set(
+        ferrex_player_ui::domains::ui::windows::WindowKind::Main,
+        window,
+    );
     let original = state.content_access.clone().unwrap();
     for invalid in 0..4 {
         state.content_access = Some(original.clone());
         match invalid {
             1 => state.content_access = None,
-            2 => crate::infra::preset_stubs::api::edit_receipt(
+            2 => ferrex_player_ui::infra::preset_stubs::api::edit_receipt(
                 state.content_access.as_mut().unwrap(),
                 |a| {
                     a.expires_at =
                         chrono::Utc::now() - chrono::Duration::seconds(1)
                 },
             ),
-            3 => crate::infra::preset_stubs::api::edit_receipt(
+            3 => ferrex_player_ui::infra::preset_stubs::api::edit_receipt(
                 state.content_access.as_mut().unwrap(),
                 |a| a.account_id = Uuid::new_v4(),
             ),

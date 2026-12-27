@@ -1,12 +1,10 @@
 //! Single ordinary endpoint replacement, using the same State/service factory.
-use crate::{
-    common::messages::DomainMessage,
-    domains::{auth::storage::AuthStorage, settings::persistence},
-    state::State,
-};
+use ferrex_player_api::ApiClient;
+use ferrex_player_auth::storage::AuthStorage;
+use ferrex_player_ui::endpoint::{self, Message};
 use ferrex_player_ui::{
-    endpoint::{self, Message},
-    infra::ApiClient,
+    common::messages::DomainMessage, domains::settings::persistence,
+    state::State,
 };
 use iced::Task;
 
@@ -127,7 +125,7 @@ pub fn update_staged(
             }
             let original_endpoint = state.server_url.clone();
             let original_account = match &state.domains.auth.state.auth_flow {
-                crate::domains::auth::types::AuthenticationFlow::Authenticated { user, .. } => Some(user.id),
+                ferrex_player_auth::types::AuthenticationFlow::Authenticated { user, .. } => Some(user.id),
                 _ => None,
             };
             let retirement =
@@ -218,11 +216,12 @@ fn replace_endpoint(
     replacement.is_fullscreen = state.is_fullscreen;
     if let Some(main) = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
     {
-        replacement
-            .windows
-            .set(crate::domains::ui::windows::WindowKind::Main, main);
+        replacement.windows.set(
+            ferrex_player_ui::domains::ui::windows::WindowKind::Main,
+            main,
+        );
     }
     preserve_local_shell(state, &mut replacement);
     let mut history = std::mem::take(&mut state.endpoint);
@@ -235,7 +234,9 @@ fn replace_endpoint(
         retired,
     );
     state.endpoint = history;
-    crate::infra::service_registry::init_registry(state.image_service.clone());
+    ferrex_player_ui::infra::service_registry::init_registry(
+        state.image_service.clone(),
+    );
     // Another server ends the session and probes it; the same server starts
     // the session over from what is stored. Either way the new State's
     // login flow or sign-in follows from the lifecycle's next states.
@@ -267,16 +268,18 @@ pub fn preserve_local_shell(old: &mut State, replacement: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::messages::ContentTaskAuthority;
-    use crate::domains::auth::{
-        messages::AuthMessage,
-        types::{AuthenticationFlow, AuthenticationMode},
-    };
-    use crate::domains::ui::{types::ViewState, windows::WindowKind};
     use ferrex_core::{
         domain::content_access::ContentAccessSnapshot, player_prelude::User,
     };
+    use ferrex_player_auth::{
+        messages::AuthMessage,
+        types::{AuthenticationFlow, AuthenticationMode},
+    };
+    use ferrex_player_ui::common::messages::ContentTaskAuthority;
     use ferrex_player_ui::connection::{self, testing};
+    use ferrex_player_ui::domains::ui::{
+        types::ViewState, windows::WindowKind,
+    };
     use iced::futures::{FutureExt, StreamExt};
     use std::sync::{
         Arc,
@@ -289,7 +292,7 @@ mod tests {
     async fn endpoint_code_choice_requires_the_unchanged_draft_until_drain_begins()
      {
         isolated_root();
-        use ferrex_player_ui::domains::auth::messages::ServerRecoveryMessage as Edit;
+        use ferrex_player_auth::messages::ServerRecoveryMessage as Edit;
         use ferrex_player_ui::domains::auth::server_recovery as editor;
         let mut state = State::new("http://127.0.0.1:9".into());
         testing::signed_out(&mut state);
@@ -513,7 +516,7 @@ mod tests {
                 mode: AuthenticationMode::Online,
             };
         state.content_access =
-            Some(crate::infra::preset_stubs::api::access_receipt(
+            Some(ferrex_player_ui::infra::preset_stubs::api::access_receipt(
                 ContentAccessSnapshot {
                     account_id: owner,
                     server_id: Uuid::new_v4(),
@@ -814,7 +817,7 @@ mod tests {
         let auth_before = format!("{:?}", state.domains.auth.state.auth_flow);
         let library_before = format!("{:?}", state.domains.library.state);
         for message in [DomainMessage::Auth(AuthMessage::LogoutComplete),
-            DomainMessage::Library(crate::domains::library::messages::LibraryMessage::LibrariesLoaded(Err("stale-catalog".into())))] {
+            DomainMessage::Library(ferrex_player_library::messages::LibraryMessage::LibrariesLoaded(Err("stale-catalog".into())))] {
             let stale = DomainMessage::EndpointScoped { epoch, message: Box::new(message) };
             assert_eq!(crate::update::update(&mut state, stale).units(), 0);
         }
@@ -912,7 +915,7 @@ mod tests {
     #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and isolated XDG paths"]
     async fn endpoint_retarget_to_the_original_starts_the_session_over_on_the_new_services()
      {
-        use crate::domains::library::messages::LibraryMessage;
+        use ferrex_player_library::messages::LibraryMessage;
         isolated_root();
         let original = "http://127.0.0.1:9";
         for stored in [true, false] {

@@ -1,3 +1,8 @@
+//! Iced subscriptions for the library event streams.
+
+mod media_events_subscription;
+mod scan_subscription;
+
 use crate::common::messages::DomainMessage;
 use crate::state::State;
 use ferrex_player_library::messages::subscriptions::{
@@ -42,7 +47,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 .connection
                 .stream(crate::connection::Stream::MediaEvents)
                 .map_or_else(Subscription::none, |token| {
-                    super::media_events_subscription::media_events(
+                    media_events_subscription::media_events(
                         server_url,
                         api_service,
                         token,
@@ -57,7 +62,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 .connection
                 .stream(crate::connection::Stream::ScanProgress(scan_id))
                 .map_or_else(Subscription::none, |token| {
-                    super::scan_subscription::scan_progress(
+                    scan_subscription::scan_progress(
                         server_url,
                         api_service,
                         scan_id,

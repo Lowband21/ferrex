@@ -1,8 +1,8 @@
+use ferrex_player_library::messages::LibraryMessage;
 use iced::Task;
 
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
-    domains::library,
     infra::api_types::DemoResetRequest,
     state::State,
 };
@@ -35,7 +35,7 @@ pub fn handle_apply_sizing(state: &mut State) -> DomainUpdateResult {
             controls.error = None;
             controls.is_updating = true;
             DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                library::messages::LibraryMessage::ApplyDemoSizing(request),
+                LibraryMessage::ApplyDemoSizing(request),
             )))
         }
         Err(err) => {
@@ -61,7 +61,7 @@ pub fn handle_refresh_status(state: &mut State) -> DomainUpdateResult {
     controls.is_loading = true;
     controls.error = None;
     DomainUpdateResult::task(Task::done(DomainMessage::Library(
-        library::messages::LibraryMessage::FetchDemoStatus,
+        LibraryMessage::FetchDemoStatus,
     )))
 }
 

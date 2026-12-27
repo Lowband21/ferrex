@@ -1,9 +1,7 @@
 //! Settings management domain integration for the desktop player.
 //!
 //! Settings state, messages, section DTOs, and reducer source live in
-//! `ferrex-player-settings`. This module keeps the desktop app's task and
-//! cross-domain routing glue while preserving historical
-//! `ferrex_player::domains::settings::*` imports for UI code and tests.
+//! `ferrex-player-settings`. This module handles desktop tasks and cross-domain routing.
 
 pub mod messages;
 pub mod persistence;

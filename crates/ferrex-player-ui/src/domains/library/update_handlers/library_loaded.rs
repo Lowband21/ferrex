@@ -3,7 +3,6 @@ use crate::{
         auth::types::AuthenticationFlow,
         library::{
             LibrariesLoadState,
-            messages::LibraryMessage,
             repo_snapshot::{decode_repo_snapshot, encode_repo_snapshot},
             types::{
                 LibrariesBootstrapPayload, MovieBatchInstallCart,
@@ -17,9 +16,11 @@ use crate::{
             utils::bump_keep_alive,
         },
     },
-    infra::{repository::media_repo::MediaRepo, services::api::ApiService},
+    infra::services::api::ApiService,
     state::State,
 };
+use ferrex_player_library::messages::LibraryMessage;
+use ferrex_player_repository::media_repo::MediaRepo;
 
 use ferrex_core::player_prelude::{
     Library, LibraryId, MovieBatchFetchRequest, MovieBatchId,

@@ -1,12 +1,5 @@
-use crate::{
-    app::quit::intercept,
-    common::{
-        messages::DomainMessage,
-        quit::{Message, Stage},
-    },
-    domains::ui::windows::WindowKind,
-    state::State,
-};
+use crate::app::quit::intercept;
+use ferrex_player_ui::{common::{messages::DomainMessage, quit::{Message, Stage}}, domains::ui::windows::WindowKind, state::State};
 use ash::vk;
 use ferrex_player_mpv::{
     MpvFunctionTable, MpvSessionConfig, MpvVulkanRenderStartup,

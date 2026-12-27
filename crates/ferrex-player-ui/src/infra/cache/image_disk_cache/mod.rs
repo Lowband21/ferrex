@@ -10,9 +10,9 @@ use ferrex_core::{
     player_prelude::ImageRequest,
 };
 
-use crate::infra::units::ByteSize;
 use access_index::{AccessIndex, KeyDigest, write_snapshot_sync};
 use eviction::{EvictionReason, plan_evictions};
+use ferrex_player_foundation::units::ByteSize;
 use ferrex_player_metadata::constants::memory_usage;
 use stats::{PlayerDiskImageCacheStats, PlayerDiskImageCacheStatsSnapshot};
 
@@ -873,6 +873,7 @@ mod tests {
     };
     use ferrex_core::infra::cache::ImageCacheRoot;
     use ferrex_model::image::{ImageSize, PosterSize};
+    use ferrex_player_foundation::units::ByteSize;
     use tempfile::tempdir;
     use uuid::Uuid;
 
@@ -896,7 +897,7 @@ mod tests {
         let mut limits = PlayerDiskImageCacheLimits::defaults();
         limits.touch_interval = std::time::Duration::from_secs(0);
         limits.ttl = std::time::Duration::from_secs(365 * 24 * 60 * 60);
-        limits.max_bytes = crate::infra::units::ByteSize::from_bytes(0);
+        limits.max_bytes = ByteSize::from_bytes(0);
 
         let cache = PlayerDiskImageCache::try_new_for_root(
             root.clone(),
@@ -926,7 +927,7 @@ mod tests {
         drop(cache);
 
         let mut limits2 = limits.clone();
-        limits2.max_bytes = crate::infra::units::ByteSize::from_bytes(600);
+        limits2.max_bytes = ByteSize::from_bytes(600);
         let cache2 =
             PlayerDiskImageCache::try_new_for_root(root, limits2).unwrap();
 
@@ -991,7 +992,7 @@ mod tests {
         let mut limits = PlayerDiskImageCacheLimits::defaults();
         limits.touch_interval = std::time::Duration::from_secs(0);
         limits.ttl = std::time::Duration::from_secs(365 * 24 * 60 * 60);
-        limits.max_bytes = crate::infra::units::ByteSize::from_bytes(0);
+        limits.max_bytes = ByteSize::from_bytes(0);
         limits
     }
 
@@ -1014,7 +1015,7 @@ mod tests {
         let requests = seed_entries(&root, &limits, &[500, 700, 300]).await;
 
         let mut limits2 = limits.clone();
-        limits2.max_bytes = crate::infra::units::ByteSize::from_bytes(1000);
+        limits2.max_bytes = ByteSize::from_bytes(1000);
         let cache2 =
             PlayerDiskImageCache::try_new_for_root(root.clone(), limits2)
                 .unwrap();
@@ -1053,7 +1054,7 @@ mod tests {
         let requests = seed_entries(&root, &limits, &[500, 700]).await;
 
         let mut usual = limits.clone();
-        usual.max_bytes = crate::infra::units::ByteSize::from_bytes(600);
+        usual.max_bytes = ByteSize::from_bytes(600);
         let cache = PlayerDiskImageCache::try_new_for_root(root.clone(), usual)
             .unwrap();
         cache.set_limits(limits);
@@ -1095,7 +1096,7 @@ mod tests {
         // Pre-existing entries fit the cap exactly; a write after
         // construction pushes usage over it.
         let mut limits2 = limits.clone();
-        limits2.max_bytes = crate::infra::units::ByteSize::from_bytes(1000);
+        limits2.max_bytes = ByteSize::from_bytes(1000);
         let cache2 =
             PlayerDiskImageCache::try_new_for_root(root.clone(), limits2)
                 .unwrap();
@@ -1122,7 +1123,7 @@ mod tests {
 
         let mut limits = PlayerDiskImageCacheLimits::defaults();
         limits.touch_interval = std::time::Duration::from_secs(0);
-        limits.max_bytes = crate::infra::units::ByteSize::from_bytes(0);
+        limits.max_bytes = ByteSize::from_bytes(0);
         limits.ttl = std::time::Duration::from_millis(100);
 
         let cache = PlayerDiskImageCache::try_new_for_root(

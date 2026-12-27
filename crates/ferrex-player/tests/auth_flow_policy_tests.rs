@@ -1,15 +1,14 @@
-use ferrex_player::domains::auth::update::update_auth;
-use ferrex_player::domains::auth::update_handlers as auth_updates;
-use ferrex_player::infra::api_client::SetupStatus;
-use ferrex_player::state::State;
-use ferrex_player_auth::manager::{
-    DeviceAuthStatus, DeviceTrustPolicyResponse, PinPolicyResponse,
+use ferrex_player_api::auth::{
+    DeviceAuthStatus, DeviceTrustPolicyResponse, PinPolicyResponse, SetupStatus,
 };
 use ferrex_player_auth::messages::AuthMessage;
 use ferrex_player_auth::security::secure_credential::SecureCredential;
 use ferrex_player_auth::types::{
     AuthenticationFlow, CredentialType, SetupStep,
 };
+use ferrex_player_ui::domains::auth::update::update_auth;
+use ferrex_player_ui::domains::auth::update_handlers as auth_updates;
+use ferrex_player_ui::state::State;
 
 fn make_user(
     id: uuid::Uuid,
@@ -162,7 +161,7 @@ async fn setup_status_threads_configured_policy_into_first_run_pin_entry() {
 
     // The lifecycle's probe reads the status (D6) and, signed out, the
     // login flow finds no account to list.
-    ferrex_player::connection::testing::signed_out_with(&mut state, status);
+    ferrex_player_ui::connection::testing::signed_out_with(&mut state, status);
     let _ = update_auth(&mut state, AuthMessage::UsersLoaded(Ok(Vec::new())));
 
     assert_eq!(state.domains.auth.state.pin_policy.min_length, 5);
@@ -243,7 +242,7 @@ async fn password_login_with_remember_prompts_for_pin_setup() {
 
     let _ = auth_updates::handle_auth_flow_auth_result(
         &mut state,
-        Ok(ferrex_player_auth::PlayerAuthResult {
+        Ok(ferrex_player_api::auth::PlayerAuthResult {
             user: user.clone(),
             permissions: make_permissions(user.id),
             device_has_pin: false,
@@ -288,7 +287,7 @@ async fn pin_login_success_completes_without_reprompting_for_pin_setup() {
 
     let _ = auth_updates::handle_auth_flow_auth_result(
         &mut state,
-        Ok(ferrex_player_auth::PlayerAuthResult {
+        Ok(ferrex_player_api::auth::PlayerAuthResult {
             user: user.clone(),
             permissions: make_permissions(user.id),
             device_has_pin: true,
@@ -429,7 +428,7 @@ async fn pin_entry_can_fall_back_to_password_for_recovery() {
 
 #[tokio::test]
 async fn reset_local_auth_completion_reconciles_server_setup_state() {
-    use ferrex_player::connection::testing;
+    use ferrex_player_ui::connection::testing;
     let mut state = State::default();
     // Signed in to a server that was set up; Clear All Data then wiped it
     // with the local credentials. The reset ends the lifecycle's session,
@@ -468,8 +467,8 @@ fn account(username: &str) -> ferrex_player_auth::UserListItemDto {
 /// Signed in, then Clear All Data, whose probe the server answers at once:
 /// the lifecycle is signed out and the account list is being read.
 fn reset_until_the_accounts_are_read(state: &mut State) {
-    use ferrex_player::connection::presentation::connection_lifecycle::ConnectionState;
-    use ferrex_player::connection::testing;
+    use ferrex_player_ui::connection::presentation::connection_lifecycle::ConnectionState;
+    use ferrex_player_ui::connection::testing;
     testing::sign_in(state);
     let _ = update_auth(state, AuthMessage::ResetLocalAuthState);
     assert_eq!(testing::requested(state), Some("probe"));
@@ -556,7 +555,7 @@ async fn failed_remember_persistence_keeps_login_and_warns_without_pin_setup() {
     };
     let _ = auth_updates::handle_auth_flow_auth_result(
         &mut state,
-        Ok(ferrex_player_auth::PlayerAuthResult {
+        Ok(ferrex_player_api::auth::PlayerAuthResult {
             user: user.clone(),
             permissions: make_permissions(user.id),
             device_has_pin: false,
@@ -594,7 +593,7 @@ async fn sign_in_with_a_pin_does_not_complain_that_it_was_not_saved() {
         };
     let _ = auth_updates::handle_auth_flow_auth_result(
         &mut state,
-        Ok(ferrex_player_auth::PlayerAuthResult {
+        Ok(ferrex_player_api::auth::PlayerAuthResult {
             permissions: make_permissions(user.id),
             user,
             device_has_pin: true,

@@ -3,12 +3,14 @@
 //! and rail below it can be reached and left again.
 use super::collection_save_tests::{Step, stage_live};
 use super::*;
-use crate::common::focus::{SpatialAction, SpatialDirection};
-use crate::domains::ui::shell_ui::{UiShellMessage, tenfoot::Message};
-use crate::infra::design_preview::atmosphere::fixture_image;
 use ferrex_core::player_prelude::{
     BackdropSize, ImageRequest, ImageSize, Media, MediaID, PosterSize, Priority,
 };
+use ferrex_player_ui::common::focus::{SpatialAction, SpatialDirection};
+use ferrex_player_ui::domains::ui::shell_ui::{
+    UiShellMessage, tenfoot::Message,
+};
+use ferrex_player_ui::infra::design_preview::atmosphere::fixture_image;
 
 const SIZE: Size = Size::new(1920.0, 1080.0);
 
@@ -77,7 +79,7 @@ fn curated(state: &State, media: MediaID, title: &str) {
 
 /// The movie or series whose artwork the page draws.
 fn title(state: &State) -> MediaID {
-    use crate::domains::ui::types::ViewState;
+    use ferrex_player_ui::domains::ui::types::ViewState;
     match state.domains.ui.state.view {
         ViewState::MovieDetail { movie_id } => MediaID::Movie(movie_id),
         ViewState::SeriesDetail { series_id } => MediaID::Series(series_id),

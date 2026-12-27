@@ -1,5 +1,6 @@
 //! Preview controller; production navigation and Save remain their own authorities.
-use crate::{
+use ferrex_model::MediaID;
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::ui::{
         collection_save::{CollectionSaveMessage, SavePresence},
@@ -14,7 +15,6 @@ use crate::{
     },
     state::State,
 };
-use ferrex_model::MediaID;
 use iced::{
     Task,
     widget::{operation::scroll_to, scrollable::AbsoluteOffset},
@@ -30,7 +30,7 @@ fn session_mut(state: &mut State) -> Option<&mut Session> {
     state.design_preview.as_mut()?.pair.as_mut()
 }
 fn account(state: &State) -> String {
-    use crate::domains::auth::types::AuthenticationFlow;
+    use ferrex_player_auth::types::AuthenticationFlow;
     let user = match &state.domains.auth.state.auth_flow {
         AuthenticationFlow::Authenticated { user, .. } => Some(user.id),
         _ => None,
@@ -183,7 +183,7 @@ pub(crate) fn update(state: &mut State, action: Action) -> Task<DomainMessage> {
             return update(
                 state,
                 Action::Request(
-                    crate::infra::design_preview::pair::Operation::Initial,
+                    ferrex_player_ui::infra::design_preview::pair::Operation::Initial,
                 ),
             );
         }
@@ -453,11 +453,11 @@ pub(crate) fn owns_keyboard(state: &State) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::infra::testing::stubs::TestApiService;
     use crate::{
         app::{AppConfig, presets::PlayerScenario},
         design_preview::{DesignPreviewConfig, boot},
     };
+    use ferrex_player_ui::infra::testing::stubs::TestApiService;
     use std::{path::PathBuf, sync::Arc};
 
     pub(crate) fn fixture() -> (State, Arc<TestApiService>) {
@@ -498,7 +498,7 @@ pub(crate) mod tests {
         let _ = update(
             &mut state,
             Action::Request(
-                crate::infra::design_preview::pair::Operation::Left,
+                ferrex_player_ui::infra::design_preview::pair::Operation::Left,
             ),
         );
         assert!(session(&state).unwrap().pending.is_some());
@@ -517,7 +517,7 @@ pub(crate) mod tests {
         let _ = update(
             &mut state,
             Action::Request(
-                crate::infra::design_preview::pair::Operation::Left,
+                ferrex_player_ui::infra::design_preview::pair::Operation::Left,
             ),
         );
         let old = session(&state).unwrap().pending.clone().unwrap();
@@ -564,7 +564,7 @@ pub(crate) mod tests {
         let _ = update(
             &mut state,
             Action::Request(
-                crate::infra::design_preview::pair::Operation::Left,
+                ferrex_player_ui::infra::design_preview::pair::Operation::Left,
             ),
         );
         let old = session(&state).unwrap().pending.clone().unwrap();

@@ -225,7 +225,8 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (_, mut snapshot) = super::binding();
-    let fixture = crate::infra::testing::stubs::TestApiService::default();
+    let fixture =
+        ferrex_player_ui::infra::testing::stubs::TestApiService::default();
     let user = fixture.fetch_current_user().await.unwrap();
     snapshot.account_id = user.id;
     let binding = Binding::from_snapshot(url.clone(), &snapshot);
@@ -382,8 +383,7 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
             socket.write_all(reply.as_bytes()).await.unwrap();
         }
     });
-    let client =
-        Arc::new(crate::infra::api_client::ApiClient::new(url.clone()));
+    let client = Arc::new(ferrex_player_api::ApiClient::new(url.clone()));
     client
         .set_token(Some(ferrex_core::player_prelude::AuthToken {
             access_token: "native-loopback-only".into(),
@@ -397,16 +397,16 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
         .await;
     let mut state = State::new(url);
     state.api_service = Arc::new(
-        crate::infra::adapters::api_client_adapter::ApiClientAdapter::new(
+        ferrex_player_ui::infra::adapters::api_client_adapter::ApiClientAdapter::new(
             client,
         ),
     );
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
     state.domains.auth.state.auth_flow =
-        crate::domains::auth::types::AuthenticationFlow::Authenticated {
+        ferrex_player_auth::types::AuthenticationFlow::Authenticated {
             user,
-            mode: crate::domains::auth::types::AuthenticationMode::Online,
+            mode: ferrex_player_auth::types::AuthenticationMode::Online,
         };
     state.content_access = Some(ContentAccessSnapshot {
         account_id: binding.authority.owner_id,

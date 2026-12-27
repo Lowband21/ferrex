@@ -3,12 +3,12 @@ pub mod cross_domain;
 // Message types are now defined in their respective domains
 use crate::common::focus::FocusMessage;
 use crate::domains::auth;
-use crate::domains::library;
 use crate::domains::media;
 use crate::domains::metadata;
 use crate::domains::player;
 use crate::domains::settings;
 use crate::domains::ui;
+use ferrex_player_library::messages::LibraryMessage;
 
 use crate::domains::search;
 
@@ -107,7 +107,7 @@ pub enum DomainMessage {
     Auth(auth::messages::AuthMessage),
 
     /// Library management domain
-    Library(library::messages::LibraryMessage),
+    Library(LibraryMessage),
 
     /// Startup completions settle at their owner before payload authority checks.
     LibraryStartup(crate::domains::library::startup::Message),
@@ -156,8 +156,8 @@ impl From<auth::messages::AuthMessage> for DomainMessage {
     }
 }
 
-impl From<library::messages::LibraryMessage> for DomainMessage {
-    fn from(msg: library::messages::LibraryMessage) -> Self {
+impl From<LibraryMessage> for DomainMessage {
+    fn from(msg: LibraryMessage) -> Self {
         DomainMessage::Library(msg)
     }
 }

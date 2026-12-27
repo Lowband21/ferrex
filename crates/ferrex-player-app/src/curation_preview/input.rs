@@ -1,7 +1,7 @@
 //! Preview-only keyboard scope. Intercept before text input consumes Escape;
 //! all other events retain the production widgets' ordinary pointer behavior.
 use super::{Action, DomainMessage, FocusTarget, Surface, message, surface_id};
-use crate::infra::design_preview::curation::RevealGeometry;
+use ferrex_player_ui::infra::design_preview::curation::RevealGeometry;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
     widget::{Id, Operation, Tree, operation, tree},
@@ -204,7 +204,7 @@ impl Widget<DomainMessage, Theme, Renderer> for KeyboardScope<'_> {
             key_action(event, focused.focused, local.composing)
         {
             shell.publish(DomainMessage::DesignPreview(
-                crate::infra::design_preview::DesignPreviewMessage::Routed {
+                ferrex_player_ui::infra::design_preview::DesignPreviewMessage::Routed {
                     generation: self.generation,
                     message: Box::new(message(action)),
                 },

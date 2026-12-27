@@ -1,6 +1,6 @@
 //! Real production Search route, history actions, keyboard and modal isolation.
 use super::*;
-use crate::domains::ui::{
+use ferrex_player_ui::domains::ui::{
     messages::UiMessage,
     search_sessions::{
         self, Checkpoint, Focus, Message as Session, SearchCheckpoint,
@@ -353,8 +353,8 @@ fn native_search_history_entry_and_confirmation() {
     let cache = ui.into_cache();
     let _ = search_sessions::fresh(&mut state, None);
     state.domains.ui.state.size_provider =
-        crate::infra::design_tokens::SizeProvider::new(
-            crate::infra::design_tokens::ScalingContext::default()
+        ferrex_player_ui::infra::design_tokens::SizeProvider::new(
+            ferrex_player_ui::infra::design_tokens::ScalingContext::default()
                 .with_user_scale(1.5),
         );
     state.domains.ui.state.search_sessions.focused = Some(Focus::History);

@@ -4,7 +4,6 @@ use crate::domains::ui::views::grid::VirtualGridState;
 use crate::infra::api_types::{LibraryType, Media};
 // no poster-checking helpers needed; core compare_media handles poster-first
 use super::HomeFocusState;
-use crate::infra::repository::accessor::{Accessor, ReadOnly};
 use ferrex_core::{
     api::types::collections::{
         CollectionDetail, CollectionId, CollectionMaterializationStatus,
@@ -19,6 +18,7 @@ use ferrex_core::{
         compare_media,
     },
 };
+use ferrex_player_repository::accessor::{Accessor, ReadOnly};
 use iced::widget::Id;
 use std::collections::{HashMap, HashSet};
 use std::{cmp::Ordering, fmt};
@@ -127,9 +127,9 @@ mod tests {
     use super::LibraryTabState;
     use crate::domains::ui::views::grid::VirtualGridState;
     use crate::infra::api_types::LibraryType;
-    use crate::infra::repository::accessor::{Accessor, ReadOnly};
-    use crate::infra::repository::media_repo::MediaRepo;
     use ferrex_core::player_prelude::{LibraryId, SortBy, SortOrder};
+    use ferrex_player_repository::accessor::{Accessor, ReadOnly};
+    use ferrex_player_repository::media_repo::MediaRepo;
     use iced::widget::Id;
     use parking_lot::RwLock;
     use std::collections::HashMap;
@@ -342,7 +342,6 @@ mod tests {
 
     #[test]
     fn apply_sorted_positions_does_not_require_archived_media_slice() {
-        use crate::infra::repository::accessor::{Accessor, ReadWrite};
         use ferrex_core::player_prelude::{
             Library, LibraryType as ModelLibraryType, MediaID, MovieBatchId,
             MovieReference, MovieReferenceBatchResponse,
@@ -350,6 +349,7 @@ mod tests {
         use ferrex_model::MovieReferenceBatchSize;
         use ferrex_model::titles::MovieTitle;
         use ferrex_model::urls::MovieURL;
+        use ferrex_player_repository::accessor::{Accessor, ReadWrite};
         use rkyv::rancor::Error as RkyvError;
         use std::path::PathBuf;
 
@@ -497,12 +497,12 @@ mod tests {
     #[test]
     fn series_filter_positions_map_bundle_overlays_and_clear_restores_the_grid()
     {
-        use crate::infra::repository::accessor::{Accessor, ReadWrite};
         use ferrex_core::{
             api::types::library::SeriesBundleResponse,
             player_prelude::MediaIDLike,
         };
         use ferrex_model::{Series, SeriesID, details::EnhancedSeriesDetails};
+        use ferrex_player_repository::accessor::{Accessor, ReadWrite};
         use rkyv::rancor::Error as RkyvError;
         let library_id = LibraryId::new();
         let repo = Arc::new(RwLock::new(Some(MediaRepo::new_empty())));

@@ -5,7 +5,8 @@
 // One table converts every kind of number, those that need it not too.
 #![allow(clippy::unnecessary_cast)]
 
-use crate::infra::{runtime_config::RuntimeConfig, units::ByteSize};
+use crate::infra::runtime_config::RuntimeConfig;
+use ferrex_player_foundation::units::ByteSize;
 use std::ops::RangeInclusive;
 
 /// One such amount.

@@ -1,14 +1,14 @@
 //! Production Browse header and input checks over isolated catalogue data.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::domains::ui::{
-    library_ui::{LibraryUiMessage, all_libraries},
-    shell_ui::{Destination, UiShellMessage},
-    views::library_surface::ViewMode,
-};
 use ferrex_core::{
     api::types::{catalog_indices::*, collection_authoring::*},
     player_prelude::{MediaID, MovieID, SeriesID},
+};
+use ferrex_player_ui::domains::ui::{
+    library_ui::{LibraryUiMessage, all_libraries},
+    shell_ui::{Destination, UiShellMessage},
+    views::library_surface::ViewMode,
 };
 use iced::{
     Rectangle, Vector,
@@ -32,7 +32,9 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
         super::browse_performance_tests::fixture_counts(movies, series);
     let grant = state.content_access.clone().unwrap();
     let api = std::sync::Arc::new(
-        crate::infra::testing::stubs::TestApiService::new("http://127.0.0.1:9"),
+        ferrex_player_ui::infra::testing::stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ),
     );
     api.set_content_access_snapshot(Some(grant.snapshot().clone()));
     state.api_service = api.clone();
@@ -85,7 +87,10 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
     let ids = items.iter().map(|item| item.media_id).collect::<Vec<_>>();
     let request = all_libraries::pending_request(&state).unwrap();
     let authority =
-        crate::common::messages::ContentTaskAuthority::capture(&state).unwrap();
+        ferrex_player_ui::common::messages::ContentTaskAuthority::capture(
+            &state,
+        )
+        .unwrap();
     let stamp = AllLibraryIndexStamp {
         account_id: grant.account_id,
         server_id: grant.server_id,
@@ -365,7 +370,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     .unwrap();
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let size = Size::new(420., 900.);
     let mut ui = UserInterface::build(
@@ -471,7 +476,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     state = stage(
         state,
         &[
-            Step::Message(DomainMessage::Ui(LibraryUiMessage::SetViewMode(crate::domains::ui::views::library_surface::SurfaceId::BrowseAll, ViewMode::Wide).into())),
+            Step::Message(DomainMessage::Ui(LibraryUiMessage::SetViewMode(ferrex_player_ui::domains::ui::views::library_surface::SurfaceId::BrowseAll, ViewMode::Wide).into())),
             Step::Input("click (417,800)"),
         ],
         &output.join("08b-window-edge-scrollbar.png"),
@@ -479,7 +484,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     );
     let surfaces = &state.domains.ui.state.library_surfaces;
     let browse_all =
-        crate::domains::ui::views::library_surface::SurfaceId::BrowseAll;
+        ferrex_player_ui::domains::ui::views::library_surface::SurfaceId::BrowseAll;
     assert_eq!(surfaces.preferences.mode(browse_all), ViewMode::Wide);
     assert!(
         surfaces
@@ -499,7 +504,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         .find(|lib| lib.library_type == ferrex_model::LibraryType::Movies)
         .unwrap()
         .clone();
-    selected=stage(selected,&[Step::Message(DomainMessage::Ui(UiShellMessage::SelectDestination(Destination::Browse(library.id)).into())),Step::Message(DomainMessage::Ui(LibraryUiMessage::SetViewMode(crate::domains::ui::views::library_surface::SurfaceId::Library(library.id),ViewMode::Posters).into()))],&output.join("09-library-1440-posters.png"),Size::new(1440.,900.));
+    selected=stage(selected,&[Step::Message(DomainMessage::Ui(UiShellMessage::SelectDestination(Destination::Browse(library.id)).into())),Step::Message(DomainMessage::Ui(LibraryUiMessage::SetViewMode(ferrex_player_ui::domains::ui::views::library_surface::SurfaceId::Library(library.id),ViewMode::Posters).into()))],&output.join("09-library-1440-posters.png"),Size::new(1440.,900.));
     selected = stage(
         selected,
         &[],
@@ -507,7 +512,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         Size::new(880., 900.),
     );
     assert!(
-        matches!(selected.domains.ui.state.scope,crate::domains::ui::shell_ui::Scope::Library(id)if id==library.id)
+        matches!(selected.domains.ui.state.scope,ferrex_player_ui::domains::ui::shell_ui::Scope::Library(id)if id==library.id)
     );
     let other = selected
         .domains
@@ -528,7 +533,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     );
     assert_eq!(
         selected.domains.ui.state.scope,
-        crate::domains::ui::shell_ui::Scope::Library(other.id),
+        ferrex_player_ui::domains::ui::shell_ui::Scope::Library(other.id),
         "the header picker selects the authorized library"
     );
     selected = stage(
@@ -539,7 +544,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         &output.join("12-couch-browse.png"),
         Size::new(1600., 900.),
     );
-    selected = stage(selected, &[Step::Message(DomainMessage::Ui(crate::domains::ui::shell_ui::tenfoot::Message::ToggleBrowseLibraries.into()))], &output.join("13-couch-library-chooser.png"), Size::new(1600.,900.));
+    selected = stage(selected, &[Step::Message(DomainMessage::Ui(ferrex_player_ui::domains::ui::shell_ui::tenfoot::Message::ToggleBrowseLibraries.into()))], &output.join("13-couch-library-chooser.png"), Size::new(1600.,900.));
     assert!(
         selected
             .domains
@@ -551,8 +556,8 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     selected = stage(
         selected,
         &[Step::Message(DomainMessage::Ui(
-            crate::domains::ui::shell_ui::tenfoot::Message::Input(
-                crate::common::focus::SpatialAction::Back,
+            ferrex_player_ui::domains::ui::shell_ui::tenfoot::Message::Input(
+                ferrex_player_ui::common::focus::SpatialAction::Back,
             )
             .into(),
         ))],
@@ -569,7 +574,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     );
     assert_eq!(
         selected.domains.ui.state.scope,
-        crate::domains::ui::shell_ui::Scope::Library(other.id)
+        ferrex_player_ui::domains::ui::shell_ui::Scope::Library(other.id)
     );
     fs::write(output.join("verification.json"),serde_json::to_vec_pretty(&serde_json::json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),"verified":["authoritative All count projection","two-row desktop and compact Browse header captures","native popup Open filters and Apply","popup Escape","focused Save remains visible without horizontal scrolling","whole-window Tab and Shift-Tab enter and leave toolbar","window-edge scrollbar click","selected-library Posters and scoped header picker"],"limits":["isolated prepared server responses","real service/filter/Save journey belongs to integration owner","headless native input and renderer, not physical device acceptance"],"outer_scroll_x_at_focused_save":x,"focused_after_save_tab":format!("{next:?}")})).unwrap()).unwrap();
 }

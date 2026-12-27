@@ -5,11 +5,11 @@ pub mod endpoint;
 use iced::Task;
 use uuid::Uuid;
 
-use crate::common::messages::DomainMessage;
-use crate::domains::auth::{storage::AuthStorage, types::AuthenticationFlow};
-use crate::domains::settings::persistence;
-use crate::infra::service_registry::init_registry;
-use crate::state::{InterfaceMode, State};
+use ferrex_player_auth::{storage::AuthStorage, types::AuthenticationFlow};
+use ferrex_player_ui::common::messages::DomainMessage;
+use ferrex_player_ui::domains::settings::persistence;
+use ferrex_player_ui::infra::service_registry::init_registry;
+use ferrex_player_ui::state::{InterfaceMode, State};
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -156,7 +156,7 @@ fn first_server(given: Option<String>, store: Option<&AuthStorage>) -> String {
 }
 
 fn sanitize_server_url(input: &str) -> String {
-    crate::infra::ApiClient::normalize_profile(input)
+    ferrex_player_api::ApiClient::normalize_profile(input)
         .unwrap_or_else(|_| input.trim().to_owned())
 }
 
@@ -191,7 +191,7 @@ pub fn base_state(config: &AppConfig) -> State {
         if config.use_test_stubs() {
             None
         } else {
-            crate::infra::background::default_store_path()
+            ferrex_player_ui::infra::background::default_store_path()
         }
     }) {
         state.background.start(path);
@@ -232,9 +232,11 @@ pub fn base_state(config: &AppConfig) -> State {
 // The screenshot CLI is available without iced_tester. Never silently retain
 // real auth/API services when a preset explicitly requests service isolation.
 fn apply_test_stubs(state: &mut State) {
-    use crate::domains::search::SearchDomain;
-    use crate::infra::preset_stubs::{StubAuthService, TestApiService};
-    use crate::infra::services::auth::AuthService;
+    use ferrex_player_ui::domains::search::SearchDomain;
+    use ferrex_player_ui::infra::preset_stubs::{
+        StubAuthService, TestApiService,
+    };
+    use ferrex_player_ui::infra::services::auth::AuthService;
 
     let api_stub: Arc<TestApiService> =
         Arc::new(TestApiService::new(state.server_url.clone()));

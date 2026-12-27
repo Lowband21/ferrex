@@ -1,11 +1,11 @@
 //! Real channel view/effects with the production pure transition in an isolated API.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_core::api::types::channels::*;
+use ferrex_player_ui::{
     domains::ui::channels::ChannelsMessage,
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
-use ferrex_core::api::types::channels::*;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -71,7 +71,7 @@ fn native_tenfoot_upcoming_changes_preserve_the_current_title_and_saved_order()
             .order,
         ids
     );
-    use crate::common::focus::SpatialDirection::{Left, Right};
+    use ferrex_player_ui::common::focus::SpatialDirection::{Left, Right};
     state = stage_live(
         state,
         &[Step::move_focus(Left), I("type enter"), I("type enter")],

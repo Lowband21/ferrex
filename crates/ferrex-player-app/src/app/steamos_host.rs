@@ -9,12 +9,12 @@ use iced::{
 };
 
 use super::steamos_identity::Identity;
-use crate::domains::ui::{
+use ferrex_player_ui::domains::ui::{
     messages::UiMessage,
     shell_ui::{search_keyboard, tenfoot},
     views::tenfoot::access,
 };
-use crate::{
+use ferrex_player_ui::{
     common::{focus::SpatialAction, messages::DomainMessage},
     state::State,
 };
@@ -118,7 +118,10 @@ impl KeyboardRequest {
         // stock query returns no message for an absent target, which would
         // otherwise leave a request waiting forever after the first frame.
         iced::advanced::widget::operate(operation::scope(
-            crate::common::input_focus::scope_id(self.window, self.generation),
+            ferrex_player_ui::common::input_focus::scope_id(
+                self.window,
+                self.generation,
+            ),
             FieldFocused {
                 field: self.field.clone(),
                 focused: false,
@@ -209,7 +212,7 @@ impl Host {
         let gamepad = matches!(
             inner,
             DomainMessage::Ui(UiMessage::Shell(
-                crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+                ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::TenFoot(
                     tenfoot::Message::GamepadInput { .. }
                 )
             ))
@@ -225,7 +228,7 @@ impl Host {
         state: &State,
         message: &DomainMessage,
     ) -> Option<Task<Message>> {
-        use crate::{
+        use ferrex_player_ui::{
             common::messages::CrossDomainEvent,
             domains::player::messages::PlayerMessage,
         };
@@ -250,7 +253,7 @@ impl Host {
         }
         if !matches!(inner,
             DomainMessage::Player(PlayerMessage::ToggleFullscreen)
-            | DomainMessage::Ui(UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::ToggleFullscreen))
+            | DomainMessage::Ui(UiMessage::Shell(ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::ToggleFullscreen))
             | DomainMessage::Event(CrossDomainEvent::MediaToggleFullscreen
                 | CrossDomainEvent::SetWindowMode(window::Mode::Fullscreen)))
         {
@@ -276,7 +279,7 @@ impl Host {
         let DomainMessage::Ui(UiMessage::Shell(tenfoot_shell)) = message else {
             return None;
         };
-        let crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+        let ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::TenFoot(
             tenfoot::Message::GamepadInput {
                 window,
                 generation,
@@ -302,7 +305,10 @@ impl Host {
         }
         Some(
             iced::advanced::widget::operate(operation::scope(
-                crate::common::input_focus::scope_id(*window, *generation),
+                ferrex_player_ui::common::input_focus::scope_id(
+                    *window,
+                    *generation,
+                ),
                 FocusedField {
                     text_input: false,
                     focused: None,
@@ -373,7 +379,7 @@ impl Host {
             None
         };
         if let Some(field) = target {
-            crate::common::input_focus::synchronize(state);
+            ferrex_player_ui::common::input_focus::synchronize(state);
             tenfoot::synchronize_controller(state);
             tasks.push(self.request_keyboard(state, field));
         }
@@ -422,7 +428,7 @@ impl Host {
                         Ok(true) => {
                             return iced::Task::done(Message::Domain(
                                 DomainMessage::AppQuit(
-                                    crate::common::quit::Message::Request,
+                                    ferrex_player_ui::common::quit::Message::Request,
                                 ),
                             ));
                         }
@@ -432,7 +438,7 @@ impl Host {
                             );
                             return iced::Task::done(Message::Domain(
                                 DomainMessage::AppQuit(
-                                    crate::common::quit::Message::Request,
+                                    ferrex_player_ui::common::quit::Message::Request,
                                 ),
                             ));
                         }
@@ -526,7 +532,7 @@ mod tests {
     #[tokio::test]
     async fn gaming_fullscreen_intents_fit_native_viewport_without_setting_window_mode()
      {
-        use crate::{
+        use ferrex_player_ui::{
             common::messages::CrossDomainEvent,
             domains::player::messages::PlayerMessage,
         };
@@ -534,9 +540,10 @@ mod tests {
         use iced_runtime::{Action, task::into_stream};
         let mut state = Box::new(State::new("http://127.0.0.1:9".into()));
         let window = window::Id::unique();
-        state
-            .windows
-            .set(crate::domains::ui::windows::WindowKind::Main, window);
+        state.windows.set(
+            ferrex_player_ui::domains::ui::windows::WindowKind::Main,
+            window,
+        );
         let mut host = Host {
             identity: None,
             pending: None,
@@ -609,7 +616,7 @@ mod tests {
     fn native_keyboard_focus_probe_preserves_selection_and_refuses_retired_scenes()
      {
         let window = window::Id::unique();
-        let scope = crate::common::input_focus::scope_id(window, 3);
+        let scope = ferrex_player_ui::common::input_focus::scope_id(window, 3);
         let field = Id::from("native-keyboard-test");
         let mut view: Element<'_, (), iced::Theme, ()> = container(
             text_input("", "abcd").id(field.clone()).on_input(|_| ()),
@@ -627,7 +634,9 @@ mod tests {
         );
         for (generation, expected) in [(3, Some(field.clone())), (2, None)] {
             let mut probe = operation::scope(
-                crate::common::input_focus::scope_id(window, generation),
+                ferrex_player_ui::common::input_focus::scope_id(
+                    window, generation,
+                ),
                 FocusedField {
                     text_input: false,
                     focused: None,

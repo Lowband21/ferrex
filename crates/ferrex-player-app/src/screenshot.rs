@@ -74,12 +74,12 @@ use iced_test::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{
-    app::{
-        self,
-        bootstrap::AppConfig,
-        presets::{self, PlayerScenario},
-    },
+use crate::app::{
+    self,
+    bootstrap::AppConfig,
+    presets::{self, PlayerScenario},
+};
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::{
         settings::SettingsMessage,
@@ -1316,14 +1316,14 @@ pub enum ScreenshotError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::ui::windows::{WindowKind, WindowManager};
+    use ferrex_player_ui::domains::ui::windows::{WindowKind, WindowManager};
 
     /// Explicit native-renderer gate; absence of a GPU/CPU WGPU adapter fails
     /// this requested gate instead of silently passing a skipped capture.
     #[test]
     #[ignore = "requires WGPU renderer and isolated XDG directories"]
     fn design_preview_reload_changes_production_pixels_without_reboot() {
-        use crate::infra::design_preview::DesignPreviewMessage;
+        use ferrex_player_ui::infra::design_preview::DesignPreviewMessage;
         let temp = tempfile::tempdir().unwrap();
         let evidence = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
             .map(PathBuf::from)
@@ -1460,14 +1460,14 @@ mod tests {
             serde_json::to_vec_pretty(&metadata).unwrap(),
         )
         .unwrap();
-        crate::infra::design_preview::set_active(false);
-        crate::infra::theme::reset_accent();
-        crate::infra::shader_widgets::poster::set_text_scale(1.0);
-        crate::infra::shader_widgets::poster::set_hover_scale(
-            crate::infra::constants::layout::animation::HOVER_SCALE,
+        ferrex_player_ui::infra::design_preview::set_active(false);
+        ferrex_player_ui::infra::theme::reset_accent();
+        ferrex_player_ui::infra::shader_widgets::poster::set_text_scale(1.0);
+        ferrex_player_ui::infra::shader_widgets::poster::set_hover_scale(
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_SCALE,
         );
-        crate::infra::shader_widgets::poster::set_hover_transition_ms(
-            crate::infra::constants::layout::animation::HOVER_TRANSITION_MS,
+        ferrex_player_ui::infra::shader_widgets::poster::set_hover_transition_ms(
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_TRANSITION_MS,
         );
     }
 

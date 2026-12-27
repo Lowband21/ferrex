@@ -3,12 +3,12 @@
 use super::{
     MediaID, PlayerScenario, State, id, seed_episode_id, seed_series_id,
 };
-use crate::domains::ui::channels::authoring::personal::{
+use ferrex_player_ui::domains::ui::channels::authoring::personal::{
     guide::Facts, model::*,
 };
 
 pub(super) fn seed(state: &mut State, scenario: PlayerScenario) {
-    use crate::domains::ui::channels::{self, ChannelsMessage};
+    use ferrex_player_ui::domains::ui::channels::{self, ChannelsMessage};
     // Bind the preset through the normal directory entry point. Both
     // channel reads and a lineup editor need the same content grant.
     drop(channels::update(state, ChannelsMessage::PersonalDirectory));

@@ -1,11 +1,13 @@
 //! CPU construction/layout profile over authorized archived catalogue fixtures.
 //! No network, screenshot/GPU throughput, or physical input latency claims.
 use super::*;
-use crate::domains::ui::{shell_ui::Scope, types::ViewState, views::library};
-use crate::infra::repository::{CatalogueOrigin, CatalogueReceipt, MediaRepo};
 use ferrex_core::player_prelude::{
     Media, MediaID, MediaIDLike, MovieBatchId, MovieID,
     MovieReferenceBatchResponse, SeriesBundleResponse, SeriesID,
+};
+use ferrex_player_repository::{CatalogueOrigin, CatalogueReceipt, MediaRepo};
+use ferrex_player_ui::domains::ui::{
+    shell_ui::Scope, types::ViewState, views::library,
 };
 use iced::advanced::renderer::Headless;
 use iced_test::runtime::{UserInterface, user_interface};
@@ -182,7 +184,7 @@ pub(super) fn fixture_counts(movie_count: usize, series_count: usize) -> State {
     state.domains.ui.state.scope = Scope::BrowseAll;
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.library_surfaces.preferences.browse =
-        crate::domains::ui::views::library_surface::ViewMode::Posters;
+        ferrex_player_ui::domains::ui::views::library_surface::ViewMode::Posters;
     state
 }
 
@@ -238,13 +240,15 @@ fn combined_browse_catalogue_scale_profile() {
         // This is an explicit simulated server response, built once from the
         // declared fixture outside measured redraws. Production receives these
         // partitions through the approved server endpoint and never does this.
-        use crate::domains::ui::library_ui::all_libraries;
         use ferrex_core::api::types::catalog_indices::*;
+        use ferrex_player_ui::domains::ui::library_ui::all_libraries;
         drop(crate::update::update(&mut state, DomainMessage::NoOp));
         let request = all_libraries::pending_request(&state).unwrap();
         let authority =
-            crate::common::messages::ContentTaskAuthority::capture(&state)
-                .unwrap();
+            ferrex_player_ui::common::messages::ContentTaskAuthority::capture(
+                &state,
+            )
+            .unwrap();
         let grant = state.content_access.as_ref().unwrap();
         let items: Vec<_> = cards
             .iter()
@@ -355,14 +359,14 @@ fn combined_browse_catalogue_scale_profile() {
             // without scrolling. Alternate hover and viewport sizes; retain the
             // real native widget cache exactly as the runtime does.
             state.domains.ui.state.hovered_media_id = (i % 2 == 0).then(|| {
-                crate::infra::shader_widgets::poster::PosterInstanceKey::new(
+                ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey::new(
                     first, None,
                 )
             });
             drop(crate::update::update(
                 &mut state,
                 DomainMessage::Ui(
-                    crate::domains::ui::messages::UiMessage::FrameTick(
+                    ferrex_player_ui::domains::ui::messages::UiMessage::FrameTick(
                         Instant::now(),
                     ),
                 ),
@@ -377,7 +381,7 @@ fn combined_browse_catalogue_scale_profile() {
             timings.push(ms);
         }
         let id =
-            crate::domains::ui::views::library_surface::SurfaceId::BrowseAll;
+            ferrex_player_ui::domains::ui::views::library_surface::SurfaceId::BrowseAll;
         let mut scroll = vec![];
         for offset in [2500.0, 5000.0, 0.0] {
             state

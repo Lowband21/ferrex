@@ -4,9 +4,7 @@
 //! of the Ferrex player, including mock builders, assertion helpers, and
 //! async task execution utilities.
 
-pub mod state_traits;
-
-use ferrex_player::messages::DomainMessage;
+use ferrex_player_ui::common::messages::DomainMessage;
 use iced::Task;
 use std::sync::Arc;
 use tokio::sync::Mutex;

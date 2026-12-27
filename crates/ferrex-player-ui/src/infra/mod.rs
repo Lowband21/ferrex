@@ -3,7 +3,6 @@
 //! This module provides foundational services used across all domains
 
 pub mod adapters;
-pub mod api_client;
 pub mod api_types;
 pub mod background;
 pub mod cache;
@@ -16,7 +15,6 @@ pub mod render;
 pub mod runtime_config;
 pub mod shader_widgets;
 pub mod theme;
-pub mod units;
 
 // New profiling modules (feature-gated)
 #[cfg(any(
@@ -28,7 +26,6 @@ pub mod units;
 pub mod profiling;
 
 pub mod profiling_scopes;
-pub mod repository;
 pub mod service_registry;
 pub mod services;
 
@@ -41,7 +38,6 @@ pub mod preset_stubs;
 pub mod testing;
 
 // Re-export commonly used items
-pub use api_client::ApiClient;
 pub use api_types::*;
 pub use ferrex_player_api::content_access;
 

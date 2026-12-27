@@ -25,7 +25,7 @@ pub mod update;
 
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_foundation::domain::DomainTask;
-use ferrex_player_library::repository::{Accessor, ReadOnly};
+use ferrex_player_repository::{Accessor, ReadOnly};
 use std::sync::Arc;
 
 /// 10-foot keyboard types re-exported for UI crates.

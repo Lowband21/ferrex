@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use std::ops::Range;
 
 use super::{home, native_epoch::Epoch};
-use crate::{
+use ferrex_core::player_prelude::{LibraryId, MediaID};
+use ferrex_player_ui::{
     common::{input_focus, messages::ContentTaskAuthority},
     domains::ui::{
         tabs::{TabId, TabState},
@@ -20,7 +21,6 @@ use crate::{
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
 };
-use ferrex_core::player_prelude::{LibraryId, MediaID};
 use std::sync::Arc;
 
 pub(super) const FRESH: std::time::Duration =
@@ -76,8 +76,9 @@ impl Target {
         else {
             return Err("native witness Home tab missing".into());
         };
-        let snapshot = crate::domains::ui::home_rows::snapshot(state)
-            .ok_or("native witness Home missing")?;
+        let snapshot =
+            ferrex_player_ui::domains::ui::home_rows::snapshot(state)
+                .ok_or("native witness Home missing")?;
         let key = home::row();
         let row = snapshot
             .wire()
@@ -98,8 +99,9 @@ impl Target {
             .get(&key.carousel)
             .ok_or("native witness carousel missing")?;
         let layout = &state.domains.ui.state.scaled_layout;
-        let card =
-            crate::domains::ui::home_rows::card_geometry(state, row.kind);
+        let card = ferrex_player_ui::domains::ui::home_rows::card_geometry(
+            state, row.kind,
+        );
         let (width, height) = (card.card_width, card.card_height);
         if !close(width, vc.item_width) {
             return Err(
@@ -126,8 +128,8 @@ impl Target {
             spec,
             main,
             input_generation,
-            poster: crate::domains::ui::home_rows::poster_key(
-                crate::domains::ui::home_rows::visit(state),
+            poster: ferrex_player_ui::domains::ui::home_rows::poster_key(
+                ferrex_player_ui::domains::ui::home_rows::visit(state),
                 &occurrence,
             ),
             observation,

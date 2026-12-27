@@ -1,6 +1,6 @@
 //! Hash-bound real metadata/artwork, mapped to deliberately synthetic fixture IDs.
 use super::*;
-use crate::infra::{
+use ferrex_player_ui::infra::{
     design_preview::pair::{Connection, Session, Work},
     preset_stubs::TestApiService,
 };

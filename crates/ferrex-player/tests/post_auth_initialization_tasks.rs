@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use chrono::Utc;
 use ferrex_core::domain::users::user::UserPreferences;
 use ferrex_core::player_prelude::{User, UserPermissions};
-use ferrex_player::common::messages::{CrossDomainEvent, DomainMessage};
-use ferrex_player::domains::library::messages::LibraryMessage;
-use ferrex_player::state::State;
+use ferrex_player_library::messages::LibraryMessage;
+use ferrex_player_ui::common::messages::{CrossDomainEvent, DomainMessage};
+use ferrex_player_ui::state::State;
 use futures::StreamExt;
 
 #[tokio::test]
@@ -33,7 +33,7 @@ async fn user_authenticated_triggers_post_auth_library_initialization() {
         permission_details: None,
     };
 
-    let task = ferrex_player::common::messages::cross_domain::handle_event(
+    let task = ferrex_player_ui::common::messages::cross_domain::handle_event(
         &mut state,
         CrossDomainEvent::UserAuthenticated(user.clone(), permissions.clone()),
     );

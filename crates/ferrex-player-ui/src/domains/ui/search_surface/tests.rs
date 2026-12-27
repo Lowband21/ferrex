@@ -430,7 +430,7 @@ async fn fixture() -> (State, SeriesBundleResponse, Media) {
         |a| a.permitted_library_ids = vec![library],
     );
     *s.media_repo.write() = Some(
-        crate::infra::repository::media_repo::MediaRepo::new(
+        ferrex_player_repository::media_repo::MediaRepo::new(
             rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
         )
         .unwrap(),

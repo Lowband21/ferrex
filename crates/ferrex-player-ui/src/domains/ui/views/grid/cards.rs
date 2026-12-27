@@ -16,14 +16,12 @@ use crate::{
         },
         widgets::{image_for, image_for::ImageFor},
     },
-    infra::{
-        repository::MaybeYoked,
-        shader_widgets::poster::{
-            PosterFace, PosterInstanceKey, animation::AnimationBehavior,
-        },
+    infra::shader_widgets::poster::{
+        PosterFace, PosterInstanceKey, animation::AnimationBehavior,
     },
     state::State,
 };
+use ferrex_player_repository::MaybeYoked;
 
 use ferrex_core::player_prelude::{
     ImageSize, MediaID, MediaIDLike, MediaOps, MovieID, MovieLike, Priority,
@@ -191,7 +189,7 @@ pub fn movie_reference_card_with_layout<'a>(
 
     // Try from UI yoke cache first
     let uuid = movie_id.to_uuid();
-    let yoke_arc: Arc<crate::infra::repository::MovieYoke> =
+    let yoke_arc: Arc<ferrex_player_repository::MovieYoke> =
         match state.domains.ui.state.movie_yoke_cache.peek_ref(&uuid) {
             Some(arc) => arc.clone(),
             _ => {
@@ -390,7 +388,7 @@ pub fn series_reference_card_with_layout<'a>(
 
     // Try from UI yoke cache first
     let uuid = series_id.to_uuid();
-    let yoke_arc: Arc<crate::infra::repository::SeriesYoke> =
+    let yoke_arc: Arc<ferrex_player_repository::SeriesYoke> =
         match state.domains.ui.state.series_yoke_cache.peek_ref(&uuid) {
             Some(arc) => arc.clone(),
             _ => {

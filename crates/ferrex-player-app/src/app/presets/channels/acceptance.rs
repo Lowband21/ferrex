@@ -1,16 +1,16 @@
 //! Accepted APBio checkpoint; not a provider result or real media availability.
 use super::super::*;
-use crate::domains::ui::channels::ChannelDraft;
-use crate::infra::{
-    preset_stubs::{TestApiService, api::ChannelAcceptanceConfig},
-    services::api::ApiService,
-};
 use ferrex_core::api::types::collections::GetCollectionDetailRequest;
 use ferrex_core::{
     api::types::channels::*,
     application::channels::{
         channel_content_hash, channel_lineup_hash, new_channel_session,
     },
+};
+use ferrex_player_ui::domains::ui::channels::ChannelDraft;
+use ferrex_player_ui::infra::{
+    preset_stubs::{TestApiService, api::ChannelAcceptanceConfig},
+    services::api::ApiService,
 };
 
 const STORY: &str = include_str!(
@@ -80,14 +80,15 @@ pub(crate) fn acceptance_fixture_with_posters(
         .cloned()
         .expect("isolated fixture grant");
     grant.account_id = owner;
-    state.content_access =
-        Some(crate::infra::preset_stubs::api::access_receipt(grant));
+    state.content_access = Some(
+        ferrex_player_ui::infra::preset_stubs::api::access_receipt(grant),
+    );
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
         user,
         mode: AuthenticationMode::Online,
     };
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
-    crate::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
     // The collection seed belonged to the previous fixture account. Retain
     // its populated catalogue under the verified channel owner so the next
     // startup tick doesn't return the review to Home.

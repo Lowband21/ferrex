@@ -1,8 +1,8 @@
 //! Stateful native pair continuation, with production detail and Save effects.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
-    app::presets::pair::{collection_id, media_id},
+use crate::app::presets::pair::{collection_id, media_id};
+use ferrex_player_ui::{
     domains::ui::{
         collection_save::{SaveActionKind, SavePhase},
         tabs::{TabId, TabState},
@@ -44,7 +44,7 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
     use Step::Input as I;
     state = stage(state, &[], &evidence.join("01-existing-browse.png"), size);
     state = stage(state, &[
-        Step::Message(DomainMessage::Ui(crate::domains::ui::interaction_ui::InteractionMessage::HomeFocusNext.into())),
+        Step::Message(DomainMessage::Ui(ferrex_player_ui::domains::ui::interaction_ui::InteractionMessage::HomeFocusNext.into())),
         Step::Frames(20),
     ], &evidence.join("01b-browse-position.png"), size);
     let initial_tab = state.tab_manager.active_tab_id();

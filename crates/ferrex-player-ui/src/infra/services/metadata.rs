@@ -3,12 +3,12 @@
 //! Provides abstraction over metadata fetching operations,
 //! replacing direct TMDB API access per RUS-136.
 
-use crate::infra::repository::RepositoryResult;
 use async_trait::async_trait;
 use ferrex_core::player_prelude::{
     EnhancedMovieDetails, EnhancedSeriesDetails, EpisodeDetails,
     MovieReference, SeasonDetails, Series,
 };
+use ferrex_player_foundation::repository::RepositoryResult;
 
 /// Search result from metadata provider
 #[derive(Debug, Clone)]

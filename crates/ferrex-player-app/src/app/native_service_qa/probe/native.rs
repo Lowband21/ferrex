@@ -2,7 +2,7 @@
 //! route, but are admitted before production update by their one-use QA permit.
 use super::super::native_geometry::{self, Observe, Report, Target};
 use super::*;
-use crate::domains::ui::menu::PosterMenuMessage;
+use ferrex_player_ui::domains::ui::menu::PosterMenuMessage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Purpose {

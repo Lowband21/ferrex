@@ -11,7 +11,7 @@ use iced::{
     },
 };
 
-use crate::{
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::ui::{
         messages::UiMessage,
@@ -91,7 +91,7 @@ pub(crate) fn load_checkpoint(
     let catalog = crate::app::presets::curation_catalog();
     let valid_id = |id: &MovieID| catalog.iter().any(|title| title.id == *id);
     let valid_choices =
-        |choices: &crate::infra::design_preview::curation::Choices| {
+        |choices: &ferrex_player_ui::infra::design_preview::curation::Choices| {
             [
                 &choices.references,
                 &choices.saved,

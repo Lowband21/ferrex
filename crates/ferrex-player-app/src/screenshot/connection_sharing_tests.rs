@@ -1,7 +1,7 @@
 //! Native chooser rendering and cancellation with controlled lookup completion.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use ferrex_player_ui::domains::auth::messages::ServerRecoveryMessage as EditorMessage;
+use ferrex_player_auth::messages::ServerRecoveryMessage as EditorMessage;
 use ferrex_player_ui::domains::{
     auth::server_recovery as editor, ui::views::tenfoot::access,
 };
@@ -20,9 +20,9 @@ fn native_connection_chooser_retains_cancel_with_long_links_and_lookup() {
     for tenfoot in [false, true] {
         let mut state = PlayerScenario::FirstRunAuth.build(&config);
         state.interface_mode = if tenfoot {
-            crate::state::InterfaceMode::TenFoot
+            ferrex_player_ui::state::InterfaceMode::TenFoot
         } else {
-            crate::state::InterfaceMode::Desktop
+            ferrex_player_ui::state::InterfaceMode::Desktop
         };
         ferrex_player_ui::connection::testing::signed_out(&mut state);
         let epoch = state.connection.epoch();

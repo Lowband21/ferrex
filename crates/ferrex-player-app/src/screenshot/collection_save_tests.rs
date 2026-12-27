@@ -1,7 +1,11 @@
 //! Native gate for the production collection-save path, with an isolated API.
 use super::*;
 use crate::app::presets::save_fixture;
-use crate::{
+use ferrex_core::api::types::collections::{
+    CollectionId, CollectionIdentity, GetCollectionDetailRequest,
+    ListCollectionItemsRequest, ListCollectionsRequest,
+};
+use ferrex_player_ui::{
     domains::ui::{
         collection_save::{
             CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
@@ -9,10 +13,6 @@ use crate::{
         types::ViewState,
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
-};
-use ferrex_core::api::types::collections::{
-    CollectionId, CollectionIdentity, GetCollectionDetailRequest,
-    ListCollectionItemsRequest, ListCollectionsRequest,
 };
 use std::sync::Arc;
 
@@ -26,10 +26,12 @@ pub(super) enum Step<'a> {
 impl Step<'_> {
     /// Send a directional press through the same focus dispatcher as a remote.
     pub(super) fn move_focus(
-        direction: crate::common::focus::SpatialDirection,
+        direction: ferrex_player_ui::common::focus::SpatialDirection,
     ) -> Self {
-        use crate::common::focus::SpatialAction;
-        use crate::domains::ui::shell_ui::{UiShellMessage, tenfoot};
+        use ferrex_player_ui::common::focus::SpatialAction;
+        use ferrex_player_ui::domains::ui::shell_ui::{
+            UiShellMessage, tenfoot,
+        };
         Step::Message(DomainMessage::Ui(
             UiShellMessage::TenFoot(tenfoot::Message::Input(
                 SpatialAction::Move(direction),
@@ -52,7 +54,7 @@ pub(super) fn click_control(
     );
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut ui = iced_test::Simulator::with_size(
         Program::settings(&program),
@@ -99,7 +101,8 @@ fn run_stage(
     live: bool,
 ) -> State {
     // A renderer's window IDs are local to its lifetime.
-    state.windows = crate::domains::ui::windows::WindowManager::default();
+    state.windows =
+        ferrex_player_ui::domains::ui::windows::WindowManager::default();
     let retained = std::cell::RefCell::new(Some(state));
     let preset = iced::Preset::new("CollectionSaveJourney", move || {
         (retained.borrow_mut().take().unwrap(), iced::Task::none())
@@ -161,7 +164,7 @@ fn run_stage(
                     emulator.update(
                         &program,
                         DomainMessage::Ui(
-                            crate::domains::ui::messages::UiMessage::FrameTick(
+                            ferrex_player_ui::domains::ui::messages::UiMessage::FrameTick(
                                 Instant::now(),
                             ),
                         ),
@@ -249,7 +252,7 @@ where
                 };
             for (i, expanded, y) in regions {
                 let mut operation = iced_test::core::widget::operation::scrollable::scroll_to::<()>(
-                    iced_test::core::widget::Id::new(crate::infra::design_preview::atmosphere::region_scroll_id(i, expanded)),
+                    iced_test::core::widget::Id::new(ferrex_player_ui::infra::design_preview::atmosphere::region_scroll_id(i, expanded)),
                     iced_test::core::widget::operation::scrollable::AbsoluteOffset { x: Some(0.), y: Some(y) },
                 );
                 ui.operate(&renderer, &mut operation);
@@ -503,8 +506,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
         uncertain_api.upsert_collection(detail, vec![]);
     }
     state.domains.ui.state.size_provider =
-        crate::infra::design_tokens::SizeProvider::new(
-            crate::infra::design_tokens::ScalingContext::default()
+        ferrex_player_ui::infra::design_tokens::SizeProvider::new(
+            ferrex_player_ui::infra::design_tokens::ScalingContext::default()
                 .with_user_scale(1.5),
         );
     // Open at the original viewport so this part tests the modal itself, not the

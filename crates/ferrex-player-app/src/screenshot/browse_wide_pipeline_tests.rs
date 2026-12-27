@@ -1,18 +1,18 @@
 //! Visible Wide ordering, anchor, authorization and ordinary image-cache checks.
 use super::*;
-use crate::domains::metadata::{
+use ferrex_core::player_prelude::{
+    ImageRequest, ImageSize, Media, MediaID, MovieID, PosterSize, Priority,
+    SeriesID,
+};
+use ferrex_player_ui::domains::metadata::{
     demand_planner::{build_desired_set, start_planner},
     image_service::UnifiedImageService,
 };
-use crate::domains::ui::{
+use ferrex_player_ui::domains::ui::{
     tabs::{TabId, TabState},
     views::library_surface::{
         self, MediaKey, SurfaceId, ViewMode, index::BrowseIndex, wide_images,
     },
-};
-use ferrex_core::player_prelude::{
-    ImageRequest, ImageSize, Media, MediaID, MovieID, PosterSize, Priority,
-    SeriesID,
 };
 use iced::advanced::{
     renderer::Headless,
@@ -94,7 +94,7 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
             })
             .collect::<Vec<_>>();
         let mut ui = UserInterface::build(
-            crate::domains::ui::views::library::view_library(&state),
+            ferrex_player_ui::domains::ui::views::library::view_library(&state),
             Size::new(1440., 900.),
             user_interface::Cache::default(),
             &mut renderer,
@@ -132,7 +132,7 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
         drop(crate::update::update(
             &mut state,
             DomainMessage::Ui(
-                crate::domains::ui::library_ui::LibraryUiMessage::SetViewMode(
+                ferrex_player_ui::domains::ui::library_ui::LibraryUiMessage::SetViewMode(
                     id,
                     ViewMode::Wide,
                 )
@@ -179,7 +179,7 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
         ferrex_core::player_prelude::UiGenre::Drama,
     ];
     let mut ui = UserInterface::build(
-        crate::domains::ui::views::library::view_library(&state),
+        ferrex_player_ui::domains::ui::views::library::view_library(&state),
         Size::new(1440., 900.),
         user_interface::Cache::default(),
         &mut renderer,
@@ -194,7 +194,7 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
         drop(crate::update::update(
             &mut state,
             DomainMessage::Ui(
-                crate::domains::ui::library_ui::LibraryUiMessage::SetViewMode(
+                ferrex_player_ui::domains::ui::library_ui::LibraryUiMessage::SetViewMode(
                     id, mode,
                 )
                 .into(),
@@ -219,7 +219,10 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
         layout.container_width,
         layout.poster_total_height + 2.0 * layout.v_animation_padding,
     );
-    let anchor = crate::domains::ui::library_ui::all_libraries::applied(&state)
+    let anchor =
+        ferrex_player_ui::domains::ui::library_ui::all_libraries::applied(
+            &state,
+        )
         .unwrap()
         .index
         .anchor(geometry, 2500.)
@@ -234,7 +237,7 @@ fn wide_renders_server_position_order_and_preserves_native_poster_anchor() {
     drop(crate::update::update(
         &mut state,
         DomainMessage::Ui(
-            crate::domains::ui::library_ui::LibraryUiMessage::SetViewMode(
+            ferrex_player_ui::domains::ui::library_ui::LibraryUiMessage::SetViewMode(
                 id,
                 ViewMode::Wide,
             )
@@ -339,9 +342,10 @@ async fn wide_demand_is_bounded_authorized_and_reuses_regular_poster_cache() {
     );
     assert_eq!(wide_images::poster_size(&state, None, 1.), PosterSize::W92);
     let window = iced::window::Id::unique();
-    state
-        .windows
-        .set(crate::domains::ui::windows::WindowKind::Main, window);
+    state.windows.set(
+        ferrex_player_ui::domains::ui::windows::WindowKind::Main,
+        window,
+    );
     let observed = state.window_size;
     let request = state
         .domains
@@ -350,7 +354,7 @@ async fn wide_demand_is_bounded_authorized_and_reuses_regular_poster_cache() {
         .library_surfaces
         .display_pixel_ratio_request;
     let observe = |id, request, pixel_ratio| {
-        DomainMessage::Ui(crate::domains::ui::window_ui::WindowUiMessage::MainWindowPixelRatioObserved {id, observed_at_size:observed,request,pixel_ratio}.into())
+        DomainMessage::Ui(ferrex_player_ui::domains::ui::window_ui::WindowUiMessage::MainWindowPixelRatioObserved {id, observed_at_size:observed,request,pixel_ratio}.into())
     };
     drop(crate::update::update(
         &mut state,

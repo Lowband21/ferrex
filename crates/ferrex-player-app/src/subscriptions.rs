@@ -2,7 +2,7 @@
 
 use iced::Subscription;
 
-use crate::{common::messages::DomainMessage, state::State};
+use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
 /// Compose all app/domain subscriptions into a single root subscription.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
@@ -67,10 +67,10 @@ fn subscription_inner(
         return Subscription::batch([
             // Keep fixture playback and window events, but never start the
             // normal metadata/library server subscriptions in local smoke runs.
-            crate::domains::player::messages::subscriptions::subscription(
+            ferrex_player_ui::domains::player::messages::subscriptions::subscription(
                 state,
             ),
-            crate::domains::ui::messages::subscriptions::subscription(state),
+            ferrex_player_ui::domains::ui::messages::subscriptions::subscription(state),
             iced::time::every(crate::app::smoke_harness::TICK_INTERVAL)
                 .map(|_| DomainMessage::Tick),
         ]);

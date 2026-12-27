@@ -38,6 +38,7 @@ pub mod types;
 pub mod update_handlers;
 
 use ferrex_core::player_prelude::UserPermissions;
+use ferrex_player_api::auth::{DeviceTrustPolicyResponse, PinPolicyResponse};
 use ferrex_player_api::services::api::ApiService;
 use std::sync::Arc;
 
@@ -47,11 +48,6 @@ pub use adapter::AuthManagerAdapter;
 pub use dto::*;
 /// Authentication error re-exports.
 pub use errors::*;
-/// API-bound authentication policy/result DTOs.
-pub use ferrex_player_api::auth::{
-    AutoLoginScope, DeviceAuthStatus, DeviceTrustPolicyResponse,
-    PinPolicyResponse, PlayerAuthResult,
-};
 /// Concrete authentication manager and device identity type.
 pub use manager::{AuthManager, DeviceIdentity};
 /// Authentication service contract.

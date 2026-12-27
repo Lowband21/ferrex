@@ -1,11 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
-use ferrex_player::{
-    domains::ui::views::grid::VirtualGridState,
-    infra::{
-        api_types::{LibraryMediaCache, MovieReference, SeriesReference},
-        service_registry,
-    },
+use ferrex_model::Series;
+use ferrex_player_api::api_types::{LibraryMediaCache, MovieReference};
+use ferrex_player_ui::{
+    domains::ui::views::grid::VirtualGridState, infra::service_registry,
     state::State,
 };
 use tokio::runtime::Runtime;
@@ -38,7 +36,7 @@ pub struct BenchmarkGlobalState {
     /// Real movie references loaded from the server
     pub real_movies: Vec<MovieReference>,
     /// Real series references loaded from the server
-    pub real_series: Vec<SeriesReference>,
+    pub real_series: Vec<Series>,
     /// Statistics about what was loaded during initialization
     pub initialization_stats: InitializationStats,
 }

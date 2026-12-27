@@ -1,6 +1,6 @@
 //! Local curated cinema assets injected into the production image service.
 use super::*;
-use crate::infra::{
+use ferrex_player_ui::infra::{
     design_preview::atmosphere::{self, Session, Work},
     preset_stubs::TestApiService,
 };

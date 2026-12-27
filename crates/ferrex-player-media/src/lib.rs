@@ -16,7 +16,7 @@ use ferrex_core::player_prelude::{
 };
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_foundation::domain::DomainTask;
-use ferrex_player_library::repository::{Accessor, ReadWrite};
+use ferrex_player_repository::{Accessor, ReadWrite};
 use std::{sync::Arc, time::Instant};
 
 /// Cross-domain event view needed by media state.

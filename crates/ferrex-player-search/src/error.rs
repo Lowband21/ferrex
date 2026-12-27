@@ -5,7 +5,7 @@
 
 use thiserror::Error;
 
-use ferrex_player_library::repository::RepositoryError;
+use ferrex_player_foundation::repository::RepositoryError;
 
 #[derive(Error, Debug)]
 pub enum SearchError {

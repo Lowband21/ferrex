@@ -37,7 +37,7 @@ pub fn subscription_with_controller(
         // Player domain subscriptions
         crate::domains::player::messages::subscriptions::subscription(state),
         // Library domain subscriptions
-        crate::domains::library::messages::subscriptions::subscription(state),
+        crate::domains::library::subscriptions::subscription(state),
         // Metadata domain subscriptions
         crate::domains::metadata::messages::subscriptions::subscription(state),
         crate::domains::console::subscription(state),

@@ -9,9 +9,10 @@ use super::{
     AppConfig, ICED_AW_FONT_BYTES, daemon_boot, daemon_settings, daemon_title,
     gpu_host, native_service_qa, smoke_harness,
 };
-use crate::{
+use crate::{subscriptions, update, view};
+use ferrex_player_ui::{
     common::messages::DomainMessage, domains::ui::theme::MediaServerTheme,
-    state::State, subscriptions, update, view,
+    state::State,
 };
 
 #[cfg(target_os = "linux")]

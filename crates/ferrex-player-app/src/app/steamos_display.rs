@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use iced::{Size, Task, window};
 
-use crate::{domains::ui::windows::WindowKind, state::State};
+use ferrex_player_ui::{domains::ui::windows::WindowKind, state::State};
 
 #[derive(Debug, Clone)]
 pub(super) struct Message {
@@ -238,7 +238,7 @@ mod tests {
         // A keyboard/system overlay can constrain the app, while the logical
         // monitor is unchanged. The host must not resize or reclaim focus.
         state.window_size = Size::new(1920.0, 600.0);
-        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.interface_mode = ferrex_player_ui::state::InterfaceMode::TenFoot;
         let message = observe(&mut display, &state, native).await;
         assert!(
             actions(display.update(&state, message, None))
@@ -253,7 +253,7 @@ mod tests {
             [Action::Window(window::Action::Resize(id, size))]
                 if *id == window && *size == docked)
         );
-        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        state.interface_mode = ferrex_player_ui::state::InterfaceMode::Desktop;
         let message = observe(&mut display, &state, native).await;
         assert!(
             actions(display.update(&state, message, None))

@@ -14,7 +14,8 @@ use ferrex_core::{
 };
 use ferrex_model::LibraryId;
 use ferrex_player_api::services::api::ApiService;
-use ferrex_player_library::repository::{Accessor, ReadOnly, RepositoryError};
+use ferrex_player_foundation::repository::RepositoryError;
+use ferrex_player_repository::{Accessor, ReadOnly};
 use std::{sync::Arc, time::Instant};
 
 #[derive(Debug)]

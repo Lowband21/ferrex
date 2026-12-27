@@ -140,7 +140,7 @@ fn account_lacks(
 
 /// Navigate to the next step in the setup wizard
 pub fn handle_setup_next_step(state: &mut State) -> Task<auth::AuthMessage> {
-    use crate::domains::auth::pin_policy::validate_pin_with_policy;
+    use ferrex_player_auth::pin_policy::validate_pin_with_policy;
 
     let pin_policy = (&state.domains.auth.state.pin_policy).into();
 
@@ -260,7 +260,7 @@ pub fn handle_skip_pin_setup(state: &mut State) -> Task<auth::AuthMessage> {
 
 /// Submit the first-run admin setup form
 pub fn handle_submit_setup(state: &mut State) -> Task<auth::AuthMessage> {
-    use crate::domains::auth::pin_policy::validate_pin_with_policy;
+    use ferrex_player_auth::pin_policy::validate_pin_with_policy;
 
     let remember_device_default = state
         .domains

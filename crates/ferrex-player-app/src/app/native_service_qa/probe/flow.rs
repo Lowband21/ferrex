@@ -10,8 +10,8 @@ impl Probe {
         if matches!(self.phase, Phase::Failed | Phase::Complete) {
             self.write_receipt()?;
             return Ok(iced::Task::done(
-                crate::common::messages::DomainMessage::AppQuit(
-                    crate::common::quit::Message::Request,
+                ferrex_player_ui::common::messages::DomainMessage::AppQuit(
+                    ferrex_player_ui::common::quit::Message::Request,
                 ),
             ));
         }
@@ -225,8 +225,8 @@ impl Probe {
                 self.enter(Phase::Complete,json!({"quiet_seconds":gates::QUIET.as_secs(),"no_restart":true}))?;
                 self.write_receipt()?;
                 Ok(iced::Task::done(
-                    crate::common::messages::DomainMessage::AppQuit(
-                        crate::common::quit::Message::Request,
+                    ferrex_player_ui::common::messages::DomainMessage::AppQuit(
+                        ferrex_player_ui::common::quit::Message::Request,
                     ),
                 ))
             }

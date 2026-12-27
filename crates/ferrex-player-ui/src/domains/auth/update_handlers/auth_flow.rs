@@ -1,9 +1,6 @@
 use std::sync::Arc;
 
 use crate::domains::auth::messages::AuthMessage;
-use crate::domains::auth::pin_policy::{
-    PIN_MAX_LENGTH, PIN_MIN_LENGTH, PinPolicyRules, validate_pin_with_policy,
-};
 use crate::domains::auth::{AuthenticationFlow, DeviceError, NetworkError};
 use crate::{
     domains::auth::security::secure_credential::SecureCredential,
@@ -11,6 +8,9 @@ use crate::{
 };
 use ferrex_core::player_prelude as core;
 use ferrex_player_api::auth::DeviceAuthStatus;
+use ferrex_player_auth::pin_policy::{
+    PIN_MAX_LENGTH, PIN_MIN_LENGTH, PinPolicyRules, validate_pin_with_policy,
+};
 use iced::Task;
 
 /// Handle loading users for user selection screen
@@ -782,7 +782,7 @@ pub fn handle_pre_auth_submit(state: &mut State) -> Task<AuthMessage> {
 /// Handle authentication result
 pub fn handle_auth_flow_auth_result(
     state: &mut State,
-    result: Result<crate::domains::auth::manager::PlayerAuthResult, String>,
+    result: Result<ferrex_player_api::auth::PlayerAuthResult, String>,
 ) -> Task<AuthMessage> {
     use crate::domains::auth::types::{
         AuthenticationFlow, AuthenticationMode, CredentialType,
@@ -1619,17 +1619,15 @@ mod pin_sign_in_tests {
         },
         connection::testing,
         domains::{
-            auth::{
-                PinPolicyResponse,
-                update_handlers::{
-                    handle_setup_next_step, handle_setup_status,
-                },
+            auth::update_handlers::{
+                handle_setup_next_step, handle_setup_status,
             },
             ui::windows::WindowKind,
         },
         testing::stage::Stage,
         view::view,
     };
+    use ferrex_player_api::auth::PinPolicyResponse;
     use ferrex_player_api::{
         SetupStatus, services::api::ApiService, testing::TestApiService,
     };

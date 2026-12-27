@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use super::{TabId, TabState};
 use crate::infra::api_types::LibraryType;
-use crate::infra::repository::accessor::{Accessor, ReadOnly};
 use ferrex_core::player_prelude::Library;
+use ferrex_player_repository::accessor::{Accessor, ReadOnly};
 
 /// Manages all tab states in the application
 #[derive(Debug)]

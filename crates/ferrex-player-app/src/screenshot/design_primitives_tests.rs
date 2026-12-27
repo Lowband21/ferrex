@@ -1,7 +1,7 @@
 //! Native component fixture, distinct from a completed Discover journey.
 //! Uses production panel/control primitives and the pinned Iced input renderer.
 use super::*;
-use crate::{
+use ferrex_player_ui::{
     domains::ui::views::components::primitives::{
         ControlRole, ControlState, ControlStyle, PinnedPanel,
     },
@@ -412,7 +412,7 @@ fn native_panel_control_resize_and_disabled_input() {
 struct SaveProgram<P> {
     inner: P,
     observed: std::cell::RefCell<
-        crate::domains::ui::collection_save::CollectionSaveState,
+        ferrex_player_ui::domains::ui::collection_save::CollectionSaveState,
     >,
 }
 impl<P> Program for SaveProgram<P>
@@ -579,21 +579,23 @@ fn save_capture<P>(
 
 fn save_journey(
     mut state: State,
-    api: &crate::infra::testing::stubs::TestApiService,
+    api: &ferrex_player_ui::infra::testing::stubs::TestApiService,
     size: Size,
     evidence: &Path,
     short: bool,
 ) -> State {
-    use crate::domains::ui::collection_save::{
+    use ferrex_player_ui::domains::ui::collection_save::{
         CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
     };
     let target = match state.domains.ui.state.view {
-        crate::domains::ui::types::ViewState::MovieDetail {
-            movie_id, ..
+        ferrex_player_ui::domains::ui::types::ViewState::MovieDetail {
+            movie_id,
+            ..
         } => ferrex_model::MediaID::Movie(movie_id),
         _ => panic!("the adoption fixture must retain its detail caller"),
     };
-    state.windows = crate::domains::ui::windows::WindowManager::default();
+    state.windows =
+        ferrex_player_ui::domains::ui::windows::WindowManager::default();
     let observed =
         std::cell::RefCell::new(state.domains.ui.state.collection_save.clone());
     let retained = std::cell::RefCell::new(Some(state));
@@ -661,7 +663,7 @@ fn save_journey(
         // Isolate modal small-window behavior from the detail entry layout.
         // Route its real Open message; loading, grant checks and all subsequent
         // keyboard/pointer input remain production behavior.
-        emulator.update(&program, DomainMessage::Ui(crate::domains::ui::collection_save::CollectionSaveMessage::Open(target).into()));
+        emulator.update(&program, DomainMessage::Ui(ferrex_player_ui::domains::ui::collection_save::CollectionSaveMessage::Open(target).into()));
         pump(&mut emulator, &program, &mut receiver, false);
         assert_eq!(
             program.observed.borrow().state(),
@@ -754,11 +756,11 @@ fn native_production_save_panel_short() {
 }
 
 fn production_save_fixture(short: bool) {
-    use crate::infra::{
-        services::api::ApiService, testing::stubs::TestApiService,
-    };
     use ferrex_core::api::types::collections::{
         GetCollectionDetailRequest, ListCollectionsRequest,
+    };
+    use ferrex_player_ui::infra::{
+        services::api::ApiService, testing::stubs::TestApiService,
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -826,7 +828,7 @@ fn production_save_fixture(short: bool) {
 #[test]
 #[ignore = "native alignment/r4 specimen; explicit isolated capture directory"]
 fn native_alignment_and_poster_radius_preview() {
-    use crate::{
+    use ferrex_player_ui::{
         domains::ui::views::{
             grid::cards::{PosterCardLayout, movie_reference_card_with_layout},
             header::view_header,
@@ -866,7 +868,7 @@ fn native_alignment_and_poster_radius_preview() {
         .write()
         .unwrap()
         .load_font(iced_aw::ICED_AW_FONT_BYTES.into());
-    let handle = crate::infra::design_preview::atmosphere::fixture_image(
+    let handle = ferrex_player_ui::infra::design_preview::atmosphere::fixture_image(
         include_bytes!(
             "../../../../design/assets/curated-cinema-001/stalker/poster.jpg"
         ),
@@ -894,22 +896,26 @@ fn native_alignment_and_poster_radius_preview() {
                 .dimensions
                 .insert("poster.height".into(), width * 1.5);
             let layout = ScaledLayout::with_design(scale, 24.0, Some(&design));
-            let front: Element<'_, crate::domains::ui::messages::UiMessage> =
-                Poster::new(handle.clone(), Some(100 + index as u64))
-                    .width(layout.poster_width)
-                    .height(layout.poster_height)
-                    .radius(layout.corner_radius)
-                    .hover_scale_enabled(false)
-                    .into();
-            let back: Element<'_, crate::domains::ui::messages::UiMessage> =
-                Poster::new(handle.clone(), Some(200 + index as u64))
-                    .width(layout.poster_width)
-                    .height(layout.poster_height)
-                    .radius(layout.corner_radius)
-                    .face(PosterFace::Back)
-                    .rotation_y(std::f32::consts::PI)
-                    .hover_scale_enabled(false)
-                    .into();
+            let front: Element<
+                '_,
+                ferrex_player_ui::domains::ui::messages::UiMessage,
+            > = Poster::new(handle.clone(), Some(100 + index as u64))
+                .width(layout.poster_width)
+                .height(layout.poster_height)
+                .radius(layout.corner_radius)
+                .hover_scale_enabled(false)
+                .into();
+            let back: Element<
+                '_,
+                ferrex_player_ui::domains::ui::messages::UiMessage,
+            > = Poster::new(handle.clone(), Some(200 + index as u64))
+                .width(layout.poster_width)
+                .height(layout.poster_height)
+                .radius(layout.corner_radius)
+                .face(PosterFace::Back)
+                .rotation_y(std::f32::consts::PI)
+                .hover_scale_enabled(false)
+                .into();
             let fallback = movie_reference_card_with_layout(
                 &state,
                 ferrex_core::player_prelude::MovieID(uuid::Uuid::from_u128(
@@ -964,8 +970,8 @@ fn native_alignment_and_poster_radius_preview() {
 #[test]
 #[ignore = "requires native WGPU renderer and isolated capture directory"]
 fn native_ordinary_player_controls_reference() {
-    use crate::domains::player::state::PlayerDomainState;
     use ferrex_core::player_prelude::{LibraryId, MediaFile, MediaID, MovieID};
+    use ferrex_player_ui::domains::player::state::PlayerDomainState;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence = PathBuf::from(

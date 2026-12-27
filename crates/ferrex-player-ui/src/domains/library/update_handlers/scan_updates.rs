@@ -1,6 +1,6 @@
-use crate::domains::library::messages::LibraryMessage;
 use crate::state::State;
 use ferrex_core::player_prelude::{ScanProgressEvent, ScanSnapshotDto};
+use ferrex_player_library::messages::LibraryMessage;
 use iced::Task;
 
 pub fn handle_fetch_active_scans(state: &mut State) -> Task<LibraryMessage> {

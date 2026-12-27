@@ -8,13 +8,13 @@ use iced::{
 use iced_aw::ICED_AW_FONT_BYTES;
 use log::LevelFilter;
 
-use crate::common::messages::DomainMessage;
-use crate::domains::ui::{
+use crate::{subscriptions, update, view};
+use ferrex_player_ui::common::messages::DomainMessage;
+use ferrex_player_ui::domains::ui::{
     shell_ui::UiShellMessage, theme::MediaServerTheme, windows::WindowKind,
 };
-use crate::infra::theme::typeface;
-use crate::state::State;
-use crate::{subscriptions, update, view};
+use ferrex_player_ui::infra::theme::typeface;
+use ferrex_player_ui::state::State;
 
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "macos"))]
 mod appkit_color;
@@ -108,7 +108,7 @@ pub fn init_runtime_hooks() {
         feature = "profile-with-tracy",
         feature = "profile-with-tracing"
     ))]
-    crate::infra::profiling::init();
+    ferrex_player_ui::infra::profiling::init();
 
     #[cfg(any(
         feature = "profile-with-puffin",
@@ -131,7 +131,7 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
     // The existing stable identity/profile has one ordinary process owner.
     // Retain its OS lock across the complete blocking app runtime; process death
     // releases it without a remote fence, journal, or reconnect policy.
-    let _profile_owner = crate::domains::auth::DeviceIdentity::claim_profile()
+    let _profile_owner = ferrex_player_auth::DeviceIdentity::claim_profile()
         .map_err(|error| {
             eprintln!("Ferrex could not start: {error}");
             iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
@@ -473,7 +473,7 @@ fn view_adapter(
     if let Some(id) = state.windows.get(WindowKind::Main) {
         view::view(state, id)
     } else if !state.is_authenticated {
-        crate::domains::ui::views::auth::view_auth(state)
+        ferrex_player_ui::domains::ui::views::auth::view_auth(state)
     } else {
         iced::widget::container(
             iced::widget::Space::new()

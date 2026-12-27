@@ -267,7 +267,7 @@ async fn fixture_before_home_read(
     let mut state = Box::new(State::new(url));
     // Match an initialized empty canonical store, without seeding any title.
     *state.media_repo.write() =
-        Some(crate::infra::repository::media_repo::MediaRepo::new_empty());
+        Some(ferrex_player_repository::media_repo::MediaRepo::new_empty());
     // Match startup: poster conversion resolves the registered image service.
     crate::infra::service_registry::init_registry(state.image_service.clone());
     state.api_service = Arc::new(ApiClientAdapter::new(client.clone()));

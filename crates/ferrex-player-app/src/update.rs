@@ -2,7 +2,7 @@
 
 use iced::Task;
 
-use crate::{common::messages::DomainMessage, state::State};
+use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
 /// Route a root app message through the assembled player domain update graph.
 pub fn update(
@@ -60,19 +60,19 @@ fn route(state: &mut State, message: DomainMessage) -> Task<DomainMessage> {
     }
     #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
     if crate::evaluation_transport::requested() && matches!(message,
-        DomainMessage::Search(crate::domains::search::messages::SearchMessage::Discover)
-        | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Exploration(
-            crate::domains::ui::exploration::Message::Start
-            | crate::domains::ui::exploration::Message::Continue
-            | crate::domains::ui::exploration::Message::DiscoverPrimary
-            | crate::domains::ui::exploration::Message::RetryFailed
-            | crate::domains::ui::exploration::Message::RetryFailedWithPrimary
-            | crate::domains::ui::exploration::Message::SubmitEditedFailed
-            | crate::domains::ui::exploration::Message::Create
-            | crate::domains::ui::exploration::Message::SubmitRefinement
-            | crate::domains::ui::exploration::Message::CompareLocal
-            | crate::domains::ui::exploration::Message::CompareHosted
-            | crate::domains::ui::exploration::Message::Retry))) {
+        DomainMessage::Search(ferrex_player_ui::domains::search::messages::SearchMessage::Discover)
+        | DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Exploration(
+            ferrex_player_ui::domains::ui::exploration::Message::Start
+            | ferrex_player_ui::domains::ui::exploration::Message::Continue
+            | ferrex_player_ui::domains::ui::exploration::Message::DiscoverPrimary
+            | ferrex_player_ui::domains::ui::exploration::Message::RetryFailed
+            | ferrex_player_ui::domains::ui::exploration::Message::RetryFailedWithPrimary
+            | ferrex_player_ui::domains::ui::exploration::Message::SubmitEditedFailed
+            | ferrex_player_ui::domains::ui::exploration::Message::Create
+            | ferrex_player_ui::domains::ui::exploration::Message::SubmitRefinement
+            | ferrex_player_ui::domains::ui::exploration::Message::CompareLocal
+            | ferrex_player_ui::domains::ui::exploration::Message::CompareHosted
+            | ferrex_player_ui::domains::ui::exploration::Message::Retry))) {
         state.domains.search.state.error = Some("Discovery is controlled by the research inbox in this session.".into());
         return Task::none();
     }
@@ -100,13 +100,13 @@ fn route(state: &mut State, message: DomainMessage) -> Task<DomainMessage> {
     }
     let atmosphere_return = matches!(
         message,
-        DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(
-            crate::domains::ui::shell_ui::UiShellMessage::NavigateBack
+        DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Shell(
+            ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::NavigateBack
         ))
     ) && matches!(
         state.domains.ui.state.view,
-        crate::domains::ui::types::ViewState::MovieDetail { .. }
-            | crate::domains::ui::types::ViewState::SeriesDetail { .. }
+        ferrex_player_ui::domains::ui::types::ViewState::MovieDetail { .. }
+            | ferrex_player_ui::domains::ui::types::ViewState::SeriesDetail { .. }
     );
     let generation = state.design_preview.as_ref().map(|p| p.generation);
     let task = ferrex_player_ui::update::update(state, message);
@@ -171,9 +171,10 @@ mod quit_tests {
      {
         let mut state = Box::new(State::new("http://127.0.0.1:9".into()));
         let window = iced::window::Id::unique();
-        state
-            .windows
-            .set(crate::domains::ui::windows::WindowKind::Main, window);
+        state.windows.set(
+            ferrex_player_ui::domains::ui::windows::WindowKind::Main,
+            window,
+        );
         state.endpoint.stage_selection(
             ferrex_player_ui::endpoint::PendingSelection {
                 destination: "http://127.0.0.1:10".into(),
@@ -188,7 +189,7 @@ mod quit_tests {
             DomainMessage::EndpointScoped {
                 epoch: retired,
                 message: Box::new(DomainMessage::ContentScoped {
-                    authority: crate::common::messages::ContentTaskAuthority {
+                    authority: ferrex_player_ui::common::messages::ContentTaskAuthority {
                         authority: ferrex_player_ui::connection::presentation::Authority {
                             account: ferrex_player_ui::connection::presentation::AccountKey(
                                 uuid::Uuid::new_v4().to_string(),
@@ -214,7 +215,7 @@ mod quit_tests {
         ));
         assert_eq!(
             state.app_quit.as_ref().unwrap().stage,
-            crate::common::quit::Stage::Exiting
+            ferrex_player_ui::common::quit::Stage::Exiting
         );
         drop(actions);
 

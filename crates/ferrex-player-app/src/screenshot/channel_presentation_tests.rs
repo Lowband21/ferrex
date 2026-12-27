@@ -1,7 +1,9 @@
 //! Short-viewport presentation and the new review-to-editor boundary.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::domains::ui::channels::{ChannelsMessage, authoring::Phase};
+use ferrex_player_ui::domains::ui::channels::{
+    ChannelsMessage, authoring::Phase,
+};
 
 #[test]
 #[ignore = "requires native renderer and isolated XDG directories"]
@@ -46,8 +48,8 @@ fn native_channel_review_edit_and_unknown_save_at_large_scale() {
     // recovery. It is not presented as a continuous authoring return journey.
     let (mut state, api) = presets::channels::acceptance_fixture(&config);
     state.domains.ui.state.size_provider =
-        crate::infra::design_tokens::SizeProvider::new(
-            crate::infra::design_tokens::ScalingContext::default()
+        ferrex_player_ui::infra::design_tokens::SizeProvider::new(
+            ferrex_player_ui::infra::design_tokens::ScalingContext::default()
                 .with_user_scale(1.5),
         );
     api.lose_next_channel_acceptance_save_response().unwrap();
@@ -110,8 +112,8 @@ fn native_channel_review_edit_and_unknown_save_at_large_scale() {
 #[ignore = "native WGPU, isolated XDG directories and cold fixture artwork required"]
 fn native_tenfoot_lineup_form_review_and_same_save_retry() {
     use super::collection_save_tests::stage_live;
-    use crate::state::InterfaceMode;
     use Step::Input as I;
+    use ferrex_player_ui::state::InterfaceMode;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let output =
@@ -218,8 +220,8 @@ fn native_tenfoot_lineup_form_review_and_same_save_retry() {
 #[ignore = "requires native renderer and isolated XDG directories"]
 fn native_channel_guide_recovers_the_exact_save_after_the_draft_is_gone() {
     use super::collection_save_tests::stage_live;
-    use crate::state::InterfaceMode;
     use Step::Input as I;
+    use ferrex_player_ui::state::InterfaceMode;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let temporary = tempfile::tempdir().unwrap();
@@ -267,7 +269,7 @@ fn native_channel_guide_recovers_the_exact_save_after_the_draft_is_gone() {
         );
         for step in ["inspect", "reopen"] {
             let steps = if state.interface_mode.is_tenfoot() {
-                use crate::common::focus::SpatialDirection::Up;
+                use ferrex_player_ui::common::focus::SpatialDirection::Up;
                 // This empty guide opens on Build a lineup, just below the
                 // parked save. Back should restore focus to that save.
                 if step == "inspect" {

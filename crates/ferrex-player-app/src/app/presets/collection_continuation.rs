@@ -1,13 +1,13 @@
 //! Hash-bound real metadata/artwork, mapped to deliberately synthetic fixture IDs.
 use super::*;
-use crate::infra::{
+use ferrex_core::api::types::collections::{
+    CollectionOwner, CollectionOwnerType,
+};
+use ferrex_player_ui::infra::{
     design_preview::collection_continuation::{
         Facet, OperationKind, RouteReply, Session, Work,
     },
     preset_stubs::TestApiService,
-};
-use ferrex_core::api::types::collections::{
-    CollectionOwner, CollectionOwnerType,
 };
 
 const SOURCE: &str = include_str!(
@@ -404,7 +404,7 @@ pub(crate) fn fixture_with_posters(
     }
     api.set_global_search_fixture(search_cards);
     state.domains.search.service =
-        Arc::new(crate::domains::search::SearchService::new(
+        Arc::new(ferrex_player_ui::domains::search::SearchService::new(
             Some(api.clone()),
             Some(Arc::new(state.domains.ui.state.repo_accessor.clone())),
         ));

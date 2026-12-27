@@ -1,5 +1,6 @@
 //! Small preview controller; canonical Save and detail navigation own their state.
-use crate::{
+use ferrex_model::MediaID;
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::ui::{
         collection_save::{CollectionSaveMessage, SavePresence},
@@ -9,7 +10,6 @@ use crate::{
     infra::design_preview::atmosphere::Action,
     state::State,
 };
-use ferrex_model::MediaID;
 use iced::{
     Task,
     widget::{operation::scroll_to, scrollable::AbsoluteOffset},
@@ -44,7 +44,7 @@ pub(crate) fn update(state: &mut State, action: Action) -> Task<DomainMessage> {
             if i < 3 {
                 s.expanded_region = Some(i);
                 return scroll_to(
-                    crate::infra::design_preview::atmosphere::region_scroll_id(
+                    ferrex_player_ui::infra::design_preview::atmosphere::region_scroll_id(
                         i, true,
                     ),
                     AbsoluteOffset {
@@ -58,7 +58,7 @@ pub(crate) fn update(state: &mut State, action: Action) -> Task<DomainMessage> {
             s.expanded_region = None;
             return Task::batch((0..3).map(|i| {
                 scroll_to(
-                    crate::infra::design_preview::atmosphere::region_scroll_id(
+                    ferrex_player_ui::infra::design_preview::atmosphere::region_scroll_id(
                         i, false,
                     ),
                     AbsoluteOffset {
@@ -152,7 +152,7 @@ pub(crate) fn after_navigation(
         )];
         if let Some(i) = s.expanded_region {
             tasks.push(scroll_to(
-                crate::infra::design_preview::atmosphere::region_scroll_id(
+                ferrex_player_ui::infra::design_preview::atmosphere::region_scroll_id(
                     i, true,
                 ),
                 AbsoluteOffset {
@@ -163,7 +163,7 @@ pub(crate) fn after_navigation(
         } else {
             tasks.extend((0..3).map(|i| {
                 scroll_to(
-                    crate::infra::design_preview::atmosphere::region_scroll_id(
+                    ferrex_player_ui::infra::design_preview::atmosphere::region_scroll_id(
                         i, false,
                     ),
                     AbsoluteOffset {

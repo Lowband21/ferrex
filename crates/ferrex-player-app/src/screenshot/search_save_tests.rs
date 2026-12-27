@@ -1,7 +1,16 @@
 //! Ordinary in-app search uses the production Save chooser and exact caller return.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_core::{
+    api::types::collections::{
+        CollectionOwnerType, GetCollectionDetailRequest,
+        ListCollectionItemsRequest, ListCollectionsRequest,
+    },
+    player_prelude::MediaOps,
+    query::types::SearchField,
+};
+use ferrex_model::{MediaID, MovieID};
+use ferrex_player_ui::{
     domains::{
         search::{
             SearchMessage, SearchPresentation, SearchResponse, SearchService,
@@ -16,15 +25,6 @@ use crate::{
         testing::stubs::TestApiService,
     },
 };
-use ferrex_core::{
-    api::types::collections::{
-        CollectionOwnerType, GetCollectionDetailRequest,
-        ListCollectionItemsRequest, ListCollectionsRequest,
-    },
-    player_prelude::MediaOps,
-    query::types::SearchField,
-};
-use ferrex_model::{MediaID, MovieID};
 use std::sync::Arc;
 
 // Inspect real production widget layout through public Iced APIs. These bounds
@@ -32,8 +32,10 @@ use std::sync::Arc;
 fn assert_selected_row_visible(state: &State, size: Size) -> serde_json::Value {
     let selected = state.domains.search.state.selected_index.unwrap();
     let element =
-        crate::domains::ui::views::components::view_search_overlay(state)
-            .unwrap();
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            state,
+        )
+        .unwrap();
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings {
             default_font: iced::Font::MONOSPACE,
@@ -47,25 +49,26 @@ fn assert_selected_row_visible(state: &State, size: Size) -> serde_json::Value {
         .unwrap();
     let viewport = ui
         .find(iced_test::selector::id(
-            crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
+            ferrex_player_ui::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
         ))
         .unwrap();
     let visible = row
         .visible_bounds()
         .expect("selected result must be on screen");
     let window = viewport.visible_bounds().unwrap();
-    let target = crate::domains::ui::collection_save::search_media_id(
-        state
-            .domains
-            .search
-            .state
-            .get_selected()
-            .unwrap()
-            .media_ref
-            .as_ref()
-            .unwrap(),
-    )
-    .unwrap();
+    let target =
+        ferrex_player_ui::domains::ui::collection_save::search_media_id(
+            state
+                .domains
+                .search
+                .state
+                .get_selected()
+                .unwrap()
+                .media_ref
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap();
     let save = ui
         .find(iced_test::selector::id(format!(
             "search-save:{}",
@@ -145,11 +148,13 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     };
     if style_reload {
         state.domains.ui.state.scaling_context.set_user_scale(1.25);
-        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(
+            &mut state,
+        );
     }
     state.api_service = api.clone();
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
-    crate::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
     // A generic system collection is read-only. Exercise the same owner
     // admission and the same writable manual destination as a real Save.
     let account = state.content_access.as_ref().unwrap().account_id;
@@ -286,10 +291,9 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         label: "Fixture title match".into(),
     };
     results.sort_by_key(|r| {
-        r.media_ref
-            .as_ref()
-            .and_then(crate::domains::ui::collection_save::search_media_id)
-            == Some(target)
+        r.media_ref.as_ref().and_then(
+            ferrex_player_ui::domains::ui::collection_save::search_media_id,
+        ) == Some(target)
     });
     let groups: Vec<_> = results
         .iter()
@@ -354,7 +358,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     let input = super::collection_save_tests::click_control(
         &state,
         size,
-        crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+        ferrex_player_ui::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
     );
     state = stage(
         state,
@@ -366,7 +370,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     let session = state.domains.ui.state.search_sessions.active;
     let same_page = |state: &State| {
         assert!(matches!(state.domains.ui.state.view,
-            ViewState::Search(crate::domains::ui::search_sessions::Route::Results(id)) if id == session));
+            ViewState::Search(ferrex_player_ui::domains::ui::search_sessions::Route::Results(id)) if id == session));
         assert_eq!(state.domains.ui.state.search_sessions.active, session);
         assert_eq!(
             state.domains.search.state.presentation,
@@ -593,8 +597,8 @@ fn verify_warm_surface_reload(
     offset: f32,
     selected_bounds: serde_json::Value,
 ) {
-    use crate::infra::design_preview::DesignPreviewMessage as Preview;
     use Step::{Frames as W, Input as I, Message as M};
+    use ferrex_player_ui::infra::design_preview::DesignPreviewMessage as Preview;
     let generation = state.design_preview.as_ref().unwrap().generation;
     let selected = state.domains.search.state.selected_index;
     let context = state.domains.ui.state.scaling_context;
@@ -639,8 +643,10 @@ fn verify_warm_surface_reload(
     assert_eq!(state.domains.search.state.window_scroll_offset, offset);
     let returned_bounds = assert_selected_row_visible(&state, size);
     let element =
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap();
+        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
+            &state,
+        )
+        .unwrap();
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings {
             default_font: iced::Font::MONOSPACE,
@@ -814,8 +820,10 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
             .find(|m| matches!(m, Media::Movie(_)))
             .unwrap();
         let target =
-            crate::domains::ui::collection_save::search_media_id(&media)
-                .unwrap();
+            ferrex_player_ui::domains::ui::collection_save::search_media_id(
+                &media,
+            )
+            .unwrap();
         state.domains.search.state.query = "a".into();
         state.domains.search.state.presentation = SearchPresentation::Overlay;
         state.domains.search.state.results = vec![SearchResponse {
@@ -834,7 +842,7 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
             match_field: SearchField::All,
             library_id: None,
         }];
-        drop(crate::domains::ui::collection_save::update(&mut state,crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromSearch(target)));
+        drop(ferrex_player_ui::domains::ui::collection_save::update(&mut state,ferrex_player_ui::domains::ui::collection_save::CollectionSaveMessage::OpenFromSearch(target)));
         assert!(state.domains.ui.state.collection_save.visible);
         assert_eq!(
             state.domains.search.state.presentation,
@@ -845,14 +853,14 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
             state.api_service =
                 Arc::new(TestApiService::new("http://127.0.0.1:9"));
             // Another API is another session of the lifecycle (D6).
-            crate::connection::testing::bind(&mut state);
+            ferrex_player_ui::connection::testing::bind(&mut state);
         } else {
             state.is_authenticated = false;
-            crate::connection::testing::unbind(&mut state);
+            ferrex_player_ui::connection::testing::unbind(&mut state);
         }
-        drop(crate::domains::ui::collection_save::update(
+        drop(ferrex_player_ui::domains::ui::collection_save::update(
             &mut state,
-            crate::domains::ui::collection_save::CollectionSaveMessage::Dismiss,
+            ferrex_player_ui::domains::ui::collection_save::CollectionSaveMessage::Dismiss,
         ));
         assert_eq!(state.domains.search.state.query, "new context");
         assert_eq!(

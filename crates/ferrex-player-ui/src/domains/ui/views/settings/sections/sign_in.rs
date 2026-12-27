@@ -4,15 +4,13 @@
 use super::{account, below, said};
 use crate::{
     domains::{
-        auth::{
-            pin_policy::{PIN_LONGEST_ANYWHERE, PinPolicyRules},
-            security::secure_credential::SecureCredential,
-        },
+        auth::security::secure_credential::SecureCredential,
         settings::workspace::{Message, field_id},
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage},
     },
     state::State,
 };
+use ferrex_player_auth::pin_policy::{PIN_LONGEST_ANYWHERE, PinPolicyRules};
 use ferrex_player_kit::{
     Ink, Kit, Type, action, field,
     paint::{Paint, Side},

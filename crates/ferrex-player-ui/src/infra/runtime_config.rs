@@ -3,13 +3,11 @@
 //! This module provides a `RuntimeConfig` struct with `Option<T>` fields that override
 //! the default constants. Accessor methods fall back to constants when None.
 
-use crate::infra::{
-    constants::{
-        layout::{animation, virtual_grid},
-        performance_config, player, virtual_carousel,
-    },
-    units::ByteSize,
+use crate::infra::constants::{
+    layout::{animation, virtual_grid},
+    performance_config, player, virtual_carousel,
 };
+use ferrex_player_foundation::units::ByteSize;
 use ferrex_player_metadata::constants::memory_usage;
 use ferrex_player_playback::SeekAmounts;
 

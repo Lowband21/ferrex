@@ -1,13 +1,13 @@
 //! Real production navigation/reducer/render journey over declared isolated media.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::domains::ui::{
+use ferrex_core::player_prelude::{LibraryType, MediaID};
+use ferrex_player_ui::domains::ui::{
     library_ui::LibraryUiMessage,
     shell_ui::{Destination, Scope, UiShellMessage},
     types::ViewState,
     views::library_surface::{SurfaceId, ViewMode},
 };
-use ferrex_core::player_prelude::{LibraryType, MediaID};
 
 fn shell(message: UiShellMessage) -> Step<'static> {
     Step::Message(DomainMessage::Ui(message.into()))
@@ -42,8 +42,8 @@ fn native_library_surface_entry_detail_collection_return() {
         .map(|l| {
             (
                 l.id,
-                crate::infra::repository::CatalogueReceipt {
-                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                ferrex_player_repository::CatalogueReceipt {
+                    origin: ferrex_player_repository::CatalogueOrigin::Online,
                     authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
@@ -66,7 +66,8 @@ fn native_library_surface_entry_detail_collection_return() {
         .unwrap()
         .id;
     let cards =
-        crate::domains::ui::views::library::catalogue_cards(&state).unwrap();
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap();
     assert!(
         !cards.is_empty(),
         "fixture must drive real catalogue presentation"
@@ -132,10 +133,13 @@ fn native_library_surface_entry_detail_collection_return() {
             .cos()
             < -0.95
     );
-    let close_flip =
-        DomainMessage::Ui(crate::domains::ui::messages::UiMessage::PosterMenu(
-            crate::domains::ui::menu::PosterMenuMessage::Close(flipped),
-        ));
+    let close_flip = DomainMessage::Ui(
+        ferrex_player_ui::domains::ui::messages::UiMessage::PosterMenu(
+            ferrex_player_ui::domains::ui::menu::PosterMenuMessage::Close(
+                flipped,
+            ),
+        ),
+    );
 
     state = stage(
         state,
@@ -332,8 +336,8 @@ fn native_library_surface_curated_art_reference() {
         .map(|l| {
             (
                 l.id,
-                crate::infra::repository::CatalogueReceipt {
-                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                ferrex_player_repository::CatalogueReceipt {
+                    origin: ferrex_player_repository::CatalogueOrigin::Online,
                     authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
@@ -347,7 +351,7 @@ fn native_library_surface_curated_art_reference() {
         .unwrap()
         .set_catalogue_receipts(receipts);
     assert!(
-        crate::domains::ui::views::library::catalogue_cards(&state)
+        ferrex_player_ui::domains::ui::views::library::catalogue_cards(&state)
             .unwrap()
             .len()
             >= 7
@@ -393,8 +397,10 @@ fn native_library_surface_curated_art_reference() {
 #[test]
 #[ignore = "native renderer and isolated XDG required"]
 fn native_library_surface_post_save_collection_return() {
-    use crate::domains::ui::{collection_save::SavePhase, tabs::TabId};
-    use crate::infra::testing::stubs::TestApiService;
+    use ferrex_player_ui::domains::ui::{
+        collection_save::SavePhase, tabs::TabId,
+    };
+    use ferrex_player_ui::infra::testing::stubs::TestApiService;
     use std::sync::Arc;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -450,9 +456,10 @@ fn native_library_surface_post_save_collection_return() {
     assert!(
         matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == collection)
     );
-    let workspace = &crate::domains::ui::collections::collections_tab(&state)
-        .unwrap()
-        .workspaces[&collection];
+    let workspace =
+        &ferrex_player_ui::domains::ui::collections::collections_tab(&state)
+            .unwrap()
+            .workspaces[&collection];
     let published = workspace.published().expect("fenced Revisit observed");
     assert_eq!(published.detail.summary.identity.id, collection);
     assert!(
@@ -495,11 +502,11 @@ fn native_library_surface_post_save_collection_return() {
 /// it never installs a preset, stub API, catalogue, callback result, or token.
 mod service_journey {
     use super::*;
-    use crate::domains::ui::{
+    use collections::state::BrowseSavePhase;
+    use ferrex_player_ui::domains::ui::{
         collections,
         tabs::{TabId, TabState},
     };
-    use collections::state::BrowseSavePhase;
     use serde_json::{Value, json};
     use std::{cell::RefCell, rc::Rc};
 
@@ -509,7 +516,7 @@ mod service_journey {
         HomeAction {
             media: MediaID,
             library: ferrex_core::player_prelude::LibraryId,
-            button: crate::domains::ui::menu::MenuButton,
+            button: ferrex_player_ui::domains::ui::menu::MenuButton,
         },
         EvictCollectionCache(
             ferrex_core::api::types::collections::CollectionId,
@@ -533,7 +540,9 @@ mod service_journey {
                 filter_event(message)
             }
             DomainMessage::Ui(
-                crate::domains::ui::messages::UiMessage::Library(message),
+                ferrex_player_ui::domains::ui::messages::UiMessage::Library(
+                    message,
+                ),
             ) => Some(match message {
                 LibraryUiMessage::ApplyFilteredPositions(
                     _,
@@ -564,7 +573,9 @@ mod service_journey {
                 _ => vec![],
             };
             let surfaces =
-                crate::domains::ui::views::library_surface::retained(state);
+                ferrex_player_ui::domains::ui::views::library_surface::retained(
+                    state,
+                );
             *self.scrolls.borrow_mut() = surfaces
                 .surfaces
                 .values()
@@ -618,7 +629,7 @@ mod service_journey {
                 "selected_resolution":format!("{:?}",state.domains.ui.state.selected_resolution),
                 "ui_error":state.domains.ui.state.error_message,
                 "authenticated":state.is_authenticated,
-                "preauth":matches!(state.domains.auth.state.auth_flow, crate::domains::auth::types::AuthenticationFlow::PreAuthLogin{..}),
+                "preauth":matches!(state.domains.auth.state.auth_flow, ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin{..}),
                 "grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id})),
                 "library_count":state.domains.library.state.libraries.len(), "ids":ids,
                 "scope":format!("{:?}",state.domains.ui.state.scope),
@@ -627,7 +638,7 @@ mod service_journey {
                 "history":format!("{:?}",state.domains.ui.state.navigation.view()),
                 "view_mode":surfaces.preferences.mode(SurfaceId::Library(self.library)),
                 "anchor":surfaces.surfaces.get(&SurfaceId::Library(self.library)).and_then(|s|s.anchor.as_ref()).map(|k|k.0.clone()),
-                "browse_query":crate::domains::ui::library_ui::browse_query_view(state),
+                "browse_query":ferrex_player_ui::domains::ui::library_ui::browse_query_view(state),
                 "cached_collection_ids":collections::collections_tab(state).map(|t|t.workspaces.keys().collect::<Vec<_>>()),
                 "movie_detail":matches!(state.domains.ui.state.view,ViewState::MovieDetail{..}),
                 "phase":phase,"modal_visible":collections::authoring::browse_save_visible(state),
@@ -987,10 +998,8 @@ mod service_journey {
     #[test]
     #[ignore = "explicit isolated real service, private credentials, native renderer and one-write authorization required"]
     fn native_library_surface_real_service_save_reopen_back() {
-        use crate::domains::auth::{
-            manager::DeviceIdentity, messages::AuthMessage,
-        };
         use ferrex_core::player_prelude::{LibraryId, SortBy, UiResolution};
+        use ferrex_player_auth::{DeviceIdentity, messages::AuthMessage};
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _context = runtime.enter();
         let manifest_path = PathBuf::from(
@@ -1202,7 +1211,7 @@ mod service_journey {
         );
         // Native scrollbar track click establishes a real nonzero caller offset.
         let scroll_x = size.width
-            - crate::domains::ui::views::library_surface::view::content_inset(
+            - ferrex_player_ui::domains::ui::views::library_surface::view::content_inset(
                 size.width, 1.0,
             )
             - 3.0;

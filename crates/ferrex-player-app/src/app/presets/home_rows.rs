@@ -9,9 +9,10 @@ use ferrex_core::api::types::{
 };
 
 pub(super) fn install(state: &mut State, seed: &SeededLibraryState) {
-    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
-        "http://127.0.0.1:9",
-    ));
+    let api =
+        Arc::new(ferrex_player_ui::infra::preset_stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ));
     install_with_api(state, seed, api)
 }
 
@@ -19,7 +20,7 @@ pub(super) fn install(state: &mut State, seed: &SeededLibraryState) {
 pub(super) fn install_with_api(
     state: &mut State,
     seed: &SeededLibraryState,
-    api: Arc<crate::infra::preset_stubs::TestApiService>,
+    api: Arc<ferrex_player_ui::infra::preset_stubs::TestApiService>,
 ) {
     let grant = state.content_access.clone().expect("isolated preset grant");
     let movies = seed
@@ -166,5 +167,5 @@ pub(super) fn install_with_api(
     api.set_all_library_indices_fixture(indices);
     state.api_service = api;
     state.domains.ui.state.tenfoot_home.focus_id = None;
-    crate::domains::ui::home_rows::install_preview_rows(state, rows);
+    ferrex_player_ui::domains::ui::home_rows::install_preview_rows(state, rows);
 }

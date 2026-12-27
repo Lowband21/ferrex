@@ -2,11 +2,9 @@
 //! This does not authenticate against a real server or create an account.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::domains::{
-    auth::types::{AuthenticationFlow, SetupStep},
-    ui::settings_ui::SettingsUiMessage,
-};
 use ferrex_core::player_prelude::UserScale;
+use ferrex_player_auth::types::{AuthenticationFlow, SetupStep};
+use ferrex_player_ui::domains::ui::settings_ui::SettingsUiMessage;
 
 fn scale(value: f32) -> Step<'static> {
     Step::Message(DomainMessage::Ui(
@@ -51,8 +49,10 @@ fn native_desktop_foundation_detail_and_guided_form_scale() {
         &output.join("detail-baseline.png"),
         baseline,
     );
-    let crate::domains::ui::types::ViewState::MovieDetail { movie_id, .. } =
-        detail.domains.ui.state.view
+    let ferrex_player_ui::domains::ui::types::ViewState::MovieDetail {
+        movie_id,
+        ..
+    } = detail.domains.ui.state.view
     else {
         panic!("movie detail");
     };
@@ -63,7 +63,7 @@ fn native_desktop_foundation_detail_and_guided_form_scale() {
         short,
     );
     assert!(
-        matches!(detail.domains.ui.state.view, crate::domains::ui::types::ViewState::MovieDetail { movie_id: retained, .. } if retained == movie_id)
+        matches!(detail.domains.ui.state.view, ferrex_player_ui::domains::ui::types::ViewState::MovieDetail { movie_id: retained, .. } if retained == movie_id)
     );
 
     let mut form = PlayerScenario::FirstRunAuth.build(&config);
@@ -122,11 +122,11 @@ fn native_desktop_foundation_detail_and_guided_form_scale() {
 #[ignore = "requires native WGPU renderer and isolated XDG directories"]
 fn native_display_motion_from_keyboard_and_pointer() {
     use super::collection_save_tests::{click_control, stage_live};
-    use crate::domains::ui::windows::WindowKind;
     use ferrex_player_ui::common::{
         focus::FocusMessage,
         input_focus::{Action, Placement},
     };
+    use ferrex_player_ui::domains::ui::windows::WindowKind;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let temp = tempfile::tempdir().unwrap();

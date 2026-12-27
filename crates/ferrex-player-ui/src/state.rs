@@ -31,17 +31,17 @@ use crate::{
         cache::{PlayerDiskImageCache, PlayerDiskImageCacheLimits},
         constants::layout::calculations::ScaledLayout,
         design_tokens::{ScalingContext, SizeProvider},
-        repository::{
-            accessor::{Accessor, ReadOnly, ReadWrite},
-            media_repo::MediaRepo,
-            yoke_cache::YokeCache,
-        },
         runtime_config::RuntimeConfig,
         shader_widgets::background::state::BackgroundShaderState,
     },
 };
 use ferrex_player_api::{
     ApiClient, ApiClientAdapter, services::api::ApiService,
+};
+use ferrex_player_repository::{
+    accessor::{Accessor, ReadOnly, ReadWrite},
+    media_repo::MediaRepo,
+    yoke_cache::YokeCache,
 };
 
 use ferrex_core::player_prelude::{

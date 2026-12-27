@@ -1,4 +1,4 @@
-use ferrex_player::state::State;
+use ferrex_player_ui::state::State;
 
 /// Setup authentication for realistic server communication using autologin
 /// This attempts to use the application's autologin system for benchmarking

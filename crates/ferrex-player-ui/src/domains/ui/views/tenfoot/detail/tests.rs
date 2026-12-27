@@ -67,7 +67,6 @@ pub(crate) async fn series_detail_state_with_seasons(
     cast: usize,
     tied: bool,
 ) -> (State, SeriesID, Vec<SeasonID>, Vec<EpisodeID>) {
-    use crate::infra::repository::media_repo::MediaRepo;
     use ferrex_core::player_prelude::{
         EpisodeReference, MediaFile, SeasonReference, Series,
         SeriesBundleResponse,
@@ -77,6 +76,7 @@ pub(crate) async fn series_detail_state_with_seasons(
         services::api::ApiService, testing::TestApiService,
     };
     use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
+    use ferrex_player_repository::media_repo::MediaRepo;
     let api = std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let user = api.fetch_current_user().await.unwrap();
     let mut libraries = api.fetch_libraries().await.unwrap();

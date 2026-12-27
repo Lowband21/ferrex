@@ -3,23 +3,21 @@
 //! These tests validate idempotent loading, auth gating, retry on failure,
 //! session-scoped success handling, and proper resets on clear/logout events.
 
-use ferrex_player::domains::library::LibrariesLoadState;
-use ferrex_player::domains::library::messages::LibraryMessage;
-use ferrex_player::state::State;
+use ferrex_player_library::LibrariesLoadState;
+use ferrex_player_library::messages::LibraryMessage;
+use ferrex_player_ui::state::State;
 
 // Import auth types to fabricate an authenticated session
 use chrono::Utc;
 use ferrex_core::domain::users::user::{User, UserPreferences};
-use ferrex_player::domains::auth::types::{
-    AuthenticationFlow, AuthenticationMode,
-};
+use ferrex_player_auth::types::{AuthenticationFlow, AuthenticationMode};
 use uuid::Uuid;
 
 // Handler we want to exercise for load-start transitions
-use ferrex_player::domains::library::update::update_library;
+use ferrex_player_ui::domains::library::update::update_library;
 // Success/failure completion handler (we'll use the failure path)
-use ferrex_player::domains::library::types::LibrariesBootstrapPayload;
-use ferrex_player::domains::library::update_handlers::library_loaded::handle_libraries_loaded;
+use ferrex_player_library::types::LibrariesBootstrapPayload;
+use ferrex_player_ui::domains::library::update_handlers::library_loaded::handle_libraries_loaded;
 
 fn make_user(id: Uuid) -> User {
     User {
@@ -199,7 +197,7 @@ async fn succeeded_same_session_ignores_duplicate_load() {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
-    ferrex_player::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
 
     // Simulate a previous successful load for this session
     state.domains.library.state.load_state = LibrariesLoadState::Succeeded {
@@ -236,7 +234,7 @@ async fn succeeded_different_server_triggers_reload() {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
-    ferrex_player::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
 
     // Mark success on original server
     state.domains.library.state.load_state = LibrariesLoadState::Succeeded {
@@ -271,7 +269,7 @@ async fn succeeded_different_user_triggers_reload() {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
-    ferrex_player::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
     state.domains.library.state.load_state = LibrariesLoadState::Succeeded {
         user_id: Some(user_a),
         server_url: state.server_url.clone(),
@@ -284,7 +282,7 @@ async fn succeeded_different_user_triggers_reload() {
         user: user2,
         mode: AuthenticationMode::Online,
     };
-    ferrex_player::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
 
     let _ = update_library(&mut state, LibraryMessage::LoadLibraries);
     match &state.domains.library.state.load_state {
@@ -295,7 +293,7 @@ async fn succeeded_different_user_triggers_reload() {
 
 #[tokio::test]
 async fn clear_events_reset_to_not_started() {
-    use ferrex_player::common::messages::CrossDomainEvent;
+    use ferrex_player_ui::common::messages::CrossDomainEvent;
 
     let mut state = State::default();
     state.domains.library.state.load_state = LibrariesLoadState::Failed {

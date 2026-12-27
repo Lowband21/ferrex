@@ -1,7 +1,8 @@
 //! Pointer entry through the production GPU poster, retaining the browse caller.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_core::api::types::collections::ListCollectionItemsRequest;
+use ferrex_player_ui::{
     domains::ui::{
         collection_save::{LayerState, SavePhase},
         library_ui::LibraryUiMessage,
@@ -12,7 +13,6 @@ use crate::{
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
-use ferrex_core::api::types::collections::ListCollectionItemsRequest;
 use std::sync::Arc;
 
 #[test]

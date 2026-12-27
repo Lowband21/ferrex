@@ -1,7 +1,7 @@
 //! Production Appearance controls, real background worker/store, isolated API
 //! fixture. No fabricated worker results or saved preferences enter State.
 use super::*;
-use crate::domains::ui::{shell_ui::Destination, types::ViewState};
+use ferrex_player_ui::domains::ui::{shell_ui::Destination, types::ViewState};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -13,7 +13,10 @@ use std::{
 enum Message {
     Production(DomainMessage),
     ScrollAppearance,
-    PublicationFault(Option<crate::infra::background::store::Fault>, bool),
+    PublicationFault(
+        Option<ferrex_player_ui::infra::background::store::Fault>,
+        bool,
+    ),
     ControlledDiscovery(
         ferrex_core::api::types::semantic_discovery::DiscoveryProposal,
     ),
@@ -28,7 +31,7 @@ struct Harness<P> {
     window: Cell<Option<window::Id>>,
     initial: RefCell<Option<State>>,
     latest: Rc<RefCell<Value>>,
-    pair: Rc<RefCell<Option<Arc<crate::infra::background::Pair>>>>,
+    pair: Rc<RefCell<Option<Arc<ferrex_player_ui::infra::background::Pair>>>>,
 }
 struct ScrollContent;
 impl<T> iced::advanced::widget::Operation<T> for ScrollContent {
@@ -120,7 +123,7 @@ where
                 // Controlled catalog presentation only. No worker/store result
                 // or preference is fabricated, and no provider is invoked.
                 state.domains.search.state.results =
-                    crate::domains::search::SearchService::discovery_results(
+                    ferrex_player_ui::domains::search::SearchService::discovery_results(
                         &proposal,
                     );
                 state.domains.search.state.discovery = Some(proposal);
@@ -167,7 +170,7 @@ fn harness(
     state: State,
     config: AppConfig,
     latest: Rc<RefCell<Value>>,
-    pair: Rc<RefCell<Option<Arc<crate::infra::background::Pair>>>>,
+    pair: Rc<RefCell<Option<Arc<ferrex_player_ui::infra::background::Pair>>>>,
 ) -> Harness<impl Program<State = State, Message = DomainMessage, Theme = Theme>>
 {
     Harness {
@@ -307,7 +310,10 @@ fn capture<P: Program<Theme = Theme> + 'static>(
     rgba
 }
 // Dedicated native image-layer capture for direct source/pixel comparison.
-fn render_pair(pair: &crate::infra::background::Pair, size: Size) -> Vec<u8> {
+fn render_pair(
+    pair: &ferrex_player_ui::infra::background::Pair,
+    size: Size,
+) -> Vec<u8> {
     use iced_test::{
         core::{clipboard, mouse, renderer::Headless},
         runtime::{UserInterface, user_interface},
@@ -321,7 +327,9 @@ fn render_pair(pair: &crate::infra::background::Pair, size: Size) -> Vec<u8> {
     ))
     .unwrap();
     let mut ui = UserInterface::build(
-        crate::infra::background::view::layer::<DomainMessage>(pair, false),
+        ferrex_player_ui::infra::background::view::layer::<DomainMessage>(
+            pair, false,
+        ),
         size,
         user_interface::Cache::default(),
         &mut renderer,
@@ -357,7 +365,7 @@ fn render_pair(pair: &crate::infra::background::Pair, size: Size) -> Vec<u8> {
     rgba
 }
 fn capture_pair(
-    pair: &crate::infra::background::Pair,
+    pair: &ferrex_player_ui::infra::background::Pair,
     output: &Path,
     label: &str,
 ) {
@@ -403,11 +411,11 @@ fn visible_background(actual: &[u8], selected: &[u8], size: Size, label: &str) {
 fn configured_search(
     state: &mut State,
 ) -> (
-    Arc<crate::infra::preset_stubs::TestApiService>,
+    Arc<ferrex_player_ui::infra::preset_stubs::TestApiService>,
     Vec<ferrex_core::api::types::search::GlobalSearchCard>,
 ) {
-    use crate::infra::api_types::Media;
     use ferrex_core::api::types::search::*;
+    use ferrex_player_ui::infra::api_types::Media;
     let cards: Vec<_> = state
         .domains
         .library
@@ -435,9 +443,10 @@ fn configured_search(
         .take(2)
         .collect();
     assert_eq!(cards.len(), 2);
-    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
-        "http://127.0.0.1:9",
-    ));
+    let api =
+        Arc::new(ferrex_player_ui::infra::preset_stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ));
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_global_search_response(GlobalSearchResponse {
         groups: cards
@@ -463,7 +472,7 @@ fn configured_search(
         ),
     });
     state.domains.search.service =
-        Arc::new(crate::domains::search::SearchService::new(
+        Arc::new(ferrex_player_ui::domains::search::SearchService::new(
             Some(api.clone()),
             Some(Arc::new(state.domains.ui.state.repo_accessor.clone())),
         ));
@@ -655,7 +664,7 @@ fn native_background_appearance_worker_navigation_restart() {
         true,
     );
     let inset =
-        (crate::domains::ui::views::library_surface::view::content_inset(
+        (ferrex_player_ui::domains::ui::views::library_surface::view::content_inset(
             size.width, 1.0,
         ) - 16.0)
             .max(0.0);
@@ -960,10 +969,11 @@ fn native_background_appearance_worker_navigation_restart() {
     );
     assert!(
         latest.borrow()["cpu_peak"].as_u64().unwrap()
-            <= crate::infra::background::CPU_LIMIT as u64
+            <= ferrex_player_ui::infra::background::CPU_LIMIT as u64
     );
     let (mut state, _) = emulator.into_state();
-    state.windows = crate::domains::ui::windows::WindowManager::default();
+    state.windows =
+        ferrex_player_ui::domains::ui::windows::WindowManager::default();
     drop(program);
     let small = Size::new(900.0, 600.0);
     let program = harness(state, config.clone(), latest.clone(), pair.clone());
@@ -988,7 +998,7 @@ fn native_background_appearance_worker_navigation_restart() {
         &mut emulator,
         &program,
         DomainMessage::Ui(
-            crate::domains::ui::settings_ui::SettingsUiMessage::SetUserScale(
+            ferrex_player_ui::domains::ui::settings_ui::SettingsUiMessage::SetUserScale(
                 ferrex_core::player_prelude::UserScale::Custom(1.5),
             )
             .into(),
@@ -1087,7 +1097,7 @@ fn native_background_appearance_worker_navigation_restart() {
 #[test]
 #[ignore = "explicit native renderer and isolated XDG required"]
 fn native_background_publication_recovery() {
-    use crate::infra::background::store::Fault;
+    use ferrex_player_ui::infra::background::store::Fault;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let output = PathBuf::from(
@@ -1205,7 +1215,7 @@ fn native_background_publication_recovery() {
     assert_eq!(latest.borrow()["commit_material"]["hue_turn_u16"], 0);
     input(&mut emulator, &program, &mut receiver, "click \"×\"");
     let inset =
-        (crate::domains::ui::views::library_surface::view::content_inset(
+        (ferrex_player_ui::domains::ui::views::library_surface::view::content_inset(
             size.width, 1.0,
         ) - 16.0)
             .max(0.0);
@@ -1363,7 +1373,7 @@ fn native_background_publication_recovery() {
     }
     assert!(
         latest.borrow()["cpu_peak"].as_u64().unwrap()
-            <= crate::infra::background::CPU_LIMIT as u64
+            <= ferrex_player_ui::infra::background::CPU_LIMIT as u64
     );
     drop(emulator);
     drop(program);

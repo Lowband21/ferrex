@@ -1,14 +1,14 @@
 //! Accepted checkpoint through production Save/Retry/readback; no decoder claim.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_core::api::types::{channels::*, collections::*};
+use ferrex_player_ui::{
     domains::ui::channels::authoring::{Payload, Phase},
     infra::{
         preset_stubs::api::ChannelAcceptanceWriteRequest,
         services::api::ApiService,
     },
 };
-use ferrex_core::api::types::{channels::*, collections::*};
 
 #[test]
 #[ignore = "requires native renderer and isolated XDG directories"]
@@ -117,15 +117,15 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
     );
     assert!(matches!(
         state.domains.ui.state.view,
-        crate::domains::ui::types::ViewState::Library
+        ferrex_player_ui::domains::ui::types::ViewState::Library
     ));
     assert_eq!(
         state.domains.ui.state.scope,
-        crate::domains::ui::shell_ui::Scope::Collections
+        ferrex_player_ui::domains::ui::shell_ui::Scope::Collections
     );
     assert_eq!(
         state.tab_manager.active_tab_id(),
-        crate::domains::ui::tabs::TabId::Collections
+        ferrex_player_ui::domains::ui::tabs::TabId::Collections
     );
     state = stage(
         state,
@@ -134,7 +134,7 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
         size,
     );
     assert!(
-        matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+        matches!(state.domains.ui.state.view, ferrex_player_ui::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
     );
     assert_eq!(
         state
@@ -156,15 +156,15 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
     );
     assert!(matches!(
         state.domains.ui.state.view,
-        crate::domains::ui::types::ViewState::Library
+        ferrex_player_ui::domains::ui::types::ViewState::Library
     ));
     assert_eq!(
         state.domains.ui.state.scope,
-        crate::domains::ui::shell_ui::Scope::Collections
+        ferrex_player_ui::domains::ui::shell_ui::Scope::Collections
     );
     assert_eq!(
         state.tab_manager.active_tab_id(),
-        crate::domains::ui::tabs::TabId::Collections
+        ferrex_player_ui::domains::ui::tabs::TabId::Collections
     );
     state = stage(
         state,
@@ -244,7 +244,7 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
         size,
     );
     assert!(
-        matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+        matches!(state.domains.ui.state.view, ferrex_player_ui::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
     );
     assert_eq!(
         executor::block_on(

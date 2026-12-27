@@ -35,7 +35,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::services::api::{FilmReply, ImageFetchResult};
 
-pub use ferrex_player_foundation::auth::SetupStatus;
+use crate::auth::SetupStatus;
 
 #[derive(Serialize)]
 struct CollectionEditRead<'a, T> {

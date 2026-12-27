@@ -1,7 +1,7 @@
 //! Real native UserInterface cache continuity over the reproduced responsive
 //! sibling transitions. No controller state or focus flag is fabricated.
 use super::*;
-use crate::domains::ui::widgets::keyboard_action::{
+use ferrex_player_ui::domains::ui::widgets::keyboard_action::{
     keyboard_action_with_id, keyed_action_row,
 };
 use iced::{

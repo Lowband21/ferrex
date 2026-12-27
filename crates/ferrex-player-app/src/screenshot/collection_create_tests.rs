@@ -1,7 +1,8 @@
 //! Native empty-destination create/add and same-operation recovery, using isolated services.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_core::api::types::collections::*;
+use ferrex_player_ui::{
     domains::ui::{
         collection_save::{
             CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
@@ -11,12 +12,11 @@ use crate::{
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
-use ferrex_core::api::types::collections::*;
 use std::sync::Arc;
 
 fn align_fixture_account(state: &mut State, api: &TestApiService) {
     let current = executor::block_on(api.fetch_current_user()).unwrap();
-    if let crate::domains::auth::types::AuthenticationFlow::Authenticated {
+    if let ferrex_player_auth::types::AuthenticationFlow::Authenticated {
         user,
         ..
     } = &mut state.domains.auth.state.auth_flow

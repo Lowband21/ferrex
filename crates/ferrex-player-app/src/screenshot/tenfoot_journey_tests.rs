@@ -1,9 +1,9 @@
 //! Isolated production Home/input/return and shared Wide material evidence.
 use super::collection_save_tests::{Step, stage, stage_live};
 use super::*;
-use crate::common::focus::{SpatialAction, SpatialDirection};
-use crate::domains::ui::shell_ui::tenfoot::Message as CouchMessage;
-use crate::domains::ui::{
+use ferrex_player_ui::common::focus::{SpatialAction, SpatialDirection};
+use ferrex_player_ui::domains::ui::shell_ui::tenfoot::Message as CouchMessage;
+use ferrex_player_ui::domains::ui::{
     home_rows,
     library_ui::LibraryUiMessage,
     shell_ui::{Scope, UiShellMessage},
@@ -115,7 +115,7 @@ fn native_tenfoot_populated_home_search_return_and_wide_material() {
     // Wide surface. Mode is an explicit presentation fixture; query/summary
     // preparation and rendering still run through the production program.
     let mut state = state;
-    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    state.interface_mode = ferrex_player_ui::state::InterfaceMode::Desktop;
     state = stage(
         state,
         &[
@@ -138,7 +138,10 @@ fn native_tenfoot_populated_home_search_return_and_wide_material() {
         state.domains.ui.state.library_surfaces.preferences.browse,
         ViewMode::Wide
     );
-    let index = crate::domains::ui::library_ui::all_libraries::applied(&state)
+    let index =
+        ferrex_player_ui::domains::ui::library_ui::all_libraries::applied(
+            &state,
+        )
         .expect("bounded Desktop index");
     assert_eq!(index.index.movies.len() + index.index.series.len(), 3);
 }

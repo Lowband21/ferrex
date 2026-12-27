@@ -16,6 +16,7 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_library::messages::LibraryMessage;
 use iced::Task;
 
 #[cfg_attr(
@@ -167,9 +168,7 @@ pub fn handle_event(
             Task::batch(vec![
                 scroll_task,
                 Task::done(DomainMessage::Library(
-                    library::messages::LibraryMessage::SelectLibrary(Some(
-                        library_id,
-                    )),
+                    LibraryMessage::SelectLibrary(Some(library_id)),
                 )),
                 // Notify UI to update view models
                 // [MediaStoreNotifier] RefreshViewModels no longer needed here
@@ -191,7 +190,7 @@ pub fn handle_event(
                 broadcast,
                 // Update the library domain directly without re-emitting events
                 Task::done(DomainMessage::Library(
-                    library::messages::LibraryMessage::SelectLibrary(None),
+                    LibraryMessage::SelectLibrary(None),
                 )),
             ])
         }
@@ -501,9 +500,7 @@ fn handle_database_cleared(_state: &State) -> Task<DomainMessage> {
     log::info!("[CrossDomain] Database cleared - refreshing all data");
 
     // After database is cleared, we need to reload libraries
-    Task::done(DomainMessage::Library(
-        library::messages::LibraryMessage::LoadLibraries,
-    ))
+    Task::done(DomainMessage::Library(LibraryMessage::LoadLibraries))
 }
 
 /// Helper to emit cross-domain events from domain handlers

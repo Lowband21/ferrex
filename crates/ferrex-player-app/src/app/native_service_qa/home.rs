@@ -5,7 +5,8 @@ use ferrex_core::player_prelude::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::domains::ui::{
+use ferrex_player_repository::QualifiedMediaQuery;
+use ferrex_player_ui::domains::ui::{
     home_rows::demand::RowKey,
     menu::{MenuButton, PosterMenuMessage},
     messages::UiMessage,
@@ -14,10 +15,8 @@ use crate::domains::ui::{
     types::ViewState,
     views::virtual_carousel::types::CarouselKey,
 };
-use crate::infra::{
-    repository::QualifiedMediaQuery, shader_widgets::poster::PosterInstanceKey,
-};
-use crate::{common::messages::DomainMessage, state::State};
+use ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey;
+use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
 pub(crate) const MAX_ROWS: usize = 64;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024;
@@ -63,7 +62,7 @@ pub(crate) fn poster(
     media: MediaID,
     library: LibraryId,
 ) -> Option<PosterInstanceKey> {
-    let snapshot = crate::domains::ui::home_rows::snapshot(state)?;
+    let snapshot = ferrex_player_ui::domains::ui::home_rows::snapshot(state)?;
     let row = snapshot
         .wire()
         .rows
@@ -73,8 +72,8 @@ pub(crate) fn poster(
         .occurrences(row)
         .find(|(_, item)| item.media_id == media)?;
     let _ = library; // Expected owner is verified by the selected action's hydration.
-    Some(crate::domains::ui::home_rows::poster_key(
-        crate::domains::ui::home_rows::visit(state),
+    Some(ferrex_player_ui::domains::ui::home_rows::poster_key(
+        ferrex_player_ui::domains::ui::home_rows::visit(state),
         &key,
     ))
 }
@@ -126,7 +125,7 @@ pub(crate) fn observe(
     if !is_home {
         return Ok(json!({"ready":false,"is_home":false}));
     }
-    use crate::domains::ui::home_rows;
+    use ferrex_player_ui::domains::ui::home_rows;
     let Some(snapshot) = home_rows::snapshot(state) else {
         return Ok(json!({"ready":false,"is_home":true}));
     };
@@ -154,7 +153,7 @@ pub(crate) fn observe(
         member.and_then(|item| item.poster_iid).is_some_and(|iid| {
             state.image_service.is_loaded(&ImageRequest::new(
                 iid,
-                ImageSize::Poster(crate::domains::ui::views::library_surface::wide_images::poster_size(
+                ImageSize::Poster(ferrex_player_ui::domains::ui::views::library_surface::wide_images::poster_size(
                     state,
                     Some(iid),
                     state.domains.ui.state.size_provider.scale,

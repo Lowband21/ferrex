@@ -8,11 +8,11 @@ use crate::{
     common::{focus::ids, messages::DomainMessage},
     domains::auth::{
         messages::{AuthMessage, SetupField},
-        pin_policy::pin_pair_satisfies_policy,
         types::{AuthenticationFlow as Flow, SetupClaimStatus, SetupStep},
     },
     state::State,
 };
+use ferrex_player_auth::pin_policy::pin_pair_satisfies_policy;
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action,
     action::Action,

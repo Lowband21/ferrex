@@ -8,7 +8,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords.workspace = true
 categories.workspace = true
-description = "Cross-platform desktop player binary and compatibility facade for Ferrex"
+description = "Cross-platform desktop player binary for Ferrex"
 
 # The plain Cargo binary supports headless validation. Only the platform
 # packages supply the compositor patches and the matching libmpv.
@@ -25,7 +25,6 @@ invalid_rust_codeblocks = "warn"
 bare_urls = "warn"
 
 [lints.rust]
-# The facade preserves historical public imports during the extraction stack.
 missing_docs = "allow"
 missing_debug_implementations = "warn"
 
@@ -61,7 +60,12 @@ ferrex-model = { path = "../ferrex-model", features = [
   "rkyv",
   "chrono",
 ] }
+ferrex-player-api = { workspace = true }
 ferrex-player-auth = { workspace = true }
+ferrex-player-library = { workspace = true }
+ferrex-player-search = { workspace = true }
+ferrex-player-settings = { workspace = true }
+ferrex-player-ui = { workspace = true }
 futures.workspace = true
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [
   "tokio",

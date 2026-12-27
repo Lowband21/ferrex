@@ -5,30 +5,23 @@
     windows_subsystem = "windows"
 )]
 
-fn main() -> ferrex_player::Result {
-    match ferrex_player::screenshot::run_command_from_args(std::env::args_os())
-    {
-        Ok(ferrex_player::screenshot::CommandOutcome::NotScreenshot) => {
-            ferrex_player::run()
-        }
-        Ok(ferrex_player::screenshot::CommandOutcome::HelpRequested) => {
-            println!("{}", ferrex_player::screenshot::HELP);
+use ferrex_player_app::screenshot::{self, CommandOutcome};
+
+fn main() -> ferrex_player_app::Result {
+    match screenshot::run_command_from_args(std::env::args_os()) {
+        Ok(CommandOutcome::NotScreenshot) => ferrex_player_app::run(),
+        Ok(CommandOutcome::HelpRequested) => {
+            println!("{}", screenshot::HELP);
             Ok(())
         }
-        Ok(ferrex_player::screenshot::CommandOutcome::ListedScenarios(
-            scenarios,
-        )) => {
+        Ok(CommandOutcome::ListedScenarios(scenarios)) => {
             println!("available screenshot scenarios:");
             for scenario in scenarios {
                 println!("  {:<24} {}", scenario.name, scenario.description);
             }
             Ok(())
         }
-        Ok(
-            ferrex_player::screenshot::CommandOutcome::ListedVisualQaMatrix(
-                cases,
-            ),
-        ) => {
+        Ok(CommandOutcome::ListedVisualQaMatrix(cases)) => {
             println!("detail typography visual QA matrix:");
             for case in cases {
                 println!(
@@ -38,7 +31,7 @@ fn main() -> ferrex_player::Result {
             }
             Ok(())
         }
-        Ok(ferrex_player::screenshot::CommandOutcome::Captured(output)) => {
+        Ok(CommandOutcome::Captured(output)) => {
             println!(
                 "captured screenshot: {} (metadata: {})",
                 output.png_path.display(),
@@ -46,11 +39,7 @@ fn main() -> ferrex_player::Result {
             );
             Ok(())
         }
-        Ok(
-            ferrex_player::screenshot::CommandOutcome::CapturedVisualQaMatrix(
-                output,
-            ),
-        ) => {
+        Ok(CommandOutcome::CapturedVisualQaMatrix(output)) => {
             println!(
                 "captured detail typography matrix: {} screenshots (manifest: {})",
                 output.captures.len(),

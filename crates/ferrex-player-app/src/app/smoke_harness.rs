@@ -19,7 +19,7 @@ use ferrex_player_playback::contract::{
 };
 use iced::{Task, window};
 
-use crate::{
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::{
         player::messages::PlayerMessage,
@@ -853,8 +853,8 @@ impl SmokeHarness {
                 SmokeFailure::HarnessStateUnavailable
             );
             return iced::Task::done(
-                crate::common::messages::DomainMessage::AppQuit(
-                    crate::common::quit::Message::Request,
+                ferrex_player_ui::common::messages::DomainMessage::AppQuit(
+                    ferrex_player_ui::common::quit::Message::Request,
                 ),
             );
         };
@@ -1219,7 +1219,7 @@ impl SmokeHarness {
     /// Exercise Auto on a host that cannot provide embedded video.
     /// Allow a redraw before checking the terminal view and window ownership.
     fn check_unavailable(&mut self, state: &mut State) -> Task<DomainMessage> {
-        use crate::domains::ui::types::ViewState;
+        use ferrex_player_ui::domains::ui::types::ViewState;
 
         let observation = observe(state);
         if observation.compositor_ready || observation.playback.is_some() {
@@ -1455,8 +1455,8 @@ impl SmokeHarness {
                     );
                 }
                 iced::Task::done(
-                    crate::common::messages::DomainMessage::AppQuit(
-                        crate::common::quit::Message::Request,
+                    ferrex_player_ui::common::messages::DomainMessage::AppQuit(
+                        ferrex_player_ui::common::quit::Message::Request,
                     ),
                 )
             }
@@ -1468,8 +1468,8 @@ impl SmokeHarness {
                 // Exit is intentionally not conditional on a graceful stop: a
                 // broken backend must not leave unattended validation hanging.
                 iced::Task::done(
-                    crate::common::messages::DomainMessage::AppQuit(
-                        crate::common::quit::Message::Request,
+                    ferrex_player_ui::common::messages::DomainMessage::AppQuit(
+                        ferrex_player_ui::common::quit::Message::Request,
                     ),
                 )
             }

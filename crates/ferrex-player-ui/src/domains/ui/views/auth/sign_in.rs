@@ -7,19 +7,16 @@ use super::parts::{
 use crate::{
     common::{focus::ids, messages::DomainMessage},
     domains::auth::{
-        UserListItemDto,
-        messages::AuthMessage,
-        pin_policy::{
-            PIN_LONGEST_ANYWHERE, PIN_MIN_LENGTH, PinPolicyRules,
-            pin_pair_satisfies_policy, policy_label_for,
-            validate_pin_with_policy,
-        },
-        security::secure_credential::SecureCredential,
-        types::CredentialType,
+        UserListItemDto, messages::AuthMessage,
+        security::secure_credential::SecureCredential, types::CredentialType,
     },
     state::State,
 };
 use ferrex_core::player_prelude::User;
+use ferrex_player_auth::pin_policy::{
+    PIN_LONGEST_ANYWHERE, PIN_MIN_LENGTH, PinPolicyRules,
+    pin_pair_satisfies_policy, policy_label_for, validate_pin_with_policy,
+};
 use ferrex_player_kit::{
     Ink, Kit, Type, action, field,
     focus::{Walk, arrows},

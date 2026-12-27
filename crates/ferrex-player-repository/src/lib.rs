@@ -2,7 +2,7 @@
 //!
 //! This crate contains the dependency-light media repository extracted from the
 //! desktop player monolith. It is safe for player state/domain code to depend on
-//! these types directly; UI/image-handle caches remain in `ferrex-player`.
+//! these types directly; UI/image-handle caches live in `ferrex-player-ui`.
 
 /// Typed read/write accessors for shared repository handles.
 pub mod accessor;
@@ -20,9 +20,7 @@ mod testing;
 pub mod yoke_cache;
 
 pub use accessor::*;
-pub use ferrex_player_foundation::repository::{
-    RepositoryError, RepositoryResult,
-};
+use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 pub use media_repo::*;
 pub use media_repo_disk_cache::*;
 pub use movie_batches::*;

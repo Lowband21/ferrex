@@ -89,6 +89,10 @@ async fn select_picked(state: &mut State, destination: &str, lose_focus: bool) {
 #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and fresh isolated XDG paths"]
 async fn completion_first_run_choose_server_probes_it_and_starts_the_login_flow_on_the_new_state()
  {
+    use ferrex_player_auth::{
+        messages::{AuthMessage, ServerRecoveryMessage as Server},
+        types::AuthenticationFlow,
+    };
     use ferrex_player_ui::{
         connection::{
             presentation::connection_lifecycle::{
@@ -96,11 +100,7 @@ async fn completion_first_run_choose_server_probes_it_and_starts_the_login_flow_
             },
             testing,
         },
-        domains::auth::{
-            messages::{AuthMessage, ServerRecoveryMessage as Server},
-            server_recovery,
-            types::AuthenticationFlow,
-        },
+        domains::auth::server_recovery,
     };
     isolated_root();
     // The chosen address refuses connections: the login flow's own read
@@ -179,7 +179,7 @@ async fn completion_first_run_choose_server_probes_it_and_starts_the_login_flow_
     ));
     let login = testing::answer_probe(
         &mut state,
-        ferrex_player_ui::infra::api_client::SetupStatus::default(),
+        ferrex_player_api::auth::SetupStatus::default(),
     );
     assert!(matches!(
         state.connection.state(),
@@ -218,7 +218,7 @@ async fn completion_first_run_choose_server_probes_it_and_starts_the_login_flow_
 #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and fresh isolated XDG paths"]
 async fn completion_composed_endpoint_login_change_clears_password_and_rejects_old_editor()
  {
-    use ferrex_player_ui::domains::auth::{
+    use ferrex_player_auth::{
         messages::{AuthMessage, ServerRecoveryMessage as Server},
         security::secure_credential::SecureCredential,
         types::AuthenticationFlow,
@@ -250,7 +250,7 @@ async fn completion_composed_endpoint_login_change_clears_password_and_rejects_o
     // its login flow is the sign-in form.
     drop(ferrex_player_ui::connection::testing::answer_probe(
         &mut state,
-        ferrex_player_ui::infra::api_client::SetupStatus::default(),
+        ferrex_player_api::auth::SetupStatus::default(),
     ));
     drop(update(
         &mut state,

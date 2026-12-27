@@ -2,8 +2,8 @@ use crate::state::State;
 use uuid::Uuid;
 
 use crate::infra::api_types::LibraryType;
-use crate::infra::repository::MaybeYoked;
 use ferrex_core::player_prelude::{Media, MediaID, MovieID, SeriesID};
+use ferrex_player_repository::MaybeYoked;
 use rkyv::option::ArchivedOption;
 
 /// Extend the UI keep-alive window used to keep animations/rendering active

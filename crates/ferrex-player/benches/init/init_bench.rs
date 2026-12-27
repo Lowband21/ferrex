@@ -1,14 +1,8 @@
 use std::time::{Duration, Instant};
 
 use criterion::Criterion;
-use ferrex_player::{
-    domains::{
-        library::update_handlers::fetch_libraries,
-        metadata::image_types::{ImageRequest, Priority},
-    },
-    infra::{api_types::Library, service_registry},
-    state::State,
-};
+use ferrex_player_api::api_types::{ImageRequest, Priority};
+use ferrex_player_ui::{infra::service_registry, state::State};
 use tokio::runtime::Runtime;
 
 use crate::utils::{
@@ -126,7 +120,7 @@ pub async fn full_initialization_operation(
     // Step 2: Load libraries from server (exactly like LoadLibraries message)
     log::info!("📚 Step 2: Loading libraries from server...");
     let step2_start = Instant::now();
-    let libraries = fetch_libraries(state.server_url.clone()).await?;
+    let libraries = state.api_service.fetch_libraries().await?;
     log::info!(
         "✅ Loaded {} libraries in {:?}",
         libraries.len(),
@@ -157,12 +151,8 @@ pub async fn full_initialization_operation(
         );
 
         // Load media references
-        let media_response = fetch_library_media_references(
-            state.server_url.clone(),
-            library.id,
-        )
-        .await?;
-        let media_count = media_response.media.len();
+        let media = state.api_service.fetch_library_media(library.id.0).await?;
+        let media_count = media.len();
         total_media_items += media_count;
 
         log::info!(
@@ -180,12 +170,11 @@ pub async fn full_initialization_operation(
         let mediastore_start = Instant::now();
 
         // Filter items that need metadata using the same logic as BatchMetadataFetcher
-        let items_needing_metadata: Vec<_> = media_response
-            .media
+        let items_needing_metadata: Vec<_> = media
             .iter()
             .filter(|media_ref| {
                 matches!(media_ref.media_type(), "movie" | "series")
-                    && ferrex_player::infra::api_types::needs_details_fetch(
+                    && ferrex_player_api::api_types::needs_details_fetch(
                         media_ref.as_ref().details(),
                     )
             })
@@ -202,7 +191,7 @@ pub async fn full_initialization_operation(
 
                 // Use the actual BatchMetadataFetcher logic instead of simulation
                 let library_data =
-                    vec![(library.id, media_response.media.clone())];
+                    vec![(library.id, media.clone())];
 
                 // Call the actual process_libraries_direct method which performs real network requests
                 log::info!("   📡 Executing real batch metadata fetching...");

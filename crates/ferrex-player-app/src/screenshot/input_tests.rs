@@ -1,22 +1,24 @@
 //! Production view + program + retained Iced cache, including every emitted task.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::domains::{
-    auth::types::AuthenticationFlow, search::SearchPresentation,
-    ui::shell_ui::UiShellMessage,
+use ferrex_player_auth::types::AuthenticationFlow;
+use ferrex_player_ui::domains::{
+    search::SearchPresentation, ui::shell_ui::UiShellMessage,
 };
 
 fn fixture(config: &AppConfig) -> State {
     let mut state = PlayerScenario::DesktopLibraryHome.build(config);
     let api = std::sync::Arc::new(
-        crate::infra::testing::stubs::TestApiService::new("http://127.0.0.1:9"),
+        ferrex_player_ui::infra::testing::stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ),
     );
     // The production subscription verifies access on its first poll. Keep the
     // API grant consistent with the authenticated, generated scenario.
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     state.domains.search.service = std::sync::Arc::new(
-        crate::domains::search::SearchService::new(Some(api), None),
+        ferrex_player_ui::domains::search::SearchService::new(Some(api), None),
     );
     state
 }
@@ -24,7 +26,7 @@ fn fixture(config: &AppConfig) -> State {
 fn start_click(state: &State, id: iced::widget::Id, size: Size) -> String {
     let window = state
         .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
+        .get(ferrex_player_ui::domains::ui::windows::WindowKind::Main)
         .unwrap_or_else(iced::window::Id::unique);
     let program = app::application_with_presets(
         AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
@@ -64,7 +66,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     let click = start_click(
         &state,
         iced::widget::Id::from(
-            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+            ferrex_player_ui::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
         ),
         size,
     );
@@ -102,7 +104,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     state.domains.auth.state.is_authenticated = false;
     let click = start_click(
         &state,
-        crate::common::focus::ids::auth_pin_setup_pin(),
+        ferrex_player_ui::common::focus::ids::auth_pin_setup_pin(),
         size,
     );
     let state = stage(
@@ -133,7 +135,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     state.domains.auth.state.auth_flow =
         AuthenticationFlow::EnteringCredentials {
             user: user.clone(),
-            input_type: crate::domains::auth::types::CredentialType::Password,
+            input_type: ferrex_player_auth::types::CredentialType::Password,
             input: "abcd".into(),
             show_password: false,
             remember_device: false,
@@ -145,7 +147,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     state.domains.auth.state.is_authenticated = false;
     let click = start_click(
         &state,
-        crate::common::focus::ids::auth_password_entry(),
+        ferrex_player_ui::common::focus::ids::auth_password_entry(),
         size,
     );
     let state = stage(
@@ -172,12 +174,15 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     // Settings opens as a frame over the root, as the host's openers do; a
     // view set without its frame is redrawn as the root (D17).
     let root = state.domains.ui.state.view.clone();
-    crate::domains::ui::shell_ui::navigation::stack(
+    ferrex_player_ui::domains::ui::shell_ui::navigation::stack(
         &mut state,
-        &[root, crate::domains::ui::types::ViewState::UserSettings],
+        &[
+            root,
+            ferrex_player_ui::domains::ui::types::ViewState::UserSettings,
+        ],
     );
     state.domains.settings.current_section =
-        crate::domains::settings::state::SettingsSection::Security;
+        ferrex_player_ui::domains::settings::state::SettingsSection::Security;
     state.domains.settings.security.showing_pin_change = true;
     state.domains.settings.security.has_pin = false;
     state.domains.settings.security.pin_new = "1234".into();
@@ -197,7 +202,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     let state = stage(state, &[
         Step::Input(&click),
         Step::Input("type \"8\""),
-        Step::Message(DomainMessage::Settings(crate::domains::settings::messages::SettingsMessage::UserHasPinResult(true))),
+        Step::Message(DomainMessage::Settings(ferrex_player_ui::domains::settings::messages::SettingsMessage::UserHasPinResult(true))),
         Step::Input("type \"9\""),
     ], &output.join("input-settings-pin-status.png"), size);
     assert_eq!(state.domains.settings.security.pin_new.as_str(), "123489");
@@ -214,14 +219,14 @@ fn native_search_route_preserves_draft_caret_and_submit_focus() {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let size = Size::new(924.0, 700.0);
     let mut state = fixture(&config);
-    let _ = crate::domains::ui::search_sessions::fresh(
+    let _ = ferrex_player_ui::domains::ui::search_sessions::fresh(
         &mut state,
         Some("abcd".into()),
     );
     let click = start_click(
         &state,
         iced::widget::Id::from(
-            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+            ferrex_player_ui::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
         ),
         size,
     );
@@ -243,15 +248,15 @@ fn native_search_route_preserves_draft_caret_and_submit_focus() {
     assert_eq!(state.domains.search.state.query, "XZabcd");
     assert!(matches!(
         state.domains.ui.state.view,
-        crate::domains::ui::types::ViewState::Search(
-            crate::domains::ui::search_sessions::Route::Entry(_)
+        ferrex_player_ui::domains::ui::types::ViewState::Search(
+            ferrex_player_ui::domains::ui::search_sessions::Route::Entry(_)
         )
     ));
     let state = stage(
         state,
         &[
             Step::Message(DomainMessage::Search(
-                crate::domains::search::SearchMessage::ExecuteSearch,
+                ferrex_player_ui::domains::search::SearchMessage::ExecuteSearch,
             )),
             Step::Input("type \"!\""),
         ],
@@ -261,8 +266,8 @@ fn native_search_route_preserves_draft_caret_and_submit_focus() {
     assert_eq!(state.domains.search.state.query, "XZabcd!");
     assert!(matches!(
         state.domains.ui.state.view,
-        crate::domains::ui::types::ViewState::Search(
-            crate::domains::ui::search_sessions::Route::Results(_)
+        ferrex_player_ui::domains::ui::types::ViewState::Search(
+            ferrex_player_ui::domains::ui::search_sessions::Route::Results(_)
         )
     ));
 }
@@ -270,12 +275,12 @@ fn native_search_route_preserves_draft_caret_and_submit_focus() {
 #[test]
 #[ignore = "native ten-foot fresh/resume and delayed focus scope"]
 fn native_tenfoot_fresh_search_rejects_old_focus_and_resumes_session() {
-    use crate::domains::ui::{
+    use ferrex_player_ui::common::{focus::FocusMessage, input_focus};
+    use ferrex_player_ui::domains::ui::{
         search_sessions::{Message as Session, Route},
         types::ViewState,
         windows::{WindowKind, focus::SEARCH_WINDOW_INPUT_ID},
     };
-    use ferrex_player_ui::common::{focus::FocusMessage, input_focus};
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let output =
@@ -284,7 +289,7 @@ fn native_tenfoot_fresh_search_rejects_old_focus_and_resumes_session() {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let size = Size::new(1280.0, 900.0);
     let mut state = fixture(&config);
-    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.interface_mode = ferrex_player_ui::state::InterfaceMode::TenFoot;
     let state = stage(
         state,
         &[Step::Message(DomainMessage::Ui(
@@ -327,7 +332,7 @@ fn native_tenfoot_fresh_search_rejects_old_focus_and_resumes_session() {
     let state = stage(
         state,
         &[Step::Message(DomainMessage::Ui(
-            crate::domains::ui::messages::UiMessage::SearchSession(
+            ferrex_player_ui::domains::ui::messages::UiMessage::SearchSession(
                 Session::Resume(old_session),
             ),
         ))],

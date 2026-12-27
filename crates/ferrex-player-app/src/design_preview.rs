@@ -15,13 +15,15 @@ use ferrex_design::{
 use iced::widget::{button, column, container, pick_list, row, stack, text};
 use iced::{Element, Length, Subscription, Task, Theme, window};
 
-use crate::infra::design_preview::{
+use crate::app::{AppConfig, presets::PlayerScenario};
+use ferrex_player_ui::infra::design_preview::{
     DesignPreviewMessage as Message, DesignPreviewState,
     DesignPublicationIdentity,
 };
-use crate::infra::design_tokens::surfaces::{SURFACE_COLORS, SURFACE_RADII};
-use crate::{
-    app::{AppConfig, presets::PlayerScenario},
+use ferrex_player_ui::infra::design_tokens::surfaces::{
+    SURFACE_COLORS, SURFACE_RADII,
+};
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::ui::{window_ui::WindowUiMessage, windows::WindowKind},
     state::State,
@@ -350,9 +352,11 @@ pub(crate) fn boot_from_preset(
         .then(crate::app::presets::pair::session),
         curation: if preview.scenario == PlayerScenario::DesktopAssistedCuration
         {
-            Some(crate::infra::design_preview::curation::Session::new(
-                crate::app::presets::curation_catalog(),
-            ))
+            Some(
+                ferrex_player_ui::infra::design_preview::curation::Session::new(
+                    crate::app::presets::curation_catalog(),
+                ),
+            )
         } else {
             None
         },
@@ -362,25 +366,25 @@ pub(crate) fn boot_from_preset(
         match crate::curation_preview::load_checkpoint(path) {
             Ok(session) => {
                 let away = session.route
-                    == crate::infra::design_preview::curation::Route::Away;
+                    == ferrex_player_ui::infra::design_preview::curation::Route::Away;
                 let inspect = match session.route {
-                    crate::infra::design_preview::curation::Route::Detail(
+                    ferrex_player_ui::infra::design_preview::curation::Route::Detail(
                         id,
                     ) => Some(id),
                     _ => None,
                 };
                 state.design_preview.as_mut().unwrap().curation = Some(session);
                 if let Some(id) = inspect {
-                    let _ = crate::domains::ui::update_handlers::handle_view_movie_details(&mut state, id);
+                    let _ = ferrex_player_ui::domains::ui::update_handlers::handle_view_movie_details(&mut state, id);
                 }
                 if away {
                     state.domains.ui.state.view =
-                        crate::domains::ui::types::ViewState::Library;
+                        ferrex_player_ui::domains::ui::types::ViewState::Library;
                     state.domains.ui.state.scope =
-                        crate::domains::ui::shell_ui::Scope::Home;
-                    state
-                        .tab_manager
-                        .set_active_tab(crate::domains::ui::tabs::TabId::Home);
+                        ferrex_player_ui::domains::ui::shell_ui::Scope::Home;
+                    state.tab_manager.set_active_tab(
+                        ferrex_player_ui::domains::ui::tabs::TabId::Home,
+                    );
                 }
             }
             Err(error) => {
@@ -393,7 +397,7 @@ pub(crate) fn boot_from_preset(
     {
         crate::pair_preview::update(
             &mut state,
-            crate::infra::design_preview::pair::Action::Begin,
+            ferrex_player_ui::infra::design_preview::pair::Action::Begin,
         )
     } else {
         Task::none()
@@ -407,24 +411,28 @@ fn apply(state: &mut State) {
     else {
         return;
     };
-    crate::infra::design_preview::set_active(true);
+    ferrex_player_ui::infra::design_preview::set_active(true);
     if let Some([r, g, b, a]) = bundle.color("color.accent") {
-        crate::infra::theme::set_accent(iced::Color::from_rgba(r, g, b, a));
+        ferrex_player_ui::infra::theme::set_accent(iced::Color::from_rgba(
+            r, g, b, a,
+        ));
     } else {
-        crate::infra::theme::reset_accent();
+        ferrex_player_ui::infra::theme::reset_accent();
     }
-    let hover = bundle
-        .number("motion.poster.hover_scale")
-        .unwrap_or(crate::infra::constants::layout::animation::HOVER_SCALE);
-    crate::infra::shader_widgets::poster::set_hover_scale(hover);
+    let hover = bundle.number("motion.poster.hover_scale").unwrap_or(
+        ferrex_player_ui::infra::constants::layout::animation::HOVER_SCALE,
+    );
+    ferrex_player_ui::infra::shader_widgets::poster::set_hover_scale(hover);
     let hover_ms = bundle
         .duration_ms("motion.poster.hover_ms")
         .map(|v| v.round() as u64)
         .unwrap_or(
-            crate::infra::constants::layout::animation::HOVER_TRANSITION_MS,
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_TRANSITION_MS,
         );
-    crate::infra::shader_widgets::poster::set_hover_transition_ms(hover_ms);
-    crate::domains::settings::update::refresh_scaled_runtime(state);
+    ferrex_player_ui::infra::shader_widgets::poster::set_hover_transition_ms(
+        hover_ms,
+    );
+    ferrex_player_ui::domains::settings::update::refresh_scaled_runtime(state);
 }
 
 fn reload(state: &mut State, explicit: bool) {
@@ -655,9 +663,11 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
     )
     .then(crate::app::presets::pair::session);
     preview.curation = if scenario == PlayerScenario::DesktopAssistedCuration {
-        Some(crate::infra::design_preview::curation::Session::new(
-            crate::app::presets::curation_catalog(),
-        ))
+        Some(
+            ferrex_player_ui::infra::design_preview::curation::Session::new(
+                crate::app::presets::curation_catalog(),
+            ),
+        )
     } else {
         None
     };
@@ -701,7 +711,7 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
     let pair_task = if scenario == PlayerScenario::DesktopPairComparison {
         crate::pair_preview::update(
             state,
-            crate::infra::design_preview::pair::Action::Begin,
+            ferrex_player_ui::infra::design_preview::pair::Action::Begin,
         )
     } else {
         Task::none()
@@ -718,7 +728,7 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
 pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
     let generation = state.design_preview.as_ref().unwrap().generation;
     Subscription::batch([
-        crate::domains::ui::messages::subscriptions::subscription_with_keyboard(
+        ferrex_player_ui::domains::ui::messages::subscriptions::subscription_with_keyboard(
             state, state.design_preview.as_ref().unwrap().curation.is_none()
                 && !crate::pair_preview::owns_keyboard(state)
                 && !crate::collection_continuation_preview::owns_keyboard(state),
@@ -1185,14 +1195,14 @@ mod tests {
             serde_json::to_value(next).unwrap()
         );
         assert_eq!(metadata["design"]["revision"], "publication-contract-v2");
-        crate::infra::design_preview::set_active(false);
-        crate::infra::theme::reset_accent();
-        crate::infra::shader_widgets::poster::set_text_scale(1.0);
-        crate::infra::shader_widgets::poster::set_hover_scale(
-            crate::infra::constants::layout::animation::HOVER_SCALE,
+        ferrex_player_ui::infra::design_preview::set_active(false);
+        ferrex_player_ui::infra::theme::reset_accent();
+        ferrex_player_ui::infra::shader_widgets::poster::set_text_scale(1.0);
+        ferrex_player_ui::infra::shader_widgets::poster::set_hover_scale(
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_SCALE,
         );
-        crate::infra::shader_widgets::poster::set_hover_transition_ms(
-            crate::infra::constants::layout::animation::HOVER_TRANSITION_MS,
+        ferrex_player_ui::infra::shader_widgets::poster::set_hover_transition_ms(
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_TRANSITION_MS,
         );
     }
 
@@ -1287,7 +1297,7 @@ mod tests {
             .ui
             .state
             .carousel_registry
-            .get(&crate::domains::ui::views::virtual_carousel::types::CarouselKey::HomeRow("recently_added_movies".into()))
+            .get(&ferrex_player_ui::domains::ui::views::virtual_carousel::types::CarouselKey::HomeRow("recently_added_movies".into()))
             .expect("seeded home poster rail");
         assert_eq!(
             home_rail.item_width,
@@ -1299,7 +1309,7 @@ mod tests {
             state.domains.ui.state.scaled_layout.poster_gap
         );
         let plan =
-            crate::domains::ui::views::detail::solve_detail_layout_from_runtime(
+            ferrex_player_ui::domains::ui::views::detail::solve_detail_layout_from_runtime(
                 720.0,
                 1280.0,
                 80.0,
@@ -1372,8 +1382,8 @@ mod tests {
         assert!(metadata["publication_identity"].is_null());
         assert_eq!(metadata["viewport"]["width"], 720.0);
         state.design_preview = None;
-        crate::infra::design_preview::set_active(false);
-        use crate::domains::ui::theme::{self, MediaServerTheme};
+        ferrex_player_ui::infra::design_preview::set_active(false);
+        use ferrex_player_ui::domains::ui::theme::{self, MediaServerTheme};
         assert_eq!(theme::design_accent(), MediaServerTheme::ACCENT);
         assert_eq!(
             MediaServerTheme::theme_for_state(&state, None)
@@ -1381,13 +1391,13 @@ mod tests {
                 .primary,
             MediaServerTheme::ACCENT
         );
-        crate::infra::theme::reset_accent();
-        crate::infra::shader_widgets::poster::set_text_scale(1.0);
-        crate::infra::shader_widgets::poster::set_hover_scale(
-            crate::infra::constants::layout::animation::HOVER_SCALE,
+        ferrex_player_ui::infra::theme::reset_accent();
+        ferrex_player_ui::infra::shader_widgets::poster::set_text_scale(1.0);
+        ferrex_player_ui::infra::shader_widgets::poster::set_hover_scale(
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_SCALE,
         );
-        crate::infra::shader_widgets::poster::set_hover_transition_ms(
-            crate::infra::constants::layout::animation::HOVER_TRANSITION_MS,
+        ferrex_player_ui::infra::shader_widgets::poster::set_hover_transition_ms(
+            ferrex_player_ui::infra::constants::layout::animation::HOVER_TRANSITION_MS,
         );
     }
 }

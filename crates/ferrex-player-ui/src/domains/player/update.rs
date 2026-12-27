@@ -51,8 +51,8 @@ impl PlaybackWatchProgressPort for PlayerWatchProgress<'_> {
 }
 
 struct PlayerEpisodeNavigator {
-    accessor: crate::infra::repository::accessor::Accessor<
-        crate::infra::repository::accessor::ReadOnly,
+    accessor: ferrex_player_repository::accessor::Accessor<
+        ferrex_player_repository::accessor::ReadOnly,
     >,
     auto_play_next: bool,
 }

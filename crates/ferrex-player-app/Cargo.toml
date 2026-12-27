@@ -20,7 +20,6 @@ invalid_rust_codeblocks = "warn"
 bare_urls = "warn"
 
 [lints.rust]
-# The app shell re-exports historical player modules while the extraction stack continues.
 missing_docs = "allow"
 missing_debug_implementations = "warn"
 
@@ -31,8 +30,11 @@ ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
 ] }
 ferrex-model = { workspace = true }
+ferrex-player-api = { workspace = true }
+ferrex-player-auth = { workspace = true }
 ferrex-player-mpv = { workspace = true, optional = true }
 ferrex-player-playback = { workspace = true, optional = true }
+ferrex-player-repository = { workspace = true }
 ferrex-player-ui = { workspace = true }
 
 # Runtime application shell
@@ -150,6 +152,7 @@ profile-with-tracing = ["ferrex-player-ui/profile-with-tracing"]
 profiling-stats = ["ferrex-player-ui/profiling-stats"]
 
 [dev-dependencies]
+ferrex-player-library = { workspace = true }
 ferrex-player-playback = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 ferrex-player-ui = { workspace = true, features = ["iced_tester"] }

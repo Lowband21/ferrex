@@ -9,7 +9,7 @@ use ferrex_core::player_prelude::{LibraryId, MediaID};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::domains::auth::manager::DeviceIdentity;
+use ferrex_player_auth::DeviceIdentity;
 
 const INPUT_BYTES: u64 = 64 * 1024;
 

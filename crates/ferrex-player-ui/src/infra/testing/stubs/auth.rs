@@ -1,10 +1,8 @@
 use crate::{
     domains::auth::{dto::UserListItemDto, storage::StoredAuth},
-    infra::{
-        repository::{RepositoryError, RepositoryResult},
-        services::auth::AuthService,
-    },
+    infra::services::auth::AuthService,
 };
+use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 
 use ferrex_core::{
     domain::users::auth::domain::value_objects::SessionScope,

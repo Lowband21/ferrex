@@ -14,15 +14,15 @@ use super::{
     home,
     inputs::Inputs,
 };
-use crate::domains::{
-    auth::{messages::AuthMessage, types::AuthenticationFlow},
+use ferrex_player_auth::{messages::AuthMessage, types::AuthenticationFlow};
+use ferrex_player_ui::domains::{
     player::messages::PlayerMessage,
     ui::{
         menu::MenuButton, messages::UiMessage, playback_ui::PlaybackMessage,
         shell_ui::UiShellMessage, types::ViewState, windows::WindowKind,
     },
 };
-use crate::{common::messages::DomainMessage, state::State};
+use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
 mod evidence;
 mod flow;
@@ -525,8 +525,8 @@ impl Probe {
                 probe.fail(error);
                 let _ = probe.write_receipt();
                 iced::Task::done(
-                    crate::common::messages::DomainMessage::AppQuit(
-                        crate::common::quit::Message::Request,
+                    ferrex_player_ui::common::messages::DomainMessage::AppQuit(
+                        ferrex_player_ui::common::quit::Message::Request,
                     ),
                 )
             }

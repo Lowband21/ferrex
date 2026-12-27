@@ -4,7 +4,7 @@ use ferrex_core::player_prelude::{
     EpisodeID, SeasonID, SeriesID, UserWatchState,
 };
 use ferrex_model::{EpisodeReference, Media};
-use ferrex_player_library::repository::{Accessor, ReadOnly};
+use ferrex_player_repository::{Accessor, ReadOnly};
 use ferrex_presentation::play_intent::{
     self, EpisodeRow, MediaKey, ProgressFact, ProgressRow, ResumePolicy,
 };

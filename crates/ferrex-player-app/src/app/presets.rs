@@ -5,18 +5,19 @@ pub(crate) mod collection_continuation;
 mod home_rows;
 pub(crate) mod pair;
 
-use crate::{
-    app::bootstrap::{self, AppConfig},
+use crate::app::bootstrap::{self, AppConfig};
+use ferrex_player_auth::{
+    dto::UserListItemDto,
+    security::secure_credential::SecureCredential,
+    types::{
+        AuthenticationFlow, AuthenticationMode, CredentialType,
+        SetupClaimStatus, SetupStep,
+    },
+};
+use ferrex_player_repository::media_repo::MediaRepo;
+use ferrex_player_ui::{
     common::messages::DomainMessage,
     domains::{
-        auth::{
-            dto::UserListItemDto,
-            security::secure_credential::SecureCredential,
-            types::{
-                AuthenticationFlow, AuthenticationMode, CredentialType,
-                SetupClaimStatus, SetupStep,
-            },
-        },
         settings::{
             SettingsSection,
             state::PreferencesState,
@@ -36,7 +37,6 @@ use crate::{
             views::virtual_carousel::types::{CarouselConfig, CarouselKey},
         },
     },
-    infra::repository::media_repo::MediaRepo,
     state::State,
 };
 
@@ -583,13 +583,13 @@ impl PlayerScenario {
             Self::NoServer => {
                 let mut state = scenario_base_state(config, false);
                 bootstrap::reset_to_first_run(&mut state);
-                crate::connection::testing::no_server(&mut state);
+                ferrex_player_ui::connection::testing::no_server(&mut state);
                 state
             }
             Self::ServerGone => {
                 let mut state = scenario_base_state(config, false);
                 bootstrap::reset_to_first_run(&mut state);
-                crate::connection::testing::unreachable(&mut state);
+                ferrex_player_ui::connection::testing::unreachable(&mut state);
                 state
             }
             Self::DesktopAtmosphereLibrary => atmosphere::state(config),
@@ -798,7 +798,7 @@ fn user_selection_state(config: &AppConfig) -> State {
 fn sign_in_state(config: &AppConfig) -> State {
     let mut state = scenario_base_state(config, false);
     bootstrap::reset_to_first_run(&mut state);
-    crate::connection::testing::signed_out(&mut state);
+    ferrex_player_ui::connection::testing::signed_out(&mut state);
     state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
         username: String::new(),
         password: SecureCredential::from(""),
@@ -1009,8 +1009,8 @@ fn desktop_movie_detail_state(config: &AppConfig) -> State {
 }
 
 pub(crate) fn curation_catalog()
--> Vec<crate::infra::design_preview::curation::CatalogTitle> {
-    use crate::infra::design_preview::curation::CatalogTitle;
+-> Vec<ferrex_player_ui::infra::design_preview::curation::CatalogTitle> {
+    use ferrex_player_ui::infra::design_preview::curation::CatalogTitle;
     [
         (
             "Aurora Transit",
@@ -1184,10 +1184,10 @@ fn tenfoot_season_detail_scrolled_state(config: &AppConfig) -> State {
 
     configure_detail_typography_scrolled_state(&mut state, true);
     // One press down from Play, on the season's episodes.
-    drop(crate::domains::ui::views::tenfoot::detail::update_tenfoot_detail(
+    drop(ferrex_player_ui::domains::ui::views::tenfoot::detail::update_tenfoot_detail(
         &mut state,
-        crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage::Move(
-            crate::common::focus::SpatialDirection::Down,
+        ferrex_player_ui::domains::ui::views::tenfoot::detail::TenFootDetailMessage::Move(
+            ferrex_player_ui::common::focus::SpatialDirection::Down,
         ),
     ));
     state
@@ -1275,7 +1275,7 @@ fn detail_relationship_carousel_keys(state: &State) -> Vec<CarouselKey> {
         ViewState::SeriesDetail { series_id, .. } => {
             let mut keys = vec![CarouselKey::ShowSeasons(series_id.to_uuid())];
             if let Some(season) =
-                crate::domains::ui::shell_ui::navigation::selected_season(
+                ferrex_player_ui::domains::ui::shell_ui::navigation::selected_season(
                     state, *series_id,
                 )
             {
@@ -1328,10 +1328,12 @@ fn detail_scroll_restore_task(state: &State) -> Task<DomainMessage> {
     let detail_scrollable_id = if state.interface_mode.is_tenfoot() {
         state.domains.ui.state.tenfoot_detail.scrollable_id.clone()
     } else {
-        crate::domains::ui::views::detail::desktop_detail_scrollable_id()
+        ferrex_player_ui::domains::ui::views::detail::desktop_detail_scrollable_id()
     };
 
-    let mut tasks = vec![scroll_to::<crate::domains::ui::messages::UiMessage>(
+    let mut tasks = vec![scroll_to::<
+        ferrex_player_ui::domains::ui::messages::UiMessage,
+    >(
         detail_scrollable_id,
         AbsoluteOffset {
             x: 0.0,
@@ -1345,7 +1347,9 @@ fn detail_scroll_restore_task(state: &State) -> Task<DomainMessage> {
             .filter_map(|key| {
                 state.domains.ui.state.carousel_registry.get(&key).map(
                     |carousel| {
-                        scroll_to::<crate::domains::ui::messages::UiMessage>(
+                        scroll_to::<
+                            ferrex_player_ui::domains::ui::messages::UiMessage,
+                        >(
                             carousel.scrollable_id.clone(),
                             AbsoluteOffset {
                                 x: carousel.scroll_x,
@@ -1779,7 +1783,7 @@ fn seed_low_quality_poster_artwork(
 
 fn configure_poster_clipping_menu_and_hover(state: &mut State) {
     let poster = |row_key: &str, media_id: MediaID| {
-        use crate::domains::ui::home_rows;
+        use ferrex_player_ui::domains::ui::home_rows;
         let snapshot = home_rows::snapshot(state).expect("installed Home rows");
         let row = snapshot
             .wire()
@@ -1824,7 +1828,9 @@ fn poster_clipping_scroll_restore_task(state: &State) -> Task<DomainMessage> {
     let mut tasks = Vec::new();
 
     if let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home) {
-        tasks.push(scroll_to::<crate::domains::ui::messages::UiMessage>(
+        tasks.push(scroll_to::<
+            ferrex_player_ui::domains::ui::messages::UiMessage,
+        >(
             home.focus.scrollable_id.clone(),
             AbsoluteOffset {
                 x: 0.0,
@@ -1841,7 +1847,7 @@ fn poster_clipping_scroll_restore_task(state: &State) -> Task<DomainMessage> {
             .carousel_registry
             .get(&key)
             .map(|carousel| {
-                scroll_to::<crate::domains::ui::messages::UiMessage>(
+                scroll_to::<ferrex_player_ui::domains::ui::messages::UiMessage>(
                     carousel.scrollable_id.clone(),
                     AbsoluteOffset {
                         x: carousel.scroll_x,
@@ -1902,7 +1908,7 @@ fn detail_rail_scroll_restore_task(
         .carousel_registry
         .get(&key)
         .map(|carousel| {
-            scroll_to::<crate::domains::ui::messages::UiMessage>(
+            scroll_to::<ferrex_player_ui::domains::ui::messages::UiMessage>(
                 carousel.scrollable_id.clone(),
                 AbsoluteOffset {
                     x: carousel.scroll_x,
@@ -2247,9 +2253,10 @@ fn scenario_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
 }
 
 fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
-    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
-        "http://127.0.0.1:9",
-    ));
+    let api =
+        Arc::new(ferrex_player_ui::infra::preset_stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ));
     authenticated_fixture(config, tenfoot_mode, api, sample_user("demo_admin"))
 }
 
@@ -2258,10 +2265,10 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
 #[cfg(test)]
 pub(crate) fn save_fixture(
     config: &AppConfig,
-    api: Arc<crate::infra::preset_stubs::TestApiService>,
+    api: Arc<ferrex_player_ui::infra::preset_stubs::TestApiService>,
     scenario: PlayerScenario,
 ) -> State {
-    use crate::infra::services::api::ApiService;
+    use ferrex_player_ui::infra::services::api::ApiService;
     use iced_test::futures::futures::executor;
     let current = executor::block_on(api.fetch_current_user()).unwrap();
     let mut state = authenticated_fixture(config, false, api.clone(), current);
@@ -2286,7 +2293,7 @@ pub(crate) fn save_fixture(
 fn authenticated_fixture(
     config: &AppConfig,
     tenfoot_mode: bool,
-    api: Arc<crate::infra::preset_stubs::TestApiService>,
+    api: Arc<ferrex_player_ui::infra::preset_stubs::TestApiService>,
     user: ferrex_core::player_prelude::User,
 ) -> State {
     let mut state = scenario_base_state(config, tenfoot_mode);
@@ -2301,7 +2308,7 @@ fn authenticated_fixture(
     // an explicit bounded fixture grant so production access checks stay intact.
     let verified_at = chrono::Utc::now();
     state.content_access =
-        Some(crate::infra::preset_stubs::api::access_receipt(
+        Some(ferrex_player_ui::infra::preset_stubs::api::access_receipt(
             ferrex_core::domain::content_access::ContentAccessSnapshot {
                 account_id: user.id,
                 server_id: Uuid::from_u128(
@@ -2329,7 +2336,7 @@ fn authenticated_fixture(
     ));
     state.api_service = api;
     // The lifecycle binds the fixture session it verifies (D6).
-    crate::connection::testing::bind(&mut state);
+    ferrex_player_ui::connection::testing::bind(&mut state);
     state.loading = false;
 
     state
@@ -3211,8 +3218,8 @@ fn sample_user(username: &str) -> ferrex_core::player_prelude::User {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::InterfaceMode;
     use ferrex_core::player_prelude::TheaterPlateGradeClass;
+    use ferrex_player_ui::state::InterfaceMode;
 
     fn test_config() -> AppConfig {
         AppConfig::new("http://example.invalid").with_test_stubs(true)
@@ -3255,7 +3262,8 @@ mod tests {
                 .expect("explicit fixture grant");
             assert_eq!(grant.account_id, user.id, "{scenario:?}");
             assert!(
-                grant.is_current(crate::infra::content_access::now()),
+                grant
+                    .is_current(ferrex_player_ui::infra::content_access::now()),
                 "{scenario:?}"
             );
             assert_eq!(
@@ -3281,12 +3289,14 @@ mod tests {
                 state.domains.ui.state.view,
                 ViewState::MovieDetail { .. }
             ));
-            assert!(crate::domains::library::startup::rich_ready(&state));
+            assert!(ferrex_player_ui::domains::library::startup::rich_ready(
+                &state
+            ));
             let view = format!("{:?}", state.domains.ui.state.view);
             let authority = state.connection.authority().cloned();
             assert!(authority.is_some());
             let grant = state.content_access.clone().unwrap();
-            drop(crate::connection::testing::reverify(
+            drop(ferrex_player_ui::connection::testing::reverify(
                 &mut state,
                 Ok(grant.snapshot().clone()),
             ));
@@ -3434,7 +3444,7 @@ mod tests {
         else {
             panic!("home tab should exist");
         };
-        let rows = crate::domains::ui::home_rows::snapshot(&top)
+        let rows = ferrex_player_ui::domains::ui::home_rows::snapshot(&top)
             .unwrap()
             .wire();
         assert!(
@@ -3499,7 +3509,7 @@ mod tests {
                 if series_id == seed_series_id(0)
         ));
         assert_eq!(
-            crate::domains::ui::shell_ui::navigation::selected_season(
+            ferrex_player_ui::domains::ui::shell_ui::navigation::selected_season(
                 &state,
                 seed_series_id(0)
             ),
@@ -3617,13 +3627,13 @@ mod tests {
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
         // Home resolves the initial target from the actual layout. A real
         // directional command must commit a focus on this fixture's rows.
-        use crate::domains::ui::views::tenfoot::home::{
+        use ferrex_player_ui::domains::ui::views::tenfoot::home::{
             TenFootHomeMessage, update_tenfoot_home,
         };
         drop(update_tenfoot_home(
             &mut state,
             TenFootHomeMessage::Move(
-                crate::common::focus::SpatialDirection::Right,
+                ferrex_player_ui::common::focus::SpatialDirection::Right,
             ),
         ));
         assert!(state.domains.ui.state.tenfoot_home.focus_id.is_some());
@@ -3683,7 +3693,7 @@ mod tests {
         else {
             panic!("home tab should exist");
         };
-        let rows = crate::domains::ui::home_rows::snapshot(&state)
+        let rows = ferrex_player_ui::domains::ui::home_rows::snapshot(&state)
             .unwrap()
             .wire();
         let series = rows
@@ -3834,7 +3844,7 @@ mod tests {
                 if series_id == seed_series_id(0)
         ));
         assert_eq!(
-            crate::domains::ui::shell_ui::navigation::selected_season(
+            ferrex_player_ui::domains::ui::shell_ui::navigation::selected_season(
                 &season_state,
                 seed_series_id(0)
             ),

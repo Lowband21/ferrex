@@ -1280,7 +1280,7 @@ async fn verification_between_bootstrap_callbacks_does_not_strand_posters() {
     let initial = crate::update::update(
         &mut state,
         DomainMessage::Library(
-            crate::domains::library::messages::LibraryMessage::LoadLibraries,
+            ferrex_player_library::messages::LibraryMessage::LoadLibraries,
         ),
     );
     let initial = startup_outputs(initial).await;
@@ -1375,7 +1375,8 @@ async fn verification_between_bootstrap_callbacks_does_not_strand_posters() {
 /// changed it can say that the list is out of date.
 #[tokio::test]
 async fn libraries_that_were_changed_are_read_again() {
-    use crate::domains::library::{messages::LibraryMessage, startup};
+    use crate::domains::library::startup;
+    use ferrex_player_library::messages::LibraryMessage;
     let (mut state, server, _) = fixture().await;
     for (start, reads) in [
         (DomainMessage::Library(LibraryMessage::LoadLibraries), 1),
@@ -1421,10 +1422,8 @@ async fn replacement_client(state: &State) -> ApiClient {
 }
 #[tokio::test]
 async fn startup_session_replacement_and_logout_reject_queued_work() {
-    use crate::{
-        connection::testing,
-        domains::library::{messages::LibraryMessage, startup},
-    };
+    use crate::{connection::testing, domains::library::startup};
+    use ferrex_player_library::messages::LibraryMessage;
     for metadata_pending in [false, true] {
         let (mut state, _server, _) = fixture().await;
         let grant = state.content_access.as_deref().cloned().unwrap();
@@ -1471,9 +1470,8 @@ async fn startup_session_replacement_and_logout_reject_queued_work() {
 #[tokio::test]
 async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
 {
-    use crate::{
-        connection::testing, domains::library::messages::LibraryMessage,
-    };
+    use crate::connection::testing;
+    use ferrex_player_library::messages::LibraryMessage;
     let (mut state, _server, _) = fixture().await;
     let list = startup_reply(crate::update::update(
         &mut state,
@@ -1522,7 +1520,7 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
 #[tokio::test]
 async fn startup_explicit_refresh_retries_failed_list_and_metadata_without_automatic_retry()
  {
-    use crate::domains::library::messages::LibraryMessage;
+    use ferrex_player_library::messages::LibraryMessage;
     for list_failure in [true, false] {
         let (mut state, server, _) = fixture().await;
         if list_failure {

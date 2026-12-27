@@ -57,15 +57,15 @@ use crate::{
     infra::{
         constants::layout::calculations::ScaledLayout,
         design_tokens::{ScalingContext, SizeProvider},
-        repository::{
-            EpisodeYoke, MovieYoke, SeasonYoke, SeriesYoke,
-            accessor::{Accessor, ReadOnly},
-            yoke_cache::YokeCache,
-        },
         shader_widgets::{
             background::state::BackgroundShaderState, poster::PosterInstanceKey,
         },
     },
+};
+use ferrex_player_repository::{
+    EpisodeYoke, MovieYoke, SeasonYoke, SeriesYoke,
+    accessor::{Accessor, ReadOnly},
+    yoke_cache::YokeCache,
 };
 
 use ferrex_core::player_prelude::{

@@ -33,7 +33,7 @@ ferrex-core = { path = "../ferrex-core", default-features = false, features = ["
 ferrex-model = { path = "../ferrex-model", features = ["serde", "rkyv", "chrono"] }
 ferrex-player-api = { workspace = true }
 ferrex-player-foundation = { workspace = true }
-ferrex-player-library = { workspace = true }
+ferrex-player-repository = { workspace = true }
 ferrex-presentation = { path = "../ferrex-presentation" }
 
 chrono.workspace = true

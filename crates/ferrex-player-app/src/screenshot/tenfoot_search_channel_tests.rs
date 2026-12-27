@@ -12,7 +12,8 @@
 //! global Escape, physical D-pad/controller input, personal playback or Retry.
 use super::collection_save_tests::{Step, stage};
 use super::*;
-use crate::{
+use ferrex_model::SeriesID;
+use ferrex_player_ui::{
     domains::ui::{
         channels::authoring::personal::{self, model::*},
         shell_ui::tenfoot::{self, EditorTarget},
@@ -22,7 +23,6 @@ use crate::{
     infra::{services::api::ApiService, testing::stubs::TestApiService},
     state::InterfaceMode,
 };
-use ferrex_model::SeriesID;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -221,7 +221,7 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
         // The collapsed rail shows an icon. Use the real remote activation,
         // then exercise the visible controls throughout the handoff.
         &[Step::Message(DomainMessage::Ui(
-            crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+            ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::TenFoot(
                 tenfoot::Message::ActivateHeader(
                     tenfoot::HeaderTarget::Channels,
                 ),
@@ -438,8 +438,8 @@ fn native_collection_starter_uses_the_desktop_picker() {
 
 fn collection_starter(remote: bool) {
     use super::collection_save_tests::stage_live;
-    use crate::common::focus::SpatialDirection::{Down, Right};
     use Step::Input as I;
+    use ferrex_player_ui::common::focus::SpatialDirection::{Down, Right};
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -541,7 +541,9 @@ fn native_tenfoot_adding_another_follow_stays_on_the_couch_and_waits_for_consent
     state = super::collection_save_tests::stage_live(
         state,
         &[
-            Step::move_focus(crate::common::focus::SpatialDirection::Down),
+            Step::move_focus(
+                ferrex_player_ui::common::focus::SpatialDirection::Down,
+            ),
             I("type enter"),
         ],
         &output.join("follow-review.png"),
@@ -609,7 +611,9 @@ fn native_tenfoot_channel_remote_editor_returns_to_cancel_before_archiving() {
         state,
         &[
             I("click \"Archive\""),
-            Step::move_focus(crate::common::focus::SpatialDirection::Right),
+            Step::move_focus(
+                ferrex_player_ui::common::focus::SpatialDirection::Right,
+            ),
         ],
         &output.join("channel-archive.png"),
         size,
@@ -687,7 +691,9 @@ fn native_tenfoot_channel_remote_editor_retains_name_and_cancels_schedule() {
         state,
         &[
             I("type enter"),
-            Step::move_focus(crate::common::focus::SpatialDirection::Right),
+            Step::move_focus(
+                ferrex_player_ui::common::focus::SpatialDirection::Right,
+            ),
             I("type enter"),
         ],
         &output.join("channel-name.png"),
@@ -750,7 +756,9 @@ fn native_tenfoot_channel_remote_editor_retains_name_and_cancels_schedule() {
         state,
         &[
             I("click \"Discard…\""),
-            Step::move_focus(crate::common::focus::SpatialDirection::Right),
+            Step::move_focus(
+                ferrex_player_ui::common::focus::SpatialDirection::Right,
+            ),
             I("type escape"),
         ],
         &output.join("channel-back.png"),

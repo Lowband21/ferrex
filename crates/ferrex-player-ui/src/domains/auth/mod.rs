@@ -1,10 +1,7 @@
 //! Authentication domain integration for the desktop player.
 //!
-//! Core authentication state, messages, storage, manager, service adapters, PIN
-//! policy, security helpers, and testkit live in `ferrex-player-auth`. This
-//! module keeps the desktop app's domain wrapper and update routing glue while
-//! preserving the historical `ferrex_player::domains::auth::*` imports used by
-//! UI code and tests.
+//! Authentication state and policy live in `ferrex-player-auth`. This module
+//! routes UI updates and cross-domain events.
 
 pub mod permissions;
 pub mod server_recovery;
@@ -13,14 +10,12 @@ pub mod update_handlers;
 
 pub use ferrex_player_auth::{
     AuthDomainState, AuthManager, AuthManagerAdapter, AuthService,
-    MockAuthService, adapter, dto, errors, hardware_fingerprint, manager,
-    messages, pin_policy, security, service, state_types, storage, testkit,
-    types,
+    MockAuthService, adapter, dto, errors, hardware_fingerprint, messages,
+    security, service, state_types, storage, testkit, types,
 };
 pub use ferrex_player_auth::{
-    AuthError, AuthResult, AuthenticationFlow, AutoLoginScope,
-    DeviceAuthStatus, DeviceError, DeviceTrustPolicyResponse, NetworkError,
-    PinPolicyResponse, PlayerAuthResult, StorageError, TokenError,
+    AuthError, AuthResult, AuthenticationFlow, DeviceError, NetworkError,
+    StorageError, TokenError,
 };
 pub use ferrex_player_auth::{DeviceIdentity, UserListItemDto};
 
