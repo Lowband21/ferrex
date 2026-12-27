@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -131,7 +132,7 @@ internal fun Chapter(
     wide: Boolean,
     source: String,
     turned: Int?,
-    tv: Boolean,
+    remoteScroll: ScrollState?,
     read: (JsonObject) -> Unit,
     change: (ConnectionInterest) -> Unit,
     card: @Composable (Int, ConnectionCard, Boolean, FocusRequester) -> Unit,
@@ -183,15 +184,21 @@ internal fun Chapter(
             if (slot != null) {
                 val item = group.items[slot]
                 key(slot) {
-                    Reveal(item, source, group.title, wide, pair, slot - start, tv, read)
+                    Reveal(item, source, group.title, wide, pair, slot - start, remoteScroll != null, read)
                 }
             }
             var previous by remember(start, perRow) { mutableStateOf(slot) }
+            var posterOffset by remember(start, perRow) { mutableIntStateOf(0) }
             LaunchedEffect(slot) {
                 val old = previous
                 previous = slot
+                // Record the view before the reverse takes focus on the next frame.
+                if (slot != null && !wide && remoteScroll != null) posterOffset = remoteScroll.value
                 if (old != null && turned == null && old in start until end) {
-                    if (tv) focus[old - start].requestFocus() else row.bringIntoView()
+                    if (remoteScroll != null) {
+                        if (!wide) remoteScroll.scrollTo(posterOffset)
+                        focus[old - start].requestFocus()
+                    } else row.bringIntoView()
                 }
             }
         }
@@ -316,6 +323,7 @@ internal fun ResultCard(
     group: ConnectionGroup,
     pair: Boolean,
     wide: Boolean,
+    roomBesidePoster: Boolean,
     artwork: ConnectionArtwork,
     focus: Modifier,
     restoreTurn: Boolean,
@@ -338,8 +346,8 @@ internal fun ResultCard(
             CreditStep(item, artwork, focus, read, details)
         } else if (group.kind != "path" && link != null && item.actions.isNotEmpty()) {
             val scale = LocalDensity.current.fontScale
-            val feature = wide && group.items.size == 1 && scale < 1.3f
             val captionsBelow = item.fullWidthReasons(wide, scale)
+            val feature = roomBesidePoster && group.items.size == 1 && scale < 1.3f && !captionsBelow
             val controls: @Composable () -> Unit = {
                 FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (scale >= 1.45f) 1 else 2) {
                     Choice("Details", (if (restoreTurn) Modifier else focus).weight(1f),
@@ -356,7 +364,8 @@ internal fun ResultCard(
                 Box(Modifier.fillMaxWidth().then(touch)) { Projection(item, turned, artwork) }
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) { text(Colors.Muted) }
             } else {
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val inset = if (feature && !wide) 0.dp else 8.dp
+                Column(Modifier.fillMaxWidth().padding(vertical = inset), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (feature) 22.dp else 14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Poster(item, turned, artwork, Modifier.width(item.posterWidth(wide, scale)).then(touch))

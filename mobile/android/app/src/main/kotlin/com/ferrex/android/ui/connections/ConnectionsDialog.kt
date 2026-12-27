@@ -282,6 +282,7 @@ private fun ConnectionResults(
     val distance = if (trail.returning) (-32).dp else 32.dp
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().offset(x = distance * (1f - entryProgress.value))) {
         val wide = maxWidth >= 740.dp && LocalDensity.current.fontScale < 1.5f && maxHeight >= 300.dp
+        val roomBesidePoster = wide || (tv && maxWidth >= 560.dp)
         val indexed = wide && data.groups.size > 1 && data.groups.any { it.items.isNotEmpty() }
         val returning = trail.current.selection?.let { id ->
             val index = trail.current.section
@@ -323,12 +324,12 @@ private fun ConnectionResults(
             data.groups.forEachIndexed { index, group ->
                 if (!indexed || section == index) key(index) {
                     Chapter(group, index, data.groups.size, wide, data.title, turned?.takeIf { it.first == index }?.second,
-                        tv, ::read, ::change) { position, item, pair, flipFocus ->
+                        if (tv) scroll else null, ::read, ::change) { position, item, pair, flipFocus ->
                         val focus = if (tv && target == (index to position)) Modifier.focusRequester(returnTarget) else Modifier
                         val slot = index to position
                         val restoreTurn = jump == null && trail.current.turn && group.kind != "path" &&
                             item.open != null && item.actions.isNotEmpty()
-                        ResultCard(item, group, pair, wide, artwork, focus, restoreTurn, flipFocus,
+                        ResultCard(item, group, pair, wide, roomBesidePoster, artwork, focus, restoreTurn, flipFocus,
                             turned == slot, { turn(if (turned == slot) null else slot) }, ::read) { link ->
                             val route = link.route()
                             if (!busy && route != null && active() && ContentAccessAuthority.permits(entry.scope, link.library)) {
@@ -358,10 +359,15 @@ private fun ConnectionResults(
         } else {
             // Keep the scroll layer inside the page gutters. On older Android
             // renderers an edge-to-edge layer can clip the trailing actions.
-            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) { navigationPane() }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) { results() }
+            // Large TV layouts use one column. Scroll just enough to reveal
+            // the selected action so the shared credit stays above it.
+            val spec = if (tv) KeepPosterInView else LocalBringIntoViewSpec.current
+            CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) { navigationPane() }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) { results() }
+                }
             }
         }
     }
