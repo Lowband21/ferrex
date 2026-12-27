@@ -4,6 +4,9 @@ use chrono::Utc;
 use ferrex_core::player_prelude::{User, UserPermissions};
 use ferrex_player_auth::messages as auth_msgs;
 use ferrex_player_ui::common::messages::DomainUpdateResult;
+use ferrex_player_ui::connection::{
+    presentation::AccountKey, server_key, testing,
+};
 use ferrex_player_ui::state::State;
 use uuid::Uuid;
 
@@ -32,8 +35,9 @@ fn make_permissions(user_id: Uuid) -> UserPermissions {
 }
 
 #[tokio::test]
-async fn login_success_emits_authentication_complete() {
+async fn login_completes_only_after_verification() {
     let mut state = State::default();
+    testing::signed_out(&mut state);
     let user = make_user();
     let perms = make_permissions(user.id);
 
@@ -43,38 +47,43 @@ async fn login_success_emits_authentication_complete() {
             auth_msgs::AuthMessage::LoginSuccess(user.clone(), perms.clone()),
         );
 
-    // Expect both UserAuthenticated and AuthenticationComplete events
-    let mut has_user_auth = false;
-    let mut has_auth_complete = false;
-    for ev in &result.events {
-        match ev {
-            ferrex_player_ui::common::messages::CrossDomainEvent::UserAuthenticated(u, p) => {
-                has_user_auth = true;
-                assert_eq!(u.id, user.id);
-                assert_eq!(p.user_id, perms.user_id);
-            }
-            ferrex_player_ui::common::messages::CrossDomainEvent::AuthenticationComplete => {
-                has_auth_complete = true;
-            }
-            _ => {}
-        }
-    }
-    assert!(has_user_auth, "LoginSuccess should emit UserAuthenticated");
-    assert!(
-        has_auth_complete,
-        "LoginSuccess should emit AuthenticationComplete"
+    assert!(result.events.is_empty());
+    assert!(!state.is_authenticated);
+    assert_eq!(testing::requested(&state), Some("verify"));
+    let server = server_key(&state.server_url).unwrap();
+    drop(testing::answer_pending(
+        &mut state,
+        &server,
+        &AccountKey(user.id.to_string()),
+        Ok(testing::snapshot_for(user.id)),
+    ));
+    assert!(state.is_authenticated);
+    assert_eq!(
+        state
+            .domains
+            .auth
+            .state
+            .user_permissions
+            .as_ref()
+            .unwrap()
+            .user_id,
+        user.id
     );
+    // The fixture settles verification. The next UI update reconciles startup.
+    drop(ferrex_player_ui::update::update(
+        &mut state,
+        ferrex_player_ui::common::messages::DomainMessage::Tick,
+    ));
+    assert!(matches!(
+        state.domains.library.state.load_state,
+        ferrex_player_library::LibrariesLoadState::InProgress
+    ));
 }
 
 #[tokio::test]
 async fn watch_state_loaded_does_not_emit_authentication_complete() {
-    let mut state = State {
-        is_authenticated: true,
-        ..Default::default()
-    };
-
-    // Simulate already authenticated state so watch-state handler still runs
-    state.domains.auth.state.is_authenticated = true;
+    let mut state = State::default();
+    testing::sign_in(&mut state);
 
     let result_ok: DomainUpdateResult =
         ferrex_player_ui::domains::auth::update::update_auth(
@@ -112,8 +121,7 @@ async fn unconfirmed_logout_and_local_reset_invalidate_playback_and_auth_ui() {
         auth_msgs::AuthMessage::ResetLocalAuthState,
     ] {
         let mut state = State::default();
-        state.is_authenticated = true;
-        state.domains.auth.state.is_authenticated = true;
+        testing::sign_in(&mut state);
         let result = ferrex_player_ui::domains::auth::update::update_auth(
             &mut state, message,
         );

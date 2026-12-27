@@ -3432,6 +3432,7 @@ dependencies = [
  "ferrex-player-app",
  "ferrex-player-auth",
  "ferrex-player-library",
+ "ferrex-player-repository",
  "ferrex-player-search",
  "ferrex-player-settings",
  "ferrex-player-ui",

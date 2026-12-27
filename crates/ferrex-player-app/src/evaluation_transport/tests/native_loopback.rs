@@ -1,6 +1,8 @@
 //! Full private-command/native-controller/production-HTTP boundary. The parent
 //! subprocess supplies disposable XDG roots; no actual auth store is opened.
 use super::*;
+use ferrex_player_api::testing::stubs::api::access_receipt;
+use ferrex_player_ui::domains::ui::search_sessions;
 use iced::futures::StreamExt;
 use std::{collections::HashMap, path::Path};
 
@@ -98,6 +100,11 @@ async fn run(
         }
     };
     let (result, ()) = tokio::join!(command_future, native_future);
+    if matches!(command.action, Action::DispatchPrepared { .. }) {
+        let controller = &state.domains.ui.state.exploration;
+        assert_eq!(controller.error, None);
+        assert!(!controller.busy && controller.pending().is_none());
+    }
     result.unwrap()
 }
 fn pending_on_disk(root: &Path, request_id: Uuid) -> Option<Value> {
@@ -225,11 +232,11 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (_, mut snapshot) = super::binding();
-    let fixture =
-        ferrex_player_ui::infra::testing::stubs::TestApiService::default();
+    let fixture = ferrex_player_api::testing::TestApiService::default();
     let user = fixture.fetch_current_user().await.unwrap();
     snapshot.account_id = user.id;
     let binding = Binding::from_snapshot(url.clone(), &snapshot);
+    let receipt = access_receipt(snapshot.clone());
     let caps = DiscoveryPipelineCapabilities {
         plan_edit_v1: false,
         version: 3,
@@ -285,7 +292,14 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
             } else {
                 serde_json::from_slice(&wire[end..end + size]).unwrap()
             };
-            let value = if path.ends_with("/content-access") {
+            let value = if path.ends_with("/native-capabilities") {
+                json!({"schema_version": 1, "server_id": snapshot.server_id})
+            } else if path.ends_with("/libraries/indices/capabilities") {
+                json!({
+                    "schema_version": 1, "card_summaries_v1": false,
+                    "supported_sorts": [], "supported_filter_modes": [], "max_members": 100
+                })
+            } else if path.ends_with("/content-access") {
                 json!(snapshot)
             } else if path.ends_with("/profiles") {
                 json!([DiscoveryProviderProfile {
@@ -396,11 +410,8 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
         }))
         .await;
     let mut state = State::new(url);
-    state.api_service = Arc::new(
-        ferrex_player_ui::infra::adapters::api_client_adapter::ApiClientAdapter::new(
-            client,
-        ),
-    );
+    state.api_service =
+        Arc::new(ferrex_player_api::ApiClientAdapter::new(client));
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
     state.domains.auth.state.auth_flow =
@@ -408,16 +419,14 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
             user,
             mode: ferrex_player_auth::types::AuthenticationMode::Online,
         };
-    state.content_access = Some(ContentAccessSnapshot {
-        account_id: binding.authority.owner_id,
-        server_id: binding.authority.server_id,
-        policy_revision: 1,
-        corpus_revision: 1,
-        permitted_library_ids: vec![],
-        verified_at: Utc::now(),
-        expires_at: Utc::now() + chrono::Duration::hours(1),
-    });
+    state.content_access = Some(receipt);
     ferrex_player_ui::connection::testing::bind(&mut state);
+    ferrex_player_ui::testing::preloaded_catalogue(&mut state);
+    // Bind commands and their replies to the same editor from the outset.
+    drop(search_sessions::update(
+        &mut state,
+        search_sessions::Message::BuildCollection,
+    ));
     run(&mut state, &inbox, &binding, Action::NativeState).await;
     assert!(state.domains.ui.state.exploration.journal.is_some());
     let prepare = run(

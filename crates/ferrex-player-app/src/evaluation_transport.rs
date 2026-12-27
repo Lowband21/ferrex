@@ -9,11 +9,12 @@ use ferrex_core::{
     },
     domain::content_access::ContentAccessSnapshot,
 };
+use ferrex_player_api::content_access::{self, ContentAccessReceipt};
+use ferrex_player_api::services::api::ApiService;
+use ferrex_player_auth::AuthService;
 use ferrex_player_ui::domains::ui::exploration::{self, diagnostics};
 use ferrex_player_ui::{
     common::messages::{ContentTaskAuthority, DomainMessage},
-    infra::content_access::ContentAccessReceipt,
-    infra::services::{api::ApiService, auth::AuthService},
     state::State,
 };
 use iced::Subscription;
@@ -52,7 +53,7 @@ impl Binding {
         }
     }
     fn matches(&self, s: &ContentAccessReceipt) -> bool {
-        s.is_current(ferrex_player_ui::infra::content_access::now())
+        s.is_current(content_access::now())
             && Self::from_snapshot(self.server_url.clone(), s) == *self
     }
 }
@@ -545,7 +546,7 @@ async fn process(
         json!({"version":2,"driver":"ferrex-native-discovery-v2","package_version":env!("CARGO_PKG_VERSION"),
         "command_id":command.command_id,"scenario":command.scenario,"stage":command.stage,
         "request_id":command.action.request_id(),"status":"complete","started_at":started,"received_at":Utc::now(),
-        "effective_request":effective,"effective_request_sha256":hash,"pre_authority":pre,"post_authority":post,
+        "effective_request":effective,"effective_request_sha256":hash,"pre_authority":pre.snapshot(),"post_authority":post.snapshot(),
         "response_bytes":output_bytes.len(),"response_sha256":digest(&output_bytes),"response":response}),
     )
 }
@@ -553,6 +554,7 @@ async fn process(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_player_api::testing::stubs::api::access_receipt;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     mod native_loopback;
@@ -578,15 +580,34 @@ mod tests {
         )
     }
     async fn server(
+        snapshot: &ContentAccessSnapshot,
         responses: Vec<(String, String)>,
+        mut replacement: Option<ContentAccessSnapshot>,
     ) -> (
-        ferrex_player_ui::infra::adapters::api_client_adapter::ApiClientAdapter,
+        ferrex_player_api::ApiClientAdapter,
         Arc<Mutex<Vec<(String, Value)>>>,
         tokio::task::JoinHandle<()>,
     ) {
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = Arc::new(ferrex_player_api::ApiClient::new(url));
+        // Synthetic loopback-only session. Never inspect a real auth store.
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "capture-fixture-access".into(),
+                refresh_token: "capture-fixture-refresh".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: Some(snapshot.account_id),
+                scope: Default::default(),
+            }))
+            .await;
+        // The connection lifecycle publishes the receipt locally. Reading
+        // it before and after the operation makes no HTTP requests.
+        client.publish_content_access(Some(access_receipt(snapshot.clone())));
+        let publisher = client.clone();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = calls.clone();
         let handle = tokio::spawn(async move {
@@ -637,26 +658,14 @@ mod tests {
                     "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
+                if let Some(changed) = replacement.take() {
+                    publisher
+                        .publish_content_access(Some(access_receipt(changed)));
+                }
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
         });
-        let client = Arc::new(ferrex_player_api::ApiClient::new(url));
-        // Synthetic loopback-only session. Never inspect a real auth store.
-        client
-            .set_token(Some(ferrex_core::player_prelude::AuthToken {
-                access_token: "capture-fixture-access".into(),
-                refresh_token: "capture-fixture-refresh".into(),
-                expires_in: 900,
-                session_id: None,
-                device_session_id: None,
-                user_id: None,
-                scope: Default::default(),
-            }))
-            .await;
-        let api =
-            ferrex_player_ui::infra::adapters::api_client_adapter::ApiClientAdapter::new(
-                client,
-            );
+        let api = ferrex_player_api::ApiClientAdapter::new(client);
         (api, calls, handle)
     }
     fn private_temp() -> tempfile::TempDir {
@@ -709,25 +718,23 @@ mod tests {
             "query_plan":{"version":3,"explicit_filters":{},"hard_filters":{},"semantic_criteria":[],"assumptions":[],"recognized_clauses":[],"conflicts":[]},
             "request":{"request_id":Uuid::new_v4(),"pipeline":DiscoveryPipelineOptions::default(),"prompt":"Frozen fixture","target_count":2,"use_watch_history":false,"language":null},
             "items":[],"offset":0,"next_offset":null,"total":0});
-        let (api, calls, server) = server(vec![
-            json_response(&snapshot),
-            json_response(&page),
-            json_response(&snapshot),
-        ])
-        .await;
+        let (api, calls, server) =
+            server(&snapshot, vec![json_response(&page)], None).await;
         let receipt = process(&api, &inbox, &c, &binding, None, || true, None)
             .await
             .unwrap();
         server.await.unwrap();
         let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.len(), 1);
         assert!(calls.iter().all(|(line, _)| line.starts_with("GET ")));
-        assert!(calls[1].0.contains("/evaluated-evidence?"));
-        assert!(calls[1].0.contains(&format!("export_id={}", c.command_id)));
-        assert!(calls[1].0.contains(&format!(
+        assert!(calls[0].0.contains("/evaluated-evidence?"));
+        assert!(calls[0].0.contains(&format!("export_id={}", c.command_id)));
+        assert!(calls[0].0.contains(&format!(
             "evaluation_revision={}",
             query.evaluation_revision
         )));
+        assert_eq!(receipt["pre_authority"], json!(snapshot));
+        assert_eq!(receipt["post_authority"], json!(snapshot));
         assert_eq!(receipt["response"]["proposal_id"], json!(proposal_id));
         assert_eq!(
             std::fs::read_dir(temp.path().join("requests"))
@@ -762,12 +769,14 @@ mod tests {
             error: Some("No verified choices".into()),
             failure: None,
         };
-        let (api, calls, server) = server(vec![
-            json_response(&snapshot),
-            json_response(&record),
-            ("text/event-stream".into(), format!("data: {event}\n\n")),
-            json_response(&snapshot),
-        ])
+        let (api, calls, server) = server(
+            &snapshot,
+            vec![
+                json_response(&record),
+                ("text/event-stream".into(), format!("data: {event}\n\n")),
+            ],
+            None,
+        )
         .await;
         let receipt = process(&api, &inbox, &c, &binding, None, || true, None)
             .await
@@ -806,12 +815,9 @@ mod tests {
             error: Some("private fixture content".into()),
             failure: None,
         };
-        let (api, _, server) = server(vec![
-            json_response(&snapshot),
-            json_response(&record),
-            json_response(&changed),
-        ])
-        .await;
+        let (api, _, server) =
+            server(&snapshot, vec![json_response(&record)], Some(changed))
+                .await;
         let error = process(&api, &inbox, &c, &binding, None, || true, None)
             .await
             .unwrap_err();

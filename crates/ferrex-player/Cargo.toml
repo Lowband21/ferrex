@@ -63,6 +63,7 @@ ferrex-model = { path = "../ferrex-model", features = [
 ferrex-player-api = { workspace = true }
 ferrex-player-auth = { workspace = true }
 ferrex-player-library = { workspace = true }
+ferrex-player-repository = { workspace = true }
 ferrex-player-search = { workspace = true }
 ferrex-player-settings = { workspace = true }
 ferrex-player-ui = { workspace = true }
