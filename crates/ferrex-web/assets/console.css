@@ -356,7 +356,10 @@ button.entry:hover { background: var(--hover); }
 .entry .aside span { font-size: 13px; color: var(--dim); }
 .entry .due { font-size: 13px; }
 .entry.selected .dim, .entry.selected .aside span { color: var(--dim-lit); }
-.thumb { width: 85px; height: 48px; flex: none; overflow: hidden; background: var(--well); box-shadow: inset 0 1px 4px #000; }
+/* The picture of a title has round corners here as in the app. All the rest is
+   square. */
+.thumb, .across .poster { border-radius: 4px; overflow: hidden; }
+.thumb { width: 85px; height: 48px; flex: none; background: var(--well); box-shadow: inset 0 1px 4px #000; }
 .path { direction: rtl; text-align: left; }
 .number { width: 72px; flex: none; display: grid; text-align: right; font-size: 13px; }
 .number span { font-size: 12px; line-height: 16px; color: var(--dim); }
