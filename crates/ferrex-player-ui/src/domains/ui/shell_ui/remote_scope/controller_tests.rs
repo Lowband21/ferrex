@@ -1145,7 +1145,7 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
             .iter()
             .all(|target| target.node.id.action != "play")
     );
-    let library_key = nav::key("browse-libraries", id.to_string(), "activate");
+    let library_key = nav::key("browse-controls", "library", "activate");
     assert!(
         frame
             .state
@@ -1172,39 +1172,57 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
         .clone();
     frame.assert_native_action_visible(&Id::from(nav::widget_id(&key)));
 
-    // Library tab -> Sort -> Filters. Both axes use their actual native panes.
-    frame
-        .controller(SpatialAction::Move(SpatialDirection::Down))
-        .await;
+    // The library list is now a picker. Return from it before walking the
+    // horizontal toolbar to the combined Sort & filter button.
+    frame.controller(SpatialAction::Activate).await;
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .browse_library_picker
+    );
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_library.focus.focused(),
+        Some(&nav::key("browse-libraries", id.to_string(), "activate"))
+    );
+    frame.controller(SpatialAction::Back).await;
     frame.reveal_browse().await;
-    let sort = frame
-        .state
-        .domains
-        .ui
-        .state
-        .tenfoot_library
-        .focus
-        .focused()
-        .unwrap()
-        .clone();
-    assert_eq!(sort.entity, "sort");
-    frame.assert_native_action_visible(&Id::from(nav::widget_id(&sort)));
-    frame
-        .controller(SpatialAction::Move(SpatialDirection::Right))
-        .await;
-    frame.reveal_browse().await;
-    let filters = frame
-        .state
-        .domains
-        .ui
-        .state
-        .tenfoot_library
-        .focus
-        .focused()
-        .unwrap()
-        .clone();
-    assert_eq!(filters.entity, "filters");
-    frame.assert_native_action_visible(&Id::from(nav::widget_id(&filters)));
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_library.focus.focused(),
+        Some(&library_key)
+    );
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&library_key)));
+    let mut visited = vec![];
+    for _ in 0..4 {
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Right))
+            .await;
+        frame.reveal_browse().await;
+        let toolbar = frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focused()
+            .unwrap()
+            .clone();
+        assert_eq!(toolbar.region, "browse-controls");
+        frame.assert_native_action_visible(&Id::from(nav::widget_id(&toolbar)));
+        visited.push(toolbar.entity);
+        if visited.last().unwrap() == "sort" {
+            break;
+        }
+    }
+    assert!(
+        visited == ["wide", "posters", "sort"]
+            || visited == ["wide", "posters", "save", "sort"],
+        "only enabled actions on the way to Sort & filter: {visited:?}"
+    );
 
     frame
         .controller(SpatialAction::Move(SpatialDirection::Down))
@@ -1249,7 +1267,7 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
     for button in crate::domains::ui::menu::MenuButton::TENFOOT_ACTIONS {
         frame.layout_tick().await;
         frame.assert_control_visible(&crate::domains::ui::views::tenfoot::components::poster_reveal::reveal_id(&poster, button));
-        if button != crate::domains::ui::menu::MenuButton::Save {
+        if button != crate::domains::ui::menu::MenuButton::Connections {
             frame
                 .controller(SpatialAction::Move(SpatialDirection::Down))
                 .await;
@@ -2705,7 +2723,7 @@ async fn home_portrait_x_flips_in_place_and_back_retains_exact_caller() {
         frame.layout_tick().await;
         frame
             .assert_control_visible(&poster_reveal::reveal_id(&poster, button));
-        if button != MenuButton::Save {
+        if button != MenuButton::Connections {
             frame
                 .controller(SpatialAction::Move(SpatialDirection::Down))
                 .await;
@@ -2759,7 +2777,7 @@ async fn home_portrait_x_flips_in_place_and_back_retains_exact_caller() {
             &compact_poster,
             button,
         ));
-        if button != MenuButton::Save {
+        if button != MenuButton::Connections {
             frame
                 .controller(SpatialAction::Move(SpatialDirection::Down))
                 .await;
@@ -2920,6 +2938,21 @@ async fn d6_home_details_read_retains_secondary_during_native_redraw() {
         Some(&primary)
     );
     frame.assert_native_action_visible(&Id::from(home::focus_name(&primary)));
+
+    // The remaining title can still lead to other work without a Play target.
+    frame.controller(SpatialAction::Menu).await;
+    assert_eq!(home::menu_selection(&frame.state), MenuButton::Details);
+    for _ in 0..2 {
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .await;
+    }
+    assert_eq!(home::menu_selection(&frame.state), MenuButton::Connections);
+    frame.controller(SpatialAction::Back).await;
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&primary)
+    );
 }
 
 #[tokio::test]
@@ -3059,7 +3092,7 @@ async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_ret
         frame.layout_tick().await;
         frame
             .assert_control_visible(&poster_reveal::reveal_id(&poster, button));
-        if button != MenuButton::Save {
+        if button != MenuButton::Connections {
             frame
                 .controller(SpatialAction::Move(SpatialDirection::Down))
                 .await;

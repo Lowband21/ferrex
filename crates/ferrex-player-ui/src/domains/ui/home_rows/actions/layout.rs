@@ -38,6 +38,9 @@ fn target(
 ) -> Option<(MediaID, Option<SeriesID>, Option<f32>)> {
     match action {
         Action::Details | Action::Watch => Some((item.media_id, None, None)),
+        Action::Connections if !matches!(item.media_id, MediaID::Season(_)) => {
+            Some((item.media_id, None, None))
+        }
         Action::Save
             if matches!(
                 item.media_id,
@@ -155,6 +158,20 @@ pub(super) fn start(
     let Some(authority) = selection.authority.snapshot.clone() else {
         return failure(state);
     };
+    if matches!(selection.action, Action::Connections) {
+        use crate::domains::ui::connections;
+        let (cover, backdrop) =
+            layout::occurrence(state, &selection.occurrence)
+                .map(|item| (item.poster_iid, item.backdrop_iid))
+                .unwrap_or_default();
+        let command = connections::poster_with_art(
+            state,
+            selection.target,
+            cover,
+            backdrop,
+        );
+        return connections::update(state, command);
+    }
     let read = Read {
         request: ReferenceHydrationRequest {
             request_id: Uuid::new_v4(),
@@ -302,6 +319,8 @@ pub(super) fn loaded(
         (Action::Details, MediaID::Episode(id)) => {
             shell_ui::update_shell_ui(state, UiShellMessage::ViewEpisode(id))
         }
+        // Exploration never requests reference hydration.
+        (Action::Connections, _) => failure(state),
         (Action::Watch, media) => crate::domains::ui::bulk_watch::update(
             state,
             crate::domains::ui::bulk_watch::Message::Choose(media),

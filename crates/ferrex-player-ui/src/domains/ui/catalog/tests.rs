@@ -298,7 +298,7 @@ async fn television(state: &mut State) {
     .await;
     assert!(surface(state).page.is_none());
     state.domains.ui.state.tenfoot_shell.header_focus = None;
-    let picker = nav::key("browse-picker", "library", "activate");
+    let picker = nav::key("browse-controls", "library", "activate");
     drop(nav::prepare(state));
     let choices = browse::scene(state);
     assert!(choices.targets.iter().any(|row| row.node.id == picker));

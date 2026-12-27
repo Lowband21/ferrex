@@ -612,8 +612,15 @@ impl PosterBatchState {
         instance: &mut PosterInstance,
         pending: &PendingPrimitive,
     ) {
-        // Keep the GPU instance layout unchanged. The last component of
-        // the mouse vector encodes controller, desktop and pressed desktop.
+        // The pointer vector's last component carries the front's hover
+        // shortcut or, on the reverse, the desktop/controller press state.
+        if pending.face == PosterFace::Front && pending.menu.connections_hint {
+            instance.mouse_pos_and_padding[3] = 1.;
+        }
+        if pending.face == PosterFace::Back {
+            instance.progress_color_and_padding[3] =
+                pending.menu.unavailable.shader_bits();
+        }
         if pending.face == PosterFace::Back && !pending.menu.controller {
             // A pending upload has no texture coordinates and used to leave
             // (0, 0) as its cursor, incorrectly highlighting the first row.

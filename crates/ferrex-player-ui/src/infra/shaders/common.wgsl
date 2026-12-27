@@ -224,3 +224,16 @@ fn dots_icon_sdf_aspect(p: vec2<f32>, center: vec2<f32>, size: f32, aspect_ratio
 fn dots_icon_sdf(p: vec2<f32>, center: vec2<f32>, size: f32) -> f32 {
     return dots_icon_sdf_aspect(p, center, size, POSTER_REFERENCE_ASPECT);
 }
+
+// A three-stop path shared by the Connections corner and the reverse label.
+fn connections_path_distance(p: vec2<f32>) -> f32 {
+    let a = vec2<f32>(-0.67, -0.58);
+    let b = vec2<f32>(0.09, 0.63);
+    let c = vec2<f32>(0.72, -0.22);
+    let ab = b - a;
+    let bc = c - b;
+    let left = length(p - a - ab * clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0));
+    let right = length(p - b - bc * clamp(dot(p - b, bc) / dot(bc, bc), 0.0, 1.0));
+    let dots = min(length(p - a), min(length(p - b), length(p - c))) - 0.30;
+    return min(min(left, right) - 0.115, dots);
+}

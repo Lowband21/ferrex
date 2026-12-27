@@ -514,6 +514,15 @@ fn source_media_card<'a>(
             .priority(Priority::Visible)
             .is_hovered(hovered)
             .desktop_menu(menu().selected)
+            .unavailable(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .home_rows
+                    .actions
+                    .unavailable(&poster),
+            )
             .reduce_motion(state.domains.settings.display.reduce_poster_motion)
             .carousel_key(runtime::row_key(&occurrence.row_key))
             .item_identity(
@@ -634,14 +643,14 @@ fn source_media_card<'a>(
         matches!(display, CardDisplay::Visible).then_some(Priority::Visible),
         reading.into(),
     );
-    if matches!(face, PosterFace::Back) {
-        iced::widget::stack![
+    if details.is_some() && !matches!(item.media_id, MediaID::Season(_)) {
+        library_surface::view::turnable_wide(
+            state,
             wide,
-            container(portrait(152.0 * layout.scale, 228.0 * layout.scale))
-                .center_x(geometry.card_width)
-                .center_y(geometry.card_height)
-        ]
-        .into()
+            poster,
+            item.poster_iid,
+            geometry,
+        )
     } else {
         wide
     }

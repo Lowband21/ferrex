@@ -51,18 +51,27 @@ pub enum Subject {
 }
 #[derive(Clone)]
 pub struct MenuActions {
+    pub media: ferrex_model::MediaID,
     pub poster: PosterInstanceKey,
     pub play: Option<UiMessage>,
     pub details: UiMessage,
     pub save: Option<UiMessage>,
 }
 impl MenuActions {
-    pub fn message(&self, button: MenuButton) -> Option<UiMessage> {
+    pub fn message(
+        &self,
+        state: &AppState,
+        button: MenuButton,
+    ) -> Option<UiMessage> {
         match button {
             MenuButton::Play => self.play.clone(),
             MenuButton::Details => Some(self.details.clone()),
             MenuButton::Save => self.save.clone(),
-            _ => None,
+            MenuButton::Connections => Some(
+                crate::domains::ui::connections::poster(state, self.media)
+                    .into(),
+            ),
+            MenuButton::Watched => None,
         }
     }
 }
@@ -123,15 +132,16 @@ pub fn focused(state: &AppState, key: &SemanticFocusKey) -> bool {
     state.domains.ui.state.tenfoot_library.focus.focused() == Some(key)
         && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
 }
-fn modal_targets(menu: &MenuActions) -> Vec<Target> {
+fn modal_targets(state: &AppState, menu: &MenuActions) -> Vec<Target> {
     MenuButton::TENFOOT_ACTIONS
         .into_iter()
         .filter_map(|button| {
-            let action = menu.message(button)?;
+            let action = menu.message(state, button)?;
             let name = match button {
                 MenuButton::Play => "play",
                 MenuButton::Details => "details",
                 MenuButton::Save => "save",
+                MenuButton::Connections => "connections",
                 _ => unreachable!(),
             };
             Some(Target::new(
@@ -310,7 +320,7 @@ pub fn input(
     let mut targets = std::mem::take(&mut scene.targets);
     if let Some(menu) = &menu {
         scene.id = format!("{}:menu:{:?}", scene.id, menu.poster);
-        targets = modal_targets(menu);
+        targets = modal_targets(state, menu);
     } else if let Some(poster) = open {
         // Removed or denied occurrences cannot leave an actionable stale menu.
         let result = crate::domains::ui::menu::poster_menu_update(
@@ -469,6 +479,7 @@ pub fn input(
                 match key.action.as_str() {
                     "details" => MenuButton::Details,
                     "save" => MenuButton::Save,
+                    "connections" => MenuButton::Connections,
                     _ => MenuButton::Play,
                 };
         }

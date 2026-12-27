@@ -1671,9 +1671,9 @@ pub fn view_detail_hero(
 pub fn view_hero_art(
     artwork: &DetailArtwork,
     plan: &DetailLayoutPlan,
-    _sizes: &SizeProvider,
+    sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
-    view_artwork(
+    let art = view_artwork(
         artwork,
         plan.hero_art,
         Priority::Visible,
@@ -1683,7 +1683,29 @@ pub fn view_hero_art(
             desktop: plan.composition != DetailComposition::TenFoot,
             ..Default::default()
         },
-    )
+    );
+    let front = match artwork {
+        DetailArtwork::Poster {
+            face, rotation_y, ..
+        } => {
+            !matches!(
+                face,
+                Some(crate::infra::shader_widgets::poster::PosterFace::Back)
+            ) && rotation_y.is_none_or(|angle| angle.abs() < 0.001)
+        }
+        DetailArtwork::Still { .. } => true,
+        _ => false,
+    };
+    if front {
+        crate::domains::ui::connections::detail_art(
+            art,
+            plan.hero_art.width,
+            plan.hero_art.height,
+            sizes.scale,
+        )
+    } else {
+        art
+    }
 }
 
 pub fn view_metadata_pills(

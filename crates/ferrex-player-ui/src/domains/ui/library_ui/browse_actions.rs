@@ -99,6 +99,18 @@ fn accepted(state: &State, key: MediaKey) -> Option<Uuid> {
         _ => None,
     }
 }
+pub(crate) fn wide_poster_key(
+    media: MediaKey,
+) -> crate::infra::shader_widgets::poster::PosterInstanceKey {
+    crate::infra::shader_widgets::poster::PosterInstanceKey::standalone(
+        *media.media_id.as_uuid(),
+    )
+    .with_item_identity(Some(format!(
+        "browse:wide:{}:{:?}",
+        media.library_id, media.media_id
+    )))
+}
+
 /// A menu can outlive a filter, library or mode change. Match the whole
 /// typed poster identity against the current server index before dispatch.
 pub(crate) fn poster_message(
@@ -114,35 +126,66 @@ pub(crate) fn poster_message(
             tenfoot::browse,
         },
     };
-    if !matches!(state.domains.ui.state.view, ViewState::Library)
-        || !card_summaries::indexed_browse(state)
-    {
+    if !matches!(state.domains.ui.state.view, ViewState::Library) {
         return None;
     }
-    let (id, index) = match state.domains.ui.state.scope {
-        Scope::BrowseAll => {
-            (SurfaceId::BrowseAll, &all_libraries::applied(state)?.index)
-        }
-        Scope::Library(id) => (
-            SurfaceId::Library(id),
-            &scoped_indices::applied(state, id)?.index,
-        ),
+    let surface = match state.domains.ui.state.scope {
+        Scope::BrowseAll => SurfaceId::BrowseAll,
+        Scope::Library(id) => SurfaceId::Library(id),
         _ => return None,
     };
-    if library_surface::retained(state).preferences.mode(id)
-        != ViewMode::Posters
-    {
-        return None;
-    }
-    let media = index.groups().into_iter().flatten().copied().find(|key| {
-        key.media_id.as_uuid() == &poster.media_id
-            && browse::poster_key(*key) == *poster
-    })?;
-    let card =
-        card_summaries::lookup(state, media.media_id, Some(media.library_id))?;
-    if card.library_id != Some(media.library_id) || card.summary.is_none() {
-        return None;
-    }
+    let mode = library_surface::retained(state).preferences.mode(surface);
+    let media = if card_summaries::indexed_browse(state) {
+        let index = match surface {
+            SurfaceId::BrowseAll => &all_libraries::applied(state)?.index,
+            SurfaceId::Library(id) => {
+                &scoped_indices::applied(state, id)?.index
+            }
+            _ => return None,
+        };
+        let media =
+            index.groups().into_iter().flatten().copied().find(|key| {
+                key.media_id.as_uuid() == &poster.media_id
+                    && match mode {
+                        ViewMode::Wide => wide_poster_key(*key) == *poster,
+                        ViewMode::Posters => {
+                            browse::poster_key(*key) == *poster
+                        }
+                    }
+            })?;
+        let card = card_summaries::lookup(
+            state,
+            media.media_id,
+            Some(media.library_id),
+        )?;
+        if card.library_id != Some(media.library_id) || card.summary.is_none() {
+            return None;
+        }
+        media
+    } else {
+        // Wide local library cards have a typed key but no server index.
+        use ferrex_core::player_prelude::{MovieID, SeriesID};
+        let SurfaceId::Library(library_id) = surface else {
+            return None;
+        };
+        if mode != ViewMode::Wide {
+            return None;
+        }
+        [
+            MediaID::Movie(MovieID(poster.media_id)),
+            MediaID::Series(SeriesID(poster.media_id)),
+        ]
+        .into_iter()
+        .map(|media_id| MediaKey {
+            library_id,
+            media_id,
+        })
+        .find(|key| {
+            wide_poster_key(*key) == *poster
+                && accepted(state, *key).is_some()
+                && full(state, *key)
+        })?
+    };
     let action = match button {
         MenuButton::Details => Action::Details,
         MenuButton::Play => Action::Play,
@@ -150,7 +193,12 @@ pub(crate) fn poster_message(
         MenuButton::Watched => {
             return Some(bulk_watch::Message::Choose(media.media_id).into());
         }
-        MenuButton::Edit => return None,
+        MenuButton::Connections => {
+            return Some(
+                crate::domains::ui::connections::poster(state, media.media_id)
+                    .into(),
+            );
+        }
     };
     Some(LibraryUiMessage::BrowseAction(Message::Start(media, action)).into())
 }

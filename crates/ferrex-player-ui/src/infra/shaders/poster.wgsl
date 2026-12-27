@@ -19,7 +19,7 @@ struct VertexInput {
     @location(2) theme_color_zdepth: vec4<f32>,          // theme_color.rgb, z_depth
     @location(3) scale_shadow_glow_type: vec4<f32>,      // scale, shadow_intensity, border_glow, animation_type
     @location(4) hover_overlay_border_progress: vec4<f32>, // is_hovered, show_overlay, show_border, progress
-    @location(5) mouse_pos_and_padding: vec4<f32>,       // mouse_position.xy, unused, unused
+    @location(5) mouse_pos_and_padding: vec4<f32>,       // mouse_position.xy, unused, Connections shortcut
     @location(6) progress_color_and_padding: vec4<f32>,  // progress_color.rgb, unused
     @location(7) atlas_uvs: vec4<f32>,                   // atlas_uv_min.xy, atlas_uv_max.xy
     @location(8) atlas_layer: i32,    // atlas layer index (as vertex attribute)
@@ -37,7 +37,7 @@ struct VertexOutput {
     @location(7) animation_type: f32,           // Animation type for shader-specific effects
     @location(8) animation_progress: f32,        // Animation progress for debug visualization
     @location(9) hover_overlay_params: vec3<f32>, // is_hovered, show_overlay, show_border
-    @location(10) mouse_position: vec2<f32>,    // Mouse position (normalized 0-1)
+    @location(10) cursor_hint: vec3<f32>,          // Mouse position and desktop shortcut
     @location(11) progress: f32,                // Progress percentage
     @location(12) progress_color: vec3<f32>,    // Progress bar color
     // Pass layer as float varying for wider backend compatibility
@@ -217,7 +217,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     output.hover_overlay_params = vec3<f32>(is_hovered, show_overlay, show_border);
 
     // Pass mouse position
-    output.mouse_position = mouse_position;
+    output.cursor_hint = vec3<f32>(mouse_position, input.mouse_pos_and_padding.w);
 
     // Pass progress data
     output.progress = progress;
@@ -231,7 +231,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 }
 
 // Render overlay buttons with hover states
-fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2<f32>, theme_color: vec3<f32>, progress_color: vec3<f32>, aspect_ratio: f32) -> vec4<f32> {
+fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2<f32>, connections: bool, theme_color: vec3<f32>, progress_color: vec3<f32>, aspect_ratio: f32) -> vec4<f32> {
     // Only render inside poster bounds
     if hover_dist >= 0.0 {
         return vec4<f32>(0.0);
@@ -304,24 +304,40 @@ fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2
         }
     }
 
-    // Top-right edit button (icon only, no background)
-    let edit_button_pos = vec2<f32>(0.85, 0.15);
-    let edit_base_radius = 0.06;
-    // Check hover at full size for consistent hit area
-    let edit_hover = has_mouse && circle_sdf_aspect(mouse_pos, edit_button_pos, edit_base_radius, aspect_ratio) < 0.0;
+    if connections {
+        let center = vec2<f32>(0.85, 0.15);
+        let delta = (tex_coord - center) * vec2<f32>(aspect_ratio, 1.0);
+        let highlight = has_mouse && abs(mouse_pos.x - center.x) <= 0.09 && abs(mouse_pos.y - center.y) <= 0.06;
+        let radius = select(0.052, 0.060, highlight);
+        let edge = length(delta) - radius;
+        let aa = max(0.001, fwidth(edge));
+        let fill = 1.0 - smoothstep(-aa, aa, edge);
+        let glyph = connections_path_distance(delta / (radius * 0.62));
+        let ink = 1.0 - smoothstep(-0.6 * fwidth(glyph), 0.6 * fwidth(glyph) + 0.001, glyph);
+        let dark = vec3<f32>(0.008, 0.022, 0.029);
+        let teal = vec3<f32>(0.37, 0.76, 0.72);
+        let color = mix(select(dark, teal, highlight), select(teal, dark, highlight), ink);
+        button_color = mix(button_color, vec4<f32>(color, 1.0), fill);
+    } else {
+        // Top-right edit button (icon only, no background)
+        let edit_button_pos = vec2<f32>(0.85, 0.15);
+        let edit_base_radius = 0.06;
+        // Check hover at full size for consistent hit area
+        let edit_hover = has_mouse && circle_sdf_aspect(mouse_pos, edit_button_pos, edit_base_radius, aspect_ratio) < 0.0;
 
-    // Scale and opacity based on hover - larger base size
-    let edit_scale = select(0.9, 1.1, edit_hover); // 90% when not hovered, 110% when hovered
-    let edit_opacity = select(0.7, 1.0, edit_hover); // 70% opacity when not hovered
+        // Scale and opacity based on hover - larger base size
+        let edit_scale = select(0.9, 1.1, edit_hover); // 90% when not hovered, 110% when hovered
+        let edit_opacity = select(0.7, 1.0, edit_hover); // 70% opacity when not hovered
 
-    // Edit icon only - no background
-    let edit_icon_scale = 0.045 * edit_scale; // Slightly larger base size
-    let edit_dist = edit_icon_sdf_aspect(tex_coord, edit_button_pos, edit_icon_scale, aspect_ratio);
-    if edit_dist < 0.0 {
-        let edit_aa = max(1e-3, fwidth(edit_dist));
-        let icon_alpha = smoothstep(edit_aa, -edit_aa, edit_dist) * edit_opacity;
-        let icon_color = vec4<f32>(1.0, 1.0, 1.0, icon_alpha);
-        button_color = mix(button_color, icon_color, icon_color.a);
+        // Edit icon only - no background
+        let edit_icon_scale = 0.045 * edit_scale; // Slightly larger base size
+        let edit_dist = edit_icon_sdf_aspect(tex_coord, edit_button_pos, edit_icon_scale, aspect_ratio);
+        if edit_dist < 0.0 {
+            let edit_aa = max(1e-3, fwidth(edit_dist));
+            let icon_alpha = smoothstep(edit_aa, -edit_aa, edit_dist) * edit_opacity;
+            let icon_color = vec4<f32>(1.0, 1.0, 1.0, icon_alpha);
+            button_color = mix(button_color, icon_color, icon_color.a);
+        }
     }
 
     // Bottom-right more options button (icon only, no background)
@@ -540,7 +556,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
 
         // Overlay buttons composed in pre-multiplied space
-        let button_color = render_overlay_buttons(input.local_pos, hover_dist, input.mouse_position, input.theme_color, input.progress_color, input.aspect_ratio);
+        let button_color = render_overlay_buttons(input.local_pos, hover_dist, input.cursor_hint.xy, input.cursor_hint.z > 0.5, input.theme_color, input.progress_color, input.aspect_ratio);
         if button_color.a > 0.0 {
             let button_pm = to_premul(button_color);
             final_color = over(button_pm, final_color);

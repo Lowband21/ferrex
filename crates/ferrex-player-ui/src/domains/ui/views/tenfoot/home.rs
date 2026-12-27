@@ -860,19 +860,26 @@ impl TenFootHomeState {
         self.poster_menu_origin = None;
         self.selected_menu_button = MenuButton::Play;
     }
-    pub fn reset_poster_menu_selection(&mut self) {
-        self.selected_menu_button = MenuButton::Play;
+    pub fn reset_poster_menu_selection(&mut self, initial: MenuButton) {
+        self.selected_menu_button = initial;
     }
-    fn move_poster_menu_selection(&mut self, direction: SpatialDirection) {
-        self.selected_menu_button = match direction {
-            SpatialDirection::Up => {
-                self.selected_menu_button.previous_tenfoot_action()
+    fn move_poster_menu_selection(
+        &mut self,
+        direction: SpatialDirection,
+        unavailable: crate::domains::ui::menu::Unavailable,
+    ) {
+        let mut button = self.selected_menu_button;
+        for _ in MenuButton::TENFOOT_ACTIONS {
+            button = match direction {
+                SpatialDirection::Up => button.previous_tenfoot_action(),
+                SpatialDirection::Down => button.next_tenfoot_action(),
+                _ => return,
+            };
+            if unavailable.allows(button) {
+                self.selected_menu_button = button;
+                return;
             }
-            SpatialDirection::Down => {
-                self.selected_menu_button.next_tenfoot_action()
-            }
-            _ => self.selected_menu_button,
-        };
+        }
     }
 }
 #[derive(Debug, Clone)]
@@ -1404,8 +1411,8 @@ fn layout_action_message(
     )
 }
 
-fn layout_full_menu(state: &State, focus: &LayoutFocusId) -> bool {
-    [Action::Details, Action::Play, Action::Save]
+fn layout_can_turn(state: &State, focus: &LayoutFocusId) -> bool {
+    [Action::Details, Action::Connections]
         .into_iter()
         .all(|action| layout_action_message(state, focus, action).is_some())
 }
@@ -1416,7 +1423,7 @@ fn layout_primary(state: &State, focus: &LayoutFocusId) -> Option<UiMessage> {
     layout_action_message(state, focus, Action::Details)
 }
 
-/// true opens the existing complete flip menu; false is a Details-only action.
+/// True opens the poster menu. False is a Details-only action.
 fn layout_secondary(state: &State, focus: &LayoutFocusId) -> Option<bool> {
     // Portrait actions live on the backface, reached by the semantic Menu
     // action (controller X). Only wide cards retain a separate action shelf.
@@ -1424,15 +1431,11 @@ fn layout_secondary(state: &State, focus: &LayoutFocusId) -> Option<bool> {
     if data.exact_row(focus)?.kind != HomeRowKind::ContinueWatching {
         return None;
     }
-    if layout_full_menu(state, focus) {
-        return Some(true);
-    }
-    let data = LayoutHome::from_state(state)?;
-    let row = data.exact_row(focus)?;
-    (row.kind == HomeRowKind::ContinueWatching
-        && layout_action_message(state, focus, Action::Play).is_some()
-        && layout_action_message(state, focus, Action::Details).is_some())
-    .then_some(false)
+    // Losing the playback target removes the secondary focus stop.
+    // Menu can still turn the poster from the primary title.
+    layout_action_message(state, focus, Action::Play)?;
+    layout_action_message(state, focus, Action::Details)?;
+    Some(layout_action_message(state, focus, Action::Connections).is_some())
 }
 
 fn activate_layout(
@@ -1489,7 +1492,7 @@ fn open_layout_menu(
     state: &mut State,
     focus: LayoutFocusId,
 ) -> Task<DomainMessage> {
-    if !layout_full_menu(state, &focus) {
+    if !layout_can_turn(state, &focus) {
         return Task::none();
     }
     let LayoutFocusId::Item {
@@ -1597,7 +1600,7 @@ pub(crate) fn menu_scroll(
         occurrence,
         menu: true,
     };
-    layout_full_menu(state, &focus)
+    layout_can_turn(state, &focus)
         .then(|| state.domains.ui.state.tenfoot_home.scrollable_id.clone())
 }
 pub(crate) fn at_content_boundary(
@@ -1988,13 +1991,15 @@ pub fn update_tenfoot_home(
         TenFootHomeMessage::Move(direction) => {
             if state.domains.ui.state.tenfoot_home.row_info.is_some() {
                 Task::none()
-            } else if state.domains.ui.state.poster_menu_open.is_some() {
+            } else if let Some(key) = &state.domains.ui.state.poster_menu_open {
+                let unavailable =
+                    state.domains.ui.state.home_rows.actions.unavailable(key);
                 state
                     .domains
                     .ui
                     .state
                     .tenfoot_home
-                    .move_poster_menu_selection(direction);
+                    .move_poster_menu_selection(direction, unavailable);
                 Task::none()
             } else {
                 move_home_focus(state, direction)
@@ -2183,7 +2188,7 @@ fn view_layout_card<'a>(
     let primary_available = primary_command.is_some();
     let play_available = play_command.is_some();
     let secondary = layout_secondary(state, &focus);
-    let menu_available = layout_full_menu(state, &focus);
+    let menu_available = layout_can_turn(state, &focus);
     let key = layout_poster_key(data.visit, &occurrence);
     let is_focused = focused == Some(&TenFootFocusId::Layout(focus.clone()))
         || focused == Some(&TenFootFocusId::Layout(secondary_focus.clone()));
@@ -2302,6 +2307,7 @@ fn view_layout_card<'a>(
                     is_focused,
                 )
             }),
+            geometry.card_width,
         )
     };
     let card = if wide {
@@ -2357,7 +2363,8 @@ fn view_layout_card<'a>(
                 let row_height = (components::content_height(state)
                     - 8.0 * layout.scale)
                     .max(1.0);
-                let height = (geometry.card_width * 1.5).min(
+                let width = (geometry.card_width - 8.0 * layout.scale).max(1.0);
+                let height = (width * 1.5).min(
                     row_height / crate::infra::constants::menu::BUTTON_HEIGHT,
                 );
                 container(poster(height / 1.5, height, true))
@@ -3085,6 +3092,29 @@ mod tests {
         player_prelude::{LibraryId, MediaID, MovieID, SeriesID},
     };
     use uuid::Uuid;
+
+    #[test]
+    fn poster_menu_visits_only_available_actions_in_both_directions() {
+        use crate::domains::ui::menu::Unavailable;
+        let unavailable = Unavailable::from_commands(&[
+            None,
+            Some(UiMessage::NoOp),
+            None,
+            None,
+            Some(UiMessage::NoOp),
+        ]);
+        let mut home = TenFootHomeState::new();
+        home.reset_poster_menu_selection(MenuButton::Details);
+        for (direction, expected) in [
+            (SpatialDirection::Up, MenuButton::Details),
+            (SpatialDirection::Down, MenuButton::Connections),
+            (SpatialDirection::Down, MenuButton::Connections),
+            (SpatialDirection::Up, MenuButton::Details),
+        ] {
+            home.move_poster_menu_selection(direction, unavailable);
+            assert_eq!(home.selected_menu_button, expected);
+        }
+    }
 
     async fn home_layout_output(result: DomainUpdateResult) -> UiMessage {
         use futures::StreamExt;

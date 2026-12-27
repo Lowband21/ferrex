@@ -20,18 +20,21 @@ use ferrex_player_api::{
 };
 use ferrex_presentation::navigation::CallerToken;
 use iced::{Task, widget::Id};
-use page::{Command, Page};
+use page::{Command, Navigation, Page};
 use rkyv::util::AlignedVec;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod page;
 mod view;
 pub use view::compose;
+pub(crate) use view::detail_art;
 #[cfg(test)]
 mod tests;
 
 const FIELD: &str = "connections-picker";
 const SCROLL: &str = "connections-results";
+const INDEX_SCROLL: &str = "connections-index";
 const MAX_STEPS: usize = 48;
 const MAX_RETURNS: usize = 6;
 const KEYS: [&str; 40] = [
@@ -54,9 +57,28 @@ impl std::fmt::Debug for Detail {
 }
 
 #[derive(Clone)]
+pub struct PosterEntry {
+    caller: CallerToken,
+    id: MediaID,
+    cover: Option<Uuid>,
+    backdrop: Option<Uuid>,
+    authority: Option<ContentTaskAuthority>,
+}
+
+impl std::fmt::Debug for PosterEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Connections from poster")
+    }
+}
+
+#[derive(Clone)]
 pub enum Message {
     Start,
+    FromPoster(Box<PosterEntry>),
+    FromCollection(CallerToken, Uuid),
     Back,
+    Tab(bool),
+    Frame(Uuid, Instant),
     Press(Uuid, usize),
     Move(SpatialDirection),
     Activate,
@@ -104,12 +126,40 @@ impl Connections {
         self.panel.is_some()
     }
 }
+
+/// A title opened over a search returns to that search on the way to its
+/// parent. Only name it while the exact parent visit can still restore it.
+pub(crate) fn back_returns_here(state: &State) -> bool {
+    let ui = &state.domains.ui.state;
+    let nav = ui.navigation.view();
+    ui.connections.returns.last().is_some_and(|trail| {
+        trail.depth + 1 == nav.depth
+            && nav.below.as_ref().is_some_and(|parent| {
+                trail.caller.frame == parent.id
+                    && trail.caller.visit == parent.visit
+                    && trail.caller.epoch == nav.caller.epoch
+            })
+            && trail.current(state)
+    })
+}
+struct Stop {
+    request: ConnectionRequest,
+    focus: usize,
+    section: usize,
+    cover: Option<Uuid>,
+    backdrop: Option<Uuid>,
+}
+
 struct Trail {
     authority: ContentTaskAuthority,
     caller: CallerToken,
-    origin: ConnectionNode,
+    origin: Option<ConnectionNode>,
+    return_to_sidebar: bool,
+    section: usize,
     depth: u32,
-    history: Vec<(ConnectionRequest, usize)>,
+    history: Vec<Stop>,
+    cover: Option<Uuid>,
+    backdrop: Option<Uuid>,
     request: ConnectionRequest,
     focus: usize,
 }
@@ -127,25 +177,85 @@ impl Trail {
                         && new.is_current(now())
                 })
     }
-    fn advance(&mut self, new: ConnectionRequest) {
+    fn advance(&mut self, new: ConnectionRequest, cover: Option<Uuid>) {
         if self.request != new {
             if self.history.len() >= MAX_STEPS {
                 self.history.remove(0);
             }
-            self.history
-                .push((std::mem::replace(&mut self.request, new), self.focus));
+            let prior = Stop {
+                request: std::mem::replace(&mut self.request, new),
+                focus: self.focus,
+                section: self.section,
+                cover: self.cover,
+                backdrop: self.backdrop,
+            };
+            if self.request.source != prior.request.source {
+                self.cover = cover;
+                self.backdrop = None;
+            }
+            self.history.push(prior);
+            self.section = 0;
             self.focus = 2;
         }
     }
     fn back(&mut self) -> bool {
-        let Some((prior, focus)) = self.history.pop() else {
+        let Some(prior) = self.history.pop() else {
             return false;
         };
-        self.request = prior;
-        self.focus = focus;
+        self.section = prior.section;
+        self.request = prior.request;
+        self.focus = prior.focus;
+        self.cover = prior.cover;
+        self.backdrop = prior.backdrop;
         true
     }
 }
+/// A local cover may be available even when the server has only the
+/// work identity. This lookup must never hydrate the rest of the page.
+fn library_art(
+    state: &State,
+    node: ConnectionNode,
+) -> Option<(Option<Uuid>, Option<Uuid>)> {
+    use ferrex_core::player_prelude::{Media, MediaOps};
+    let ConnectionNode::Work(id) = node else {
+        return None;
+    };
+    let grant = state.content_access.as_ref()?;
+    if let Some(card) =
+        super::views::library_surface::card_summaries::lookup(state, id, None)
+        && card.media_id == id
+        && card.library_id.is_some_and(|library| {
+            grant.permitted_library_ids.contains(&library)
+        })
+        && let Some(summary) = card.summary
+        && (summary.poster_iid.is_some() || summary.backdrop_iid.is_some())
+    {
+        return Some((summary.poster_iid, summary.backdrop_iid));
+    }
+    let media = state.domains.ui.state.repo_accessor.get(&id).ok()?;
+    if media.media_id() != id {
+        return None;
+    }
+    let (library, cover, backdrop) = match media {
+        Media::Movie(m) => (
+            m.library_id,
+            m.details.primary_poster_iid,
+            m.details.primary_backdrop_iid,
+        ),
+        Media::Series(s) => (
+            s.library_id,
+            s.details.primary_poster_iid,
+            s.details.primary_backdrop_iid,
+        ),
+        Media::Episode(e) => (e.library_id, e.details.primary_still_iid, None),
+        Media::Season(_) => return None,
+    };
+    grant
+        .permitted_library_ids
+        .contains(&library)
+        .then_some((cover, backdrop))
+}
+
 fn authority(state: &State) -> Option<ConnectionAuthority> {
     let grant = state.content_access.as_ref()?;
     Some(ConnectionAuthority {
@@ -156,6 +266,12 @@ fn authority(state: &State) -> Option<ConnectionAuthority> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum Motion {
+    Turn { control: usize, opening: bool },
+    Travel { back: bool },
+}
+
 struct Panel {
     trail: Trail,
     nonce: Uuid,
@@ -163,6 +279,9 @@ struct Panel {
     loading: bool,
     query: String,
     key: Option<usize>,
+    turned: Option<usize>,
+    motion: Option<(Instant, Motion)>,
+    returning: bool,
 }
 impl Panel {
     fn new(trail: Trail) -> Self {
@@ -173,17 +292,88 @@ impl Panel {
             loading: false,
             query: String::new(),
             key: None,
+            turned: None,
+            motion: None,
+            returning: false,
         }
     }
-    fn action(&self, nonce: Uuid, index: usize) -> Option<Command> {
+    fn on_current_screen(&self, state: &State) -> bool {
+        self.trail.current(state)
+            && self.trail.caller == state.domains.ui.state.navigation.caller()
+            && self.trail.origin == source(state)
+    }
+
+    fn show_artwork(&self) -> bool {
+        !self.loading && self.page.accepted
+    }
+
+    fn navigation(&self, state: &State) -> Navigation {
+        Navigation::for_panel(self, view::wide(state, self))
+    }
+    /// The phone-width layout shows all chapters in one scroll. Remember
+    /// the active one so a later resize or Back opens the matching pane.
+    fn track_section(&mut self, state: &State) {
+        let focus = self.trail.focus;
+        if !view::wide(state, self)
+            && let Some(section) = self.page.sections.iter().position(|g| {
+                g.controls.contains(&focus)
+                    || g.cards.iter().any(|card| {
+                        card.front.contains(&focus)
+                            || card.reverse.contains(&focus)
+                    })
+            })
+        {
+            self.trail.section = section;
+        }
+    }
+
+    fn action(
+        &self,
+        state: &State,
+        nonce: Uuid,
+        index: usize,
+    ) -> Option<Command> {
         if nonce != self.nonce
             || self.key.is_some()
-            || (self.loading && index >= 2)
+            || !self.navigation(state).contains(index)
         {
             return None;
         }
         self.page.choices.get(index).map(|(_, c)| c.clone())
     }
+    fn frame(&mut self, state: &State, start: Instant) -> Task<DomainMessage> {
+        if state.domains.settings.display.reduce_poster_motion
+            || start.elapsed() >= Duration::from_millis(280)
+        {
+            self.motion = None;
+            return Task::none();
+        }
+        let nonce = self.nonce;
+        Task::perform(
+            async { tokio::time::sleep(Duration::from_millis(16)).await },
+            move |()| message(Message::Frame(nonce, start)),
+        )
+    }
+
+    fn animate(
+        &mut self,
+        state: &State,
+        motion: Motion,
+    ) -> Task<DomainMessage> {
+        let start = Instant::now();
+        self.motion = Some((start, motion));
+        self.frame(state, start)
+    }
+
+    fn turn(&mut self, state: &State, control: usize) -> Task<DomainMessage> {
+        let opening = self.turned != Some(control);
+        self.turned = opening.then_some(control);
+        // The server actions immediately follow their turn control.
+        self.trail.focus = if opening { control + 1 } else { control };
+        let frame = self.animate(state, Motion::Turn { control, opening });
+        Task::batch([frame, self.reveal(state)])
+    }
+
     fn read(
         &mut self,
         state: &State,
@@ -192,6 +382,8 @@ impl Panel {
         self.nonce = Uuid::new_v4();
         let nonce = self.nonce;
         self.key = None;
+        self.turned = None;
+        self.motion = None;
         self.query = self.trail.request.text.clone();
         if !self.trail.current(state) {
             self.loading = false;
@@ -209,20 +401,34 @@ impl Panel {
             message(Message::Loaded(nonce, response.ok().map(Box::new), saving))
         })
     }
+    fn region(&self, state: &State, i: usize) -> Id {
+        if view::wide(state, self) && self.navigation(state).index.contains(&i)
+        {
+            Id::from(INDEX_SCROLL)
+        } else {
+            Id::from(SCROLL)
+        }
+    }
     fn reveal(&self, state: &State) -> Task<DomainMessage> {
         let focus = self.trail.focus;
         let nonce = self.nonce;
         if focus < 2 {
             return Task::none();
         }
-        input_focus::measure_reveal(state, control_id(focus), Id::from(SCROLL))
-            .map(move |m| message(Message::Reveal(nonce, focus, m)))
+        input_focus::measure_reveal(
+            state,
+            control_id(focus),
+            self.region(state, focus),
+        )
+        .map(move |m| message(Message::Reveal(nonce, focus, m)))
     }
     fn load_title(
         &mut self,
         state: &State,
         link: ConnectionLink,
     ) -> Task<DomainMessage> {
+        self.turned = None;
+        self.motion = None;
         let library = LibraryId(link.library_id);
         let Some(authority) = state
             .content_access
@@ -328,11 +534,10 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let caller = navigation.caller();
     let depth = navigation.depth();
     let origin = source(state);
-    if c.panel.as_ref().is_some_and(|p| {
-        !p.trail.current(state)
-            || p.trail.caller != caller
-            || Some(p.trail.origin) != origin
-    }) {
+    if c.panel
+        .as_ref()
+        .is_some_and(|p| !p.on_current_screen(state))
+    {
         c.panel = None;
     }
     c.returns.retain(|t| {
@@ -340,9 +545,22 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
             && (t.depth < depth
                 || (t.depth == depth
                     && t.caller == caller
-                    && Some(t.origin) == origin))
+                    && t.origin == origin))
     });
     let mut task = Task::none();
+    if let Some(panel) = &mut c.panel
+        && !panel.loading
+        && panel.key.is_none()
+    {
+        let nav = panel.navigation(state);
+        if panel.turned.is_some_and(|id| !nav.contains(id)) {
+            panel.turned = None;
+        }
+        if !nav.contains(panel.trail.focus) {
+            panel.trail.focus = nav.first_card().unwrap_or_else(|| nav.first());
+            task = panel.reveal(state);
+        }
+    }
     // Back reveals the existing parent frame with the *same* caller token.
     // Only a transition to a deeper child adds a suspended trail below.
     if c.panel.is_none()
@@ -352,6 +570,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         && let Some(trail) = c.returns.pop()
     {
         let mut panel = Panel::new(trail);
+        panel.returning = true;
         task = panel.read(state, None);
         c.panel = Some(panel);
     }
@@ -406,8 +625,27 @@ fn prepare_details(
     Some(route)
 }
 
-fn close_panel(state: &mut State) -> DomainUpdateResult {
-    if state.interface_mode.is_tenfoot() {
+pub(crate) fn poster(state: &State, id: MediaID) -> Message {
+    poster_with_art(state, id, None, None)
+}
+
+pub(crate) fn poster_with_art(
+    state: &State,
+    id: MediaID,
+    cover: Option<Uuid>,
+    backdrop: Option<Uuid>,
+) -> Message {
+    Message::FromPoster(Box::new(PosterEntry {
+        caller: state.domains.ui.state.navigation.caller(),
+        id,
+        cover: cover.filter(|id| !id.is_nil()),
+        backdrop: backdrop.filter(|id| !id.is_nil()),
+        authority: ContentTaskAuthority::capture(state),
+    }))
+}
+
+fn close_panel(state: &mut State, panel: &Panel) -> DomainUpdateResult {
+    if state.interface_mode.is_tenfoot() && panel.trail.return_to_sidebar {
         state.domains.ui.state.tenfoot_shell.header_focus =
             Some(super::shell_ui::tenfoot::HeaderTarget::Connections);
     }
@@ -415,22 +653,63 @@ fn close_panel(state: &mut State) -> DomainUpdateResult {
 }
 
 pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
-    if matches!(event, Message::Start) {
-        let (Some(origin), Some(authority)) =
-            (source(state), ContentTaskAuthority::capture(state))
-        else {
+    if matches!(
+        event,
+        Message::Start | Message::FromPoster(..) | Message::FromCollection(..)
+    ) {
+        if state.domains.ui.state.connections.active() {
+            return idle();
+        }
+        let nav = &state.domains.ui.state.navigation;
+        let origin = source(state);
+        let return_to_sidebar = matches!(event, Message::Start);
+        let (root, cover, backdrop, authority) = match event {
+            Message::Start => {
+                (origin, None, None, ContentTaskAuthority::capture(state))
+            }
+            Message::FromCollection(caller, id)
+                if caller == nav.caller()
+                    && origin == Some(ConnectionNode::Collection(id)) =>
+            {
+                (origin, None, None, ContentTaskAuthority::capture(state))
+            }
+            Message::FromPoster(entry)
+                if entry.caller == nav.caller()
+                    && !matches!(entry.id, MediaID::Season(_))
+                    && (origin.is_some()
+                        || matches!(
+                            state.domains.ui.state.view,
+                            ViewState::Library
+                        )) =>
+            {
+                (
+                    Some(ConnectionNode::Work(entry.id)),
+                    entry.cover,
+                    entry.backdrop,
+                    entry.authority,
+                )
+            }
+            _ => return idle(),
+        };
+        let (Some(root), Some(authority)) = (root, authority) else {
             return idle();
         };
-        let nav = &state.domains.ui.state.navigation;
         let mut panel = Panel::new(Trail {
             authority,
             caller: nav.caller(),
             origin,
+            return_to_sidebar,
+            section: 0,
             depth: nav.depth(),
             history: vec![],
-            request: ConnectionRequest::new(origin),
+            cover,
+            backdrop,
+            request: ConnectionRequest::new(root),
             focus: 2,
         });
+        if !return_to_sidebar && !panel.trail.current(state) {
+            return idle();
+        }
         let task = panel.read(state, None);
         state.domains.ui.state.connections.panel = Some(panel);
         return result(task);
@@ -438,23 +717,31 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     let Some(mut p) = state.domains.ui.state.connections.panel.take() else {
         return idle();
     };
-    if !p.trail.current(state)
-        || p.trail.caller != state.domains.ui.state.navigation.caller()
-        || Some(p.trail.origin) != source(state)
-    {
+    if !p.on_current_screen(state) {
         return idle();
     }
     let mut task = Task::none();
     let mut command = None;
     match event {
-        Message::Start => {}
+        Message::Start
+        | Message::FromPoster(..)
+        | Message::FromCollection(..) => {}
+        Message::Frame(n, start)
+            if n == p.nonce && p.motion.is_some_and(|(t, _)| t == start) =>
+        {
+            task = p.frame(state, start);
+        }
+        Message::Tab(forward) if p.key.is_none() => {
+            p.trail.focus = p.navigation(state).tab(p.trail.focus, forward);
+            task = p.reveal(state);
+        }
         Message::Back => {
             if p.key.take().is_none() {
                 command = Some(Command::Back)
             }
         }
         Message::Press(n, i) => {
-            command = p.action(n, i);
+            command = p.action(state, n, i);
             if command.is_some() && i >= 2 {
                 p.trail.focus = i;
             }
@@ -463,7 +750,7 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             if let Some(i) = p.key {
                 command = press_key(&mut p, i)
             } else {
-                command = p.action(p.nonce, p.trail.focus);
+                command = p.action(state, p.nonce, p.trail.focus);
             }
         }
         Message::Key(n, i) if p.nonce == n && p.key.is_some() => {
@@ -473,20 +760,11 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             if let Some(i) = p.key {
                 p.key = Some(next_key(i, direction));
             } else {
-                let last = if p.loading {
-                    1
-                } else {
-                    p.page.choices.len() - 1
-                };
-                let forward = matches!(
+                p.trail.focus = p.navigation(state).step(
+                    p.trail.focus,
                     direction,
-                    SpatialDirection::Down | SpatialDirection::Right
+                    view::wide(state, &p),
                 );
-                p.trail.focus = if forward {
-                    p.trail.focus.saturating_add(1).min(last)
-                } else {
-                    p.trail.focus.saturating_sub(1).min(last)
-                };
                 task = p.reveal(state);
             }
         }
@@ -529,6 +807,22 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                                 })
                     })
             }) {
+                if (p.trail.cover.is_none() || p.trail.backdrop.is_none())
+                    && let Some((cover, backdrop)) =
+                        library_art(state, p.trail.request.source)
+                {
+                    p.trail.cover =
+                        p.trail.cover.or(cover.filter(|iid| !iid.is_nil()));
+                    p.trail.backdrop = p
+                        .trail
+                        .backdrop
+                        .or(backdrop.filter(|iid| !iid.is_nil()));
+                }
+                if let Some(request) = view::backdrop_request(state, &p.trail)
+                    && state.image_service.get(&request).is_none()
+                {
+                    state.image_service.request_image(request);
+                }
                 Page::new(*data, state.interface_mode.is_tenfoot())
             } else if saving {
                 Page::failed(
@@ -539,11 +833,24 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                     "Check your connection and access, then refresh. This feature needs a server with Connections.",
                 )
             };
-            p.trail.focus = if p.page.choices.len() == 2 {
-                0
-            } else {
-                p.trail.focus.clamp(2, p.page.choices.len() - 1)
-            };
+            p.trail.section =
+                p.trail.section.min(p.page.sections.len().saturating_sub(1));
+            let nav = p.navigation(state);
+            let back = std::mem::take(&mut p.returning);
+            // The first OK on a new, wide film page opens the first match.
+            // A return, refresh after following, or search preserves its own focus.
+            if !back
+                && !saving
+                && p.trail.focus == 2
+                && p.page.related()
+                && view::wide(state, &p)
+                && let Some(first) = nav.first_card()
+                && matches!(p.page.choices[first].1, Command::Open(_))
+            {
+                p.trail.focus = first;
+            } else if p.trail.focus < 2 || !nav.contains(p.trail.focus) {
+                p.trail.focus = nav.first();
+            }
             if p.trail.focus > 2 {
                 task = p.reveal(state);
             } else if p.page.hint.is_some()
@@ -551,11 +858,17 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             {
                 task = iced::widget::operation::focus(Id::new(FIELD));
             }
+            if !saving && !p.page.sections.is_empty() {
+                task = Task::batch([
+                    task,
+                    p.animate(state, Motion::Travel { back }),
+                ]);
+            }
         }
         Message::Reveal(n, i, m)
             if p.nonce == n && p.trail.focus == i && !p.loading =>
         {
-            task = m.apply(state, Id::from(SCROLL))
+            task = m.apply(state, p.region(state, i))
         }
         Message::Details(n, data) if p.nonce == n && p.loading => {
             p.loading = false;
@@ -575,7 +888,7 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                     returns.push(p.trail);
                     return opened;
                 }
-                if source(state) != Some(p.trail.origin) {
+                if source(state) != p.trail.origin {
                     return opened;
                 }
             }
@@ -583,13 +896,39 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         }
         _ => {}
     }
+    p.track_section(state);
     match command {
-        Some(Command::Close) => return close_panel(state),
+        Some(Command::Close) => return close_panel(state, &p),
+        Some(Command::Back) if p.turned.is_some() => {
+            if let Some(turn) = p.turned {
+                task = p.turn(state, turn);
+            }
+        }
         Some(Command::Back) => {
             if !p.trail.back() {
-                return close_panel(state);
+                return close_panel(state, &p);
             }
+            p.returning = true;
             task = p.read(state, None);
+        }
+        Some(Command::Turn) => {
+            let control = p.trail.focus;
+            task = p.turn(state, control);
+        }
+        Some(Command::Section(section)) => {
+            let back = section < p.trail.section;
+            p.trail.section = section;
+            p.turned = None;
+            if let Some(first) = p.navigation(state).first_card() {
+                p.trail.focus = first;
+            }
+            task = Task::batch([
+                iced::widget::operation::scroll_to(
+                    Id::from(SCROLL),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
+                ),
+                p.animate(state, Motion::Travel { back }),
+            ]);
         }
         Some(Command::Refresh) => task = p.read(state, None),
         Some(Command::Keyboard) => p.key = Some(0),
@@ -597,11 +936,29 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             let mut request = p.trail.request.clone();
             request.text = p.query.trim().to_owned();
             request.page = 0;
-            p.trail.advance(request);
+            p.trail.advance(request, None);
             task = p.read(state, None);
         }
         Some(Command::Read(request)) => {
-            p.trail.advance(request);
+            if let Some(turn) = p.turned
+                && p.page.sections.iter().flat_map(|g| &g.cards).any(|item| {
+                    item.turn == Some(turn)
+                        && item.reverse.contains(&p.trail.focus)
+                })
+            {
+                p.trail.focus = turn;
+            }
+            let cover = p
+                .page
+                .sections
+                .iter()
+                .flat_map(|g| &g.cards)
+                .filter_map(|card| card.art.as_ref())
+                .find(|link| {
+                    request.source == ConnectionNode::Work(link.media_id)
+                })
+                .and_then(|link| link.poster_iid);
+            p.trail.advance(request, cover);
             task = p.read(state, None);
         }
         Some(Command::Change(change)) => task = p.read(state, Some(change)),

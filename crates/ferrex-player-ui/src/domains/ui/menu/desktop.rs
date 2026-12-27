@@ -11,6 +11,7 @@ pub(crate) struct DesktopMenu {
     key: PosterInstanceKey,
     open: bool,
     pub(crate) selected: Option<MenuButton>,
+    unavailable: super::Unavailable,
 }
 
 impl DesktopMenu {
@@ -23,6 +24,7 @@ impl DesktopMenu {
             .filter(|_| open)
             .and_then(|m| m.selection);
         Self {
+            unavailable: ui.home_rows.actions.unavailable(&key),
             key,
             open,
             selected,
@@ -62,13 +64,16 @@ impl DesktopMenu {
         {
             return None;
         } else {
-            use MenuButton::{Details, Play, Save, Watched};
-            let choices = [Play, Details, Watched, Save];
+            use MenuButton::{Connections, Details, Play, Save, Watched};
+            let choices: Vec<_> = [Play, Details, Watched, Save, Connections]
+                .into_iter()
+                .filter(|button| self.unavailable.allows(*button))
+                .collect();
             let index = choices
                 .iter()
                 .position(|button| Some(*button) == self.selected);
             match key {
-                Named::ArrowDown | Named::ArrowUp => {
+                Named::ArrowDown | Named::ArrowUp if !choices.is_empty() => {
                     let next = if *key == Named::ArrowDown {
                         index.map_or(0, |i| (i + 1) % choices.len())
                     } else {
@@ -100,8 +105,54 @@ mod tests {
     use super::*;
     use crate::domains::ui::menu::poster_menu_update;
 
+    #[test]
+    fn unavailable_home_commands_cannot_receive_a_keyboard_selection() {
+        let key = PosterInstanceKey::standalone(uuid::Uuid::from_u128(7));
+        let menu = DesktopMenu {
+            key,
+            open: true,
+            selected: Some(MenuButton::Details),
+            unavailable: crate::domains::ui::menu::Unavailable::from_commands(
+                &[
+                    None,
+                    Some(UiMessage::NoOp),
+                    None,
+                    None,
+                    Some(UiMessage::NoOp),
+                ],
+            ),
+        };
+        for arrow in [Named::ArrowUp, Named::ArrowDown] {
+            assert!(matches!(
+                menu.on_key(&arrow, &Modifiers::empty(), false),
+                Some(UiMessage::PosterMenu(PosterMenuMessage::Select(
+                    _,
+                    MenuButton::Connections
+                )))
+            ));
+        }
+    }
+
     #[tokio::test]
-    async fn keyboard_menu_tracks_the_poster_occurrence_and_skips_disabled_actions()
+    async fn connections_corner_opens_the_same_menu_with_the_right_command_selected()
+     {
+        let mut state = State::default();
+        state.domains.settings.display.reduce_poster_motion = true;
+        let key = PosterInstanceKey::standalone(uuid::Uuid::from_u128(8));
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::ShowConnections(key.clone()),
+        ));
+        let menu = DesktopMenu::new(&state, key.clone());
+        assert_eq!(menu.selected, Some(MenuButton::Connections));
+        assert!(matches!(
+            menu.on_key(&Named::Enter, &Modifiers::empty(), false),
+            Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(target, MenuButton::Connections))) if target == key
+        ));
+    }
+
+    #[tokio::test]
+    async fn keyboard_menu_tracks_the_poster_occurrence_and_wraps_to_connections()
      {
         let mut state = State::default();
         state.domains.settings.display.reduce_poster_motion = true;
@@ -119,7 +170,7 @@ mod tests {
         assert!(press(&state, &key, Named::F10, none).is_none());
         for (keycode, mods, selection) in [
             (Named::F10, Modifiers::SHIFT, MenuButton::Play),
-            (Named::ArrowUp, none, MenuButton::Save),
+            (Named::ArrowUp, none, MenuButton::Connections),
             (Named::ArrowDown, none, MenuButton::Play),
             (Named::ArrowDown, none, MenuButton::Details),
         ] {

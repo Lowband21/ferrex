@@ -37,7 +37,7 @@ pub mod button_index {
     pub const DETAILS: usize = 1;
     pub const WATCHED: usize = 2;
     pub const SAVE: usize = 3;
-    pub const EDIT: usize = 4;
+    pub const CONNECTIONS: usize = 4;
 }
 
 /// Calculate the Y start position for a button at the given index.
@@ -140,6 +140,10 @@ mod tests {
             extract_i32_const(shader_src, "NUM_BUTTONS"),
             Some(NUM_BUTTONS as i32),
             "NUM_BUTTONS mismatch between Rust and WGSL"
+        );
+        assert_eq!(
+            extract_i32_const(shader_src, "BTN_CONNECTIONS"),
+            Some(button_index::CONNECTIONS as i32),
         );
     }
 

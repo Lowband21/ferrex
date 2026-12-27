@@ -6,14 +6,25 @@ sidebar:
   label: Explore connections
 ---
 
-Use a recent player and server with Connections. Open a movie, series, episode or [collection](/start/collections/). Starting from a season uses the whole series.
+Start with a film, series, episode or [collection](/start/collections/). Ferrex looks for connections in the libraries you can see, using credits and other details from the server. You need a recent player and server with Connections. You can use it without a model provider.
 
-- **Desktop** — Choose **Connections** in the header. In **TV mode**, look in the sidebar.
-- **Android phone** — Tap **Connections** on the title page. For a collection, open **More actions → Connections**.
-- **Android TV** — Choose **Connections** in the sidebar.
-- **iPhone** — In a [signed build](/start/players/#phone-and-tv), tap **Connections** at the top of a title page or in an open collection.
+## Start from a poster
 
-Ferrex looks for links in the libraries you can see. It uses the server’s credits and other metadata, so it works without a model provider. Choose **Details** to open a title or **Back** to retrace your steps.
+On Home or Browse, open a poster as usual for details or playback. To explore from an available title, turn the poster over and choose **Connections**.
+
+- **Desktop** — Hover over the poster and click the connected dots. You can also right-click or focus the poster and press **Shift+F10**. In **TV mode**, use **Menu** or **X** on your controller.
+- **Android phone and iPhone** — Tap the connected dots in the corner of the poster, then tap the back of the poster. Small Android cards can say **Explore**. On [iPhone](/start/players/#phone-and-tv), use a signed build.
+- **Android TV** — Focus the poster, then hold **OK** and release it, or press **Menu**. Press **OK** on the reverse.
+
+Already on a title page? Choose **Connections** there or select the marked artwork. A season starts with the whole series. On Android TV, press **Menu**, or use **Connections** under **More options** when it’s available. In the desktop player’s TV mode, look under **More options** or use the sidebar.
+
+On an open collection, **Connections** looks for patterns across the shelf. On desktop, use the header. In TV mode, choose **Connections** beside **Back** or use the sidebar. On Android TV, use the sidebar. On Android phone, the collection shortcut is also under **More actions**.
+
+## Choose what to watch next
+
+Look under **What to watch after** for connections to your pick. A heading such as **Also directed by** names a credit the titles share. A suggested theme is a clue from the library’s descriptions or keywords. On wide screens with a list of numbered connections, pick one to see its matches alongside it. On a phone, scroll down for more groups. Read the credits and other clues beside each title.
+
+Choose **Details** to open the title. Use **Turn over** on a suggestion to see where you can go from there. The panel below the poster shows the connecting evidence and actions for that title. **Back** folds it away first, then retraces your steps. **Close** leaves Connections.
 
 ## Where else have these two worked together?
 
@@ -28,7 +39,7 @@ To see one person’s work, choose **All credits** under **Cast & crew**. Episod
 
 To start with someone outside the cast of the film you have open, choose **Add a title or person**, search for a name and choose **Start with this person**. Choose **Find a collaborator or title** to look for the second person. In the desktop player’s TV mode, **Keyboard** opens a letter grid. Use the directional buttons to type and select **Go** to search.
 
-Choose **Find shared work** for two people, then **Trace credits** to see a shortest chain between them. You can also trace two titles or a title and a person. Read the cards below the chain to see the evidence. If someone directed one film and acted in the next, their card says *Director → Cast*. Each film lists the people who connect it to the rest of the path.
+Choose **Find shared work** for two people, then **Trace credits** to see a shortest chain between them. You can also trace two titles or a title and a person. Follow the numbered steps to check the evidence. If someone directed one film and acted in the next, their card says *Director → Cast*. Each film lists the people who connect it to the rest of the path.
 
 Try **Find a path without this** on a step to look for another route. Choose **Restore skipped links** to bring those options back. A series credit alone doesn’t establish a shared episode. Only a film or a specific episode, including its guest credits, can join two people on a path. A shared credit doesn’t establish that two people shared a scene.
 
@@ -48,13 +59,13 @@ Choose **Connections** on a collection with several films or series. Ferrex comp
 
 A film can belong to several groups. An editor might work with the same director on several films and share a subject with a different group of titles. Select **See all matches** to explore a connection. If the pair is an editor and a director, choose the button that keeps just the editor to find their work with other directors.
 
-- **Explore** starts again from the suggested title.
+- Turn a suggestion over and choose **Start from** followed by the title. For example, **Start from Arrival** looks for connections to *Arrival*.
 - **Keep this reason** changes the starting title while keeping the connection.
-- **Skip this reason** leaves out titles with that connection for this search.
+- **Exclude this connection** leaves out titles with that connection for this search. Use **Filters → Restore excluded titles** to bring them back.
 - **Filters → Outside these genres** can take a theme somewhere unexpected. A night shift might lead from science fiction to a thriller.
 - **Filters → Skip known franchise matches** can help if you keep seeing sequels.
 
-When a group of matches interests you, choose **Follow this reason**. Return to **Connections → Following** and choose **Find titles** to see matches as the library grows. Choose **Unfollow** to remove the reason. You can explore with a PIN, but following or unfollowing requires a full sign-in.
+When a group of matches interests you, choose **Follow this connection**. Return to **Connections → Following** and choose **Find titles** to see matches as the library grows. Choose **Unfollow** to remove the reason. You can explore with a PIN, but following or unfollowing requires a full sign-in.
 
 ## When a connection is missing
 

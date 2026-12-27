@@ -442,6 +442,13 @@ pub(crate) fn card_with_priority<'a>(
         priority,
         actions.into(),
     );
+    let content = view::turnable_wide(
+        state,
+        content,
+        crate::domains::ui::library_ui::browse_actions::wide_poster_key(media),
+        poster,
+        geometry,
+    );
     crate::domains::ui::bulk_watch::selected_border(
         state,
         media.media_id,

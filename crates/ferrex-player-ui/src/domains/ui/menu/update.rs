@@ -79,7 +79,10 @@ fn handle_button_click(
     button: MenuButton,
     now: Instant,
 ) -> DomainUpdateResult {
-    if button.is_disabled() {
+    if button == MenuButton::Connections
+        && state.domains.ui.state.poster_menu_open.as_ref()
+            != Some(&instance_key)
+    {
         return DomainUpdateResult::task(Task::none());
     }
     let layout_home = instance_key
@@ -183,6 +186,12 @@ fn handle_button_click(
                 Media::Episode(episode) => MediaID::Episode(episode.id),
             })
     });
+    if button == MenuButton::Connections
+        && let Some(media) = media
+    {
+        let action = super::super::connections::poster(state, media);
+        return super::super::connections::update(state, action);
+    }
     let message = media
         .and_then(|media| poster_action_message(media, instance_key, button))
         .unwrap_or_else(|| {
@@ -199,9 +208,7 @@ fn handle_button_click(
 /// poster defaults to the front and should not keep requesting redraws.
 fn finish_transition(state: &mut State, now: Instant) {
     let ui = &mut state.domains.ui.state;
-    if !state.interface_mode.is_tenfoot()
-        && state.domains.settings.display.reduce_poster_motion
-    {
+    if state.domains.settings.display.reduce_poster_motion {
         ui.poster_menu_states.retain(|key, menu| {
             if Some(key) != ui.poster_menu_open.as_ref() {
                 return false;
@@ -220,7 +227,13 @@ pub fn poster_menu_update(
     state: &mut State,
     menu_msg: PosterMenuMessage,
 ) -> DomainUpdateResult {
+    let initial = if matches!(menu_msg, PosterMenuMessage::ShowConnections(_)) {
+        MenuButton::Connections
+    } else {
+        MenuButton::Play
+    };
     if let PosterMenuMessage::Open(ref key)
+    | PosterMenuMessage::ShowConnections(ref key)
     | PosterMenuMessage::Start(ref key) = menu_msg
     {
         super::super::home_rows::actions::capture_layout_menu(state, key);
@@ -243,7 +256,8 @@ pub fn poster_menu_update(
             }
             ui_state.tenfoot_home.clear_poster_menu_state();
         }
-        PosterMenuMessage::Open(instance_key) => {
+        PosterMenuMessage::Open(instance_key)
+        | PosterMenuMessage::ShowConnections(instance_key) => {
             // Close previous open poster if exists
             if let Some(ref open_key) = ui_state.poster_menu_open
                 && open_key != &instance_key
@@ -261,11 +275,18 @@ pub fn poster_menu_update(
                 .or_insert_with(|| PosterMenuState::new(now));
             entry.mark_begin(now);
             entry.mark_end(now);
-            entry.selection = (!state.interface_mode.is_tenfoot())
-                .then_some(MenuButton::Play);
+            let unavailable =
+                ui_state.home_rows.actions.unavailable(&instance_key);
+            let initial = if unavailable.allows(initial) {
+                initial
+            } else {
+                MenuButton::Details
+            };
+            entry.selection =
+                (!state.interface_mode.is_tenfoot()).then_some(initial);
 
             ui_state.poster_menu_open = Some(instance_key);
-            ui_state.tenfoot_home.reset_poster_menu_selection();
+            ui_state.tenfoot_home.reset_poster_menu_selection(initial);
         }
         PosterMenuMessage::Start(instance_key) => {
             // Close previous open poster if exists
@@ -302,7 +323,6 @@ pub fn poster_menu_update(
         }
         PosterMenuMessage::Select(key, button) => {
             if !state.interface_mode.is_tenfoot()
-                && !button.is_disabled()
                 && ui_state.poster_menu_open.as_ref() == Some(&key)
                 && let Some(entry) = ui_state.poster_menu_states.get_mut(&key)
             {
@@ -375,17 +395,6 @@ mod tests {
             Some(UiMessage::CollectionSave(CollectionSaveMessage::OpenFromPoster(MediaID::Movie(id), origin)))
                 if id == movie && origin == key
         ));
-        for button in [MenuButton::Edit] {
-            assert!(button.is_disabled());
-            assert!(
-                poster_action_message(
-                    MediaID::Movie(movie),
-                    key.clone(),
-                    button
-                )
-                .is_none()
-            );
-        }
         assert!(
             poster_action_message(
                 MediaID::Episode(EpisodeID(uuid)),
@@ -428,6 +437,30 @@ mod tests {
             PosterMenuMessage::End(second),
         ));
         assert!(state.domains.ui.state.poster_menu_open.is_none());
+        assert!(state.domains.ui.state.poster_menu_states.is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_connections_keeps_the_selected_action_without_motion() {
+        let mut state = State::default();
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.settings.display.reduce_poster_motion = true;
+        let key = PosterInstanceKey::standalone(Uuid::from_u128(1));
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::ShowConnections(key.clone()),
+        ));
+        let menu = &state.domains.ui.state.poster_menu_states[&key];
+        assert_eq!(menu.face_from_angle(), PosterFace::Back);
+        assert!(menu.is_settled());
+        assert_eq!(
+            crate::domains::ui::views::tenfoot::home::menu_selection(&state),
+            MenuButton::Connections
+        );
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::Close(key),
+        ));
         assert!(state.domains.ui.state.poster_menu_states.is_empty());
     }
 

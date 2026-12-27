@@ -344,7 +344,8 @@ fn connection_button<'a>(
     let button = button(
         container(
             row![
-                icon_text_with_size(Icon::Waypoints, 18. * scale),
+                icon_text_with_size(Icon::Waypoints, 18. * scale)
+                    .color(theme::MediaServerTheme::ACCENT),
                 text("Connections").size(14. * scale)
             ]
             .align_y(iced::Alignment::Center)

@@ -434,14 +434,21 @@ fn art<'a>(
             .no_animation(),
         Art::None => return Space::new().into(),
     };
-    image
+    let art = image
         .display_size(width, height)
+        .reduce_motion(settings.reduce_poster_motion)
         .radius(draw.m.px(4.0))
         .priority(Priority::Visible)
         .context_menu(false)
         .hover_scale_enabled(false)
         .tight_bounds()
-        .into()
+        .into();
+    crate::domains::ui::connections::detail_art(
+        art,
+        width,
+        height,
+        draw.m.px(0.9),
+    )
 }
 
 /// The page's watch controls in one row: what Play does first, `⋯` last. A
@@ -1059,6 +1066,7 @@ fn options_panel<'a>(
         (page.title.clone(), None, page.bar.more())
     };
     let mut list = Column::new().spacing(m.px(4.0));
+    let connection_index = slots.len();
     for (index, (mark, control)) in slots.into_iter().enumerate() {
         let tint = control_tint(draw, control, false);
         let mut copy =
@@ -1091,6 +1099,34 @@ fn options_panel<'a>(
                 }),
             )
             .id(option_id(index)),
+        );
+    }
+    if !options.season {
+        let ring = draw.ring(options.index == connection_index, m.px(4.));
+        let caller = draw.state.domains.ui.state.navigation.caller();
+        list = list.push(
+            container(
+                button(
+                    row![
+                        icon_text_with_size(Icon::Waypoints, m.px(BAR_ICON))
+                            .color(SIGNAL),
+                        label("Connections", m.px(12.)).color(PRIMARY),
+                    ]
+                    .spacing(m.px(10.))
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([m.px(9.), m.px(12.)])
+                .on_press(Message::Connections(caller).into())
+                .style(move |_, status| button::Style {
+                    background: matches!(status, button::Status::Hovered)
+                        .then(|| CONTROL.into()),
+                    text_color: PRIMARY,
+                    border: ring,
+                    ..Default::default()
+                }),
+            )
+            .id(option_id(connection_index)),
         );
     }
     let mut top = column![heading(title, m)];

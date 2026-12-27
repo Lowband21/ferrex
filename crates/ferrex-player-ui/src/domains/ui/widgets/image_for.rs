@@ -485,6 +485,15 @@ impl ImageFor {
 
     pub(crate) fn desktop_menu(mut self, selected: Option<MenuButton>) -> Self {
         self.menu.selected = selected;
+        self.menu.connections_hint = self.context_menu;
+        self
+    }
+
+    pub(crate) fn unavailable(
+        mut self,
+        actions: crate::domains::ui::menu::Unavailable,
+    ) -> Self {
+        self.menu.unavailable = actions;
         self
     }
 

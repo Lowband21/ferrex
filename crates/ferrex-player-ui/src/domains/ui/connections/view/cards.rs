@@ -1,0 +1,518 @@
+use super::*;
+use crate::domains::ui::widgets::image_for;
+use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
+use iced::widget::{column, image, mouse_area, stack};
+
+fn image_size(state: &State, id: MediaID) -> ImageSize {
+    if matches!(id, MediaID::Episode(_)) {
+        ImageSize::thumbnail()
+    } else {
+        ImageSize::Poster(state.domains.settings.display.library_poster_quality)
+    }
+}
+
+pub(super) fn ambient(state: &State, p: &Panel) -> Option<image::Handle> {
+    let source = match p.trail.request.source {
+        ConnectionNode::Work(id) => p.trail.cover.map(|iid| (id, iid)),
+        _ => None,
+    };
+    let (id, iid) =
+        source.or_else(|| {
+            p.page.sections.get(p.trail.section)?.cards.iter().find_map(
+                |card| {
+                    let link = card.art.as_ref()?;
+                    Some((link.media_id, link.poster_iid?))
+                },
+            )
+        })?;
+    state
+        .image_service
+        .get(&ImageRequest::new(iid, image_size(state, id)))
+}
+
+pub(super) fn origin_cover(
+    state: &State,
+    p: &Panel,
+    s: f32,
+) -> Option<Element<'static, UiMessage>> {
+    let ConnectionNode::Work(id) = p.trail.request.source else {
+        return None;
+    };
+    let iid = p.trail.cover.filter(|_| p.show_artwork())?;
+    let (w, h) = if matches!(id, MediaID::Episode(_)) {
+        (88., 49.5)
+    } else {
+        if wide(state, p) && state.window_size.height / s > 620. {
+            (92., 138.)
+        } else {
+            (58., 87.)
+        }
+    };
+    let angle = if let Some((time, Motion::Travel { back })) = p.motion {
+        (1. - progress(time)) * if back { 0.6 } else { -0.6 }
+    } else {
+        0.
+    };
+    Some(
+        image_for(*id.as_uuid())
+            .iid(Some(iid))
+            .request_size(image_size(state, id))
+            .display_size(w * s, h * s)
+            .with_animation_config(&state.runtime_config.animation_config())
+            .reduce_motion(state.domains.settings.display.reduce_poster_motion)
+            .rotation_y(angle)
+            .item_identity(format!("connections-source-{}", p.nonce))
+            .radius(5. * s)
+            .priority(Priority::Visible)
+            .context_menu(false)
+            .hover_scale_enabled(false)
+            .tight_bounds()
+            .into(),
+    )
+}
+
+fn initials(title: &str) -> String {
+    title
+        .split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+fn monogram<'a>(item: &Card, s: f32) -> Element<'a, UiMessage> {
+    let content: Element<'_, UiMessage> = if item.work {
+        icon_text_with_size(Icon::Film, 23. * s)
+            .color(ACCENT)
+            .into()
+    } else {
+        text(initials(&item.title))
+            .shaping(text::Shaping::Advanced)
+            .font(bold())
+            .size(16. * s)
+            .color(ACCENT)
+            .into()
+    };
+    let radius = if item.work { 9. } else { 25. };
+    container(content)
+        .center(48. * s)
+        .style(move |_| plate(radius * s, false))
+        .into()
+}
+
+fn fraction(p: &Panel, item: &Card) -> f32 {
+    if let Some((time, Motion::Turn { control, opening })) = p.motion
+        && item.turn == Some(control)
+    {
+        let t = progress(time);
+        return if opening { t } else { 1. - t };
+    }
+    if item.turn.is_some() && item.turn == p.turned {
+        1.
+    } else {
+        0.
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Step,
+    Row,
+    Pair,
+    Feature,
+}
+
+impl Layout {
+    fn width(self, state: &State, link: &ConnectionLink, s: f32) -> f32 {
+        let episode = matches!(link.media_id, MediaID::Episode(_));
+        let tall = state.window_size.height / s >= 620.;
+        let roomy = tall && state.window_size.width / s >= 930.;
+        match (self, episode) {
+            (Self::Feature, true) => {
+                if roomy {
+                    278.
+                } else {
+                    168.
+                }
+            }
+            (Self::Feature, false) => {
+                if roomy {
+                    212.
+                } else {
+                    150.
+                }
+            }
+            (Self::Pair, true) => 184.,
+            (Self::Pair, false) => {
+                if tall {
+                    188.
+                } else {
+                    124.
+                }
+            }
+            (_, true) => 108.,
+            (Self::Step, false) => 72.,
+            (Self::Row, false) => 86.,
+        }
+    }
+}
+
+fn poster<'a>(
+    state: &State,
+    p: &Panel,
+    item: &Card,
+    link: &ConnectionLink,
+    layout: Layout,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let episode = matches!(link.media_id, MediaID::Episode(_));
+    let width = layout.width(state, link, s) * s;
+    let height = width * if episode { 9. / 16. } else { 1.5 };
+    let t = fraction(p, item);
+    let panel_width = width * (std::f32::consts::PI * t).cos().abs().max(0.015);
+    let size = image_size(state, link.media_id);
+    let face: Element<'_, UiMessage> = if t < 0.5
+        && let Some(iid) = link.poster_iid
+    {
+        image_for(*link.media_id.as_uuid())
+            .iid(Some(iid))
+            .request_size(size)
+            .display_size(width, height)
+            .with_animation_config(&state.runtime_config.animation_config())
+            .reduce_motion(state.domains.settings.display.reduce_poster_motion)
+            .rotation_y(t * std::f32::consts::PI)
+            .radius(6. * s)
+            .priority(Priority::Visible)
+            .item_identity(format!(
+                "connections-{}-{}",
+                p.nonce, item.front.start
+            ))
+            .context_menu(false)
+            .hover_scale_enabled(false)
+            .tight_bounds()
+            .into()
+    } else {
+        let mark: Element<'_, UiMessage> = if t >= 0.5 {
+            icon_text_with_size(Icon::Waypoints, 32. * s)
+                .color(ACCENT)
+                .into()
+        } else {
+            text(initials(&item.title))
+                .font(bold())
+                .size(26. * s)
+                .shaping(text::Shaping::Advanced)
+                .color(MUTED)
+                .into()
+        };
+        container(mark)
+            .center_x(panel_width)
+            .center_y(height)
+            .clip(true)
+            .style(move |_| plate(7. * s, t >= 0.5))
+            .into()
+    };
+    let centered = container(face).center_x(width).center_y(height);
+    let frame: Element<'_, UiMessage> = if layout == Layout::Pair {
+        container(centered).center_x(Length::Fill).into()
+    } else {
+        centered.into()
+    };
+    if let Some(target) = item.turn.or_else(|| item.front.clone().next()) {
+        mouse_area(frame)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_release(Message::Press(p.nonce, target).into())
+            .into()
+    } else {
+        frame
+    }
+}
+
+fn evidence(value: &str, ink: Color, s: f32) -> Element<'_, UiMessage> {
+    row![
+        rule(6. * s, 6. * s, ACCENT),
+        body(value, 15. * s).color(ink).width(Length::Fill),
+    ]
+    .spacing(9. * s)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn film<'a>(
+    state: &State,
+    p: &'a Panel,
+    item: &'a Card,
+    layout: Layout,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let title = match layout {
+        Layout::Feature => 25.,
+        Layout::Pair => 21.,
+        _ => 19.,
+    };
+    let mut caption = column![label_text(&item.title, title * s).color(INK)]
+        .width(Length::Fill)
+        .spacing(if layout == Layout::Feature { 8. } else { 4. } * s);
+    if !item.subtitle.is_empty() {
+        caption = caption.push(body(&item.subtitle, 14. * s).color(MUTED));
+    }
+    for reason in &item.reasons {
+        if let Some(source) = p.page.evidence_source(item, reason) {
+            let parts: Vec<text::Span<'_, ()>> = vec![
+                iced::widget::span(source).color(ACCENT).font(bold()),
+                iced::widget::span(&reason[source.len()..]).color(INK),
+            ];
+            caption = caption.push(
+                iced::widget::rich_text(parts)
+                    .font(iced::Font::with_name("Inter"))
+                    .size(15. * s),
+            );
+        } else {
+            caption = caption.push(evidence(reason, INK, s));
+        }
+    }
+    let visual = match &item.art {
+        Some(link) => poster(state, p, item, link, layout, s),
+        None => monogram(item, s),
+    };
+    if layout == Layout::Feature {
+        caption = caption.push(Space::new().height(5. * s)).push(buttons(
+            p,
+            item.front.clone(),
+            s,
+        ));
+        return row![visual, caption]
+            .padding(12. * s)
+            .spacing(22. * s)
+            .align_y(Alignment::Center)
+            .into();
+    }
+    let copy: Element<'_, UiMessage> = if layout == Layout::Pair {
+        column![visual, caption.padding([10. * s, 10. * s])].into()
+    } else {
+        row![visual, caption]
+            .padding(12. * s)
+            .spacing(14. * s)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    let mut tile = column![copy].width(Length::Fill);
+    if !item.front.is_empty() {
+        tile = tile.push(
+            container(buttons(p, item.front.clone(), s))
+                .padding([6. * s, 9. * s]),
+        );
+    }
+    tile.into()
+}
+
+/// The line uses the actual height of the adjacent card, including wrapped
+/// jobs and secondary actions. Keep the endpoints small enough to see a
+/// one-film path in a single view at couch distance.
+fn credit_step<'a>(
+    state: &State,
+    p: &'a Panel,
+    item: &'a Card,
+    index: usize,
+    ends: bool,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let wide = wide(state, p);
+    let mut words = column![label_text(&item.title, 19. * s).color(INK)]
+        .width(Length::Fill)
+        .spacing(3. * s);
+    if !item.subtitle.is_empty() {
+        let ink = if item.art.is_none() { ACCENT } else { MUTED };
+        words = words.push(body(&item.subtitle, 15. * s).color(ink));
+    }
+    for reason in &item.reasons {
+        words = words.push(evidence(reason, INK, s));
+    }
+    let image = if let Some(link) = &item.art {
+        poster(state, p, item, link, Layout::Step, s)
+    } else {
+        monogram(item, s)
+    };
+    let inline = wide && item.art.is_none() && item.front.len() == 1;
+    let mut heading = row![image, words]
+        .width(Length::Fill)
+        .spacing(12. * s)
+        .align_y(Alignment::Center);
+    if inline {
+        heading = heading.push(control(p, item.front.start, s, false));
+    }
+    let mut tile = column![heading]
+        .width(Length::Fill)
+        .spacing(4. * s)
+        .padding(7. * s);
+    if !inline && !item.front.is_empty() {
+        tile = tile.push(buttons(p, item.front.clone(), s));
+    }
+    let size = if wide { 34. } else { 28. } * s;
+    let content = row![Space::new().width(size), tile]
+        .width(Length::Fill)
+        .spacing(9. * s);
+    let mut track = column![
+        container(
+            text(format!("{:02}", index + 1))
+                .font(bold())
+                .size(14. * s)
+                .color(ACCENT)
+        )
+        .center(size)
+        .style(move |_| plate(size / 2., false))
+    ]
+    .align_x(Alignment::Center);
+    if !ends {
+        track = track.push(
+            container(Space::new())
+                .height(Length::Fill)
+                .width(1.7 * s)
+                .style(|_| container::Style {
+                    background: Some(ACCENT.into()),
+                    ..Default::default()
+                }),
+        );
+    }
+    stack![content, track].into()
+}
+
+fn connector<'a>(
+    column: usize,
+    width: Option<f32>,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    // The stem follows the turned artwork, including a single feature.
+    let (left, right) = if let Some(width) = width {
+        (Length::Fixed((12. + width / 2. - 3.5) * s), Length::Fill)
+    } else if column == 0 {
+        (Length::FillPortion(1), Length::FillPortion(3))
+    } else {
+        (Length::FillPortion(3), Length::FillPortion(1))
+    };
+    row![
+        Space::new().width(left),
+        column![rule(7. * s, 7. * s, ACCENT), rule(2. * s, 11. * s, ACCENT)]
+            .align_x(Alignment::Center),
+        Space::new().width(right)
+    ]
+    .into()
+}
+
+fn reverse<'a>(
+    p: &'a Panel,
+    section: &'a Section,
+    item: &'a Card,
+    column: usize,
+    width: Option<f32>,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let mut panel = column![]
+        .width(Length::Fill)
+        .spacing(7. * s)
+        .padding(iced::Padding::new(16. * s).bottom(0.));
+    if p.page.title != section.title {
+        panel = panel.push(body(&p.page.title, 15. * s).color(MUTED));
+    }
+    panel = panel.push(evidence(&section.title, ACCENT, s));
+    if !item.names_destination {
+        panel = panel.push(label_text(&item.title, 21. * s).color(INK));
+    }
+    panel =
+        panel.push(controls::action_row(p, item.reverse.clone(), s, 16. * s));
+    column![
+        connector(column, width, s),
+        rule(Length::Fill, 1.5 * s, ACCENT),
+        panel
+    ]
+    .into()
+}
+
+pub(super) fn chapter<'a>(
+    state: &State,
+    p: &'a Panel,
+    index: usize,
+    section: &'a Section,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    let wide = wide(state, p);
+    let cols = section.columns(wide);
+    let pair = cols > 1;
+    let layout = if pair {
+        Layout::Pair
+    } else if wide
+        && matches!(section.cards.as_slice(), [film] if film.turn.is_some())
+    {
+        Layout::Feature
+    } else {
+        Layout::Row
+    };
+    let credit = section.credit_heading();
+    let (lead, title) = credit.unwrap_or((kind(section.kind), &section.title));
+    let mut heading = row![].spacing(10. * s).align_y(Alignment::Center);
+    if p.page.sections.len() > 1 {
+        heading = heading.push(
+            text(format!("{:02}", index + 1))
+                .font(bold())
+                .size(14. * s)
+                .color(ACCENT),
+        );
+    }
+    heading = heading
+        .push(rule(26. * s, 2. * s, ACCENT))
+        .push(label_text(lead, 13. * s).color(ACCENT));
+    let path = section.kind == ConnectionKind::Path;
+    let single_path = path && wide && p.page.sections.len() == 1;
+    let mut group = column![].width(Length::Fill).spacing(8. * s);
+    if !single_path {
+        group = group.push(heading);
+    }
+    if section.title != p.page.title || p.page.sections.len() > 1 {
+        group = group.push(
+            label_text(title, if wide { 26. } else { 22. } * s).color(INK),
+        );
+    }
+    if !single_path && credit.is_none() && !section.detail.is_empty() {
+        group = group.push(body(&section.detail, 15. * s).color(MUTED));
+    }
+    for (line, chunk) in section.cards.chunks(cols).enumerate() {
+        if path {
+            group = group.push(credit_step(
+                state,
+                p,
+                &chunk[0],
+                line,
+                line + 1 == section.cards.len(),
+                s,
+            ));
+            continue;
+        }
+        let mut tiles = row![].width(Length::Fill).spacing(22. * s);
+        for item in chunk {
+            tiles = tiles.push(film(state, p, item, layout, s));
+        }
+        if pair && chunk.len() == 1 {
+            tiles = tiles.push(Space::new().width(Length::Fill));
+        }
+        let mut line = column![tiles];
+        if let Some((column, item)) = chunk
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.turn.is_some() && item.turn == p.turned)
+        {
+            let width = item
+                .art
+                .as_ref()
+                .filter(|_| !pair)
+                .map(|art| layout.width(state, art, s));
+            line = line.push(reverse(p, section, item, column, width, s));
+        }
+        group = group.push(line);
+    }
+    if !section.controls.is_empty() {
+        if !section.cards.is_empty() {
+            group = group.push(rule(Length::Fill, 1., LINE));
+        }
+        group = group.push(buttons(p, section.controls.clone(), s));
+    }
+    group.into()
+}

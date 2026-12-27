@@ -1138,6 +1138,19 @@ async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
     }
     let media = applied(&state).unwrap().index.movies[50];
     let poster = browse::poster_key(media);
+    let wide = browse_actions::wide_poster_key(media);
+    let can_explore = |state: &State, poster| {
+        matches!(
+            browse_actions::poster_message(
+                state,
+                &poster,
+                MenuButton::Connections
+            ),
+            Some(UiMessage::Connections(_))
+        )
+    };
+    assert!(can_explore(&state, poster.clone()));
+    assert!(!can_explore(&state, wide.clone()));
     for (button, action) in [
         (MenuButton::Details, browse_actions::Action::Details),
         (MenuButton::Play, browse_actions::Action::Play),
@@ -1159,6 +1172,7 @@ async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
     }
     let mut wrong = media;
     wrong.library_id = ferrex_core::player_prelude::LibraryId(Uuid::nil());
+    assert!(!can_explore(&state, browse::poster_key(wrong)));
     assert!(
         browse_actions::poster_message(
             &state,
@@ -1169,6 +1183,9 @@ async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
     );
     library_surface::retained_mut(&mut state).preferences.browse =
         ViewMode::Wide;
+    assert!(!can_explore(&state, poster.clone()));
+    assert!(can_explore(&state, wide));
+    assert!(!can_explore(&state, browse_actions::wide_poster_key(wrong)));
     assert!(
         browse_actions::poster_message(&state, &poster, MenuButton::Play)
             .is_none()

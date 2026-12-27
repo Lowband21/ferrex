@@ -74,6 +74,30 @@ pub(super) fn poster_hit_position(
     )
 }
 
+impl PosterProgram {
+    fn shows_connections(&self) -> bool {
+        self.menu.connections_hint
+            && !self.menu.controller
+            && self.menu_target.is_some()
+            && self.on_edit.is_none()
+    }
+
+    fn hit(&self, point: Point) -> Option<MenuButton> {
+        if self.face == PosterFace::Back {
+            MenuButton::from_position(point.y)
+                .filter(|b| self.menu.unavailable.allows(*b))
+        } else if self.shows_connections()
+            && self.is_hovered
+            && (0.76..=0.94).contains(&point.x)
+            && (0.09..=0.21).contains(&point.y)
+        {
+            Some(MenuButton::Connections)
+        } else {
+            None
+        }
+    }
+}
+
 impl Program<UiMessage> for PosterProgram {
     type State = PosterState;
     type Primitive = PosterPrimitive;
@@ -123,6 +147,7 @@ impl Program<UiMessage> for PosterProgram {
             face: self.face,
             menu: MenuAppearance {
                 pressed: state.pressed_action,
+                connections_hint: self.shows_connections(),
                 ..self.menu
             },
             title: self.title.clone(),
@@ -196,9 +221,8 @@ impl Program<UiMessage> for PosterProgram {
                         self.bounds.as_ref(),
                         cursor.position()?,
                     )?;
-                    if self.face == PosterFace::Back && !self.menu.controller {
-                        state.pressed_action =
-                            MenuButton::from_position(normalized.y);
+                    if !self.menu.controller {
+                        state.pressed_action = self.hit(normalized);
                     }
 
                     // Verify state mouse position matches current cursor position
@@ -256,9 +280,7 @@ impl Program<UiMessage> for PosterProgram {
                     );
                     state.mouse_position = Some(current_relative);
 
-                    let released = (self.face == PosterFace::Back)
-                        .then(|| MenuButton::from_position(normalized.y))
-                        .flatten();
+                    let released = self.hit(normalized);
                     if !self.menu.controller && pressed != released {
                         return Some(iced::widget::Action::request_redraw());
                     }
@@ -274,29 +296,31 @@ impl Program<UiMessage> for PosterProgram {
                                 && MenuButton::in_x_bounds(norm_x)
                                 && let Some(button) =
                                     MenuButton::from_position(norm_y)
+                                && self.menu.unavailable.allows(button)
                             {
-                                if !button.is_disabled() {
-                                    log::debug!(
-                                        "Backface menu button clicked: {:?}",
-                                        button
-                                    );
-                                    return Some(iced::widget::Action::publish(
-                                                UiMessage::PosterMenu(
-                                                    PosterMenuMessage::ButtonClicked(
-                                                        target.clone(),
-                                                        button,
-                                                    ),
-                                                ),
-                                            ));
-                                } else {
-                                    log::debug!(
-                                        "Disabled button clicked: {:?}",
-                                        button
-                                    );
-                                }
+                                return Some(iced::widget::Action::publish(
+                                    UiMessage::PosterMenu(
+                                        PosterMenuMessage::ButtonClicked(
+                                            target.clone(),
+                                            button,
+                                        ),
+                                    ),
+                                ));
                             }
                             // Click on backface but not on a button - do nothing or close menu
                             return None;
+                        }
+
+                        if released == Some(MenuButton::Connections)
+                            && let Some(key) = &self.menu_target
+                        {
+                            return Some(iced::widget::Action::publish(
+                                UiMessage::PosterMenu(
+                                    PosterMenuMessage::ShowConnections(
+                                        key.clone(),
+                                    ),
+                                ),
+                            ));
                         }
 
                         // Front face button detection (existing logic)
@@ -507,6 +531,52 @@ mod tests {
             assert!(matches!(click(&program, bounds, save, save),
                 Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(key, MenuButton::Save)))
                     if Some(&key) == program.menu_target.as_ref()));
+        }
+    }
+
+    #[test]
+    fn connections_corner_turns_only_the_hovered_desktop_poster() {
+        let (mut program, bounds, _) = fixture(1.);
+        program.face = PosterFace::Front;
+        program.is_hovered = true;
+        program.menu.connections_hint = true;
+        let (origin, size) =
+            poster_position_and_size(&bounds, program.bounds.as_ref());
+        let corner =
+            Point::new(origin[0] + size[0] * 0.85, origin[1] + size[1] * 0.15);
+        let center =
+            Point::new(origin[0] + size[0] * 0.5, origin[1] + size[1] * 0.5);
+        assert!(matches!(click(&program, bounds, corner, corner),
+            Some(UiMessage::PosterMenu(PosterMenuMessage::ShowConnections(key)))
+            if Some(&key) == program.menu_target.as_ref()));
+        assert!(click(&program, bounds, center, corner).is_none());
+        assert!(click(&program, bounds, corner, center).is_none());
+        assert!(matches!(
+            click(&program, bounds, center, center),
+            Some(UiMessage::NoOp)
+        ));
+        program.on_edit = Some(UiMessage::NoOp);
+        assert!(matches!(
+            click(&program, bounds, corner, corner),
+            Some(UiMessage::NoOp)
+        ));
+    }
+
+    #[test]
+    fn poster_connections_uses_the_last_row_in_both_modes() {
+        for scale in [1., 1.5] {
+            let (mut program, bounds, save) = fixture(scale);
+            let (origin, size) =
+                poster_position_and_size(&bounds, program.bounds.as_ref());
+            let target = Point::new(save.x, origin[1] + size[1] * 0.9);
+            assert!(click(&program, bounds, save, target).is_none());
+            for controller in [false, true] {
+                program.menu.controller = controller;
+                assert!(matches!(click(&program, bounds, target, target),
+                    Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(key, MenuButton::Connections)))
+                        if Some(&key) == program.menu_target.as_ref()
+                ));
+            }
         }
     }
 

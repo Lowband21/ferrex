@@ -31,6 +31,7 @@ pub enum Action {
     Play,
     Save,
     Watch,
+    Connections,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -48,7 +49,7 @@ pub struct StateData {
 #[derive(Debug)]
 struct LayoutMenu {
     poster: PosterInstanceKey,
-    messages: [Option<UiMessage>; 4],
+    messages: [Option<UiMessage>; 5],
 }
 
 /// Capture the actual owner-produced commands when the menu opens. A target
@@ -57,16 +58,23 @@ pub fn capture_layout_menu(state: &mut State, poster: &PosterInstanceKey) {
     let occurrence = runtime::layout::occurrence_for_poster(state, poster);
     let menu = occurrence.map(|occurrence| LayoutMenu {
         poster: poster.clone(),
-        messages: [Action::Play, Action::Details, Action::Save, Action::Watch]
-            .map(|action| {
-                layout_message(
-                    state,
-                    runtime::layout::visit(state),
-                    occurrence.clone(),
-                    poster.clone(),
-                    action,
-                )
-            }),
+        // Stable shader order is also the pointer/keyboard order.
+        messages: [
+            Action::Play,
+            Action::Details,
+            Action::Watch,
+            Action::Save,
+            Action::Connections,
+        ]
+        .map(|action| {
+            layout_message(
+                state,
+                runtime::layout::visit(state),
+                occurrence.clone(),
+                poster.clone(),
+                action,
+            )
+        }),
     });
     state.domains.ui.state.home_rows.actions.layout_menu = menu;
 }
@@ -89,14 +97,24 @@ pub fn layout_menu_message(
     {
         return None;
     }
-    let index = match button {
-        MenuButton::Play => 0,
-        MenuButton::Details => 1,
-        MenuButton::Save => 2,
-        MenuButton::Watched => 3,
-        _ => return None,
-    };
-    menu.messages[index].clone()
+    menu.messages[button.shader_index() as usize].clone()
+}
+
+impl StateData {
+    pub(crate) fn unavailable(
+        &self,
+        poster: &PosterInstanceKey,
+    ) -> crate::domains::ui::menu::Unavailable {
+        self.layout_menu
+            .as_ref()
+            .filter(|menu| menu.poster == *poster)
+            .map(|menu| {
+                crate::domains::ui::menu::Unavailable::from_commands(
+                    &menu.messages,
+                )
+            })
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug)]

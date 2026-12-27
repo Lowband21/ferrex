@@ -1027,7 +1027,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 crate::common::input_focus::main(
                     tenfoot::components::navigation::widget_id(
                         &tenfoot::components::navigation::key(
-                            "browse-picker",
+                            "browse-controls",
                             "library",
                             "activate",
                         ),

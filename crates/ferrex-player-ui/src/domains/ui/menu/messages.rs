@@ -6,6 +6,8 @@ pub enum PosterMenuMessage {
     Close(PosterInstanceKey),
     /// Open the backface menu with the same short-click spin used by pointer input.
     Open(PosterInstanceKey),
+    /// The connected dots turn the poster to the highlighted Connections row.
+    ShowConnections(PosterInstanceKey),
     /// Initiate flip interaction (single flip or continuous)
     Start(PosterInstanceKey),
     /// User input release

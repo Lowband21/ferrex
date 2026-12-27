@@ -141,6 +141,7 @@ pub enum TenFootDetailMessage {
         focus: CouchFocus,
         drawn: Drawn,
     },
+    Connections(ferrex_presentation::navigation::CallerToken),
     /// A pointer press in the open panel.
     PressOption {
         index: usize,
@@ -394,10 +395,13 @@ fn open_options(
     season: bool,
 ) -> DomainUpdateResult {
     let controls = Options { season, index: 0 }.controls(page);
-    if controls.is_empty() {
+    if season && controls.is_empty() {
         return none();
     }
-    let first = controls.iter().position(|control| control.enabled());
+    let first = controls
+        .iter()
+        .position(|control| control.enabled())
+        .or_else(|| (!season).then_some(controls.len()));
     focus_option(
         state,
         Options {
@@ -435,11 +439,35 @@ fn update_options(
     let drawn = Drawn::current(state);
     let page = Page::read(state);
     let controls = options.controls(&page);
+    let count = controls.len() + usize::from(!options.season);
+    let explore = match &message {
+        M::Connections(caller) => {
+            if options.season
+                || *caller != state.domains.ui.state.navigation.caller()
+            {
+                return none();
+            }
+            true
+        }
+        M::Activate => !options.season && options.index == controls.len(),
+        _ => false,
+    };
+    if explore {
+        use crate::domains::ui::connections;
+        if let Some(
+            ferrex_core::api::types::connections::ConnectionNode::Work(media),
+        ) = connections::source(state)
+        {
+            let command = connections::poster(state, media);
+            state.domains.ui.state.tenfoot_detail.options = None;
+            return connections::update(state, command);
+        }
+    }
     let (chosen, drawn) = match message {
         M::Activate => (options.index, drawn),
         M::PressOption { index, drawn } => (index, drawn),
-        M::Move(direction) if !controls.is_empty() => {
-            let last = controls.len() - 1;
+        M::Move(direction) if count > 0 => {
+            let last = count - 1;
             let index = match direction {
                 SpatialDirection::Up => options.index.saturating_sub(1),
                 SpatialDirection::Down => options.index + 1,
@@ -478,6 +506,7 @@ pub fn update_tenfoot_detail(
                 | M::Activate
                 | M::Menu
                 | M::Back
+                | M::Connections(_)
                 | M::PressOption { .. }
                 | M::CloseOptions
         )
@@ -551,7 +580,7 @@ pub fn update_tenfoot_detail(
             }
         }
         M::Back => send(DomainMessage::Ui(UiShellMessage::NavigateBack.into())),
-        M::PressOption { .. } | M::CloseOptions => none(),
+        M::Connections(_) | M::PressOption { .. } | M::CloseOptions => none(),
         M::LayoutReady { focus, witness } => reveal(state, focus, witness),
         M::Revealed {
             focus,

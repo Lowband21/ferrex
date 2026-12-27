@@ -91,7 +91,8 @@ fn natural_poster_caption<'a>(
         label(title, 22.0 * scale)
             .line_height(1.2)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            .width(width),
+            .width(width)
+            .align_x(iced::Alignment::Center),
     ]
     .spacing(2.0 * scale)
     .width(width);
@@ -103,7 +104,7 @@ fn natural_poster_caption<'a>(
                     .wrapping(iced::widget::text::Wrapping::None)
                     .color(MUTED),
             )
-            .width(width)
+            .center_x(width)
             .clip(true),
         );
     }
@@ -252,7 +253,7 @@ pub fn poster_with_play_and_art_focus<'a>(
     play_enabled: bool,
     focus: Option<(String, bool)>,
 ) -> Element<'a, UiMessage> {
-    poster_presentation(state, card, play_enabled, focus, false)
+    poster_presentation(state, card, play_enabled, focus, None)
 }
 
 /// Natural caption sizing is opt-in for measured Home rails. Browse and
@@ -262,8 +263,9 @@ pub fn poster_with_play_and_natural_caption<'a>(
     card: Poster,
     play_enabled: bool,
     focus: Option<(String, bool)>,
+    slot_width: f32,
 ) -> Element<'a, UiMessage> {
-    poster_presentation(state, card, play_enabled, focus, true)
+    poster_presentation(state, card, play_enabled, focus, Some(slot_width))
 }
 
 fn poster_presentation<'a>(
@@ -271,14 +273,21 @@ fn poster_presentation<'a>(
     card: Poster,
     play_enabled: bool,
     focus: Option<(String, bool)>,
-    natural_caption: bool,
+    slot_width: Option<f32>,
 ) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let primary = card.primary.clone();
     let art_focus_height = if focus.is_some() { 8.0 * scale } else { 0.0 };
     let caption = if card.native_caption {
-        Some(if natural_caption {
-            natural_poster_caption(card.title, card.metadata, card.width, scale)
+        Some(if let Some(width) = slot_width {
+            // The picture can be height-limited. Let names use all of the
+            // space in the slot, keeping the focus outline on the artwork.
+            natural_poster_caption(
+                card.title,
+                card.metadata,
+                (width - art_focus_height).max(1.0),
+                scale,
+            )
         } else {
             poster_caption(card.title, card.metadata, card.width, scale)
         })
@@ -289,6 +298,24 @@ fn poster_presentation<'a>(
     let open =
         state.domains.ui.state.poster_menu_open.as_ref() == Some(&card.key);
     let menu_key = card.key.clone();
+    let mut unavailable = state
+        .domains
+        .ui
+        .state
+        .home_rows
+        .actions
+        .unavailable(&menu_key);
+    // Library MenuActions has no watch command. Match the controller's
+    // available destinations and keep Home's own commands intact.
+    if open
+        && matches!(
+            super::route(state),
+            Some(super::Route::Browse(_) | super::Route::Collection(_))
+        )
+    {
+        unavailable =
+            unavailable.without(crate::domains::ui::menu::MenuButton::Watched);
+    }
     let (face, rotation) = if let Some(menu) = menu {
         (menu.face_from_angle(), Some(menu.angle))
     } else if open {
@@ -314,7 +341,9 @@ fn poster_presentation<'a>(
         // title/meta unset so they cannot spill into the native caption below.
         .theme_color(INK)
         .face(face)
+        .reduce_motion(state.domains.settings.display.reduce_poster_motion)
         .selected_menu_button(card.selected_menu.filter(|_| open))
+        .unavailable(unavailable)
         .context_menu(card.context_menu)
         .hover_scale_enabled(false)
         .tight_bounds()
@@ -363,11 +392,15 @@ fn poster_presentation<'a>(
         (image, card.width, caption)
     };
     if let Some(caption) = caption {
-        let content = column![image, caption].spacing(4.0 * scale).width(width);
-        if natural_caption {
-            content.into()
+        let content = column![image, caption].spacing(4.0 * scale);
+        if let Some(slot_width) = slot_width {
+            content
+                .width(slot_width)
+                .align_x(iced::Alignment::Center)
+                .into()
         } else {
             content
+                .width(width)
                 .height(
                     card.height
                         + art_focus_height

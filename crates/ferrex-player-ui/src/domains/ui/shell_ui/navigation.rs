@@ -1228,6 +1228,9 @@ pub fn return_to_series_from(
 
 /// Names the actual frame Back reveals, including direct Home/search entry.
 pub fn back_label(state: &State) -> String {
+    if crate::domains::ui::connections::back_returns_here(state) {
+        return "Back to Connections".into();
+    }
     let below = state.domains.ui.state.navigation.view.below.as_ref();
     let title = below
         .map(|frame| match frame.surface {

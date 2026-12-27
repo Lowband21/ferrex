@@ -26,8 +26,41 @@ pub(crate) fn needs_animation_frame<'a>(
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct MenuAppearance {
     pub(crate) controller: bool,
+    pub(crate) connections_hint: bool,
+    pub(crate) unavailable: Unavailable,
     pub(crate) selected: Option<MenuButton>,
     pub(crate) pressed: Option<MenuButton>,
+}
+
+/// Home can offer a title before it has a play target. Preserve each
+/// button's hit region even when its command is absent.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Unavailable(u8);
+
+impl Unavailable {
+    pub(crate) fn from_commands(
+        commands: &[Option<super::messages::UiMessage>; 5],
+    ) -> Self {
+        let mut mask = 0;
+        for (i, command) in commands.iter().enumerate() {
+            if command.is_none() {
+                mask |= 1 << i;
+            }
+        }
+        Self(mask)
+    }
+
+    pub(crate) fn without(self, button: MenuButton) -> Self {
+        Self(self.0 | (1 << button.shader_index()))
+    }
+
+    pub(crate) fn allows(self, button: MenuButton) -> bool {
+        self.0 & (1 << button.shader_index()) == 0
+    }
+
+    pub(crate) fn shader_bits(self) -> f32 {
+        f32::from(self.0)
+    }
 }
 
 /// Menu button identifiers matching shader constants
@@ -37,17 +70,12 @@ pub enum MenuButton {
     Details = 1,
     Watched = 2,
     Save = 3,
-    Edit = 4, // Not implemented
+    Connections = 4,
 }
 
 impl MenuButton {
-    pub const TENFOOT_ACTIONS: [Self; 3] =
-        [MenuButton::Play, MenuButton::Details, MenuButton::Save];
-
-    /// Returns true when the menu has no implemented action for this row.
-    pub fn is_disabled(&self) -> bool {
-        matches!(self, MenuButton::Edit)
-    }
+    pub const TENFOOT_ACTIONS: [Self; 4] =
+        [Self::Play, Self::Details, Self::Save, Self::Connections];
 
     pub fn next_tenfoot_action(self) -> Self {
         let actions = Self::TENFOOT_ACTIONS;
@@ -80,7 +108,7 @@ impl MenuButton {
             1 => Some(MenuButton::Details),
             2 => Some(MenuButton::Watched),
             3 => Some(MenuButton::Save),
-            4 => Some(MenuButton::Edit),
+            4 => Some(MenuButton::Connections),
             _ => None,
         })
     }

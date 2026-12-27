@@ -197,8 +197,10 @@ fn toolbar_controls(state: &State) -> Vec<Control> {
             .find(|lib| Some(lib.id) == current_library(state))
             .map(|lib| lib.name.as_str())
             .unwrap_or("Choose library");
+    // Left and Right stay in one semantic row. The picker and the layout
+    // buttons share that row even when the title count fills the gap.
     let mut picker = control(
-        "browse-picker",
+        "browse-controls",
         "library",
         title,
         ShellMessage::ToggleBrowseLibraries.into(),
@@ -227,7 +229,7 @@ fn strip<'a>(
 ) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let picker = controls.first().is_some_and(|c| {
-        c.key == nav::key("browse-picker", "library", "activate")
+        c.key == nav::key("browse-controls", "library", "activate")
     });
     let total: f32 = controls.iter().map(|c| c.width).sum();
     let gap = if picker {
@@ -647,6 +649,7 @@ fn media_action(media: MediaKey, action: Action) -> UiMessage {
 }
 fn menu(media: MediaKey) -> MenuActions {
     MenuActions {
+        media: media.media_id,
         poster: poster_key(media),
         play: Some(media_action(media, Action::Play)),
         details: media_action(media, Action::Details),
@@ -1671,7 +1674,7 @@ pub fn menu_message(
         .into_iter()
         .filter_map(|target| target.menu)
         .find(|menu| menu.poster == *poster)?
-        .message(button)
+        .message(state, button)
 }
 
 #[cfg(test)]
@@ -1817,7 +1820,11 @@ mod scene_tests {
                     .iter()
                     .find(|target| {
                         target.node.id
-                            == nav::key("browse-picker", "library", "activate")
+                            == nav::key(
+                                "browse-controls",
+                                "library",
+                                "activate",
+                            )
                     })
                     .expect("the library picker is reachable");
                 for action in ["sort", "wide", "posters"] {
@@ -1915,7 +1922,7 @@ mod scene_tests {
             ShellMessage::Input(SpatialAction::Move(SpatialDirection::Right)),
         ));
         assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_none());
-        let picker = nav::key("browse-picker", "library", "activate");
+        let picker = nav::key("browse-controls", "library", "activate");
         state
             .domains
             .ui
@@ -1960,6 +1967,19 @@ mod scene_tests {
             state.domains.ui.state.tenfoot_library.focus.focused(),
             Some(&picker)
         );
+        for (direction, expected) in [
+            (SpatialDirection::Right, "wide"),
+            (SpatialDirection::Left, "library"),
+        ] {
+            drop(update(
+                &mut state,
+                ShellMessage::Input(SpatialAction::Move(direction)),
+            ));
+            assert_eq!(
+                state.domains.ui.state.tenfoot_library.focus.focused(),
+                Some(&nav::key("browse-controls", expected, "activate"))
+            );
+        }
     }
 
     #[tokio::test]

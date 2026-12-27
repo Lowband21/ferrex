@@ -64,6 +64,133 @@ pub(crate) fn wide_action<'a>(
     )
 }
 
+/// A landscape card keeps its playback controls and row height. The corner
+/// lifts a portrait out of the card to display the same menu as the grid.
+pub(crate) fn turnable_wide<'a>(
+    state: &'a State,
+    content: Element<'a, UiMessage>,
+    key: crate::infra::shader_widgets::poster::PosterInstanceKey,
+    poster_iid: Option<uuid::Uuid>,
+    geometry: SurfaceGeometry,
+) -> Element<'a, UiMessage> {
+    use crate::{
+        common::ui_utils::icon_text_with_size,
+        domains::ui::{
+            menu::{DesktopMenu, PosterMenuMessage},
+            views::components::primitives::hint_tooltip,
+            widgets::{image_for, keyboard_action::media_action_with_menu},
+        },
+        infra::shader_widgets::poster::PosterFace,
+    };
+    use ferrex_core::player_prelude::ImageSize;
+    use iced::widget::{mouse_area, text, tooltip};
+    use lucide_icons::Icon;
+    if state.interface_mode.is_tenfoot() {
+        return content;
+    }
+    let ui = &state.domains.ui.state;
+    let scale = ui.size_provider.scale;
+    let open = ui.poster_menu_open.as_ref() == Some(&key);
+    let menu = DesktopMenu::new(state, key.clone());
+    let mut stack = Stack::new().push(content);
+    if open {
+        let (face, angle) = ui
+            .poster_menu_states
+            .get(&key)
+            .map_or((PosterFace::Back, std::f32::consts::PI), |menu| {
+                (menu.face_from_angle(), menu.angle)
+            });
+        let height =
+            (geometry.card_height - 22. * scale).clamp(1., 248. * scale);
+        let mut art = image_for(key.media_id)
+            .iid(poster_iid)
+            .skip_request(true)
+            .request_size(ImageSize::Poster(super::wide_images::poster_size(
+                state, poster_iid, scale,
+            )))
+            .display_size(height / 1.5, height)
+            .with_animation_config(&state.runtime_config.animation_config())
+            .reduce_motion(state.domains.settings.display.reduce_poster_motion)
+            .desktop_menu(menu.selected)
+            .unavailable(ui.home_rows.actions.unavailable(&key))
+            .hover_scale_enabled(false)
+            .tight_bounds()
+            .face(face)
+            .rotation_y(angle);
+        if let Some(identity) = &key.item_identity {
+            art = art.item_identity(identity.clone());
+        }
+        if let Some(carousel) = key.carousel_key.clone() {
+            art = art.carousel_key(carousel);
+        }
+        let scrim = container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(iced::Color::from_rgba8(2, 9, 14, 0.8).into()),
+                border: iced::border::rounded(8. * scale),
+                ..Default::default()
+            });
+        stack = stack
+            .push(mouse_area(scrim).on_press(UiMessage::PosterMenu(
+                PosterMenuMessage::Close(key.clone()),
+            )))
+            .push(container(art).center(Length::Fill));
+    }
+    let (icon, hint, action) = if open {
+        (
+            Icon::X,
+            "Show poster",
+            PosterMenuMessage::Close(key.clone()),
+        )
+    } else {
+        (
+            Icon::Waypoints,
+            "Turn over for Connections",
+            PosterMenuMessage::ShowConnections(key.clone()),
+        )
+    };
+    let action = UiMessage::PosterMenu(action);
+    let corner = button(icon_text_with_size(icon, 18. * scale))
+        .padding(10. * scale)
+        .style(move |_, status| button::Style {
+            background: Some(iced::Color::from_rgba8(4, 16, 21, 0.94).into()),
+            text_color: theme::MediaServerTheme::ACCENT,
+            border: iced::Border {
+                width: if status == button::Status::Hovered {
+                    1.5 * scale
+                } else {
+                    0.
+                },
+                color: theme::MediaServerTheme::ACCENT,
+                radius: (20. * scale).into(),
+            },
+            ..Default::default()
+        })
+        .on_press(action.clone());
+    let action = media_action_with_menu(
+        corner,
+        action,
+        scale,
+        format!("wide-turn:{key:?}"),
+        None,
+        Some(menu),
+    );
+    let corner = hint_tooltip(
+        action,
+        text(hint).size(14. * scale),
+        tooltip::Position::Bottom,
+        scale,
+    );
+    stack
+        .push(
+            container(corner)
+                .padding(9. * scale)
+                .align_right(Length::Fill),
+        )
+        .into()
+}
+
 pub(crate) fn wide_art_height(geometry: SurfaceGeometry, scale: f32) -> f32 {
     (geometry.card_width * 0.41)
         .clamp(130.0 * scale, 220.0 * scale)

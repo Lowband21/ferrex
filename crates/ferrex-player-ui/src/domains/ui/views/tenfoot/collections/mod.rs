@@ -107,6 +107,7 @@ fn menu(id: CollectionId, member: &CollectionMember) -> Option<MenuActions> {
         return None;
     }
     Some(MenuActions {
+        media: member.media_id,
         poster: poster_key(id, member),
         play: Some(member_action(id, member, true)),
         details: member_action(id, member, false),
@@ -541,6 +542,16 @@ fn toolbar_actions(
             nav::key("collection-controls", id.to_string(), "back"),
             "Back".into(),
             UiShellMessage::NavigateBack.into(),
+            false,
+        ),
+        (
+            nav::key("collection-controls", id.to_string(), "connections"),
+            "Connections".into(),
+            crate::domains::ui::connections::Message::FromCollection(
+                state.domains.ui.state.navigation.caller(),
+                id.0,
+            )
+            .into(),
             false,
         ),
         (
@@ -1515,7 +1526,7 @@ pub fn menu_message(
         .into_iter()
         .filter_map(|target| target.menu)
         .find(|menu| menu.poster == *poster)?
-        .message(button)
+        .message(state, button)
 }
 
 #[cfg(test)]
@@ -1725,8 +1736,9 @@ mod tests {
         assert_eq!(recovered.next_cursor().as_deref(), Some(cursor.as_str()));
     }
 
-    #[test]
-    fn duplicate_occurrences_keep_distinct_flip_and_member_action_identity() {
+    #[tokio::test]
+    async fn duplicate_occurrences_keep_distinct_flip_and_member_action_identity()
+     {
         let id = CollectionId(Uuid::from_u128(1));
         let mut first = CollectionMember::new(
             MediaID::Movie(MovieID(Uuid::from_u128(2))),
@@ -1743,7 +1755,7 @@ mod tests {
         );
         match menu(id, &second)
             .unwrap()
-            .message(MenuButton::Play)
+            .message(&State::default(), MenuButton::Play)
             .unwrap()
         {
             UiMessage::Collections(M::MemberAction {
