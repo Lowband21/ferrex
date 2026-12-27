@@ -8,7 +8,7 @@ use ferrex_core::{
     api::types::discovery::DiscoveryItem,
     player_prelude::{MediaID, Priority},
 };
-use ferrex_player_kit::{Ink, picture, tone, word};
+use ferrex_player_kit::{on_picture, picture, tone, word};
 use iced::{
     Element, Length, Size,
     widget::{Space, Stack, button, column, container, row, scrollable},
@@ -80,12 +80,9 @@ pub(crate) fn turnable_wide<'a>(
     geometry: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
     use crate::{
-        common::ui_utils::icon_text_with_size,
         domains::ui::{
             menu::{DesktopMenu, PosterMenuMessage},
-            views::components::primitives::{
-                ControlRole, ControlStyle, hint_tooltip,
-            },
+            views::components::primitives::hint_tooltip,
             widgets::{image_for, keyboard_action::media_action},
         },
         infra::{
@@ -149,17 +146,15 @@ pub(crate) fn turnable_wide<'a>(
             )))
             .push(container(art).center(Length::Fill));
     }
-    let (icon, color, hint, action) = if open {
+    let (icon, hint, action) = if open {
         (
             Icon::X,
-            word::TEXT,
             "Show poster",
             PosterMenuMessage::Close(key.clone()),
         )
     } else {
         (
             Icon::Waypoints,
-            sizes.kit().ink(Ink::Live),
             "Turn over for Connections",
             PosterMenuMessage::ShowConnections(key.clone()),
         )
@@ -171,13 +166,9 @@ pub(crate) fn turnable_wide<'a>(
         .then(|| ui.poster_menu_states.get(&key)?.opened_at)
         .flatten();
     let pressed = action.clone();
-    let sign = icon_text_with_size(icon, 18. * scale).color(color);
-    let corner = button(container(sign).center(44. * scale))
+    let corner = button(on_picture(&sizes.kit(), icon, hint))
         .padding(0)
-        .style(
-            ControlStyle::desktop(sizes)
-                .button(ControlRole::Secondary, Default::default()),
-        )
+        .style(theme::Button::MediaCard.style())
         .on_press_with(move || match opened {
             Some(at) if at.elapsed() < DOUBLE_CLICK => UiMessage::NoOp,
             _ => pressed.clone(),

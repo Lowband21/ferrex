@@ -262,19 +262,6 @@ fn get_button_index(pos: vec2<f32>) -> i32 {
 // Icon SDFs for menu buttons
 // ============================================================================
 
-// Play triangle icon (pointing right)
-fn icon_play_sdf(p: vec2<f32>, size: f32) -> f32 {
-    let k = sqrt(3.0);
-    var q = p;
-    q.x = abs(q.x) - size;
-    q.y = q.y + size / k;
-    if q.x + k * q.y > 0.0 {
-        q = vec2<f32>(q.x - k * q.y, -k * q.x - q.y) / 2.0;
-    }
-    q.x -= clamp(q.x, -2.0 * size, 0.0);
-    return -length(q) * sign(q.y);
-}
-
 // Circle SDF (for info icon base)
 fn icon_circle_sdf(p: vec2<f32>, r: f32) -> f32 {
     return length(p) - r;
@@ -306,9 +293,7 @@ fn render_icon(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) -> f32 {
     let icon_size = size;
 
     if btn_index == BTN_PLAY {
-        // Rotate play triangle to point right
-        let rotated = vec2<f32>(-local_p.y, local_p.x);
-        d = icon_play_sdf(rotated, icon_size);
+        d = play_distance(local_p, icon_size);
     } else if btn_index == BTN_DETAILS {
         // Info icon: circle with dot and line
         let circle = abs(icon_circle_sdf(local_p, icon_size)) - icon_size * 0.15;

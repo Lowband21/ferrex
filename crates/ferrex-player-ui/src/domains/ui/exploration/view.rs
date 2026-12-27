@@ -209,6 +209,17 @@ fn step<'a>(
         .on_press_maybe(usable.then(|| message(sends)))
 }
 
+/// A step that only helps beside what the draft shows.
+fn helper<'a>(
+    kit: &Kit,
+    sign: Icon,
+    word: &'static str,
+    sends: Message,
+    usable: bool,
+) -> Action<'a, DomainMessage> {
+    step(kit, word, sends, usable).bare().icon(sign)
+}
+
 /// Something about a draft that is on or off. It shows which, as a button
 /// does not.
 fn turn<'a>(

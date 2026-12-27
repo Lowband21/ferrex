@@ -286,7 +286,7 @@ pub fn button_ghost(
     in_panel(None, QUIET, status)
 }
 
-/// A row in the list of a panel.
+/// A row in the list of a panel, or a command that only helps beside it.
 pub fn button_menu_item(
     _theme: &iced::Theme,
     status: button::Status,

@@ -151,13 +151,14 @@ impl<'a, Message: Clone + 'static> From<Attention<'a, Message>>
             .at_least(kit.px(height::CHANGES) - 1.0)
             .align_y(Alignment::Center);
         // With little room the actions move below the words, where they start.
-        let below = (!attention.actions.is_empty()).then(|| {
+        let below = attention.actions.first().map(|first| {
+            let start = kit.px(22.0) + kit.px(17.0) + kit.px(14.0);
             surface(Paint::none(), steps(&kit, attention.actions.clone()))
                 .padding(Padding {
                     top: kit.px(space::TINY),
                     right: kit.px(space::GAP),
                     bottom: kit.px(space::GAP),
-                    left: kit.px(22.0) + kit.px(17.0) + kit.px(14.0),
+                    left: start - kit.px(first.inset()),
                 })
         });
         let trail = ending(attention.actions, Setting::WarmBar);

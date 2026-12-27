@@ -87,8 +87,9 @@ pub(in super::super) fn playback<'a>(
     let failed = preference.error.as_deref().map(|error| {
         let again =
             SettingsUiMessage::SubtitlePreference(subtitles::Message::Refresh);
+        let again = action(kit, "Ask again").bare().on_press(again.into());
         attention(kit, "The server did not keep your subtitles", error)
-            .action(action(kit, "Ask again").on_press(again.into()))
+            .action(again)
             .into()
     });
     let rows = Column::new()

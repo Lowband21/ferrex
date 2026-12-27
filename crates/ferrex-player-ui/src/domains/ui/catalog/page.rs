@@ -4,7 +4,7 @@
 use super::*;
 use crate::domains::ui::views::settings::scrolls;
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, actions, bar, chips, dialog,
+    Icon, Ink, Kit, Type, action, bar, chips, dialog,
     dialog::Dialog,
     empty, entry, failed, field, footer, label, loading, notice,
     paint::{Edges, Paint, Side},
@@ -12,7 +12,7 @@ use ferrex_player_kit::{
 };
 use iced::{
     Alignment, Element, Length, Padding,
-    widget::{Column, Row},
+    widget::{Column, Row, row},
 };
 
 /// For those who have videos of their own, or may add some. While the page is
@@ -229,17 +229,14 @@ fn one<'a>(
 fn pages<'a>(kit: &Kit, s: &Surface) -> Option<Element<'a, UiMessage>> {
     let (back, on) = (s.previous.len() > 1, s.next.is_some());
     (back || on).then(|| {
-        let step = |word, there: bool, step: Action| {
+        let step = |word, sign, there: bool, step: Action| {
             let press = (there && !s.busy).then(|| s.click(step));
-            action(kit, word).on_press_maybe(press)
+            action(kit, word).bare().icon(sign).on_press_maybe(press)
         };
-        actions(
-            kit,
-            [
-                step("Earlier", back, Action::Previous),
-                step("More", on, Action::Next),
-            ],
-        )
+        row![
+            step("Earlier", Icon::ArrowLeft, back, Action::Previous),
+            step("More", Icon::ArrowRight, on, Action::Next),
+        ]
         .into()
     })
 }

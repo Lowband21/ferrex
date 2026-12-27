@@ -17,15 +17,15 @@ use ferrex_player_kit::workbench::{
 use ferrex_player_kit::{
     Icon, Kit, above, action, alone, artwork, attention, bar, cell, changes,
     choice, decision, dialog, ends, focus, framed, item, label, menu,
-    notice::News, over, picture, pin, popup, press, ruled, scroll, segments,
-    setting, slider, split, statement, surface, switch, table, tabs, toast,
-    tone,
+    notice::News, on_picture, over, picture, pin, popup, press, ruled, scroll,
+    segments, setting, slider, split, statement, surface, switch, table, tabs,
+    toast, tone,
 };
 use iced::advanced::input_method;
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{Column, Space, button, row};
-use iced::{Element, Event, Length, Rectangle, Size, mouse};
+use iced::{Color, Element, Event, Length, Rectangle, Size, mouse};
 use iced_test::selector::{Candidate, Target};
 use stage::{Stage, pressed};
 use std::any::Any;
@@ -2099,6 +2099,105 @@ fn a_cover_is_round_and_so_is_the_frame_of_a_chosen_one() {
     let chosen = draw(framed(&kit(), true, corner, cover()));
     assert_eq!(chosen[0], nothing[0], "the frame is square");
     assert_ne!(chosen[1], plain[1]);
+}
+
+/// Every pixel as light, which is how the renderer mixes colors.
+fn lights(pixels: &[u8]) -> Vec<f32> {
+    let light = |pixel: &[u8]| {
+        let color = Color::from_rgb8(pixel[0], pixel[1], pixel[2]);
+        let [red, green, blue, _] = color.into_linear();
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    };
+    pixels.chunks(4).map(light).collect()
+}
+
+/// The contrast of a sign to what lies right beside its strokes on a white
+/// picture, the weakest place first.
+fn beside_strokes(
+    stage: &mut Stage,
+    view: impl Fn(Color) -> Element<'static, Said>,
+) -> Vec<f32> {
+    // On black only the sign shows. What is lighter on white is the picture.
+    let sign = lights(&stage.draw(view(Color::BLACK)));
+    let all = lights(&stage.draw(view(Color::WHITE)));
+    let ink = sign.iter().copied().fold(0.0, f32::max);
+    let row = stage.size.width as usize;
+    let mut contrasts = Vec::new();
+    for at in row..sign.len() - row {
+        let around = [at - row, at - 1, at + 1, at + row];
+        let stroke = around.iter().any(|at| sign[*at] > 0.5 * ink);
+        if stroke && sign[at] < 0.1 * ink {
+            contrasts.push((ink + 0.05) / (all[at] - sign[at] + 0.05));
+        }
+    }
+    contrasts.sort_by(f32::total_cmp);
+    contrasts
+}
+
+#[test]
+fn a_bare_sign_on_a_white_picture_has_a_shadow_and_no_plate() {
+    let mut stage = Stage::new(140.0, 140.0);
+    for scale in [1.0, 1.1, 1.25, 1.5, 2.0] {
+        // Such a dark accent is only lightened as much as it needs.
+        let kit = Kit::new(scale).with_accent(Color::from_rgb8(150, 12, 20));
+        for icon in [
+            Icon::Play,
+            Icon::Waypoints,
+            Icon::X,
+            Icon::CircleQuestionMark,
+        ] {
+            let view = |ground: Color| -> Element<'static, Said> {
+                let sign = on_picture(&kit, icon, "Sign");
+                surface(Paint::fill(ground), sign).fill().center().into()
+            };
+            stage.leave();
+            let rest = beside_strokes(&mut stage, view);
+            stage.point(view(Color::WHITE), 70.0, 70.0);
+            let pointed = beside_strokes(&mut stage, view);
+            for contrasts in [rest, pointed] {
+                let least = contrasts[0];
+                assert!(least >= 3.0, "{icon:?} at {scale}: {least}");
+            }
+            // Its square is large enough for a finger and shows no edge.
+            let square = stage.find(view(Color::WHITE), "Sign").unwrap();
+            assert!(square.width >= 44.0 * scale - 0.5);
+            let pixels = stage.draw(view(Color::WHITE));
+            for (at, pixel) in pixels.chunks(4).enumerate() {
+                let (x, y) = ((at % 140) as f32, (at / 140) as f32);
+                let across = (x + 0.5 - square.center_x()).abs();
+                let down = (y + 0.5 - square.center_y()).abs();
+                if across.max(down) > square.width / 2.0 - 1.0 {
+                    assert!(pixel[1] >= 253, "{icon:?} at {scale}: {x}, {y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bare_name_on_a_white_picture_can_be_read() {
+    for scale in [1.0, 1.25, 1.5] {
+        let kit = Kit::new(scale).with_accent(Color::from_rgb8(150, 12, 20));
+        let view = |ground: Color| -> Element<'static, Said> {
+            let sign = on_picture(&kit, Icon::Waypoints, "Connections");
+            surface(Paint::fill(ground), sign.whole()).fill().into()
+        };
+        let mut stage = Stage::new(240.0 * scale, 360.0 * scale);
+        let rest = beside_strokes(&mut stage, view);
+        stage.point(view(Color::WHITE), 20.0, 20.0);
+        let pointed = beside_strokes(&mut stage, view);
+        let places = rest.len();
+        for contrasts in [rest, pointed] {
+            // The very end of a stroke may be a little weaker.
+            let most = contrasts[contrasts.len() / 10];
+            let least = contrasts[0];
+            assert!(most >= 4.5 && least >= 2.0, "{scale}: {most}, {least}");
+        }
+        // A narrow picture only has room for the sign.
+        stage.reset(Size::new(120.0 * scale, 180.0 * scale));
+        let alone = beside_strokes(&mut stage, view);
+        assert!(!alone.is_empty() && alone.len() < places / 2);
+    }
 }
 
 #[test]

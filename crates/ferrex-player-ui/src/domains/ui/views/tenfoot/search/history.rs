@@ -9,6 +9,7 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Alignment, Element, Length,
     widget::{column, container, row, scrollable},
@@ -55,12 +56,12 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     if let Some(error) = sessions.history_problem() {
         content = content
             .push(controls::label(state, error, 24.0, true))
-            .push(controls::action(
+            .push(controls::helper(
                 state,
                 Focus::Retry.id(),
+                Icon::RefreshCw,
                 sessions.retry_label(),
                 (!sessions.loading).then(|| message(Message::Retry)),
-                false,
             ));
     }
     if !full {
@@ -82,16 +83,16 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             .iter()
             .enumerate()
         {
-            content = content.push(controls::action(
+            content = content.push(controls::helper(
                 state,
                 Focus::Example(index).id(),
+                Icon::ArrowUpLeft,
                 *idea,
                 Some(DomainMessage::Search(
                     crate::domains::search::SearchMessage::UpdateQuery(
                         (*idea).into(),
                     ),
                 )),
-                false,
             ));
         }
     }
@@ -149,13 +150,13 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         content = content.push(
             row![
                 container(entry_content).width(Length::Fill),
-                controls::action(
+                controls::helper(
                     state,
                     delete.id(),
+                    Icon::X,
                     "Delete",
                     (!entry.pending())
-                        .then(|| message(Message::Delete(entry.id))),
-                    false
+                        .then(|| message(Message::Delete(entry.id)))
                 ),
             ]
             .spacing(sizes.scale(16.0))
@@ -166,12 +167,12 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         let pages = sessions.row_count().div_ceil(PAGE_SIZE).max(1);
         content = content.push(
             row![
-                controls::action(
+                controls::helper(
                     state,
                     Focus::Previous.id(),
+                    Icon::ChevronLeft,
                     "Previous",
-                    page.checked_sub(1).map(|to| message(Message::Page(to))),
-                    false
+                    page.checked_sub(1).map(|to| message(Message::Page(to)))
                 ),
                 controls::label(
                     state,
@@ -179,13 +180,13 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                     22.0,
                     true
                 ),
-                controls::action(
+                controls::helper(
                     state,
                     Focus::Next.id(),
+                    Icon::ChevronRight,
                     "Next",
                     (page + 1 < pages)
-                        .then(|| message(Message::Page(page + 1))),
-                    false
+                        .then(|| message(Message::Page(page + 1)))
                 ),
             ]
             .spacing(sizes.scale(20.0))

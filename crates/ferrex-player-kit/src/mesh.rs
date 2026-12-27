@@ -1,4 +1,4 @@
-//! Lines and slopes with soft edges.
+//! Lines, slopes and signs with soft edges, and soft shadows.
 //!
 //! The desktop app runs without antialiasing for meshes, so a plain canvas
 //! line would show steps there. These shapes carry their own soft edge: one
@@ -7,6 +7,7 @@
 use iced::advanced::graphics::color;
 use iced::advanced::graphics::mesh::{self, Mesh, Renderer as _};
 use iced::{Color, Point, Rectangle, Renderer, Transformation, Vector};
+use std::f32::consts::TAU;
 
 /// How far an edge fades, in logical pixels.
 const FEATHER: f32 = 1.0;
@@ -112,6 +113,71 @@ impl Shape {
         }
     }
 
+    /// A filled shape without a dent. Its corners go around it against the
+    /// clock.
+    pub(crate) fn fill(&mut self, corners: &[Point], color: Color) {
+        let count = corners.len();
+        let clear = Color { a: 0.0, ..color };
+        let mut rim: Vec<[u32; 2]> = Vec::with_capacity(count);
+        for (index, at) in corners.iter().enumerate() {
+            let from = corners[(index + count - 1) % count];
+            let to = corners[(index + 1) % count];
+            let out = across(from, *at, to) * (FEATHER / 2.0);
+            rim.push([
+                self.vertex(*at - out, color),
+                self.vertex(*at + out, clear),
+            ]);
+        }
+        for pair in rim.windows(2).skip(1) {
+            self.indices.extend([rim[0][0], pair[0][0], pair[1][0]]);
+        }
+        for (index, row) in rim.iter().enumerate() {
+            self.span(*row, rim[(index + 1) % count]);
+        }
+    }
+
+    /// A soft shadow around a shape without a dent: a point, a way between two
+    /// of them, or more corners. It is full up to one distance from the shape
+    /// and gone at the other, and fades ever more slowly, so that nobody sees
+    /// where it ends.
+    pub(crate) fn shadow(
+        &mut self,
+        corners: &[Point],
+        (full, gone): (f32, f32),
+        color: Color,
+    ) {
+        const AROUND: usize = 24;
+        const STEPS: usize = 8;
+        let part = 1.0 / corners.len() as f32;
+        let middle = corners.iter().fold(Point::ORIGIN, |sum, corner| {
+            sum + Vector::new(corner.x, corner.y) * part
+        });
+        // Every way out begins at the corner that lies furthest that way.
+        let ways: [(Point, Vector); AROUND] = std::array::from_fn(|index| {
+            let angle = TAU * (index as f32 + 0.5) / AROUND as f32;
+            let out = Vector::new(angle.cos(), angle.sin());
+            let far = |corner: &Point| corner.x * out.x + corner.y * out.y;
+            let start = corners.iter().max_by(|a, b| far(a).total_cmp(&far(b)));
+            (*start.unwrap_or(&middle), out)
+        });
+        let mut inside = [self.vertex(middle, color); AROUND];
+        for step in 0..=STEPS {
+            let share = step as f32 / STEPS as f32;
+            let reach = full + (gone - full) * share;
+            let color = Color {
+                a: color.a * (1.0 - share).powi(2),
+                ..color
+            };
+            let ring = ways
+                .map(|(start, out)| self.vertex(start + out * reach, color));
+            for (index, (from, to)) in inside.iter().zip(&ring).enumerate() {
+                let next = (index + 1) % AROUND;
+                self.span([*from, inside[next]], [*to, ring[next]]);
+            }
+            inside = ring;
+        }
+    }
+
     /// Draws the shape, cut at `clip`.
     pub(crate) fn draw(self, renderer: &mut Renderer, clip: Rectangle) {
         if self.indices.is_empty() {
@@ -185,5 +251,39 @@ mod tests {
         shape.line(&[Point::ORIGIN], 1.6, Color::WHITE);
         shape.area(&[Point::ORIGIN], 10.0, Color::WHITE);
         assert!(shape.indices.is_empty());
+    }
+
+    #[test]
+    fn a_filled_shape_fades_outside_of_its_corners() {
+        let mut sign = Shape::default();
+        let corners = [(-10.0, -10.0), (-10.0, 10.0), (10.0, 0.0)];
+        sign.fill(&corners.map(|(x, y)| Point::new(x, y)), Color::WHITE);
+        for rim in sign.vertices.chunks(2) {
+            let [solid, gone] = [rim[0], rim[1]].map(|vertex| {
+                let [x, y] = vertex.position;
+                (x.hypot(y), vertex.color.components()[3])
+            });
+            assert!(solid.0 < gone.0);
+            assert_eq!((solid.1, gone.1), (1.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_shadow_is_full_beside_its_shape_and_gone_at_its_end() {
+        let mut shadow = Shape::default();
+        let way = [Point::ORIGIN, Point::new(40.0, 0.0)];
+        shadow.shadow(&way, (4.0, 22.0), Color::BLACK);
+        for vertex in &shadow.vertices {
+            let [x, y] = vertex.position;
+            let far = (x - x.clamp(0.0, 40.0)).hypot(y);
+            let seen = vertex.color.components()[3];
+            if far < 4.01 {
+                assert_eq!(seen, 1.0);
+            } else if far > 21.99 {
+                assert_eq!(seen, 0.0);
+            } else {
+                assert!(0.0 < seen && seen < 1.0);
+            }
+        }
     }
 }

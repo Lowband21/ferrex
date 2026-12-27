@@ -1168,7 +1168,7 @@ fn review_posters(state: &State) -> iced::Element<'static, DomainMessage> {
     let action = Some(MenuButton::Connections);
     let posters: iced::Element<'_, UiMessage> = iced::widget::row![
         make(3, 300.).is_hovered(true).desktop_menu(None),
-        detail_art(make(0, 360.).into(), 240., 360., 1.),
+        detail_art(make(0, 360.).into(), 1.),
         make(1, 300.)
             .face(PosterFace::Back)
             .rotation_y(std::f32::consts::PI)

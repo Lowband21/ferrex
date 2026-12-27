@@ -130,6 +130,7 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
                 attention(kit, error.as_str(), "")
                     .action(
                         action(kit, "Dismiss")
+                            .bare()
                             .id("library-dismiss-error")
                             .on_press(FeedbackMessage::ClearError.into()),
                     )
@@ -699,6 +700,7 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                 )
                 .action(
                     action(kit, "Try again")
+                        .bare()
                         .id("browse-retry-refresh")
                         .on_press(again),
                 ),

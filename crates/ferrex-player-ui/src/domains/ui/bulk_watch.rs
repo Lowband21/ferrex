@@ -1190,12 +1190,13 @@ pub fn compose<'a>(
         if !waits {
             return over(background, question(state, kit));
         }
+        let again = action(kit, "Try again").on_press(msg(Message::Retry));
         let again = attention(
             kit,
             "The server did not confirm what you marked",
             "Trying again does the same once more, and never twice.",
         )
-        .action(action(kit, "Try again").on_press(msg(Message::Retry)));
+        .action(again.bare());
         return over(background.push(again), None);
     }
     let dialog = couch_question(state);

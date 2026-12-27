@@ -24,8 +24,8 @@ use crate::{
 };
 use ferrex_core::api::types::collections::{CollectionDetail, CollectionId};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, action::Action, cell, field, height, item,
-    joined, label, menu::Item, space, tone,
+    Icon, Ink, Kit, Type, action, cell, field, height, item, joined, label,
+    menu::Item, space, tone,
 };
 use iced::{Alignment, Element, Length, widget::row};
 
@@ -33,9 +33,19 @@ use iced::{Alignment, Element, Length, widget::row};
 pub(super) const QUERY: f32 = 260.0;
 
 /// The ways to show the titles, with their controls in the row.
-pub(super) const MODES: [(ViewMode, &str, &str); 2] = [
-    (ViewMode::Wide, "Wide", "collection-toolbar-wide"),
-    (ViewMode::Posters, "Posters", "collection-toolbar-posters"),
+pub(super) const MODES: [(ViewMode, Icon, &str, &str); 2] = [
+    (
+        ViewMode::Wide,
+        Icon::Rows2,
+        "Wide",
+        "collection-toolbar-wide",
+    ),
+    (
+        ViewMode::Posters,
+        Icon::Columns2,
+        "Posters",
+        "collection-toolbar-posters",
+    ),
 ];
 const ORDERS: [(O, &str); 3] = [
     (O::Saved, "Saved order"),
@@ -49,18 +59,6 @@ fn show(id: CollectionId, mode: ViewMode) -> UiMessage {
         mode,
     }
     .into()
-}
-
-/// An action that opens a panel below itself.
-fn opens<'a>(
-    kit: &Kit,
-    id: CollectionId,
-    panel: P,
-    word: &'static str,
-) -> Action<'a, UiMessage> {
-    action(kit, word)
-        .id(panel.trigger())
-        .on_press(toolbar(id, A::Open(panel)))
 }
 
 /// The input that filters the titles, or searches the library for more.
@@ -106,6 +104,7 @@ fn title<'a>(
         action: CandidateAction::Back,
     };
     let back = action(kit, "Back to the collection")
+        .bare()
         .only_icon(Icon::ChevronLeft)
         .id("collection-candidate-back")
         .on_press(back.into());
@@ -160,31 +159,42 @@ pub(super) fn bar<'a>(
         mode: MODES
             .iter()
             .find(|(one, ..)| *one == mode)
-            .map_or("", |m| m.1),
+            .map_or("", |m| m.2),
     };
     let plan = fit(kit, width, &words);
+    // A panel opened from another one belongs to what opened the first.
+    let open = workspace
+        .and_then(|w| w.toolbar_panel.map(|p| w.toolbar_origin.unwrap_or(p)));
+    let opens = |panel: P, word: &'static str| {
+        action(kit, word)
+            .bare()
+            .on(open == Some(panel))
+            .id(panel.trigger())
+            .on_press(toolbar(id, A::Open(panel)))
+    };
     let mut bar: Vec<(&'static str, Element<'a, UiMessage>)> =
         vec![("collection-toolbar-title", title(kit, detail, workspace))];
     if plan.query_inline {
         let query = query(kit, id, workspace).width(kit.px(QUERY));
         bar.push(("collection-title-filter", query.into()));
     } else if plan.query {
-        let query = opens(kit, id, P::Query, query_name(workspace))
-            .only_icon(Icon::Search);
+        let query =
+            opens(P::Query, query_name(workspace)).only_icon(Icon::Search);
         bar.push(("collection-toolbar-query", query.into()));
     }
     if plan.filters {
-        let filters =
-            opens(kit, id, P::Filters, "Filters").icon(Icon::ListFilter);
+        let filters = opens(P::Filters, "Filters").icon(Icon::ListFilter);
         bar.push(("collection-toolbar-filters", filters.into()));
     }
     if plan.sort {
-        let sort = opens(kit, id, P::Sort, words.order).icon(Icon::ArrowUpDown);
+        let sort = opens(P::Sort, words.order).icon(Icon::ArrowUpDown);
         bar.push(("collection-toolbar-sort", sort.into()));
     }
     if plan.mode && plan.pair {
-        let pair = MODES.map(|(value, word, control)| {
+        let pair = MODES.map(|(value, sign, word, control)| {
             cell(kit, word)
+                .icon(sign)
+                .bare()
                 .selected(mode == value)
                 .id(control)
                 .on_press(show(id, value))
@@ -192,11 +202,10 @@ pub(super) fn bar<'a>(
         });
         let pair = joined(pair)
             .line(tone::SEAM_STRONG)
-            .around()
             .height(kit.px(height::CONTROL));
         bar.push(("collection-toolbar-mode-pair", pair.into()));
     } else if plan.mode {
-        let modes = opens(kit, id, P::Mode, words.mode).icon(Icon::ChevronDown);
+        let modes = opens(P::Mode, words.mode).icon(Icon::ChevronDown);
         bar.push(("collection-toolbar-mode", modes.into()));
     }
     if plan.more(editing) {
@@ -205,7 +214,7 @@ pub(super) fn bar<'a>(
         } else {
             (P::More, "More")
         };
-        let more = opens(kit, id, panel, word);
+        let more = opens(panel, word);
         let more = if plan.compact {
             more.only_icon(Icon::Ellipsis)
         } else {
@@ -215,6 +224,7 @@ pub(super) fn bar<'a>(
     }
     if editing {
         let cancel = action(kit, "Cancel")
+            .bare()
             .id("collection-toolbar-cancel")
             .on_press_maybe(
                 (!busy(workspace)).then(|| intent(id, C::CancelEdit)),
@@ -248,6 +258,7 @@ pub(super) fn bar<'a>(
     } else {
         let edit = CollectionsMessage::LoadEditSnapshot(id);
         let edit = action(kit, words.lead[0])
+            .bare()
             .busy(working)
             .id("collection-toolbar-edit")
             .on_press_maybe(
@@ -262,8 +273,12 @@ pub(super) fn bar<'a>(
         bar.push(("collection-toolbar-edit", edit.into()));
     }
     if plan.details {
+        let shown = collections::collections_tab(state)
+            .is_some_and(|tab| tab.details_are_open(id));
         let details = action(kit, "Details")
+            .bare()
             .icon(Icon::Info)
+            .on(shown)
             .id("collection-toolbar-details")
             .on_press(CollectionsMessage::ToggleDetails(id).into());
         bar.push(("collection-toolbar-details", details.into()));
@@ -308,7 +323,7 @@ pub(super) fn modes<'a>(
     id: CollectionId,
     mode: ViewMode,
 ) -> [Item<'a, UiMessage>; 2] {
-    MODES.map(|(value, words, _)| {
+    MODES.map(|(value, _, words, _)| {
         line(kit, words, Some(show(id, value))).selected(value == mode)
     })
 }

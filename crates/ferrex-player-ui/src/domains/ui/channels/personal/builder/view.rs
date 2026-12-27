@@ -338,7 +338,7 @@ fn source<'a>(
             .push(
                 control(c, "Skip", Action::Skip)
                     .icon(Icon::SkipForward)
-                    .quiet()
+                    .bare()
                     .disabled(searching)
                     .explained("Skip this source"),
             );
@@ -354,7 +354,9 @@ fn source<'a>(
             row![
                 working(&kit),
                 c.muted(status, 16.).width(Length::Fill),
-                control(c, "Cancel search", Action::Cancel).only_icon(Icon::X),
+                control(c, "Cancel search", Action::Cancel)
+                    .only_icon(Icon::X)
+                    .quiet(),
             ]
             .spacing(kit.px(space::GAP))
             .align_y(Alignment::Center),
@@ -405,8 +407,11 @@ fn source<'a>(
             ));
         }
         if search.page.cursor.is_some() {
-            body = body
-                .push(control(c, "More", Action::More).icon(Icon::ChevronDown));
+            body = body.push(
+                control(c, "More", Action::More)
+                    .icon(Icon::ChevronDown)
+                    .bare(),
+            );
         }
     } else if let SourceIdea::BuildCollection { title, prompt, .. } = idea {
         let target = plan.collection_count().map(|n| {
@@ -516,7 +521,7 @@ pub(in super::super) fn view<'a>(
     if builder.plan.is_some() {
         header = header.push(
             control(c, "Edit idea", Action::Edit)
-                .quiet()
+                .bare()
                 .icon(Icon::Pencil)
                 .explained("Edit channel idea")
                 .disabled(state.reads.in_flight(&ReadTarget::FindSource)),
@@ -529,7 +534,7 @@ pub(in super::super) fn view<'a>(
     let form = if builder.pending.is_some() {
         column![
             row![working(&kit), c.label("Planning your channel…", 21.).width(Length::Fill),
-                control(c, "Cancel", Action::Cancel).icon(Icon::X).quiet()]
+                control(c, "Cancel", Action::Cancel).icon(Icon::X).bare()]
                 .align_y(Alignment::Center)
                 .spacing(kit.px(space::GAP)),
             c.muted(builder.prompt.trim(), 16.),

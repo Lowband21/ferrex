@@ -14,6 +14,7 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Element, Length, Size,
     widget::{column, container, responsive, row, scrollable},
@@ -46,11 +47,11 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             || tab.label().to_owned(),
             |count| format!("{} · {count}", tab.label()),
         );
-        tabs = tabs.push(controls::action(
+        tabs = tabs.push(controls::tab(
             state,
             iced::widget::Id::from(format!("search-tab:{}", tab.label())),
             label,
-            Some(DomainMessage::Search(SearchMessage::SetMediaTab(tab))),
+            DomainMessage::Search(SearchMessage::SetMediaTab(tab)),
             search.media_tab == tab,
         ));
     }
@@ -98,12 +99,12 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         body = body.push(
             row![
                 controls::label(state, notice, 22.0, true),
-                controls::action(
+                controls::helper(
                     state,
                     "search-rerun-discovery",
+                    Icon::RefreshCw,
                     "Rebuild draft",
-                    discovery::start_action(state),
-                    false
+                    discovery::start_action(state)
                 ),
             ]
             .spacing(spacing)
@@ -233,19 +234,20 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         }
     }
     if search.next_cursor.is_some() {
-        body = body.push(controls::action(
+        let (sign, word) = if search.is_searching {
+            (Icon::ArrowDown, "Loading…")
+        } else if search.lacks_page() {
+            (Icon::RefreshCw, "Retry more titles")
+        } else {
+            (Icon::ArrowDown, "Load more titles")
+        };
+        body = body.push(controls::helper(
             state,
             "tenfoot-search-more",
-            if search.is_searching {
-                "Loading…"
-            } else if search.lacks_page() {
-                "Retry more titles"
-            } else {
-                "Load more titles"
-            },
+            sign,
+            word,
             (!search.is_searching)
                 .then_some(DomainMessage::Search(SearchMessage::LoadMore)),
-            false,
         ));
     }
     if builder && let Some(proposal) = &search.discovery {

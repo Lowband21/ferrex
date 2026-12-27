@@ -20,6 +20,7 @@ use crate::{
     infra::design_tokens::SurfaceTokens,
     state::State,
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Alignment, Color, Element, Length, Padding, Size,
     widget::{
@@ -75,12 +76,12 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             state.domains.ui.state.view,
             ViewState::Search(Route::Results(_))
         );
-    let back = controls::action(
+    let back = controls::helper(
         state,
         Focus::Back.id(),
+        Icon::ArrowLeft,
         "Back",
         Some(history::message(Session::Back)),
-        false,
     );
     let heading: Element<'_, DomainMessage> = if full_history {
         row![
@@ -92,14 +93,14 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 Some(history::message(Session::New)),
                 false
             ),
-            controls::action(
+            controls::helper(
                 state,
                 Focus::Clear.id(),
+                Icon::Trash2,
                 "Clear history",
                 sessions
                     .can_clear()
-                    .then(|| history::message(Session::AskClear)),
-                false
+                    .then(|| history::message(Session::AskClear))
             )
         ]
         .spacing(sizes.scale(16.0))
@@ -123,6 +124,21 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         };
         let editable =
             !builder || state.domains.ui.state.exploration.pending().is_none();
+        let typing = search.tenfoot_keyboard.is_open();
+        let (sign, word) = if typing {
+            (Icon::Keyboard, "Hide keyboard")
+        } else if builder {
+            (Icon::Pencil, "Edit idea")
+        } else {
+            (Icon::Pencil, "Edit search")
+        };
+        let keyboard = editable.then(|| {
+            if typing {
+                search_keyboard::close_message(state)
+            } else {
+                DomainMessage::Search(SearchMessage::ShowTenFootKeyboard)
+            }
+        });
         let query = text_input(sessions.workspace.prompt(), &search.query)
             .id(SEARCH_WINDOW_INPUT_ID)
             .font(iced::Font::with_name("Inter"))
@@ -150,31 +166,19 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 .align_y(Alignment::Center),
             row![
                 action,
-                controls::action(
+                controls::helper(
                     state,
                     search_keyboard::TOGGLE_ID,
-                    if search.tenfoot_keyboard.is_open() {
-                        "Hide keyboard"
-                    } else if builder {
-                        "Edit idea"
-                    } else {
-                        "Edit search"
-                    },
-                    editable.then(|| if search.tenfoot_keyboard.is_open() {
-                        search_keyboard::close_message(state)
-                    } else {
-                        DomainMessage::Search(
-                            SearchMessage::ShowTenFootKeyboard,
-                        )
-                    }),
-                    false
+                    sign,
+                    word,
+                    keyboard
                 ),
-                controls::action(
+                controls::helper(
                     state,
                     Focus::History.id(),
+                    Icon::History,
                     sessions.workspace.history_title(true),
-                    Some(history::message(Session::History)),
-                    false
+                    Some(history::message(Session::History))
                 ),
             ]
             .spacing(sizes.scale(12.0))

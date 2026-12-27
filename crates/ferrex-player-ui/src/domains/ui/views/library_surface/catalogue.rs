@@ -34,6 +34,8 @@ fn unavailable_card(
             format!("retry-title:{}:{:?}", media.library_id, media.media_id);
         body = body.push(
             ferrex_player_kit::action(&sizes.kit(), "Try again")
+                .bare()
+                .icon(ferrex_player_kit::Icon::RefreshCw)
                 .id(id)
                 .on_press(UiMessage::from(message)),
         );

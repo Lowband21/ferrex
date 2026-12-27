@@ -4,7 +4,7 @@ use crate::{
         messages::UiMessage,
         theme,
         views::components::primitives::{
-            ControlRole, ControlState, ControlStyle,
+            ControlRole, ControlState, ControlStyle, hint_tooltip,
         },
         views::virtual_carousel::{
             CarouselKey, CarouselRegistry, VirtualCarouselMessage,
@@ -32,7 +32,7 @@ use super::{
 };
 use ferrex_core::player_prelude::Priority;
 use ferrex_model::ImageSize;
-use ferrex_player_kit::{picture, tone};
+use ferrex_player_kit::{on_picture, picture, tone};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Shadow, Size, Theme,
     Vector, alignment,
@@ -1702,12 +1702,7 @@ pub fn view_hero_art(
         _ => false,
     };
     if front {
-        crate::domains::ui::connections::detail_art(
-            art,
-            plan.hero_art.width,
-            plan.hero_art.height,
-            sizes.scale,
-        )
+        crate::domains::ui::connections::detail_art(art, sizes.scale)
     } else {
         art
     }
@@ -2340,7 +2335,7 @@ pub fn view_backdrop_controls(
                     .on_press(control.on_press.clone())
                     .padding([sizes.spacing.xs, sizes.spacing.sm])
                     .height(height)
-                    .style(theme::Button::BackdropControl.style()),
+                    .style(theme::Button::Icon.style()),
             );
             continue;
         }
@@ -2570,7 +2565,7 @@ fn view_action_button(
             let target =
                 media_action(button, message.clone(), plan.scale, id, None);
             if action.id == super::page::CATCH_UP_ID {
-                return super::super::components::primitives::hint_tooltip(
+                return hint_tooltip(
                     target,
                     iced::widget::text(
                         "Play a short recap, then stay paused at your place.",
@@ -2585,7 +2580,7 @@ fn view_action_button(
         }
     }
     if disabled && let Some(reason) = &action.subtitle {
-        return super::super::components::primitives::hint_tooltip(
+        return hint_tooltip(
             button,
             iced::widget::text(reason.clone()).size(sizes.font.body),
             iced::widget::tooltip::Position::Bottom,
@@ -3118,19 +3113,11 @@ fn view_media_rail_item(
     // Inspection and playback are sibling focus stops. Nesting the play
     // button in the card would focus both on a single pointer press.
     if desktop && let Some((label, play)) = &item.on_play {
-        let button = button(
-            text(label.clone())
-                .size(sizes.font.small)
-                .font(ControlRole::Secondary.font())
-                .shaping(text::Shaping::Advanced)
-                .align_x(Alignment::Center),
-        )
-        .padding([sizes.spacing.sm, sizes.spacing.md])
-        .style(
-            ControlStyle::desktop(sizes)
-                .button(ControlRole::Secondary, ControlState::default()),
-        )
-        .on_press(play.clone());
+        let sign = on_picture(&sizes.kit(), Icon::Play, label.clone());
+        let button = button(sign)
+            .padding(0)
+            .style(theme::Button::MediaCard.style())
+            .on_press(play.clone());
         let action = media_action(
             button,
             play.clone(),
@@ -3138,12 +3125,19 @@ fn view_media_rail_item(
             format!("rail-play-{}-{}", rail.stable_key, item.stable_id),
             None,
         );
+        let action = hint_tooltip(
+            action,
+            text(label.clone())
+                .size(sizes.font.small)
+                .shaping(text::Shaping::Advanced),
+            iced::widget::tooltip::Position::Top,
+            plan.scale,
+        );
         return iced::widget::stack![
             card,
             container(action)
                 .align_right(Length::Fixed(metrics.art_width))
                 .align_bottom(Length::Fixed(metrics.art_height))
-                .padding(sizes.spacing.sm)
         ]
         .into();
     }

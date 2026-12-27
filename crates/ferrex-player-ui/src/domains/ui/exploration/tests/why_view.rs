@@ -165,8 +165,8 @@ async fn discovery_why_native_focus_crossing_pin_escape_and_viewport() {
         );
         let trigger = bounds(&mut ui, &renderer, trigger_id.clone());
         assert!(
-            (trigger.width - 36.0 * scale).abs() < 0.1
-                && (trigger.height - 36.0 * scale).abs() < 0.1
+            (trigger.width - 44.0 * scale).abs() < 0.1
+                && (trigger.height - 44.0 * scale).abs() < 0.1
         );
         ui.operate(
             &renderer,

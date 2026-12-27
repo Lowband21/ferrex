@@ -2804,16 +2804,24 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             })
             .on_press_maybe(enabled.then(|| message.into()))
     };
-    let mut heading = row![
-        c.label("Lineups", 26.).width(Length::Fill),
-        action("Refresh", ChannelsMessage::Refresh)
-    ]
-    .align_y(iced::Alignment::Center)
-    .spacing(20);
-    if !state.interface_mode.is_tenfoot() && s.personal_finite {
-        heading = heading
-            .push(action("All channels", ChannelsMessage::PersonalDirectory));
-    }
+    // Beside the name of the page or, with little room, below its lineups.
+    let back = || {
+        let offered = !state.interface_mode.is_tenfoot() && s.personal_finite;
+        offered.then(|| {
+            let back = ChannelsMessage::PersonalDirectory;
+            lineup::control(c, "All channels", back, !s.busy, false)
+        })
+    };
+    let refresh = || {
+        let refresh = ChannelsMessage::Refresh;
+        lineup::control(c, "Refresh", refresh, !s.busy, false)
+    };
+    let heading = row![]
+        .push(back())
+        .push(c.label("Lineups", 26.).width(Length::Fill))
+        .push(refresh())
+        .align_y(iced::Alignment::Center)
+        .spacing(c.scale(12.));
     let mut body = column![].spacing(14).width(Length::Fill);
     let mut sidebar = column![c.label("Saved lineups", 18.)].spacing(10);
     for attempt in &s.unresolved_saves {
@@ -2971,16 +2979,9 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
     // Keep the work/input subtree first at every size. Compact navigation lives
     // after it in the same scroll body, never in a clipped keyboard subtree.
     let rail: Element<'_, UiMessage> = if compact {
-        let mut navigation =
-            row![action("Refresh", ChannelsMessage::Refresh)].spacing(10);
-        if !state.interface_mode.is_tenfoot() && s.personal_finite {
-            navigation = navigation.push(action(
-                "All channels",
-                ChannelsMessage::PersonalDirectory,
-            ));
-        }
         if !drafting {
-            body = body.push(navigation.wrap());
+            let ways = row![].push(back()).push(refresh());
+            body = body.push(ways.spacing(c.scale(8.)));
             body = body.push(sidebar);
         }
         container(iced::widget::Space::new())
@@ -3055,7 +3056,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                 authoring_editable.then(|| ChannelsMessage::Cancel.into()),
             );
         let keep = ferrex_player_kit::action(kit, "Keep draft")
-            .quiet()
+            .bare()
             .explained("Keep draft and return to Channels")
             .id("lineup:Keep draft & return")
             .on_press_maybe(

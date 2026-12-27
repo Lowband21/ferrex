@@ -429,6 +429,7 @@ impl<'a> Card<'a> {
                 "Why this?"
             };
             let why = action(kit, word)
+                .bare()
                 .id(format!("search-why-action:{identity}"))
                 .on_press(Message::Search(toggles));
             named(format!("search-why:{}", result.group_id), why)
@@ -689,6 +690,7 @@ fn episode<'a>(
     let opens = result.media_ref.clone();
     let details =
         action(kit, "Episode details")
+            .bare()
             .only_icon(Icon::ChevronRight)
             .hint(Place::Right)
             .id(format!("search-episode-details:{}", focus_key(result)))

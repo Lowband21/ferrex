@@ -12,15 +12,15 @@ pub mod poster {
     /// Base height of a poster/media card in pixels
     pub const BASE_HEIGHT: f32 = 300.0;
 
-    /// Side of the play button in the middle of a poster, as a share of the
-    /// poster's height. `poster.wgsl` draws it in the same size.
+    /// Side of the square in the middle of a poster that plays its title, as
+    /// a share of the poster's height. `poster.wgsl` draws the sign in it.
     pub const PLAY_BUTTON_SIDE: f32 = 0.16;
 
     /// Where the two signs are that turn a poster to the menu on its back,
     /// as shares of its width and height. `poster.wgsl` draws them there.
     pub const CONNECTIONS_SIGN: [f32; 2] = [0.85, 0.15];
     pub const MENU_SIGN: [f32; 2] = [0.85, 0.85];
-    /// How far each of them reaches to every side.
+    /// How far around each of them a press counts, to every side.
     pub const SIGN_REACH: [f32; 2] = [0.09, 0.06];
 
     /// Shader-rendered title/meta zone reserved below a poster.
@@ -267,16 +267,6 @@ pub mod detail {
     pub const POSTER_METADATA_GAP: f32 = 37.5;
     /// Vertical offset applied to metadata blocks relative to poster bottom
     pub const METADATA_OFFSET: f32 = 150.0;
-}
-
-/// Carousel layout constants (e.g., cast carousels)
-pub mod carousel {
-    /// Spacing between items in horizontal carousels (pixels)
-    pub const ITEM_SPACING: f32 = 15.0;
-
-    /// Total horizontal padding applied around carousel content (left + right)
-    /// Matches container padding([5, 10]) => 10 per side = 20 total
-    pub const HORIZONTAL_PADDING_TOTAL: f32 = 20.0;
 }
 
 /// Header constants

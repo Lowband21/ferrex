@@ -9,6 +9,7 @@ use crate::{
     state::State,
 };
 use ferrex_model::MediaID;
+use ferrex_player_kit::Icon;
 use ferrex_presentation::{
     Availability,
     detail_page::{
@@ -240,7 +241,13 @@ pub(super) fn view<'a>(
     content = content
         .push(self::content(root, state, c, id))
         .push(controls::errors(state, c))
-        .push(controls::action(c, "Back", Message::Back, true, false));
+        .push(controls::helper(
+            c,
+            Icon::ArrowLeft,
+            "Back",
+            Message::Back,
+            true,
+        ));
     container(scrollable(content))
         .padding(c.scale(32.0))
         .width(Length::Fill)

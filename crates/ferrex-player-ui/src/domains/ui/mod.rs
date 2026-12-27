@@ -9,7 +9,6 @@ pub mod catalog;
 pub mod channels;
 pub mod collection_save;
 pub mod collections;
-pub mod components;
 pub mod connections;
 pub mod exploration;
 pub mod feedback_ui;

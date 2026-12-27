@@ -11,10 +11,12 @@ use crate::{
             authoring, lineup, selected_session,
         },
         messages::UiMessage,
+        views::components::primitives::couch_helper,
         widgets::keyboard_action::couch_action,
     },
     state::State,
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Border, Element, Length,
     widget::{Id, button, column, container, row, scrollable},
@@ -25,9 +27,17 @@ use uuid::Uuid;
 pub struct FiniteAction {
     pub id: Id,
     pub title: String,
+    /// What only helps has a sign in front of its word instead of a ground.
+    pub sign: Option<Icon>,
     pub message: Option<DomainMessage>,
     pub primary: bool,
     pub retain_focus: bool,
+}
+impl FiniteAction {
+    fn helps(mut self, sign: Icon) -> Self {
+        self.sign = Some(sign);
+        self
+    }
 }
 fn id(channel: Option<Uuid>, action: impl std::fmt::Display) -> Id {
     Id::from(format!(
@@ -46,6 +56,7 @@ fn action(
     FiniteAction {
         id: id(s.selected, name),
         title: title.into(),
+        sign: None,
         message: enabled.then(|| DomainMessage::Ui(message.into())),
         primary,
         retain_focus: primary,
@@ -103,14 +114,17 @@ pub fn finite_tenfoot_actions(
             ),
         ];
     }
-    let mut actions = vec![action(
-        s,
-        "back",
-        "Back to channels",
-        ChannelsMessage::PersonalDirectory,
-        true,
-        false,
-    )];
+    let mut actions = vec![
+        action(
+            s,
+            "back",
+            "Back to channels",
+            ChannelsMessage::PersonalDirectory,
+            true,
+            false,
+        )
+        .helps(Icon::ArrowLeft),
+    ];
     let idle = !s.busy
         && !s.reconcile_pending
         && s.commands.pending.is_none()
@@ -227,26 +241,32 @@ pub fn finite_tenfoot_actions(
             !s.busy,
             false,
         ));
-        actions.push(action(
-            s,
-            "recover",
-            "Reload channels",
-            ChannelsMessage::Recover,
-            !s.busy,
-            false,
-        ));
+        actions.push(
+            action(
+                s,
+                "recover",
+                "Reload channels",
+                ChannelsMessage::Recover,
+                !s.busy,
+                false,
+            )
+            .helps(Icon::RefreshCw),
+        );
     } else {
-        actions.push(action(
-            s,
-            "refresh",
-            "Refresh",
-            ChannelsMessage::Refresh,
-            !s.busy
-                && s.archive_request.is_none()
-                && s.preview_request.is_none()
-                && s.save_attempt.is_none(),
-            false,
-        ));
+        actions.push(
+            action(
+                s,
+                "refresh",
+                "Refresh",
+                ChannelsMessage::Refresh,
+                !s.busy
+                    && s.archive_request.is_none()
+                    && s.preview_request.is_none()
+                    && s.save_attempt.is_none(),
+                false,
+            )
+            .helps(Icon::RefreshCw),
+        );
     }
     if let Some(attempt) = &s.save_attempt {
         let title = match attempt.phase {
@@ -306,6 +326,7 @@ pub fn finite_tenfoot_actions(
         } else {
             "Edit lineup in Desktop mode".into()
         },
+        sign: None,
         message: if idle { editor } else { None },
         primary: false,
         retain_focus: false,
@@ -373,28 +394,31 @@ fn control<'a>(
     let sizes = &root.domains.ui.state.size_provider;
     let message = action.message.clone();
     let highlight = action.primary && message.is_some();
-    let control = button(label(root, action.title.clone(), 24.0))
-        .on_press_maybe(message.clone())
-        .padding([sizes.scale(12.0), sizes.scale(18.0)])
-        .style(move |_, status| button::Style {
-            background: Some(p.surface.into()),
-            text_color: if status == button::Status::Disabled {
-                p.muted.scale_alpha(0.5)
-            } else {
-                p.text
-            },
-            border: Border {
-                color: if highlight || status == button::Status::Hovered {
-                    p.accent
+    let control = if let Some(sign) = action.sign {
+        couch_helper(sizes, sign, action.title.clone(), 24.0)
+    } else {
+        button(label(root, action.title.clone(), 24.0))
+            .padding([sizes.scale(12.0), sizes.scale(18.0)])
+            .style(move |_, status| button::Style {
+                background: Some(p.surface.into()),
+                text_color: if status == button::Status::Disabled {
+                    p.muted.scale_alpha(0.5)
                 } else {
-                    p.line
+                    p.text
                 },
-                width: if highlight { 2.0 } else { 1.0 },
+                border: Border {
+                    color: if highlight || status == button::Status::Hovered {
+                        p.accent
+                    } else {
+                        p.line
+                    },
+                    width: if highlight { 2.0 } else { 1.0 },
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        });
-    let element = container(control)
+            })
+    };
+    let element = container(control.on_press_maybe(message.clone()))
         .id(action.id.clone())
         .width(Length::Shrink);
     match message {

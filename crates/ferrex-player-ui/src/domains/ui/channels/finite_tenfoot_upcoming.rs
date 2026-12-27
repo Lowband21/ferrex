@@ -35,8 +35,10 @@ pub(super) fn actions(
                    title: &str,
                    intent: ChannelsMessage,
                    enabled,
-                   primary| {
-        out.push(action(s, key, title, draft.bind(intent), enabled, primary));
+                   primary,
+                   sign| {
+        let new = action(s, key, title, draft.bind(intent), enabled, primary);
+        out.push(FiniteAction { sign, ..new });
     };
     if unsettled(s, draft) {
         if s.commands.pending.is_some() {
@@ -46,6 +48,7 @@ pub(super) fn actions(
                 ChannelsMessage::RetryCommand,
                 !s.busy,
                 true,
+                None,
             );
         }
         add(
@@ -54,6 +57,7 @@ pub(super) fn actions(
             ChannelsMessage::PersonalDirectory,
             true,
             false,
+            Some(Icon::ArrowLeft),
         );
         add(
             "reload-order",
@@ -61,6 +65,7 @@ pub(super) fn actions(
             ChannelsMessage::ReloadUpcoming(draft.id),
             s.upcoming_reload_allowed(draft.id),
             false,
+            None,
         );
         return out;
     }
@@ -72,6 +77,7 @@ pub(super) fn actions(
             ChannelsMessage::TailDiscardPrompt(false),
             true,
             true,
+            None,
         );
         add(
             "confirm-discard",
@@ -79,6 +85,7 @@ pub(super) fn actions(
             ChannelsMessage::DiscardTail,
             editable,
             false,
+            None,
         );
     } else if draft.is_reviewed() {
         add(
@@ -87,6 +94,7 @@ pub(super) fn actions(
             ChannelsMessage::EditTail,
             editable,
             false,
+            Some(Icon::ArrowLeft),
         );
         add(
             "apply-order",
@@ -94,6 +102,7 @@ pub(super) fn actions(
             ChannelsMessage::ApplyTail,
             editable && draft.validate_apply(selected_session(s)).is_ok(),
             true,
+            None,
         );
     } else {
         if draft.is_dirty() {
@@ -103,6 +112,7 @@ pub(super) fn actions(
                 ChannelsMessage::PersonalDirectory,
                 true,
                 false,
+                None,
             );
             add(
                 "discard-order",
@@ -110,6 +120,7 @@ pub(super) fn actions(
                 ChannelsMessage::TailDiscardPrompt(true),
                 editable,
                 false,
+                None,
             );
         } else {
             add(
@@ -118,6 +129,7 @@ pub(super) fn actions(
                 ChannelsMessage::DiscardTail,
                 editable,
                 false,
+                Some(Icon::ArrowLeft),
             );
         }
         add(
@@ -126,6 +138,7 @@ pub(super) fn actions(
             ChannelsMessage::UndoTail,
             editable && draft.can_undo(),
             false,
+            Some(Icon::Undo2),
         );
         add(
             "review-order",
@@ -133,6 +146,7 @@ pub(super) fn actions(
             ChannelsMessage::ReviewTail,
             editable && draft.validate(selected_session(s)).is_ok(),
             true,
+            None,
         );
     }
     out
@@ -347,7 +361,7 @@ fn item<'a>(
         editable && index.is_some() && (draft.order.len() > 1 || !entry.locked);
     let line: Element<'a, DomainMessage> =
         if let Some(i) = index.filter(|_| interactive) {
-            let button = |name: &str, title: &str, intent, enabled| {
+            let button = |name: &str, sign, title: &str, intent, enabled| {
                 let mut a = action(
                     s,
                     &format!("order:{key}:{name}"),
@@ -355,7 +369,8 @@ fn item<'a>(
                     draft.bind(intent),
                     enabled,
                     false,
-                );
+                )
+                .helps(sign);
                 // Keep focus on a title when it reaches the end of the list.
                 // A second press must not move a different title back into its place.
                 a.retain_focus = !enabled && draft.just_moved(i);
@@ -364,12 +379,14 @@ fn item<'a>(
             let mut tools = row![
                 button(
                     "up",
+                    Icon::ArrowUp,
                     "Up",
                     ChannelsMessage::TailMove(i, i.saturating_sub(1)),
                     i > 0
                 ),
                 button(
                     "down",
+                    Icon::ArrowDown,
                     "Down",
                     ChannelsMessage::TailMove(i, i + 1),
                     i + 1 < draft.order.len()
@@ -380,12 +397,14 @@ fn item<'a>(
                 tools = tools
                     .push(button(
                         "first",
+                        Icon::ArrowUpToLine,
                         "To start",
                         ChannelsMessage::TailMove(i, 0),
                         i > 0,
                     ))
                     .push(button(
                         "last",
+                        Icon::ArrowDownToLine,
                         "To end",
                         ChannelsMessage::TailMove(i, draft.order.len() - 1),
                         i + 1 < draft.order.len(),
@@ -394,13 +413,14 @@ fn item<'a>(
             if !entry.locked {
                 tools = tools.push(button(
                     "remove",
+                    Icon::X,
                     "Remove",
                     ChannelsMessage::TailRemove(i),
                     true,
                 ));
             }
             if c.bounds.width
-                < c.scale(if draft.order.len() >= 4 { 1120. } else { 840. })
+                < c.scale(if draft.order.len() >= 4 { 1250. } else { 920. })
             {
                 column![details, tools.wrap()].spacing(gap).into()
             } else {

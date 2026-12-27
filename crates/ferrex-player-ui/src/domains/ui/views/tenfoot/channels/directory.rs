@@ -9,6 +9,7 @@ use crate::{
         model::{ChannelRow, FocusKey, ReadTarget},
     },
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Alignment, Border, Element, Length,
     widget::{column, container, responsive, row, scrollable},
@@ -83,7 +84,13 @@ fn contents<'a>(
     }
     let mut top = row![
         c.label("Your channels", 38.0),
-        controls::action(c, "Refresh", Message::Load, !loading, false),
+        controls::helper(
+            c,
+            Icon::RefreshCw,
+            "Refresh",
+            Message::Load,
+            !loading
+        ),
     ]
     .spacing(c.scale(22.0))
     .align_y(Alignment::Center);
@@ -149,30 +156,29 @@ fn contents<'a>(
     if !choosing && !state.channels.is_empty() {
         let mut filters = row![].spacing(c.scale(12.));
         for filter in Filter::ALL {
-            filters = filters.push(controls::action(
+            filters = filters.push(controls::tab(
                 c,
                 filter.label(),
                 Message::Guide(Action::Show(filter)),
-                true,
                 guide.filter == filter,
             ));
         }
         if state.channels.len() >= 4 || !guide.query.trim().is_empty() {
-            filters = filters.push(controls::action(
+            filters = filters.push(controls::helper(
                 c,
+                Icon::Search,
                 "Find",
                 Message::Guide(Action::Find),
                 true,
-                false,
             ));
         }
         if !guide.query.trim().is_empty() {
-            filters = filters.push(controls::action(
+            filters = filters.push(controls::helper(
                 c,
+                Icon::X,
                 format!("Clear search “{}”", guide.query.trim()),
                 Message::Guide(Action::Search(String::new())),
                 true,
-                false,
             ));
         }
         content = content.push(filters.wrap());
@@ -332,12 +338,12 @@ fn creation<'a>(
             Some(controls::message(Message::Guide(Action::FindSeries))),
         ));
         if state.following_channel.is_some() {
-            choices = choices.push(controls::action(
+            choices = choices.push(controls::helper(
                 c,
+                Icon::ArrowRight,
                 "Open Following",
                 Message::NewPreset(follow),
                 true,
-                false,
             ));
         }
     }
@@ -384,17 +390,13 @@ fn channel_card<'a>(
     let confirm = guide.confirm.filter(|a| a.id == channel.id);
     if let Some(change) = choice.filter(|_| confirm.is_none()) {
         let enabled = personal::can_archive(state, c.root, change);
-        let action = controls::action(
-            c,
-            if channel.archived {
-                "Restore"
-            } else {
-                "Archive"
-            },
-            Message::Guide(Action::Ask(change)),
-            enabled,
-            false,
-        );
+        let (sign, word) = if channel.archived {
+            (Icon::ArchiveRestore, "Restore")
+        } else {
+            (Icon::Archive, "Archive")
+        };
+        let ask = Message::Guide(Action::Ask(change));
+        let action = controls::helper(c, sign, word, ask, enabled);
         if narrow {
             panel = panel.push(card).push(action);
         } else {

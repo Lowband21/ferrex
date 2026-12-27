@@ -312,7 +312,7 @@ fn sources<'a>(
     } else {
         let kit = c.root.domains.ui.state.size_provider.kit();
         let keep = action(&kit, "Keep draft")
-            .quiet()
+            .bare()
             .id(super::action_id(&Message::Back))
             .on_press(Message::Back);
         let save = action(
@@ -470,11 +470,11 @@ fn preview<'a>(
         } else {
             content = content.push(c.muted("Loading saved settings…", 15.0));
         }
-        content = content.push(c.action(
+        content = content.push(c.helper(
+            Icon::RefreshCw,
             "Reload saved settings",
             Message::Refresh,
             true,
-            false,
         ));
         return content.into();
     }
@@ -491,14 +491,19 @@ fn preview<'a>(
         content = content
             .push(c.label("Couldn’t update upcoming turns.", 15.0))
             .push(c.muted(error, 12.0))
-            .push(c.action("Retry preview", Message::Refresh, true, false));
+            .push(c.helper(
+                Icon::RefreshCw,
+                "Retry preview",
+                Message::Refresh,
+                true,
+            ));
         return content.into();
     } else if refresh && c.tv_editor() {
-        content = content.push(c.action(
+        content = content.push(c.helper(
+            Icon::RefreshCw,
             "Refresh preview",
             Message::Refresh,
             true,
-            false,
         ));
     }
     if let Some(preview) = &state.preview {
@@ -820,7 +825,7 @@ fn watch_record_contents<'a>(
             .padding(c.scale(16.0))
             .width(Length::Fill)
             .style(move |_| p.panel(p.panel)),
-        c.action("Back to watching", Message::Back, true, false,)
+        c.helper(Icon::ArrowLeft, "Back to watching", Message::Back, true)
     ]
     .spacing(c.scale(16.0))
     .max_width(c.scale(800.0));

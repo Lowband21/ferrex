@@ -6,7 +6,7 @@ pub use control::{ControlRole, ControlState, ControlStyle};
 pub use ferrex_player_kit::pinned::PinnedPanel;
 
 mod action;
-pub(crate) use action::{couch_button, text_action};
+pub(crate) use action::{couch_button, couch_helper, text_action};
 
 mod form;
 pub(crate) use form::form_scrollbar;

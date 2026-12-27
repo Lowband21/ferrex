@@ -706,7 +706,7 @@ fn device_row<'a>(
                 "Remove",
                 Message::Route(route),
                 format!("remote-remove:{id}"),
-                ControlRole::Secondary,
+                ControlRole::Quiet,
             ));
         }
         if let Some(route) = controls.add {
@@ -715,7 +715,7 @@ fn device_row<'a>(
                 "Add",
                 Message::Route(route),
                 format!("remote-add:{id}"),
-                ControlRole::Secondary,
+                ControlRole::Quiet,
             ));
         }
         let moving = controls.move_group.map(Message::Route).or_else(|| {
@@ -731,7 +731,7 @@ fn device_row<'a>(
                 "Move",
                 message,
                 format!("remote-device:{id}"),
-                ControlRole::Secondary,
+                ControlRole::Quiet,
             ));
         }
     }
@@ -1031,7 +1031,7 @@ fn operation<'a>(state: &State, ui: &Layout<'_>) -> Option<View<'a>> {
                 "Cancel",
                 Message::CancelIntent,
                 "remote-cancel",
-                ControlRole::Secondary,
+                ControlRole::Quiet,
             );
             Some(if let Some(kit) = &ui.kit {
                 let words = surface::remark(kit, Icon::RefreshCw, label);

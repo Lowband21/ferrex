@@ -2,7 +2,7 @@
 //! enter Iced and no item fields are written to the shell's saved routes.
 use super::*;
 use crate::domains::ui::theme::{Button, MediaServerTheme, cover};
-use ferrex_player_kit::picture;
+use ferrex_player_kit::{Icon, action, picture};
 use iced::{
     ContentFit, Element, Length, Size,
     widget::{Space, button, column, container, row, scrollable, text},
@@ -18,9 +18,7 @@ use crate::domains::ui::{
             components::{self, navigation as nav},
         },
     },
-    widgets::keyboard_action::{
-        Ring, keyboard_action_with_id, keyboard_action_with_ring,
-    },
+    widgets::keyboard_action::{Ring, keyboard_action_with_ring},
 };
 
 fn kind(code: &str) -> &str {
@@ -75,7 +73,7 @@ impl Surface {
                 .into()
         } else {
             container(crate::common::ui_utils::icon_text_with_size(
-                lucide_icons::Icon::Video,
+                Icon::Video,
                 32.,
             ))
             .center_x(size.width)
@@ -252,13 +250,37 @@ impl Control {
     fn enabled(&self, s: &Surface) -> bool {
         self.enabled && (!s.busy || matches!(self.action, Action::Back))
     }
+    /// The sign of what only helps beside the videos.
+    fn sign(&self) -> Option<Icon> {
+        match self.action {
+            Action::Back | Action::Previous => Some(Icon::ArrowLeft),
+            Action::Next => Some(Icon::ArrowRight),
+            Action::Refresh | Action::RetryLibrary | Action::Retry => {
+                Some(Icon::RefreshCw)
+            }
+            _ => None,
+        }
+    }
     fn view(self, state: &State, s: &Surface) -> Element<'static, UiMessage> {
-        let scale = state.domains.ui.state.size_provider.scale;
+        let sizes = &state.domains.ui.state.size_provider;
+        let scale = sizes.scale;
         let key = self.key();
         let enabled = self.enabled(s);
+        let sign = self.sign();
         let message = s.click(self.action);
         let id = nav::widget_id(&key);
-        if enabled && state.interface_mode.is_tenfoot() {
+        if !state.interface_mode.is_tenfoot() {
+            let action = action(&sizes.kit(), self.label)
+                .id(id)
+                .on_press_maybe(enabled.then_some(message));
+            return match sign {
+                Some(sign) => action.bare().icon(sign),
+                None if self.primary => action.lead(),
+                None => action,
+            }
+            .into();
+        }
+        if enabled {
             return components::action(
                 self.label,
                 id,
@@ -268,26 +290,15 @@ impl Control {
                 scale,
             );
         }
-        let button = button(text(self.label).size(16.0 * scale))
-            .padding([10.0 * scale, 16.0 * scale])
-            .style(
-                if self.primary {
-                    Button::Primary
-                } else {
-                    Button::Secondary
-                }
-                .style(),
-            );
-        if enabled {
-            keyboard_action_with_id(
-                button.on_press(message.clone()),
-                message,
-                scale,
-                id,
-            )
+        let look = if self.primary {
+            Button::Primary
         } else {
-            button.into()
-        }
+            Button::Secondary
+        };
+        button(text(self.label).size(16.0 * scale))
+            .padding([10.0 * scale, 16.0 * scale])
+            .style(look.style())
+            .into()
     }
 }
 

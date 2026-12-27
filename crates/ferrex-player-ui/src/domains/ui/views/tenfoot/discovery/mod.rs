@@ -4,6 +4,7 @@ use crate::{
     domains::{search::SearchMessage, ui::exploration},
     state::State,
 };
+use ferrex_player_kit::Icon;
 use iced::{Element, widget::column};
 
 use super::search::controls;
@@ -103,9 +104,10 @@ pub fn guidance(
         showing = true;
     }
     if e.unavailable() || e.capabilities_error.is_some() || e.error.is_some() {
-        content = content.push(controls::action(
+        content = content.push(controls::helper(
             state,
             "tenfoot-discovery-refresh-models",
+            Icon::RefreshCw,
             if e.capabilities_loading {
                 "Checking availability…"
             } else {
@@ -114,7 +116,6 @@ pub fn guidance(
             (!e.capabilities_loading && !e.loading && !e.blocked).then(|| {
                 exploration::message(exploration::Message::RefreshModels)
             }),
-            false,
         ));
         showing = true;
     }

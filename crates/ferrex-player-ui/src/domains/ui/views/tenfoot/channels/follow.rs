@@ -6,6 +6,7 @@ use crate::{
         Message, PersonalState, PresentationContext, model::WritePhase,
     },
 };
+use ferrex_player_kit::Icon;
 use iced::{Element, widget::column};
 
 /// Search series from the guide, preserving the same scoped pages and
@@ -36,12 +37,12 @@ pub(super) fn picker<'a>(
     }
     if let Some((id, choice)) = &state.guide.follow_choice {
         let item = choice.row(state);
-        let back = controls::action(
+        let back = controls::helper(
             c,
+            Icon::ArrowLeft,
             "Back to series",
             Message::Guide(Action::Cancel),
             true,
-            false,
         );
         content = content.push(c.muted("Following", 22.));
         if let Some(item) = item {
@@ -94,16 +95,16 @@ pub(super) fn picker<'a>(
     let query = &state.presentation.series_query;
     let pending = standard::pending_follow(state);
     let mut actions = row![
-        controls::action(
+        controls::helper(
             c,
+            Icon::ArrowLeft,
             "Back to guide",
             if pending {
                 Message::Back
             } else {
                 Message::CancelEditing
             },
-            true,
-            false
+            true
         ),
         controls::action(
             c,
@@ -115,12 +116,12 @@ pub(super) fn picker<'a>(
     ]
     .spacing(gap);
     if !query.is_empty() {
-        actions = actions.push(controls::action(
+        actions = actions.push(controls::helper(
             c,
+            Icon::X,
             "Clear search",
             Message::PickerQuery(String::new()),
             !pending,
-            false,
         ));
     }
     content = content.push(actions.wrap()).push(c.label(
@@ -156,12 +157,12 @@ pub(super) fn picker<'a>(
         content = content.push(c.muted(error, 22.));
     }
     if let Some(error) = &state.following.error {
-        content = content.push(c.muted(error, 22.)).push(controls::action(
+        content = content.push(c.muted(error, 22.)).push(controls::helper(
             c,
+            Icon::RefreshCw,
             "Check Following",
             Message::RefreshFollowing,
             !state.reads.in_flight(&ReadTarget::Following),
-            false,
         ));
     } else if !state.following.loaded
         || state.reads.in_flight(&ReadTarget::Following)
@@ -177,12 +178,12 @@ pub(super) fn picker<'a>(
         ));
     }
     if let Some(error) = &page.error {
-        content = content.push(c.muted(error, 22.)).push(controls::action(
+        content = content.push(c.muted(error, 22.)).push(controls::helper(
             c,
+            Icon::RefreshCw,
             "Retry search",
             Message::PickerSearch,
             !busy,
-            false,
         ));
     } else if busy {
         content = content.push(c.muted("Loading series…", 22.));
@@ -236,12 +237,12 @@ pub(super) fn picker<'a>(
         );
     }
     if page.cursor.is_some() {
-        content = content.push(controls::action(
+        content = content.push(controls::helper(
             c,
+            Icon::ArrowDown,
             "Show more",
             Message::PickerMore,
             !busy && !pending,
-            false,
         ));
     }
     container(scrollable(content).id("tenfoot-follow-series"))

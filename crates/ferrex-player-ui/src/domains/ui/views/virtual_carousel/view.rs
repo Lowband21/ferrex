@@ -135,7 +135,7 @@ where
         )
         .on_press_maybe(action)
         .padding(8)
-        .style(theme::Button::Secondary.style())
+        .style(theme::Button::Icon.style())
         .into()
     };
 

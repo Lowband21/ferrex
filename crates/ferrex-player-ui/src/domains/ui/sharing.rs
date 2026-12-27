@@ -1,6 +1,10 @@
 //! Visibility is edited independently of artwork and programming. Only the
 //! open, authenticated editor can hold a directory response.
-use super::{messages::UiMessage, theme, types::ViewState};
+use super::{
+    messages::UiMessage, theme, types::ViewState,
+    views::components::primitives::couch_helper,
+    widgets::keyboard_action::keyboard_action_with_id,
+};
 use crate::{
     common::messages::{
         ContentTaskAuthority, DomainMessage, DomainUpdateResult,
@@ -443,9 +447,7 @@ fn action<'a>(
         .style(style.style())
         .on_press_maybe(enabled.then(|| event.clone()));
     if enabled {
-        super::widgets::keyboard_action::keyboard_action_with_id(
-            button, event, scale, id,
-        )
+        keyboard_action_with_id(button, event, scale, id)
     } else {
         button.into()
     }
@@ -507,12 +509,14 @@ fn entry<'a>(
         || "Visibility".to_owned(),
         |value| format!("Visibility · {}", label(value)),
     );
-    let open = Message::Open(target, title.to_owned());
+    let id = format!("sharing-{caption}");
+    let open: Option<UiMessage> =
+        enabled.then(|| Message::Open(target, title.to_owned()).into());
+    let sizes = &state.domains.ui.state.size_provider;
     if !state.interface_mode.is_tenfoot() {
-        let kit = &state.domains.ui.state.size_provider.kit();
-        let id = format!("sharing-{caption}");
+        use ferrex_player_kit::action;
+        let kit = &sizes.kit();
         let control = if matches!(target, Channel(_)) {
-            use ferrex_player_kit::{Icon, action};
             let mark = match visibility {
                 Some(Private) => Icon::Lock,
                 Some(Public) => Icon::Globe,
@@ -520,18 +524,24 @@ fn entry<'a>(
             };
             action(kit, visibility.map_or("Visibility", label))
                 .icon(mark)
-                .quiet()
                 .named(caption)
                 .explained("Change channel visibility")
         } else {
-            ferrex_player_kit::action(kit, caption)
+            action(kit, caption).icon(Icon::Eye)
         };
-        return control
-            .id(id)
-            .on_press_maybe(enabled.then(|| open.into()))
-            .into();
+        return control.bare().id(id).on_press_maybe(open).into();
     }
-    action(state, &caption, open, enabled, theme::Button::Secondary)
+    let look = couch_helper(sizes, Icon::Eye, caption, 24.0)
+        .on_press_maybe(open.clone());
+    match open {
+        Some(open) => keyboard_action_with_id(
+            look,
+            open,
+            sizes.scale,
+            iced::widget::Id::from(id),
+        ),
+        None => look.into(),
+    }
 }
 
 /// Who the choice lets in.
@@ -767,9 +777,13 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                                 "sharing-person-{}-{index}",
                                 editor.visit
                             ));
-                            content = content.push(super::widgets::keyboard_action::keyboard_action_with_id(
-                                container(choice).padding(6. * scale).width(Length::Fill),
-                                Message::Toggle(id, !checked).into(),scale,focus,
+                            content = content.push(keyboard_action_with_id(
+                                container(choice)
+                                    .padding(6. * scale)
+                                    .width(Length::Fill),
+                                Message::Toggle(id, !checked).into(),
+                                scale,
+                                focus,
                             ));
                         } else {
                             content = content.push(choice);

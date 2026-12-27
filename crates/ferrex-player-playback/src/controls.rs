@@ -40,6 +40,12 @@ const STRONG: iced::Font = iced::Font {
     ..iced::Font::with_name("Inter")
 };
 
+/// The same for words that stand alone, without a ground.
+const MEDIUM: iced::Font = iced::Font {
+    weight: iced::font::Weight::Medium,
+    ..STRONG
+};
+
 /// Keep the player menu recognizable when switching from mouse to remote.
 /// The one that leads is on copper, where thin dark words are hard to read.
 pub fn story_choice<'a>(
@@ -210,6 +216,21 @@ fn panel_button(
     button(text(label).size(16.0 * scale))
         .padding([8.0 * scale, 12.0 * scale])
         .style(theme::button_raised)
+}
+
+/// A command that only helps beside what a panel shows. It gets a ground only
+/// under a hand.
+fn panel_helper(
+    sign: Icon,
+    label: &'static str,
+    scale: f32,
+) -> iced::widget::Button<'static, PlayerMessage> {
+    let sign = icon_text(sign).size(16.0 * scale);
+    let label = text(label).size(16.0 * scale).font(MEDIUM);
+    let label = row![sign, label].spacing(6.0 * scale);
+    button(label.align_y(Alignment::Center))
+        .padding([8.0 * scale, 10.0 * scale])
+        .style(theme::button_menu_item)
 }
 
 /// Helper function to create a control button with icon
@@ -627,8 +648,8 @@ impl PlayerDomainState {
             panel_button("Skip last title", scale)
                 .on_press(PlayerMessage::ReviewLineupEnd(id))
         });
-        let close =
-            panel_button("Close", scale).on_press(PlayerMessage::ToggleQueue);
+        let close = panel_helper(Icon::X, "Close", scale)
+            .on_press(PlayerMessage::ToggleQueue);
         let mut content = column![
             row![
                 text(
@@ -720,24 +741,19 @@ impl PlayerDomainState {
                     .height(Length::Fill)
                     .style(theme::scrollable_dark),
             );
-            if queue.offset > 0
-                || queue.offset + (queue.entries.len() as u32)
-                    < queue.facts.total_entries
-            {
+            let page = PlayerMessage::QueuePage;
+            let first = queue.offset;
+            let end = first + queue.entries.len() as u32;
+            let earlier = (first > 0).then(|| page(first.saturating_sub(256)));
+            let later =
+                (end < queue.facts.total_entries).then(|| page(first + 256));
+            if earlier.is_some() || later.is_some() {
                 content = content.push(row![
-                    panel_button("Earlier", scale).on_press_maybe(
-                        (queue.offset > 0).then(|| PlayerMessage::QueuePage(
-                            queue.offset.saturating_sub(256)
-                        ))
-                    ),
+                    panel_helper(Icon::ArrowLeft, "Earlier", scale)
+                        .on_press_maybe(earlier),
                     Space::new().width(Length::Fill),
-                    panel_button("Later", scale).on_press_maybe(
-                        (queue.offset + (queue.entries.len() as u32)
-                            < queue.facts.total_entries)
-                            .then(|| PlayerMessage::QueuePage(
-                                queue.offset + 256
-                            ))
-                    ),
+                    panel_helper(Icon::ArrowRight, "Later", scale)
+                        .on_press_maybe(later),
                 ]);
             }
         }

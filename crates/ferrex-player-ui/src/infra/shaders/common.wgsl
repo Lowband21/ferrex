@@ -113,60 +113,16 @@ fn render_drop_shadow(tex_coord: vec2<f32>, radius_normalized: f32, shadow_inten
 
 const POSTER_REFERENCE_ASPECT: f32 = 2.0 / 3.0;
 
-// SDF for a rounded rectangle button that accounts for aspect ratio
-fn button_sdf_aspect(p: vec2<f32>, center: vec2<f32>, size: vec2<f32>, corner_radius: f32, aspect_ratio: f32) -> f32 {
-    let aspect = max(aspect_ratio, 0.0001);
-    // Adjust coordinates and size to compensate for aspect ratio
-    let adjusted_p = vec2<f32>(p.x * aspect, p.y);
-    let adjusted_center = vec2<f32>(center.x * aspect, center.y);
-    let adjusted_size = vec2<f32>(size.x * aspect, size.y);
-
-    let half_size = adjusted_size * 0.5;
-    let d = abs(adjusted_p - adjusted_center) - half_size + corner_radius;
-    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - corner_radius;
-}
-
-fn button_sdf(p: vec2<f32>, center: vec2<f32>, size: vec2<f32>, corner_radius: f32) -> f32 {
-    return button_sdf_aspect(p, center, size, corner_radius, POSTER_REFERENCE_ASPECT);
-}
-
-// SDF for a square button that maintains aspect ratio correctly
-fn square_button_sdf_aspect(p: vec2<f32>, center: vec2<f32>, size: f32, corner_radius: f32, aspect_ratio: f32) -> f32 {
-    let aspect = max(aspect_ratio, 0.0001);
-    // To create a square button in screen space, we need to make it rectangular in texture space.
-    let adjusted_size = vec2<f32>(size / aspect, size);
-
-    let half_size = adjusted_size * 0.5;
-    let d = abs(p - center) - half_size + corner_radius;
-    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - corner_radius;
-}
-
-fn square_button_sdf(p: vec2<f32>, center: vec2<f32>, size: f32, corner_radius: f32) -> f32 {
-    return square_button_sdf_aspect(p, center, size, corner_radius, POSTER_REFERENCE_ASPECT);
-}
-
-// SDF for play triangle icon (symmetric triangle)
-fn play_icon_sdf(p: vec2<f32>, center: vec2<f32>, size: f32) -> f32 {
-    // For play icons inside square buttons, we don't need aspect ratio correction
-    // The button itself handles the aspect ratio
-    let rel_p = p - center;
-    let half_size = size * 0.5;
-
-    // Triangle vertices (pointing right) - symmetric triangle
-    let v1 = vec2<f32>(-half_size * 0.5, -half_size * 0.866); // 60 degree triangle
-    let v2 = vec2<f32>(-half_size * 0.5, half_size * 0.866);
-    let v3 = vec2<f32>(half_size, 0.0);
-
-    // SDF for triangle using edge distances
-    let e1 = v2 - v1;
-    let e2 = v3 - v2;
-    let e3 = v1 - v3;
-
-    let d1 = dot(rel_p - v1, vec2<f32>(-e1.y, e1.x)) / length(e1);
-    let d2 = dot(rel_p - v2, vec2<f32>(-e2.y, e2.x)) / length(e2);
-    let d3 = dot(rel_p - v3, vec2<f32>(-e3.y, e3.x)) / length(e3);
-
-    return max(max(d1, d2), d3);
+// The sign for playing: a triangle with equal sides that points to the right.
+// Its middle is at zero, and `size` is half of a side.
+fn play_distance(p: vec2<f32>, size: f32) -> f32 {
+    let k = sqrt(3.0);
+    var q = vec2<f32>(abs(p.y) - size, p.x + size / k);
+    if q.x + k * q.y > 0.0 {
+        q = vec2<f32>(q.x - k * q.y, -k * q.x - q.y) / 2.0;
+    }
+    q.x -= clamp(q.x, -2.0 * size, 0.0);
+    return -length(q) * sign(q.y);
 }
 
 // A three-stop path shared by the Connections corner and the reverse label.

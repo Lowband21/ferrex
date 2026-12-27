@@ -57,8 +57,8 @@ pub struct PosterProgram {
 }
 
 /// Whether a position, as [`poster_hit_position`] gives it, lies on the square
-/// play button. The button is measured in heights of the poster, so its width
-/// depends on the poster's shape.
+/// around the sign that plays. The square is measured in heights of the
+/// poster, so its width depends on the poster's shape.
 fn on_play_button(
     position: Point,
     bounds: Rectangle,
@@ -698,6 +698,29 @@ mod tests {
                 program.is_hovered = false;
                 assert!(turned(&program, inside).is_none());
             }
+        }
+    }
+
+    #[test]
+    fn a_sign_can_be_told_from_a_white_cover() {
+        use ferrex_player_kit::word;
+        let shader = include_str!("../../shaders/poster.wgsl");
+        let value = |name: &str| -> f32 {
+            let start = format!("const {name}: f32 = ");
+            let (_, rest) = shader.split_once(&start).unwrap();
+            rest.split_once(';').unwrap().0.parse().unwrap()
+        };
+        let grey = |light| Color::from_linear_rgba(light, light, light, 1.0);
+        for (sign, shade) in [
+            (Color::WHITE, value("SHADE")),
+            (word::LEAD, value("SHADE_POINTED")),
+            // The least light that the shader leaves an accent.
+            (grey(0.28), value("SHADE_POINTED")),
+        ] {
+            // Under the pointer half of the light of a cover is left.
+            let beside = grey(0.5 * (1.0 - shade));
+            let contrast = sign.relative_contrast(beside);
+            assert!(contrast >= 3.0, "{sign:?}: {contrast}");
         }
     }
 

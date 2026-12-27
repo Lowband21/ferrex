@@ -78,7 +78,7 @@ pub(in super::super) fn demo<'a>(
         .push(
             statement(kit, "Demo")
                 .note("Titles without real films behind them", Ink::Dim)
-                .trail(again),
+                .trail(again.bare()),
         )
         .push(movies)
         .push(series)

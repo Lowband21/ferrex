@@ -18,7 +18,7 @@ use ferrex_player_auth::pin_policy::{
     pin_pair_satisfies_policy, policy_label_for, validate_pin_with_policy,
 };
 use ferrex_player_kit::{
-    Ink, Kit, Type, action, field,
+    Icon, Ink, Kit, Type, action, field,
     focus::{Walk, arrows},
     label,
     paint::{Edges, Mark, Paint, Side},
@@ -78,15 +78,15 @@ fn one<'a>(kit: &Kit, user: &'a UserListItemDto) -> Element<'a, DomainMessage> {
     let words = surface(Paint::none(), words).padding(kit.pad(8.0, 10.0));
     let tile = Column::new().push(portrait(&kit, name, 104.0)).push(words);
     press(&kit, tile, move |status| {
-        let (fill, line) = match (status.pressed, status.hovered) {
-            (true, _) => (tone::PRESSED, kit.mark()),
-            (_, true) => (tone::HOVER, kit.mark()),
-            _ => (tone::PANEL, tone::SEAM_STRONG),
+        let fill = match (status.pressed, status.hovered) {
+            (true, _) => tone::PRESSED,
+            (_, true) => tone::HOVER,
+            _ => return Paint::none(),
         };
         let mark = Mark::new(Side::Bottom, kit.px(2.0), kit.mark());
         Paint::fill(fill)
-            .edges(Edges::all(line))
-            .mark((status.hovered || status.pressed).then_some(mark))
+            .edges(Edges::all(kit.mark()))
+            .mark(Some(mark))
     })
     .named(name)
     .id(person_id(user))
@@ -211,7 +211,7 @@ pub(super) fn credentials<'a>(
                      be out of date.";
         let help = Column::new()
             .push(prose(&kit, words, Type::Small, Ink::Dim))
-            .push(forget(&kit))
+            .push(forget(&kit).bare().icon(Icon::UserX))
             .spacing(kit.px(space::SMALL));
         step = step.push(help);
     }

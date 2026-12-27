@@ -2,8 +2,7 @@
 //! considered and did not pick.
 use super::super::presentation::why;
 use super::{
-    Message, action_key, choice_title, is_showing, message, slot, step,
-    tool_toggle, turn,
+    Message, choice_title, helper, is_showing, message, slot, step, turn,
 };
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::semantic_discovery::{
@@ -11,7 +10,7 @@ use ferrex_core::api::types::semantic_discovery::{
 };
 use ferrex_model::MediaID;
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, actions, ends, height, icon, label,
+    Icon, Ink, Kit, Type, action, ends, height, icon, label,
     notice::working,
     paint::{Paint, Side},
     prose, space, surface, tone,
@@ -77,7 +76,8 @@ pub fn considered(
         None
     } else if e.displayed_considered_page().is_none() {
         let again = Message::BrowseConsidered(e.displayed_considered_cursor());
-        Some(step(kit, "Retry loading titles", again, browse).into())
+        let word = "Retry loading titles";
+        Some(helper(kit, Icon::RefreshCw, word, again, browse).into())
     } else if !any_visible(state) {
         let words = "No other considered titles on this page.";
         Some(prose(kit, words, Type::Body, Ink::Soft).into())
@@ -114,21 +114,23 @@ pub fn considered_navigation(
     )
     .icon(Icon::Plus);
     let pages = (before || next.is_some()).then(|| {
-        let previous = step(
+        let previous = helper(
             kit,
+            Icon::ArrowLeft,
             "Previous alternatives",
             Message::PreviousConsidered,
             browse && before,
         );
-        let following = step(
+        let following = helper(
             kit,
+            Icon::ArrowRight,
             "Next alternatives",
             Message::BrowseConsidered(next.clone()),
             browse && next.is_some(),
         );
         // The cursor of the next page is another one on every page.
         let following = following.id("exploration:considered-next");
-        actions(kit, [previous, following])
+        row![previous, following]
     });
     // The page tells why. Here it only says what the press came to.
     let failed = e.displayed_considered_failed().then(|| {
@@ -226,7 +228,9 @@ pub fn considered_actions(
         .into()
 }
 
-/// What can be done with a title that the draft has.
+/// What can be done with a title that the draft has. A sign has the accent
+/// while the draft keeps, takes or changes the title. On the desktop most
+/// stand alone, with their full names as hints.
 pub fn card_actions(
     state: &State,
     id: MediaID,
@@ -237,70 +241,63 @@ pub fn card_actions(
     let usable = e.can_edit();
     let journal = e.journal.as_ref();
     let couch = state.interface_mode.is_tenfoot();
+    let tool = |sign, name: String, sends, usable| {
+        step(kit, name, sends, usable).only_icon(sign).quiet()
+    };
     if let Some(save) = journal.and_then(|journal| journal.save.as_ref()) {
         let included = save.reviewed.contains(&id);
-        let word = if included {
-            "Included in save"
-        } else {
-            "Include in save"
-        };
         let usable = usable && !e.is_excluded(id);
         let sends = Message::SaveMember(id);
-        if couch {
-            return turn(kit, word, included, sends, usable).into();
-        }
-        let title = choice_title(state, id);
-        let (name, sign) = if included {
-            (format!("Exclude {title} from this save"), Icon::Check)
+        let take = if couch {
+            let (sign, word) = if included {
+                (Icon::CircleCheck, "Included in save")
+            } else {
+                (Icon::Circle, "Include in save")
+            };
+            helper(kit, sign, word, sends, usable)
         } else {
-            (format!("Include {title} in this save"), Icon::Plus)
+            let title = choice_title(state, id);
+            let (sign, name) = if included {
+                (Icon::Check, format!("Exclude {title} from this save"))
+            } else {
+                (Icon::Plus, format!("Include {title} in this save"))
+            };
+            tool(sign, name, sends, usable)
         };
-        return tool_toggle(
-            kit,
-            action_key(&sends, word),
-            name,
-            sign,
-            included,
-            sends,
-            usable,
-        );
+        return take.on(included).into();
     }
     let kept = e.is_kept(id);
-    let word = if kept { "Locked" } else { "Lock" };
-    let key = format!("exploration-keep:{id}");
+    let keep = Message::Keep(id);
     let refine = step(kit, "Refine", Message::Refine(Some(id)), usable);
     let remove = step(kit, "Remove", Message::Exclude(id), usable && !kept);
     let (keep, refine, remove) = if couch {
-        (
-            turn(kit, word, kept, Message::Keep(id), usable)
-                .id(key)
-                .into(),
-            refine,
-            remove,
-        )
+        let word = if kept { "Locked" } else { "Lock" };
+        let keep = helper(kit, Icon::Lock, word, keep, usable);
+        (keep, refine.bare(), remove.bare())
     } else {
         let title = choice_title(state, id);
-        let (name, sign) = if kept {
-            (format!("Unlock {title}"), Icon::Lock)
+        let (sign, name) = if kept {
+            (Icon::Lock, format!("Unlock {title}"))
         } else {
-            (format!("Lock {title} during refinements"), Icon::LockOpen)
+            (Icon::LockOpen, format!("Lock {title} during refinements"))
         };
-        let keep =
-            tool_toggle(kit, key, name, sign, kept, Message::Keep(id), usable);
         let refine = refine
             .only_icon(Icon::SlidersHorizontal)
+            .quiet()
             .named(format!("Refine from {title}"))
             .explained("Refine from this pick");
         let remove = remove
             .only_icon(Icon::X)
+            .quiet()
             .named(format!("Remove {title} from draft"))
             .explained(if kept {
                 "Unlock to remove"
             } else {
                 "Remove from draft"
             });
-        (keep, refine, remove)
+        (tool(sign, name, keep, usable), refine, remove)
     };
+    let keep = keep.on(kept).id(format!("exploration-keep:{id}"));
     let proposal = e.displayed().and_then(|op| op.record.proposal.as_ref());
     let uncertain = proposal.is_some_and(|proposal| {
         let mut choices = proposal.choices.iter();
@@ -323,14 +320,18 @@ pub fn card_actions(
     });
     let select = selects.then(|| {
         let selected = e.is_selected(id);
-        let word = if selected { "Selected" } else { "Select" };
-        let sends = Message::Select(id);
-        turn(kit, word, selected, sends, usable && !kept)
+        let (sign, word) = if selected {
+            (Icon::CircleCheck, "Selected")
+        } else {
+            (Icon::Circle, "Select")
+        };
+        let usable = usable && !kept;
+        helper(kit, sign, word, Message::Select(id), usable).on(selected)
     });
     Row::new()
         .push(keep)
-        .push(refine.quiet())
-        .push(remove.quiet())
+        .push(refine)
+        .push(remove)
         .push(uncertain)
         .push(select)
         .spacing(kit.px(space::SMALL))

@@ -72,7 +72,7 @@ pub(crate) fn unconfirmed_playback<'a, Message: Clone + 'static>(
         "The server has not confirmed playback",
         "It may not have started, or your place in it may not be saved.",
     )
-    .action(action(kit, "Try again").id(id).on_press(again))
+    .action(action(kit, "Try again").bare().id(id).on_press(again))
     .into()
 }
 

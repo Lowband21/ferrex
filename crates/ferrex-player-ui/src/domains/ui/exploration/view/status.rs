@@ -70,7 +70,7 @@ fn problem<'a>(
         } else {
             ("Try restoring again", Message::RetryRestore)
         };
-        let again = step(kit, again.0, again.1, true).busy(e.loading);
+        let again = step(kit, again.0, again.1, true).bare().busy(e.loading);
         return Some(attention(kit, title, detail).action(again).into());
     }
     let Some(pending) = e.pending().filter(|_| !e.busy) else {
@@ -80,9 +80,10 @@ fn problem<'a>(
     // Nobody knows what became of the request. The error says that its
     // status can be checked, so that comes first.
     let detail = e.error.as_deref().unwrap_or_default();
-    let check = step(kit, "Check status", Message::CheckStatus, true);
-    let again = step(kit, "Retry request", Message::Retry, true);
-    let stop = step(kit, "Cancel", Message::Cancel, true);
+    let way = |word: &'static str, sends| step(kit, word, sends, true).bare();
+    let check = way("Check status", Message::CheckStatus);
+    let again = way("Retry request", Message::Retry);
+    let stop = way("Cancel", Message::Cancel);
     let row = attention(kit, "Request needs attention", detail)
         .action(check)
         .action((!pending.cancel_requested).then_some(again))
@@ -204,7 +205,7 @@ fn ways<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
     }
     let id = "exploration-check-failed";
     let check = own("Check status", id, Message::CheckFailed, ready);
-    ways.push(check.quiet().busy(e.loading));
+    ways.push(check.bare().busy(e.loading));
     if e.failed_operation.is_some() {
         let word = if e.failure_details_open {
             "Hide details"
@@ -212,7 +213,8 @@ fn ways<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
             "Details"
         };
         let id = "exploration-failure-details";
-        ways.push(own(word, id, Message::FailureDetails, true).quiet());
+        let details = own(word, id, Message::FailureDetails, true);
+        ways.push(details.bare());
     }
     let mut line = Row::new().spacing(kit.px(space::SMALL));
     for way in ways {

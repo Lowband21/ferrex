@@ -6,8 +6,8 @@ use super::super::presentation::{
     why::DisplayBinding,
 };
 use super::{
-    Message, REFINEMENT_INPUT, editor, input, is_showing, message, progress,
-    step,
+    Message, REFINEMENT_INPUT, editor, helper, input, is_showing, message,
+    progress, step,
 };
 use crate::domains::ui::views::components::metadata::{
     explanation, fact, facts,
@@ -156,7 +156,8 @@ fn meaning<'a>(
     }
     if editable {
         let sends = Message::EditInterpretation;
-        ways = ways.push(step(kit, "Edit", sends, e.can_edit()));
+        let edit = e.can_edit();
+        ways = ways.push(helper(kit, Icon::Pencil, "Edit", sends, edit));
     }
     let partial = !proposal.coverage.complete
         || proposal
@@ -263,6 +264,7 @@ fn disclose<'a>(
         open: !open,
     };
     action(kit, word)
+        .bare()
         .icon(sign)
         .id(id)
         .on_press(message(Message::Presentation(sends)))
@@ -335,7 +337,7 @@ fn change<'a>(
             facts(kit, [fact(Icon::Lock, "Locked picks stay in the draft.")]);
         let some = Message::SelectionScope(true);
         let some = step(kit, "Select titles", some, true);
-        row![words, some.quiet()]
+        row![words, some.bare()]
             .spacing(kit.px(space::SMALL))
             .align_y(Alignment::Center)
             .wrap()

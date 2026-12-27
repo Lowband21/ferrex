@@ -440,7 +440,7 @@ fn art<'a>(
         .hover_scale_enabled(false)
         .tight_bounds()
         .into();
-    crate::domains::ui::connections::detail_art(
+    crate::domains::ui::connections::couch_art(
         art,
         width,
         height,
@@ -629,16 +629,25 @@ fn notice_row<'a>(
     .align_y(Alignment::Center);
     if let Some((focus, retry)) = focus.zip(notice.retry.as_ref()) {
         let ring = draw.ring(draw.focused(focus));
+        let tint = control_tint(retry, false);
         content = content.push(
             container(
                 button(
-                    label(retry.label.clone(), m.px(12.0))
-                        .color(control_tint(retry, false)),
+                    row![
+                        icon_text_with_size(Icon::RefreshCw, m.px(12.0))
+                            .color(tint),
+                        label(retry.label.clone(), m.px(12.0))
+                            .font(font(Weight::Medium))
+                            .color(tint),
+                    ]
+                    .spacing(m.px(6.0))
+                    .align_y(Alignment::Center),
                 )
                 .padding([m.px(7.0), m.px(12.0)])
                 .on_press(draw.press(focus))
-                .style(move |_, _| button::Style {
-                    background: Some(CONTROL.into()),
+                .style(move |_, status| button::Style {
+                    background: matches!(status, button::Status::Hovered)
+                        .then(|| CONTROL.into()),
                     text_color: PRIMARY,
                     border: ring,
                     ..Default::default()

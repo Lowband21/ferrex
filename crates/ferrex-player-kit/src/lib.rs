@@ -37,6 +37,7 @@
 //! | nothing, not yet, no longer | [`empty()`], [`loading()`], [`failed()`] |
 //! | measurements | [`instrument`] |
 //! | pictures, and that one is chosen | [`artwork()`], [`backdrop()`], [`framed()`] |
+//! | a sign on a picture | [`on_picture()`] |
 //! | a question that has to be answered first | [`dialog()`] with [`over()`] |
 //! | a form with nothing behind it, such as signing in | [`alone()`] |
 //! | what can be done with something | [`menu()`] in a [`popup()`] |
@@ -87,7 +88,7 @@ pub use label::{Elide, icon, label, prose};
 pub use lucide_icons::Icon;
 pub use menu::{item, menu, popup};
 pub use notice::{attention, done, empty, failed, loading, toast};
-pub use picture::{artwork, backdrop, framed};
+pub use picture::{artwork, backdrop, framed, on_picture};
 pub use pin::pin;
 pub use press::press;
 pub use row::{entry, facts, ruled};

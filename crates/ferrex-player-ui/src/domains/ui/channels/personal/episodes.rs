@@ -12,6 +12,7 @@ use ferrex_player_api::channels::{
     IndependentSeriesSelectionV1 as Choice,
     QualifiedIndependentSelectionV1 as Series, SeriesEpisodeWindowV1 as Range,
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Alignment, Element, Length,
     widget::{column, container, row, text_input},
@@ -268,11 +269,11 @@ pub(super) fn view<'a>(
                 selected = selected.push(
                     row![
                         c.label(label, 16.).width(Length::Fill),
-                        c.action(
+                        c.helper(
+                            Icon::X,
                             "Remove",
                             Message::Episodes(Change::Drop(index)),
-                            true,
-                            false
+                            true
                         )
                     ]
                     .spacing(c.scale(8.))
@@ -434,11 +435,11 @@ pub fn choices<'a>(
             ));
         }
         if edited.is_some() {
-            buttons = buttons.push(c.action(
+            buttons = buttons.push(c.helper(
+                Icon::Undo2,
                 "Undo change",
                 Message::Selection(Select::Retain(series.canonical_series_key)),
                 !busy,
-                false,
             ));
         }
         let p = c.palette;
@@ -500,20 +501,17 @@ pub fn saved<'a>(
             .pending
             .as_ref()
             .is_some_and(|key| key.scene == state.scene);
+    let (sign, word) = if busy {
+        (Icon::RefreshCw, "Checking…")
+    } else if rows.is_empty() {
+        (Icon::ChevronDown, "Show episode choices")
+    } else {
+        (Icon::RefreshCw, "Refresh episode choices")
+    };
+    let load = Message::Selection(Select::Load(board.channel_id));
     let mut list = column![
         c.label("Included episodes", 18.),
-        c.action(
-            if busy {
-                "Checking…"
-            } else if rows.is_empty() {
-                "Show episode choices"
-            } else {
-                "Refresh episode choices"
-            },
-            Message::Selection(Select::Load(board.channel_id)),
-            !busy,
-            false
-        )
+        c.helper(sign, word, load, !busy)
     ]
     .spacing(c.scale(10.));
     if same && !busy && rows.is_empty() {
@@ -551,11 +549,11 @@ pub fn saved<'a>(
         }
     }
     if same && page.next_cursor.is_some() && !rows.is_empty() {
-        list = list.push(c.action(
+        list = list.push(c.helper(
+            Icon::ArrowDown,
             "More series",
             Message::Selection(Select::More),
             !busy,
-            false,
         ));
     }
     Some(list.into())

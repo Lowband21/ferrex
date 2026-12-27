@@ -19,9 +19,9 @@ use crate::{
 use ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis;
 use ferrex_model::MediaID;
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, bar, height, label,
+    Icon, Ink, Kit, Type, action, bar, height, label, on_picture,
     paint::{Edges, Paint, Side},
-    prose, scroll, space, surface, tone,
+    press, prose, scroll, space, surface, tone,
 };
 use iced::{
     Alignment, Element, Length, Padding, Size,
@@ -107,19 +107,21 @@ pub fn card<'a>(
             .padding(kit.pad(0.0, space::GAP))
             .align_y(Alignment::Center)
     });
-    let title = title(state, &target);
-    let trigger = action(&kit, format!("Why {title}?"))
-        .only_icon(Icon::CircleQuestionMark)
-        .width(kit.px(height::CONTROL))
-        // The reasons open there, and begin with these words.
-        .explained("")
+    // The reasons open there and begin with these words, so that they need no
+    // hint.
+    let words = format!("Why {}?", title(state, &target));
+    let sign = on_picture(&kit, Icon::CircleQuestionMark, words);
+    let trigger = press(&kit, sign, |_| Paint::none())
         .id(trigger_id(&target))
         .on_press(intent(&target, WhyAction::TogglePinned));
+    // The sign has room of its own around it.
+    let edge = Padding::new(kit.px(space::SMALL)).left(kit.px(space::GAP));
     let corners = Row::new()
         .push(estimate)
         .push(Space::new().width(Length::Fill))
         .push(watched(trigger, &target, WhySurface::Trigger))
-        .padding(kit.px(space::GAP));
+        .align_y(Alignment::Center)
+        .padding(edge);
     let underlay = stack![content, corners].into();
     let open = state.domains.ui.state.exploration.presentation.why.target()
         == Some(&target);

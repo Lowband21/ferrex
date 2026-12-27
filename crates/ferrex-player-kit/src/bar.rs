@@ -29,6 +29,7 @@ pub fn cell<'a, Message: 'a>(
         icon: None,
         ink: None,
         strong: false,
+        bare: false,
         selected: false,
         on_press: None,
         id: None,
@@ -43,6 +44,7 @@ pub struct Cell<'a, Message> {
     icon: Option<Icon>,
     ink: Option<Ink>,
     strong: bool,
+    bare: bool,
     selected: bool,
     on_press: Option<Message>,
     id: Option<Id>,
@@ -87,6 +89,13 @@ impl<'a, Message> Cell<'a, Message> {
         }
     }
 
+    /// Leaves out its ground, for one side of a switch. Its brighter word and
+    /// the line below it already mark the choice.
+    #[must_use]
+    pub fn bare(self) -> Self {
+        Self { bare: true, ..self }
+    }
+
     /// Marks it as the place the user is in.
     #[must_use]
     pub fn selected(self, selected: bool) -> Self {
@@ -115,7 +124,7 @@ impl<'a, Message> Cell<'a, Message> {
 impl<'a, Message: Clone + 'static> Cell<'a, Message> {
     fn view(self) -> Element<'a, Message> {
         let kit = self.kit.lit(self.selected);
-        let selected = self.selected;
+        let (bare, selected) = (self.bare, self.selected);
         let paint = move |hovered: bool, pressed: bool| {
             let fill = if pressed {
                 tone::PRESSED
@@ -126,12 +135,20 @@ impl<'a, Message: Clone + 'static> Cell<'a, Message> {
             } else {
                 tone::TRACK
             };
+            let answers = !selected && (hovered || pressed);
+            let ink = if bare && !selected && !answers {
+                Ink::Soft
+            } else {
+                Ink::Text
+            };
             let mark = Mark::new(Side::Bottom, kit.px(2.0), kit.mark());
-            Paint::fill(fill)
-                .text(kit.ink(Ink::Text))
-                .mark(selected.then_some(mark))
+            Paint {
+                fill: (!bare || answers).then_some(fill),
+                ..Paint::none()
+            }
+            .text(kit.ink(ink))
+            .mark(selected.then_some(mark))
         };
-        let inked = |ink: Option<Ink>| ink.unwrap_or(Ink::Text);
         let sign = self.icon.map(|sign| {
             let sign = icon(&kit, sign);
             match self.ink {
@@ -139,7 +156,11 @@ impl<'a, Message: Clone + 'static> Cell<'a, Message> {
                 None => sign,
             }
         });
-        let name = label(&kit, self.name.clone()).ink(inked(self.ink));
+        let name = label(&kit, self.name.clone());
+        let name = match self.ink {
+            Some(ink) => name.ink(ink),
+            None => name,
+        };
         let name = if self.strong { name.strong() } else { name };
         let note = self
             .note

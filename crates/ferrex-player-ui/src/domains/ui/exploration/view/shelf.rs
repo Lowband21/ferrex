@@ -243,7 +243,7 @@ fn titles<'a>(
         .align_y(Alignment::Center);
     let mut line = Row::new();
     for title in titles {
-        line = line.push(title.quiet());
+        line = line.push(title.bare());
     }
     Some(row![name, line.wrap()].into())
 }

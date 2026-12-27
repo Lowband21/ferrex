@@ -5,6 +5,7 @@ use crate::{
         self, Message, PersonalState, PresentationContext, model::*,
     },
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Alignment, Border, Element, Length,
     widget::{column, container, responsive, row, scrollable},
@@ -109,19 +110,19 @@ fn board_contents<'a>(
                     },
                     26.0
                 ),
-                controls::action(
+                controls::helper(
                     c,
+                    Icon::RefreshCw,
                     "Reload channel",
                     Message::Open(id),
-                    true,
-                    false
+                    true
                 ),
-                controls::action(
+                controls::helper(
                     c,
+                    Icon::ArrowLeft,
                     "Back to channels",
                     Message::Back,
-                    true,
-                    false
+                    true
                 ),
                 controls::errors(state, c),
             ]
@@ -164,12 +165,12 @@ fn board_contents<'a>(
     } else {
         state.section
     };
-    let mut navigation = row![controls::action(
+    let mut navigation = row![controls::helper(
         c,
+        Icon::ArrowLeft,
         "All channels",
         Message::Back,
-        true,
-        false
+        true
     )]
     .align_y(Alignment::Center)
     .spacing(c.scale(14.));
@@ -179,14 +180,13 @@ fn board_contents<'a>(
         (Section::Activity, "Recent activity"),
     ] {
         if target != Section::Activity || activity {
-            navigation = navigation.push(controls::action(
+            navigation = navigation.push(controls::tab(
                 c,
                 label,
                 Message::Programme(Action::Switch {
                     scene: state.scene,
                     section: target,
                 }),
-                true,
                 target == section,
             ));
         }
@@ -643,19 +643,19 @@ fn item_row<'a>(
         .map(|id| id.to_string())
         .unwrap_or_else(|| format!("{index}:{:?}", item.media_id));
     let mut links = row![].spacing(c.scale(12.));
-    links = links.push(controls::action(
+    links = links.push(controls::helper(
         c,
+        Icon::Info,
         "Details",
         detail(state, item, turn, index),
         true,
-        false,
     ));
-    links = links.push(controls::domain_action(
+    links = links.push(controls::domain_helper(
         c,
         iced::widget::Id::from(format!("tenfoot-watch:{turn}:{occurrence}")),
+        Icon::History,
         "Watch record",
         Some(controls::message(Message::Watch(item.media_id))),
-        false,
     ));
     copy = copy.push(links.wrap());
     let content: Element<'a, DomainMessage> =
@@ -727,15 +727,21 @@ fn playback_status<'a>(
     {
         content = content.push(c.label(error.to_string(), 24.0));
         content = content.push(if state.playback_pending.is_some() {
-            controls::action(
+            controls::helper(
                 c,
+                Icon::RefreshCw,
                 "Retry playback action",
                 Message::RetryPlayback,
                 true,
-                false,
             )
         } else {
-            controls::action(c, "Reload channel", Message::Refresh, true, false)
+            controls::helper(
+                c,
+                Icon::RefreshCw,
+                "Reload channel",
+                Message::Refresh,
+                true,
+            )
         });
     }
     content.into()
@@ -755,14 +761,14 @@ fn forecast<'a>(
     let mut content = column![
         row![
             c.label("Upcoming turns", 30.0),
-            controls::action(
+            controls::helper(
                 c,
+                Icon::RefreshCw,
                 "Refresh upcoming",
                 Message::Refresh,
                 !state
                     .reads
-                    .in_flight(&ReadTarget::Forecast(board.channel_id)),
-                false
+                    .in_flight(&ReadTarget::Forecast(board.channel_id))
             )
         ]
         .spacing(c.scale(20.0))
@@ -826,12 +832,12 @@ fn forecast<'a>(
                 }
                 labels = labels
                     .push(c.muted(personal::duration(item.duration_ms), 22.));
-                labels = labels.push(controls::action(
+                labels = labels.push(controls::helper(
                     c,
+                    Icon::Info,
                     "Details",
                     detail(state, item, &turn.key, index),
                     true,
-                    false,
                 ));
                 group = group.push(labels);
             }
@@ -852,12 +858,12 @@ fn forecast<'a>(
         content = content.push(groups);
     }
     if future.turns.len() > state.forecast_groups.max(3) {
-        content = content.push(controls::action(
+        content = content.push(controls::helper(
             c,
+            Icon::ArrowDown,
             "Show more turns",
             Message::ShowMoreForecast,
             true,
-            false,
         ));
     }
     for notice in &future.notices {

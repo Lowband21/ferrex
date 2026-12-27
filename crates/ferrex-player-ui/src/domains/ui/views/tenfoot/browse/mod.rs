@@ -36,9 +36,12 @@ use ferrex_core::player_prelude::{
     LibraryId, LibraryType, MediaID, MovieID, Priority, SeriesID, SortBy,
     UiDecade, UiGenre, UiResolution, UiWatchStatus,
 };
+use ferrex_player_kit::{tone, word};
 use iced::{
     Element, Length, Task,
-    widget::{Id, Space, column, container, mouse_area, row, scrollable},
+    widget::{
+        Id, Space, button, column, container, mouse_area, row, scrollable,
+    },
 };
 
 #[derive(Clone)]
@@ -223,6 +226,28 @@ pub(crate) fn inline_toolbar_width(_state: &State) -> Option<f32> {
     None
 }
 
+/// One of two ways to show the same titles. Only the chosen one has a ground,
+/// because a line and the brightness of a word are easily missed from the
+/// couch.
+fn layout_style(
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let ground = match status {
+            _ if selected => Some(tone::PRESSED),
+            button::Status::Pressed => Some(tone::PRESSED),
+            button::Status::Hovered => Some(tone::HOVER),
+            _ => None,
+        };
+        button::Style {
+            background: ground.map(Into::into),
+            text_color: if selected { word::TEXT } else { word::SOFT },
+            border: iced::Border::default(),
+            ..Default::default()
+        }
+    }
+}
+
 fn strip<'a>(
     state: &'a State,
     controls: Vec<Control>,
@@ -299,9 +324,7 @@ fn strip<'a>(
                 .padding([0.0, 16.0 * scale])
                 .style(move |theme, status| {
                     if layout_choice {
-                        super::super::header::layout_style(control.selected)(
-                            theme, status,
-                        )
+                        layout_style(control.selected)(theme, status)
                     } else {
                         super::super::header::cell_style(
                             control.selected,

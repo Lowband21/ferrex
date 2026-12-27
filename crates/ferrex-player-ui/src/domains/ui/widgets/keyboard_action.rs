@@ -1,8 +1,12 @@
 //! Keyboard focus and activation come from the shared kit. The actions on
 //! desktop artwork stay here, because they know this app's messages and menu,
 //! and so does the ring of television, which has a color of its own.
-use crate::domains::ui::{
-    interaction_ui::InteractionMessage, menu::DesktopMenu, messages::UiMessage,
+use crate::{
+    domains::ui::{
+        interaction_ui::InteractionMessage, menu::DesktopMenu,
+        messages::UiMessage,
+    },
+    infra::theme::{accent, accent::focus_on_slate},
 };
 use ferrex_player_kit::keyboard::{ArtworkBinding, Shortcut, artwork_action};
 pub(crate) use ferrex_player_kit::keyboard::{
@@ -71,7 +75,7 @@ pub(crate) fn couch_cover<'a, Message: Clone + 'a + 'static>(
     id: impl Into<Id>,
     corner: f32,
 ) -> Element<'a, Message> {
-    let ring = couch_ring(crate::infra::theme::accent(), 0.0, corner);
+    let ring = couch_ring(focus_on_slate(accent()), 0.0, corner);
     keyboard_action_with_ring(content, message, scale, id, ring)
 }
 

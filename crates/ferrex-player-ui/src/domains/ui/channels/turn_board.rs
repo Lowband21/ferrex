@@ -380,11 +380,11 @@ fn history<'a>(
         );
     }
     if matching && view.next_cursor.is_some() && !rows.is_empty() {
-        content = content.push(c.action(
+        content = content.push(c.helper(
+            Icon::ArrowDown,
             "Earlier activity",
             Message::Activity(activity::Message::More),
             !loading,
-            false,
         ));
     }
     content.into()
@@ -711,7 +711,8 @@ fn spotlight<'a>(
                 true,
             )
         } else {
-            c.action("Refresh channel", Message::Refresh, true, false)
+            let word = "Refresh channel";
+            c.helper(Icon::RefreshCw, word, Message::Refresh, true)
         });
     }
     let mut lead = row![].align_y(Alignment::Center).spacing(c.scale(22.));
@@ -836,11 +837,11 @@ pub(super) fn forecast<'a>(
         );
     }
     if forecast.turns.len() > show {
-        content = content.push(c.action(
+        content = content.push(c.helper(
+            Icon::ArrowDown,
             "Show more turns",
             Message::ShowMoreForecast,
             true,
-            false,
         ));
     }
     let mut seen = std::collections::HashSet::new();

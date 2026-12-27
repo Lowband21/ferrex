@@ -44,8 +44,9 @@ pub fn controls(
         } else {
             "This server has no collection builder available"
         };
-        let again = step(kit, "Check again", Message::RefreshModels, true);
-        let again = again.busy(e.capabilities_loading);
+        let again = step(kit, "Check again", Message::RefreshModels, true)
+            .bare()
+            .busy(e.capabilities_loading);
         Some(attention(kit, notice, "").action(again).into())
     } else {
         None
@@ -156,7 +157,7 @@ fn models<'a>(
         step(kit, word, Message::CompareHosted, ready).into()
     });
     let refresh = step(kit, "Refresh models", Message::RefreshModels, usable)
-        .quiet()
+        .bare()
         .icon(Icon::RefreshCw)
         .busy(e.capabilities_loading);
     // The one in the middle comes and goes, and its gap with it.

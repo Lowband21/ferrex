@@ -91,11 +91,11 @@ fn picker<'a>(
     if following {
         if let Some(error) = &state.following.error {
             results =
-                results.push(c.muted(error.clone(), 15.0)).push(c.action(
+                results.push(c.muted(error.clone(), 15.0)).push(c.helper(
+                    Icon::RefreshCw,
                     "Check Follow status",
                     Message::RefreshFollowing,
                     true,
-                    false,
                 ));
         }
         if let Some((_, command, _)) = state.preset_follow {
@@ -122,8 +122,14 @@ fn picker<'a>(
         results = results.push(
             row![
                 c.label(error, 15.0),
-                c.action("Retry", Message::PickerSearch, !busy, false)
+                c.helper(
+                    Icon::RefreshCw,
+                    "Retry",
+                    Message::PickerSearch,
+                    !busy
+                )
             ]
+            .align_y(iced::Alignment::Center)
             .spacing(12),
         );
     } else if busy {
@@ -147,7 +153,8 @@ fn picker<'a>(
         ));
     }
     if page.cursor.is_some() {
-        results = results.push(c.action(
+        results = results.push(c.helper(
+            Icon::ArrowDown,
             if tab == PickerTab::Collections && !query.trim().is_empty() {
                 "Search more collections"
             } else {
@@ -155,7 +162,6 @@ fn picker<'a>(
             },
             Message::PickerMore,
             !busy,
-            false,
         ));
     }
     let search = super::entry::field(

@@ -333,7 +333,6 @@ pub enum Container {
     Raised,
     Modal,
     ModalOverlay,
-    TechDetail,
 }
 
 impl Container {
@@ -354,9 +353,6 @@ impl Container {
             Container::ModalOverlay => {
                 |_| surface(Color::BLACK.scale_alpha(0.7), None)
             }
-            Container::TechDetail => {
-                |_| surface(Color::WHITE.scale_alpha(0.02), None)
-            }
         }
     }
 }
@@ -370,7 +366,7 @@ pub fn cover(corner: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// What a button is for.
+/// What a button is for. `ControlRole` says when one has a ground.
 #[derive(Debug)]
 pub enum Button {
     /// The one that most people came for, in copper. A surface has at most
@@ -388,11 +384,8 @@ pub enum Button {
     MediaCard,
     /// A word without a surface.
     Text,
-    /// A sign without a surface.
+    /// A sign without a surface, until the pointer is on it.
     Icon,
-    /// A cell of the header, or a sign on a picture.
-    HeaderIcon,
-    BackdropControl,
     /// Cannot be pressed now.
     Disabled,
 }
@@ -498,19 +491,6 @@ impl Button {
                     _ => word::TEXT,
                 };
                 pressable(answering(None, status), words, None)
-            },
-            Button::HeaderIcon | Button::BackdropControl => |_, status| {
-                let (light, words) = match status {
-                    button::Status::Active => (Some(0.02), word::TEXT),
-                    button::Status::Hovered => (Some(0.05), word::TEXT),
-                    button::Status::Pressed => {
-                        (Some(0.08), focus_on_slate(accent()))
-                    }
-                    button::Status::Disabled => (None, word::SOFT),
-                };
-                // These lie on pictures, so they lighten what is below them.
-                let fill = light.map(|light| Color::WHITE.scale_alpha(light));
-                pressable(fill, words, None)
             },
             Button::Disabled => |_, _| {
                 pressable(Some(tone::TRACK), faded(), Some(tone::SEAM_STRONG))

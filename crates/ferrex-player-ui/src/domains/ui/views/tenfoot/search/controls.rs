@@ -1,12 +1,19 @@
 //! Couch controls share native scale, semantic surfaces and named focus targets.
 use crate::{
     common::messages::DomainMessage,
-    domains::ui::{theme, widgets::keyboard_action::couch_action},
+    domains::ui::{
+        theme,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle, couch_helper,
+        },
+        widgets::keyboard_action::couch_action,
+    },
     infra::design_tokens::SurfaceTokens,
     state::State,
 };
+use ferrex_player_kit::Icon;
 use iced::{
-    Border, Color, Element, Font, Length,
+    Border, Color, Element, Font, Length, Theme,
     widget::{self, button, container, text},
 };
 
@@ -43,6 +50,37 @@ pub(in crate::domains::ui::views::tenfoot) fn action<'a>(
     action_with_width(state, id, title, message, selected, Length::Shrink)
 }
 
+/// One of several lists, of which one is shown. Only that one has a ground.
+pub(super) fn tab<'a>(
+    state: &State,
+    id: impl Into<iced::widget::Id>,
+    title: impl Into<String>,
+    message: DomainMessage,
+    shown: bool,
+) -> Element<'a, DomainMessage> {
+    if shown {
+        return action(state, id, title, Some(message), true);
+    }
+    let sizes = &state.domains.ui.state.size_provider;
+    let look = ControlStyle::couch(sizes)
+        .button(ControlRole::Quiet, ControlState::default());
+    let control = word(state, title, Length::Shrink).style(look);
+    reached(state, id, control, Some(message), Length::Shrink)
+}
+
+/// A command that only helps beside the results, behind its sign.
+pub(in crate::domains::ui::views::tenfoot) fn helper<'a>(
+    state: &State,
+    id: impl Into<iced::widget::Id>,
+    sign: Icon,
+    title: impl Into<String>,
+    message: Option<DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let control = couch_helper(sizes, sign, title.into(), 24.0);
+    reached(state, id, control, message, Length::Shrink)
+}
+
 pub(super) fn action_with_width<'a>(
     state: &State,
     id: impl Into<iced::widget::Id>,
@@ -54,21 +92,7 @@ pub(super) fn action_with_width<'a>(
     let sizes = &state.domains.ui.state.size_provider;
     let surfaces = SurfaceTokens::from_sizes(sizes);
     let accent = theme::design_accent();
-    let id = id.into();
-    // Inherit the button's ink so a disabled search or draft action
-    // cannot look identical to the live controls beside it.
-    let title: String = title.into();
-    let control = button(
-        text(title)
-            .font(Font::with_name("Inter"))
-            .size(sizes.scale_font(24.0))
-            .width(width)
-            .center(),
-    )
-    .width(width)
-    .padding([sizes.scale(12.0), sizes.scale(18.0)])
-    .on_press_maybe(message.clone())
-    .style(move |_, status| button::Style {
+    let look = move |_: &Theme, status: button::Status| button::Style {
         background: Some(
             surfaces
                 .surface(if selected {
@@ -93,14 +117,44 @@ pub(super) fn action_with_width<'a>(
             radius: surfaces.control_radius(0.0).into(),
         },
         ..Default::default()
-    });
+    };
+    let control = word(state, title, width).style(look);
+    reached(state, id, control, message, width)
+}
+
+fn word<'a>(
+    state: &State,
+    title: impl Into<String>,
+    width: Length,
+) -> button::Button<'a, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    // Inherit the button's ink so a disabled search or draft action
+    // cannot look identical to the live controls beside it.
+    let title: String = title.into();
+    let title = text(title)
+        .font(Font::with_name("Inter"))
+        .size(sizes.scale_font(24.0))
+        .width(width)
+        .center();
+    button(title)
+        .width(width)
+        .padding([sizes.scale(12.0), sizes.scale(18.0)])
+}
+
+/// Lets the remote and the pointer reach a control that has a message.
+fn reached<'a>(
+    state: &State,
+    id: impl Into<iced::widget::Id>,
+    control: button::Button<'a, DomainMessage>,
+    message: Option<DomainMessage>,
+    width: Length,
+) -> Element<'a, DomainMessage> {
+    let id = id.into();
+    let control = control.on_press_maybe(message.clone());
+    let control = container(control).id(id.clone()).width(width);
+    let scale = state.domains.ui.state.size_provider.scale;
     match message {
-        Some(message) => couch_action(
-            container(control).id(id.clone()).width(width),
-            message,
-            sizes.scale,
-            id,
-        ),
-        None => container(control).id(id).width(width).into(),
+        Some(message) => couch_action(control, message, scale, id),
+        None => control.into(),
     }
 }

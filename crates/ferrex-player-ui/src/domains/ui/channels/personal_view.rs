@@ -4,6 +4,7 @@ use crate::domains::ui::views::components::metadata::{self, Fact, fact};
 use crate::{
     domains::ui::{
         theme,
+        views::components::primitives::couch_helper,
         widgets::{
             image_for::image_for,
             keyboard_action::{
@@ -15,7 +16,7 @@ use crate::{
     state::State,
 };
 use ferrex_model::{ImageSize, MediaID, SeriesID};
-use ferrex_player_kit::{Icon, tone, word};
+use ferrex_player_kit::{Icon, action, tone, word};
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::{
     Border, Color, Element, Font, Length, Theme,
@@ -172,16 +173,20 @@ impl<'a> Context<'a> {
     pub fn scale(self, value: f32) -> f32 {
         self.root.domains.ui.state.size_provider.scale(value)
     }
+    /// A size of the desktop, or what it takes to read the same on television.
+    pub fn reading(self, size: f32) -> f32 {
+        if self.tv_editor() {
+            (size * 1.25).max(19.)
+        } else {
+            size
+        }
+    }
     pub fn label<'text>(
         self,
         value: impl text::IntoFragment<'text>,
         size: f32,
     ) -> widget::Text<'text> {
-        let size = if self.tv_editor() {
-            (size * 1.25).max(19.)
-        } else {
-            size
-        };
+        let size = self.reading(size);
         text(value)
             .size(self.root.domains.ui.state.size_provider.scale_font(size))
             .color(self.palette.ink)
@@ -277,15 +282,15 @@ impl<'a> Context<'a> {
     pub fn tool(
         self,
         name: &'static str,
-        sign: ferrex_player_kit::Icon,
+        sign: Icon,
         message: Message,
         enabled: bool,
     ) -> Element<'a, Message> {
         if self.root.interface_mode.is_tenfoot() {
-            return self.action(name, message, enabled, false);
+            return self.helper(sign, name, message, enabled);
         }
         let kit = self.root.domains.ui.state.size_provider.kit();
-        ferrex_player_kit::action(&kit, name)
+        action(&kit, name)
             .only_icon(sign)
             .quiet()
             .id(super::action_id(&message))
@@ -293,6 +298,35 @@ impl<'a> Context<'a> {
             .into()
     }
 
+    /// A command that helps beside what the page shows, or stands in every row
+    /// of a list. It has no ground.
+    pub fn helper<'text>(
+        self,
+        sign: Icon,
+        title: impl text::IntoFragment<'text>,
+        message: Message,
+        enabled: bool,
+    ) -> Element<'text, Message> {
+        let sizes = &self.root.domains.ui.state.size_provider;
+        let id = super::action_id(&message);
+        let event = enabled.then(|| message.clone());
+        if self.root.interface_mode.is_tenfoot() {
+            let control = couch_helper(sizes, sign, title, self.reading(15.0))
+                .padding([self.scale(9.0), self.scale(11.0)])
+                .on_press_maybe(event);
+            return if enabled {
+                keyboard_action_with_id(control, message, sizes.scale, id)
+            } else {
+                control.into()
+            };
+        }
+        action(&sizes.kit(), title)
+            .bare()
+            .icon(sign)
+            .id(id)
+            .on_press_maybe(event)
+            .into()
+    }
     pub fn choice<'text>(
         self,
         title: impl text::IntoFragment<'text>,
@@ -699,14 +733,8 @@ pub fn header<'a>(
     back: bool,
 ) -> Element<'a, Message> {
     let heading = c.label(title, 28.0);
-    let back = back.then(|| {
-        c.tool(
-            "Back",
-            ferrex_player_kit::Icon::ArrowLeft,
-            Message::Back,
-            true,
-        )
-    });
+    let back =
+        back.then(|| c.tool("Back", Icon::ArrowLeft, Message::Back, true));
     let content = if c.root.interface_mode.is_tenfoot() {
         row![heading].push(back)
     } else {
@@ -727,7 +755,7 @@ pub fn errors<'a>(
         content = content.push(
             row![
                 c.label(error, 15.0),
-                c.action("Reload", Message::Refresh, true, false)
+                c.helper(Icon::RefreshCw, "Reload", Message::Refresh, true)
             ]
             .spacing(12)
             .align_y(iced::Alignment::Center),
@@ -828,8 +856,9 @@ mod tests {
         Event, Pixels, Size,
         advanced::{
             clipboard,
+            layout::Limits,
             renderer::{Headless, Style},
-            widget::{Id, operation::focusable},
+            widget::{Id, Tree, operation::focusable},
         },
         mouse, window,
     };
@@ -885,6 +914,61 @@ mod tests {
                     .all(|(drawn, wanted)| drawn.abs_diff(wanted) <= 3)
             })
             .count()
+    }
+
+    fn height<'a, M>(
+        renderer: &iced::Renderer,
+        control: impl Into<Element<'a, M>>,
+    ) -> f32 {
+        let mut control = control.into();
+        let mut tree = Tree::new(&control);
+        let limits = Limits::new(Size::ZERO, Size::new(800.0, 800.0));
+        let control = control.as_widget_mut();
+        control.layout(&mut tree, renderer, &limits).size().height
+    }
+
+    /// Of a row whose controls are not equally high, one has its middle below
+    /// that of the others. Down leads there instead of to the next row.
+    #[tokio::test]
+    async fn what_only_helps_is_as_high_as_the_buttons_beside_it() {
+        use crate::{
+            domains::ui::views::components::primitives::couch_button,
+            infra::design_tokens::{ScalingContext, SizeProvider},
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = InterfaceMode::TenFoot;
+        state.domains.ui.state.channels.personal.presentation.route =
+            Route::TurnSettings(DraftId(uuid::Uuid::nil()));
+        let renderer = <iced::Renderer as Headless>::new(
+            Font::with_name("Inter"),
+            Pixels(16.0),
+            None,
+        )
+        .await
+        .unwrap();
+        // Letters have whole sizes at every scale, margins do not.
+        for scale in [0.667, 0.711, 1.0, 1.333] {
+            let scaling = ScalingContext::new().with_user_scale(scale);
+            state.domains.ui.state.size_provider = SizeProvider::new(scaling);
+            let c = Context::new(&state);
+            let sizes = &state.domains.ui.state.size_provider;
+
+            let save = c.action("Save", Message::Save, true, false);
+            let sign = Icon::RefreshCw;
+            let reload = c.helper(sign, "Reload", Message::Refresh, true);
+            assert_eq!(height(&renderer, reload), height(&renderer, save));
+
+            let save = control(c, "Save", ChannelsMessage::Save, true, false);
+            let refresh = ChannelsMessage::Refresh;
+            let refresh = control(c, "Refresh", refresh, true, false);
+            assert_eq!(height(&renderer, refresh), height(&renderer, save));
+
+            let save = Some(Message::Save);
+            let save = couch_button(sizes, "Save", save, false);
+            let reload = couch_helper(sizes, sign, "Reload", 24.0)
+                .on_press(Message::Refresh);
+            assert_eq!(height(&renderer, reload), height(&renderer, save));
+        }
     }
 
     /// From the couch a line of one pixel is not enough, and neither is a

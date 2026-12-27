@@ -20,8 +20,8 @@ use crate::{
     state::State,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, actions, attention, bar, dialog, empty, ends,
-    field, height, icon, label,
+    Icon, Ink, Kit, Type, action, attention, bar, dialog, empty, ends, field,
+    height, icon, label,
     notice::working,
     over,
     paint::{Paint, Side},
@@ -298,6 +298,7 @@ fn problem<'a>(
         (Some(_), false) => "The search did not open",
     };
     let again = action(kit, s.retry_label())
+        .bare()
         .id(Focus::Retry.id())
         .on_press_maybe((!s.loading).then(|| message(Session::Retry)));
     Some(attention(kit, what, why).action(again).into())
@@ -484,19 +485,17 @@ fn turn<'a>(
         .ink(Ink::Dim);
     let step = |focus: Focus, word: &'static str, sign, to: Option<usize>| {
         action(kit, word)
+            .bare()
             .only_icon(sign)
             .id(focus.id())
             .on_press_maybe(to.map(|to| message(Session::Page(to))))
     };
     let newer = page.checked_sub(1);
     let older = Some(page + 1).filter(|next| *next < pages);
-    let steps = actions(
-        kit,
-        [
-            step(Focus::Previous, "Previous page", Icon::ChevronLeft, newer),
-            step(Focus::Next, "Next page", Icon::ChevronRight, older),
-        ],
-    );
+    let steps = row![
+        step(Focus::Previous, "Previous page", Icon::ChevronLeft, newer),
+        step(Focus::Next, "Next page", Icon::ChevronRight, older),
+    ];
     surface(Paint::none(), ends(words, steps))
         .width(Length::Fill)
         .padding(kit.pad(space::SMALL, space::EDGE))

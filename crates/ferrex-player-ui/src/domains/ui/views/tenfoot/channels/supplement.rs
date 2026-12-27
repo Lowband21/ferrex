@@ -11,6 +11,7 @@ use crate::{
         widgets::keyboard_action::couch_action,
     },
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Element, Length,
     widget::{column, container, row},
@@ -46,16 +47,16 @@ pub(super) fn activity<'a>(
             .as_ref()
             .is_some_and(|key| key.scene == state.scene);
     let rows = if matches { activity::rows(state) } else { &[] };
-    let mut result = column![controls::action(
+    let mut result = column![controls::helper(
         c,
+        Icon::RefreshCw,
         if busy {
             "Checking activity…"
         } else {
             "Refresh activity"
         },
         Message::Activity(activity::Message::Load(id)),
-        !busy,
-        false
+        !busy
     ),]
     .spacing(c.scale(12.));
     if !busy && rows.is_empty() {
@@ -109,12 +110,12 @@ pub(super) fn activity<'a>(
         ));
     }
     if matches && !rows.is_empty() && page.next_cursor.is_some() {
-        result = result.push(controls::action(
+        result = result.push(controls::helper(
             c,
+            Icon::ArrowDown,
             "Earlier activity",
             Message::Activity(activity::Message::More),
             !busy,
-            false,
         ));
     }
     result.into()
@@ -145,21 +146,17 @@ pub(super) fn choices<'a>(
     } else {
         &[]
     };
+    let (sign, word) = if busy {
+        (Icon::RefreshCw, "Checking episodes…")
+    } else if rows.is_empty() {
+        (Icon::ChevronDown, "Show episode choices")
+    } else {
+        (Icon::RefreshCw, "Refresh episode choices")
+    };
+    let load = Message::Selection(selection::Message::Load(board.channel_id));
     let mut result = column![
         c.label("Included episodes", 28.),
-        controls::action(
-            c,
-            if busy {
-                "Checking episodes…"
-            } else if rows.is_empty() {
-                "Show episode choices"
-            } else {
-                "Refresh episode choices"
-            },
-            Message::Selection(selection::Message::Load(board.channel_id)),
-            !busy,
-            false
-        ),
+        controls::helper(c, sign, word, load, !busy),
     ]
     .spacing(c.scale(12.));
     if same && !busy && rows.is_empty() {
@@ -199,12 +196,12 @@ pub(super) fn choices<'a>(
         ));
     }
     if same && page.next_cursor.is_some() && !rows.is_empty() {
-        result = result.push(controls::action(
+        result = result.push(controls::helper(
             c,
+            Icon::ArrowDown,
             "More series",
             Message::Selection(selection::Message::More),
             !busy,
-            false,
         ));
     }
     Some(result.into())

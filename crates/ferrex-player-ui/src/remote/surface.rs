@@ -49,7 +49,7 @@ pub(super) fn step<'a>(
     match role {
         ControlRole::Primary => step.lead(),
         ControlRole::Secondary => step,
-        ControlRole::Quiet => step.quiet(),
+        ControlRole::Quiet => step.bare(),
     }
 }
 

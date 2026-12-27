@@ -61,8 +61,10 @@ impl Fit {
     pub(super) fn width(self, kit: &Kit, words: &Words) -> f32 {
         let sign = kit.px(17.0);
         let only_sign = sign + 2.0 * kit.px(9.0);
-        let action = |word| wide(kit, word) + 2.0 * kit.px(16.0);
-        let signed = |word| action(word) + sign + kit.px(space::SMALL);
+        // Only the leading action has a ground, and more room on it.
+        let lead = |word| wide(kit, word) + 2.0 * kit.px(16.0);
+        let bare = |word| wide(kit, word) + 2.0 * kit.px(10.0);
+        let signed = |word| bare(word) + sign + kit.px(space::SMALL);
         let mut widths = Vec::new();
         if self.query_inline {
             widths.push(kit.px(QUERY));
@@ -76,22 +78,23 @@ impl Fit {
             widths.push(signed(words.order));
         }
         if self.mode && self.pair {
-            let cell = |word| wide(kit, word) + 2.0 * kit.px(space::EDGE) + 1.0;
-            widths.push(MODES.map(|(_, word, _)| cell(word)).iter().sum());
+            let around = sign + kit.px(10.0) + 2.0 * kit.px(space::EDGE) + 1.0;
+            let cells = MODES.map(|(_, _, word, _)| wide(kit, word) + around);
+            widths.push(cells.iter().sum());
         } else if self.mode {
             widths.push(signed(words.mode));
         }
         if self.more(words.editing) {
             widths.push(match (self.compact, words.editing) {
                 (true, _) => only_sign,
-                (_, true) => action("Actions"),
-                (_, false) => action("More"),
+                (_, true) => bare("Actions"),
+                (_, false) => bare("More"),
             });
         }
         let [long, short] = words.lead;
         widths.extend(match (words.editing, self.compact) {
-            (true, true) => vec![only_sign, action(short)],
-            (true, false) => vec![action("Cancel"), action(long)],
+            (true, true) => vec![only_sign, lead(short)],
+            (true, false) => vec![bare("Cancel"), lead(long)],
             (false, true) => vec![only_sign],
             (false, false) => vec![signed(long)],
         });

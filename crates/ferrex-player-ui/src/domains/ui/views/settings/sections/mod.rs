@@ -54,6 +54,7 @@ fn said<'a>(
         let missing = workspace.loaded.data.is_null();
         let again = if missing { "Try again" } else { "Refresh" };
         let again = action(kit, again)
+            .bare()
             .id("settings-refresh")
             .on_press(account(workspace::Message::Refresh));
         let title = "That did not work";

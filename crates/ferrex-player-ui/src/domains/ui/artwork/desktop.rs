@@ -170,6 +170,7 @@ impl<'a> Desk<'a> {
         // While it uploads again it stays, and so does the keyboard.
         let again = editor.pending_upload.is_some().then(|| {
             action(kit, "Retry upload")
+                .bare()
                 .id("artwork-Retry upload")
                 .busy(editor.busy)
                 .on_press(Message::RetryUpload.into())

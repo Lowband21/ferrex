@@ -20,12 +20,22 @@ pub struct ControlState {
     pub selected: bool,
 }
 
+/// How much a control stands out.
+///
+/// A ground is rare, so that it says something. The one leading action has
+/// it, the labelled ones beside that, and the choices in a form or a dialog.
+/// A word that only helps has none until the pointer is on it, and neither
+/// has one that opens a menu or a panel from a bar. The keyboard draws its
+/// ring around them, on television the remote does, and what is open has the
+/// accent. A sign on a picture has a soft shadow instead. In a bar lines part
+/// the cells, and a line in the accent marks the chosen one.
 #[derive(Debug, Clone, Copy)]
 pub enum ControlRole {
     /// The one that most people came for, in copper.
     Primary,
+    /// A labelled one beside it.
     Secondary,
-    /// Transparent rest state for controls over a material surface.
+    /// One that only helps, as a bare word or sign.
     Quiet,
 }
 
@@ -270,6 +280,22 @@ mod tests {
                 .into_iter()
                 .fold(0.0, f32::max);
             assert!(beside >= 3.0, "{look}");
+        }
+    }
+
+    #[test]
+    fn what_only_helps_has_a_ground_only_while_it_is_pointed_at() {
+        let sizes = SizeProvider::default();
+        for controls in
+            [ControlStyle::desktop(&sizes), ControlStyle::couch(&sizes)]
+        {
+            let look =
+                controls.button(ControlRole::Quiet, ControlState::default());
+            let rests = look(&Theme::Dark, button::Status::Active);
+            assert_eq!(rests.background, None);
+            assert_eq!(rests.border.width, 0.0);
+            let pointed = look(&Theme::Dark, button::Status::Hovered);
+            assert!(pointed.background.is_some());
         }
     }
 

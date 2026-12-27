@@ -455,7 +455,7 @@ fn screen<'a>(
     if transfer {
         let host = format!("party-host-{}", member.id);
         let host = step(kit, "Make host", Input::Transfer(member.id), host);
-        let row = apart(kit, row, host.icon(Icon::Crown));
+        let row = apart(kit, row, host.bare().icon(Icon::Crown));
         return container(line(kit, row))
             .id(controller::member_card_id(member.id))
             .into();

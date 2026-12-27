@@ -72,7 +72,8 @@ pub(super) fn view(state: &State) -> Element<'_, UiMessage> {
     let problem = match load {
         Load::Error(why) if !all.is_empty() => {
             let words = "The collections did not load again";
-            let problem = attention(kit, words, why.as_str()).action(again());
+            let problem = attention(kit, words, why.as_str());
+            let problem = problem.action(again().bare());
             let gap = Padding::ZERO.bottom(kit.px(space::GAP));
             Some(container(problem).padding(gap))
         }
@@ -127,7 +128,7 @@ fn head<'a>(
     let ways = Row::new()
         .push(
             action(kit, "Refresh")
-                .quiet()
+                .bare()
                 .icon(Icon::RefreshCw)
                 .busy(load.is_loading())
                 .id("collection-refresh")
@@ -135,6 +136,7 @@ fn head<'a>(
         )
         .push(
             action(kit, "New blank list")
+                .bare()
                 .icon(Icon::Plus)
                 .id("collection-new")
                 .on_press(CollectionsMessage::ToggleCreateForm.into()),

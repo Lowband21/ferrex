@@ -549,8 +549,8 @@ fn desktop_button(
         ChannelsMessage::GuideNext(_) if control.title == "Next title" => {
             plain.only_icon(Icon::SkipForward).quiet()
         }
-        ChannelsMessage::BeginTailEdit => plain.icon(Icon::ListVideo).quiet(),
-        ChannelsMessage::Exit => plain.quiet(),
+        ChannelsMessage::BeginTailEdit => plain.icon(Icon::ListVideo).bare(),
+        ChannelsMessage::Exit => plain.bare(),
         _ => plain,
     };
     let tool = if control.primary { tool.lead() } else { tool };

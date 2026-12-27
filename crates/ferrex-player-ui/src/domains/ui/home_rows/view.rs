@@ -35,7 +35,7 @@ use ferrex_core::{
     },
     player_prelude::{ImageSize, MediaID, Priority},
 };
-use ferrex_player_kit::{action, attention, failed};
+use ferrex_player_kit::{Icon, action, attention, failed};
 use iced::{
     Element, Length,
     widget::{
@@ -234,6 +234,8 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         // for a button below the words.
         let retry = (display_state == HomeRowState::Unavailable).then(|| {
             action(kit, "Try again")
+                .bare()
+                .icon(Icon::RefreshCw)
                 .id(format!("home-row-retry:{}", section.row_key))
                 .on_press(retry.clone())
         });
@@ -298,7 +300,12 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
             "Home was not refreshed",
             "What you see may be out of date.",
         )
-        .action(action(kit, "Try again").id("home-refresh").on_press(retry))
+        .action(
+            action(kit, "Try again")
+                .bare()
+                .id("home-refresh")
+                .on_press(retry),
+        )
     });
     // The notice has its place without an error too, so that the rows keep how
     // far they were scrolled.
@@ -674,7 +681,7 @@ fn row_header<'a>(
         let message: UiMessage = LibraryUiMessage::HomeRows(message).into();
         let control = button(icon_text_with_size(symbol, sizes.scale(20.0)))
             .padding(sizes.scale(8.0))
-            .style(theme::Button::HeaderIcon.style())
+            .style(theme::Button::Icon.style())
             .on_press(message.clone());
         hint_tooltip(
             keyboard_action_with_id(

@@ -8,6 +8,7 @@ pub mod poster_reveal;
 use crate::{
     domains::ui::{
         messages::UiMessage,
+        views::components::primitives::ControlRole,
         widgets::{
             image_for,
             keyboard_action::{couch_action, couch_cover},
@@ -17,7 +18,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
-use ferrex_player_kit::{picture, tone};
+use ferrex_player_kit::picture;
 use iced::{
     Border, Color, Element, Length, Size,
     widget::{button, column, container, text},
@@ -195,7 +196,8 @@ pub fn action<'a>(
 }
 
 /// A temporarily unavailable button keeps its native dimensions, but loses
-/// both its pointer command and its keyboard binding.
+/// both its pointer command and its keyboard binding. At rest it is a bare
+/// word. A frame shows where the remote is.
 pub(super) fn action_slot<'a>(
     title: impl Into<String>,
     id: impl Into<iced::widget::Id>,
@@ -205,28 +207,28 @@ pub(super) fn action_slot<'a>(
     scale: f32,
 ) -> Element<'a, UiMessage> {
     let ink = if message.is_some() { PRIMARY } else { MUTED };
-    let control = button(label(title.into(), 22.0 * scale).color(ink))
+    let word = label(title.into(), 22.0 * scale)
+        .font(ControlRole::Quiet.font())
+        .color(ink);
+    let control = button(word)
         .padding([10.0 * scale, 16.0 * scale])
         .on_press_maybe(message.clone())
         .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered);
+            let answers = matches!(
+                status,
+                button::Status::Hovered | button::Status::Pressed
+            );
             button::Style {
                 text_color: PRIMARY,
-                background: Some(
-                    if selected || hovered {
-                        Color::from_rgb8(20, 35, 42)
-                    } else {
-                        tone::PANEL
-                    }
-                    .into(),
-                ),
+                background: (selected || answers)
+                    .then(|| Color::from_rgb8(20, 35, 42).into()),
                 border: Border {
                     color: if focused {
                         PRIMARY
                     } else if selected {
                         EDGE
                     } else {
-                        tone::SEAM_STRONG
+                        Color::TRANSPARENT
                     },
                     width: if focused { 3.0 * scale } else { scale },
                     ..Default::default()

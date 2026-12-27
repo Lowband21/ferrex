@@ -498,11 +498,11 @@ fn creation<'a>(
             available,
         ));
         if state.following_channel.is_some() {
-            choices = choices.push(c.action(
+            choices = choices.push(c.helper(
+                Icon::ArrowRight,
                 "Open Following",
                 Message::NewPreset(follow),
                 available,
-                false,
             ));
         }
     }

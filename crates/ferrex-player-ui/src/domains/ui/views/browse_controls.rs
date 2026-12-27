@@ -1,8 +1,10 @@
 //! Desktop Browse header. Query and Save owners retain authority.
 pub(crate) mod native;
 use super::{
-    components::primitives, header, library_filter_panel::FILTERS,
-    library_surface,
+    components::primitives,
+    header,
+    library_filter_panel::FILTERS,
+    library_surface::{self, ViewMode},
 };
 use crate::domains::ui::catalog;
 use crate::{
@@ -417,50 +419,25 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         scale,
         48.0 * scale,
     );
-    let layout = row([
-        super::library_surface::ViewMode::Wide,
-        super::library_surface::ViewMode::Posters,
+    let layout: [Element<'_, UiMessage>; 2] = [
+        (ViewMode::Wide, Icon::Rows2, "Wide", "browse-wide"),
+        (
+            ViewMode::Posters,
+            Icon::Columns2,
+            "Posters",
+            "browse-posters",
+        ),
     ]
-    .into_iter()
-    .map(|choice| {
+    .map(|(choice, sign, word, control)| {
+        let sign =
+            crate::common::ui_utils::icon_text_with_size(sign, 20.0 * scale);
         let label: Element<'_, UiMessage> = if compact {
-            crate::common::ui_utils::icon_text_with_size(
-                if choice == super::library_surface::ViewMode::Wide {
-                    Icon::Rows2
-                } else {
-                    Icon::Columns2
-                },
-                20.0 * scale,
-            )
-            .into()
+            sign.into()
         } else {
-            row![
-                crate::common::ui_utils::icon_text_with_size(
-                    if choice == super::library_surface::ViewMode::Wide {
-                        Icon::Rows2
-                    } else {
-                        Icon::Columns2
-                    },
-                    20.0 * scale
-                ),
-                text(if choice == super::library_surface::ViewMode::Wide {
-                    "Wide"
-                } else {
-                    "Posters"
-                })
-                .size(14.0 * scale),
-                if mode == choice {
-                    Element::from(crate::common::ui_utils::icon_text_with_size(
-                        Icon::Check,
-                        14.0 * scale,
-                    ))
-                } else {
-                    Element::from(Space::new().width(14.0 * scale))
-                }
-            ]
-            .spacing(8.0 * scale)
-            .align_y(iced::Alignment::Center)
-            .into()
+            row![sign, text(word).size(14.0 * scale)]
+                .spacing(8.0 * scale)
+                .align_y(iced::Alignment::Center)
+                .into()
         };
         let m: UiMessage = if mode == choice {
             UiMessage::NoOp
@@ -475,42 +452,31 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
             )
-            .width(if compact { 48.0 * scale } else { 144.0 * scale })
+            .width(if compact { 48.0 * scale } else { 120.0 * scale })
             .height(64.0 * scale)
             .padding([0, if compact { 0 } else { 16 }])
             .on_press(m.clone())
             .style(header::layout_style(mode == choice)),
             m,
             scale,
-            if choice == super::library_surface::ViewMode::Wide {
-                "browse-wide"
-            } else {
-                "browse-posters"
-            },
+            control,
         );
         primitives::hint_tooltip(
-            header::segment_frame(
-                b,
-                mode == choice,
-                false,
-                choice == super::library_surface::ViewMode::Posters,
-            ),
-            if choice == super::library_surface::ViewMode::Wide {
-                "Wide"
-            } else {
-                "Posters"
-            },
+            header::cell_frame(b, mode == choice, false),
+            word,
             tooltip::Position::Bottom,
             scale,
         )
         .into()
-    }));
-    let mut group = row![
-        library_picker(state, compact),
-        count_label(state, 14.0 * scale)
-    ];
-    if !destinations::awaiting_choice(state) {
-        group = group.push(layout);
+    });
+    let mut group = row![library_picker(state, compact)];
+    let count = count_label(state, 14.0 * scale);
+    if destinations::awaiting_choice(state) {
+        group = group.push(count);
+    } else {
+        // Its line parts the first of the two from the room before them.
+        group = group.push(header::cell_frame(count, false, false));
+        group = group.push(row(layout));
         if !catalog::visible(state) {
             group = group.push(save).push(sort).push(filter);
         }

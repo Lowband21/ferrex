@@ -5,9 +5,13 @@ use crate::{
             ChannelsMessage,
             authoring::personal::{self, Message, PresentationContext},
         },
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle, couch_helper,
+        },
         widgets::keyboard_action::couch_action_with_ring,
     },
 };
+use ferrex_player_kit::Icon;
 use iced::{
     Border, Element, Length,
     widget::{button, container},
@@ -36,6 +40,55 @@ pub(in crate::domains::ui) fn domain_action<'a>(
     selected: bool,
 ) -> Element<'a, DomainMessage> {
     retained_domain_action(c, id, label, action, selected, false)
+}
+
+/// One of several views or lists, of which one is shown. Only that one has a
+/// ground.
+pub(super) fn tab<'a>(
+    c: PresentationContext<'a>,
+    label: impl Into<String>,
+    action: Message,
+    shown: bool,
+) -> Element<'a, DomainMessage> {
+    if shown {
+        return self::action(c, label, action, true, true);
+    }
+    let id = personal::action_id(&action);
+    let action = message(action);
+    let sizes = &c.root.domains.ui.state.size_provider;
+    let look = ControlStyle::couch(sizes)
+        .button(ControlRole::Quiet, ControlState::default());
+    let control = button(c.label(label.into(), 24.0))
+        .on_press(action.clone())
+        .padding([c.scale(12.0), c.scale(18.0)])
+        .style(look);
+    reached(c, id, control, Some(action))
+}
+
+/// A command that only helps beside what the page shows, or stands in every
+/// row of a list.
+pub(super) fn helper<'a>(
+    c: PresentationContext<'a>,
+    sign: Icon,
+    label: impl Into<String>,
+    action: Message,
+    enabled: bool,
+) -> Element<'a, DomainMessage> {
+    let id = personal::action_id(&action);
+    domain_helper(c, id, sign, label, enabled.then(|| message(action)))
+}
+
+pub(super) fn domain_helper<'a>(
+    c: PresentationContext<'a>,
+    id: iced::widget::Id,
+    sign: Icon,
+    label: impl Into<String>,
+    action: Option<DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let sizes = &c.root.domains.ui.state.size_provider;
+    let control = couch_helper(sizes, sign, label.into(), c.reading(24.0))
+        .on_press_maybe(action.clone());
+    reached(c, id, control, action)
 }
 
 /// Keep a busy playback opener in the native focus tree. Its disabled button
@@ -78,16 +131,26 @@ pub(super) fn retained_domain_action<'a>(
             },
             ..Default::default()
         });
+    let kept = || retain_disabled_focus.then_some(DomainMessage::NoOp);
+    reached(c, id, control, action.or_else(kept))
+}
+
+/// Selection and remote focus are independent. The accent marks a selected
+/// tab or primary action. A high-contrast inset marks only the button that OK
+/// will activate, even on a previously selected row.
+fn reached<'a>(
+    c: PresentationContext<'a>,
+    id: iced::widget::Id,
+    control: button::Button<'a, DomainMessage>,
+    action: Option<DomainMessage>,
+) -> Element<'a, DomainMessage> {
     let control = container(control).id(id.clone()).width(Length::Shrink);
-    // Selection and remote focus are independent. The accent marks a
-    // selected tab or primary action. A high-contrast inset marks only the
-    // button that OK will activate, even on a previously selected row.
-    if let Some(action) =
-        action.or_else(|| retain_disabled_focus.then_some(DomainMessage::NoOp))
-    {
-        couch_action_with_ring(control, action, c.scale(1.5), id, p.ink)
-    } else {
-        control.into()
+    let ring = c.palette.ink;
+    match action {
+        Some(action) => {
+            couch_action_with_ring(control, action, c.scale(1.5), id, ring)
+        }
+        None => control.into(),
     }
 }
 
@@ -97,12 +160,12 @@ pub(super) fn errors<'a>(
 ) -> Element<'a, DomainMessage> {
     let mut content = iced::widget::column![].spacing(c.scale(12.0));
     if let Some(error) = &state.error {
-        content = content.push(c.label(error, 24.0)).push(action(
+        content = content.push(c.label(error, 24.0)).push(helper(
             c,
+            Icon::RefreshCw,
             "Reload",
             Message::Refresh,
             true,
-            false,
         ));
     }
     content.into()

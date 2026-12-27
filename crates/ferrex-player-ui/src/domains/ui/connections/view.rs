@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use ferrex_player_kit::{
-    Ink, Kit, attention, field, height, loading,
+    Ink, Kit, attention, field, height, loading, on_picture,
     paint::{Mark, Paint, Side},
     space, surface, tone, word,
 };
@@ -451,6 +451,15 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
 /// connection glyph part of the artwork and the entire front a direct target.
 pub(crate) fn detail_art(
     art: Element<'static, UiMessage>,
+    s: f32,
+) -> Element<'static, UiMessage> {
+    let sign = on_picture(&Kit::new(s), Icon::Waypoints, "Connections");
+    front(art, sign.whole().into())
+}
+
+/// The same on a television, where the glyph lies on a plate.
+pub(crate) fn couch_art(
+    art: Element<'static, UiMessage>,
     width: f32,
     height: f32,
     s: f32,
@@ -473,14 +482,18 @@ pub(crate) fn detail_art(
             ..Default::default()
         }
     });
-    let front = iced::widget::stack![
-        art,
-        container(badge)
-            .align_right(width)
-            .align_bottom(height)
-            .padding(7. * s),
-    ];
-    button(front)
+    let badge = container(badge)
+        .align_right(width)
+        .align_bottom(height)
+        .padding(7. * s);
+    front(art, badge.into())
+}
+
+fn front(
+    art: Element<'static, UiMessage>,
+    sign: Element<'static, UiMessage>,
+) -> Element<'static, UiMessage> {
+    button(iced::widget::stack![art, sign])
         .padding(0)
         .on_press(Message::Start.into())
         .style(|_, _| button::Style {

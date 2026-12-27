@@ -51,7 +51,7 @@ use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, attention, bar, empty, ends, failed, framed,
     height, icon, label, loading,
     paint::{Edges, Paint, Side},
-    press, prose, scroll, space, surface, toggle, tone,
+    press, prose, scroll, space, surface, tone,
 };
 use iced::{
     Alignment, Element, Length, Padding, Size,
@@ -314,6 +314,7 @@ impl<'a> Page<'a> {
                 let words = "Some titles have no picture or details";
                 attention(kit, words, error).action(
                     action(kit, "Try again")
+                        .bare()
                         .id("collection-retry-pictures")
                         .on_press(again.into()),
                 )
@@ -325,7 +326,7 @@ impl<'a> Page<'a> {
         };
         let titles = self.failure().filter(|_| listed());
         let titles = titles.map(|(words, why, again)| {
-            attention(kit, words, why).action(again)
+            attention(kit, words, why).action(again.bare())
         });
         Column::new()
             .push(pictures)
@@ -357,6 +358,7 @@ impl<'a> Page<'a> {
             }
         };
         let again = action(kit, name)
+            .bare()
             .id("collection-reload")
             .on_press(again.into());
         Some(attention(kit, words, why).action(again).into())
@@ -467,6 +469,8 @@ impl<'a> Page<'a> {
         let load = CollectionsMessage::LoadMoreItems(self.id());
         let load = more.then(|| {
             action(kit, "Load more titles")
+                .bare()
+                .icon(Icon::ArrowDown)
                 .id("collection-load-more")
                 .busy(busy)
                 .on_press_maybe((!busy).then(|| load.into()))
@@ -765,12 +769,19 @@ impl<'a> Page<'a> {
             selected: !on,
         };
         let command = toolbar::intent(self.id(), command);
-        let words = if on { "Selected" } else { "Select" };
+        let (sign, words) = if on {
+            (Icon::CircleCheck, "Selected")
+        } else {
+            (Icon::Circle, "Select")
+        };
         // Its word changes with every press, and another title takes its
         // place when the list scrolls.
-        toggle(kit, words, on, command)
+        action(kit, words)
+            .bare()
+            .icon(sign)
+            .on(on)
             .id(select_id(self.id(), &member.item_key))
-            .height(kit.px(height::CONTROL))
+            .on_press(command)
             .into()
     }
 

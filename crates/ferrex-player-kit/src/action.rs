@@ -23,6 +23,9 @@ pub enum Role {
     Plain,
     /// The one most people came for. A surface has at most one.
     Lead,
+    /// Helps beside what a page shows, or stands there many times. Only its
+    /// bright word says that it can be pressed.
+    Bare,
     /// Seldom needed. It shows no outline.
     Quiet,
     /// Stops or deletes something.
@@ -41,6 +44,7 @@ pub fn action<'a, Message: 'a>(
         icon: None,
         only_icon: false,
         role: Role::Plain,
+        on: false,
         on_press: None,
         id: None,
         busy: false,
@@ -60,6 +64,7 @@ pub struct Action<'a, Message> {
     icon: Option<Icon>,
     only_icon: bool,
     role: Role,
+    on: bool,
     on_press: Option<Message>,
     id: Option<Id>,
     busy: bool,
@@ -70,6 +75,12 @@ pub struct Action<'a, Message> {
 }
 
 crate::opaque_debug!(Action);
+
+/// The room in units on each side of its word.
+const SIDE: f32 = 16.0;
+
+/// The same without a ground, where more would look like a gap.
+const BARE_SIDE: f32 = 10.0;
 
 /// Where an action lies, which decides about its outline and height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +104,12 @@ impl<'a, Message> Action<'a, Message> {
     #[must_use]
     pub fn lead(self) -> Self {
         self.role(Role::Lead)
+    }
+
+    /// Leaves only its word, or its sign and its word.
+    #[must_use]
+    pub fn bare(self) -> Self {
+        self.role(Role::Bare)
     }
 
     /// Takes its outline away.
@@ -120,6 +137,13 @@ impl<'a, Message> Action<'a, Message> {
             icon: Some(icon),
             ..self
         }
+    }
+
+    /// Shows that what it switches is on, or that what it opens is open. Its
+    /// sign has the accent, or its word where it has no sign.
+    #[must_use]
+    pub fn on(self, on: bool) -> Self {
+        Self { on, ..self }
     }
 
     /// Shows only the sign. The word becomes a hint.
@@ -204,6 +228,15 @@ impl<'a, Message> Action<'a, Message> {
     pub(crate) fn is_lead(&self) -> bool {
         self.role == Role::Lead
     }
+
+    /// How far its word stands in from where it seems to begin.
+    pub(crate) fn inset(&self) -> f32 {
+        if self.role == Role::Bare {
+            BARE_SIDE
+        } else {
+            0.0
+        }
+    }
 }
 
 impl<'a, Message: Clone + 'static> Action<'a, Message> {
@@ -211,7 +244,11 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
         let kit = self.kit;
         let (role, busy) = (self.role, self.busy);
         let usable = !busy && !self.disabled;
-        let sign = self.icon.map(|sign| icon(&kit, sign));
+        let on = self.on && usable && self.on_press.is_some();
+        let sign = self.icon.map(|sign| {
+            let sign = icon(&kit, sign);
+            if on { sign.ink(Ink::Live) } else { sign }
+        });
         let content: Element<'a, Message> = if self.only_icon {
             Row::new().push(sign).into()
         } else {
@@ -226,6 +263,11 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
             } else {
                 word.medium()
             };
+            let word = if on && sign.is_none() {
+                word.ink(Ink::Live)
+            } else {
+                word
+            };
             Row::new()
                 .push(sign)
                 .push(word)
@@ -237,7 +279,8 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
             (true, _, Setting::Head) => space::TINY,
             (true, ..) => 9.0,
             (_, Role::Lead, Setting::Bar | Setting::Head) => 26.0,
-            _ => 16.0,
+            (_, Role::Bare, Setting::Alone) => BARE_SIDE,
+            _ => SIDE,
         };
         let least = match (self.only_icon, setting) {
             // A square where there is room. The sign stays whole without it.
@@ -301,7 +344,7 @@ fn paint(
     }
     let flat = matches!(setting, Setting::Bar | Setting::Head | Setting::Foot);
     let rest = match (setting, role) {
-        (Setting::Alone, Role::Quiet) => None,
+        (Setting::Alone, Role::Quiet) | (_, Role::Bare) => None,
         _ if flat => None,
         (Setting::WarmBar, _) => Some(tone::WARM_RAISED),
         _ => Some(tone::TRACK),
@@ -486,8 +529,19 @@ mod tests {
             Setting::Foot,
             Setting::WarmBar,
         ];
-        for role in [Role::Plain, Role::Lead, Role::Quiet, Role::Danger] {
+        let roles = [
+            Role::Plain,
+            Role::Lead,
+            Role::Bare,
+            Role::Quiet,
+            Role::Danger,
+        ];
+        for role in roles {
             for setting in settings {
+                let below = match setting {
+                    Setting::WarmBar => tone::WARM,
+                    _ => tone::PANEL,
+                };
                 for (hovered, pressed) in
                     [(false, false), (true, false), (true, true)]
                 {
@@ -497,7 +551,7 @@ mod tests {
                         disabled: false,
                     };
                     let paint = paint(&kit, role, setting, false, status);
-                    let fill = paint.fill.unwrap_or(tone::PANEL);
+                    let fill = paint.fill.unwrap_or(below);
                     let word = paint.text.unwrap_or(kit.ink(Ink::Text));
                     assert!(
                         word.relative_contrast(fill) >= 4.5,

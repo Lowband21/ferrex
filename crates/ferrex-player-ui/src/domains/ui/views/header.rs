@@ -399,7 +399,20 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         .height(height)
         .padding([0.0, width * 0.055])
         .clip(true)
-        .style(cell_style(selected, focused));
+        .style(move |theme, status| {
+            // The bar is ground enough for a cell that nothing marks.
+            let rests = !selected
+                && !focused
+                && !matches!(
+                    status,
+                    button::Status::Hovered | button::Status::Pressed
+                );
+            let cell = cell_style(selected, focused)(theme, status);
+            button::Style {
+                background: cell.background.filter(|_| !rests),
+                ..cell
+            }
+        });
         controls = controls.push(
             container(hint_tooltip(
                 segment_frame(button, selected, focused, false),
@@ -502,27 +515,28 @@ pub(super) fn cell_style(
         ..Default::default()
     }
 }
+
+/// One of two ways to show the same titles. It has no ground, because the line
+/// below already marks the choice.
 pub(super) fn layout_style(
     selected: bool,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_, status| button::Style {
-        background: Some(
-            if selected || status == button::Status::Pressed {
-                tone::PRESSED
-            } else if status == button::Status::Hovered {
-                tone::HOVER
+    move |_, status| {
+        let answers = match status {
+            button::Status::Hovered => Some(tone::HOVER),
+            button::Status::Pressed => Some(tone::PRESSED),
+            _ => None,
+        };
+        button::Style {
+            background: answers.filter(|_| !selected).map(Into::into),
+            text_color: if selected || answers.is_some() {
+                theme::MediaServerTheme::TEXT_PRIMARY
             } else {
-                tone::WELL
-            }
-            .into(),
-        ),
-        text_color: if selected {
-            theme::MediaServerTheme::TEXT_PRIMARY
-        } else {
-            theme::MediaServerTheme::TEXT_SECONDARY
-        },
-        border: iced::Border::default(),
-        ..Default::default()
+                theme::MediaServerTheme::TEXT_SECONDARY
+            },
+            border: iced::Border::default(),
+            ..Default::default()
+        }
     }
 }
 
@@ -534,7 +548,7 @@ pub(super) fn cell_frame<'a>(
     segment_frame(content, selected, focused, true)
 }
 
-/// Adjacent layout choices share one track rather than independent cell borders.
+/// The same for a cell that may go without the line after it.
 pub(super) fn segment_frame<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     selected: bool,
@@ -576,7 +590,7 @@ pub(super) fn segment_frame<'a>(
                     .height(Length::Fill)
                     .style(|_| container::Style {
                         border: iced::Border {
-                            color: theme::design_accent(),
+                            color: focus_on_slate(accent()),
                             width: 2.0,
                             radius: 0.0.into(),
                         },

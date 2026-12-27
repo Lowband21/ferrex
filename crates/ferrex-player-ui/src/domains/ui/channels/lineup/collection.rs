@@ -378,19 +378,19 @@ pub(crate) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
         body = body.push(c.muted("Loading collections…", 15.));
     } else if p.failed {
         body=body.push(c.muted("Couldn’t load collections. You can try again without losing the draft.",15.))
-            .push(control(c,"Try again",ChannelsMessage::Collection(Message::More(visit)),!s.busy,false));
+            .push(helper(c,Icon::RefreshCw,"Try again",ChannelsMessage::Collection(Message::More(visit)),!s.busy));
     } else if p.next.is_some() {
         if matches == 0 {
             body = body.push(
                 c.muted("No matches in the collections loaded so far.", 15.),
             );
         }
-        body = body.push(control(
+        body = body.push(helper(
             c,
+            Icon::ArrowDown,
             "Load more collections",
             ChannelsMessage::Collection(Message::More(visit)),
             !s.busy,
-            false,
         ));
     } else if matches == 0 {
         body=body.push(c.muted(if query.is_empty(){"No available collections yet. You can add individual titles or use filters."}else{"No matching collections. Try another name."},15.));

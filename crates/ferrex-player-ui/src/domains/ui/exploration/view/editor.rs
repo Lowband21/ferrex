@@ -101,7 +101,7 @@ pub(super) fn inline<'a>(
     let head = Row::new().push(name).push(note).spacing(kit.px(space::GAP));
     let ways = row![
         iced::widget::Space::new().width(Length::Fill),
-        form.leave.quiet(),
+        form.leave.bare(),
         form.send
     ]
     .spacing(kit.px(space::SMALL));
@@ -181,7 +181,8 @@ fn saving<'a>(
     if save.automatic {
         // Older drafts can have a schedule. The server takes none.
         let manual = Message::Automatic(false);
-        let manual = step(kit, "Switch to manual refresh", manual, usable);
+        let manual =
+            step(kit, "Switch to manual refresh", manual, usable).bare();
         let title = "This draft has a schedule";
         let words = "A collection is refreshed by hand.";
         lines.push(attention(kit, title, words).action(manual).into());

@@ -1,7 +1,13 @@
 //! Local editor state lives beside the finite draft. Confirmation never
 //! changes a channel, starts playback, or submits a save.
 use super::*;
-use crate::domains::ui::views::components::metadata::{fact, media_icon};
+use crate::domains::ui::{
+    views::components::{
+        metadata::{fact, media_icon},
+        primitives::couch_helper,
+    },
+    widgets::keyboard_action::keyboard_action_with_id,
+};
 use ferrex_player_kit::{Icon, action, dialog, dialog::Dialog, ends};
 use iced::widget::column;
 pub(super) mod changes;
@@ -646,21 +652,13 @@ fn desktop_tool(
     }
     let kit = c.root.domains.ui.state.size_provider.kit();
     let sign = match intent {
-        ChannelsMessage::Refresh => Icon::RefreshCw,
         ChannelsMessage::Programme(_) => Icon::Info,
-        ChannelsMessage::PersonalDirectory
-        | ChannelsMessage::Collection(collection::Message::Close(_)) => {
-            Icon::ArrowLeft
-        }
+        ChannelsMessage::PersonalDirectory => Icon::ArrowLeft,
         ChannelsMessage::New(_) => Icon::Plus,
-        ChannelsMessage::Collection(collection::Message::Undo(_))
-        | ChannelsMessage::UndoTail
-        | ChannelsMessage::Lineup(Action::RestoreSource) => Icon::Undo2,
+        ChannelsMessage::UndoTail => Icon::Undo2,
         ChannelsMessage::Collection(collection::Message::Use(..)) => {
             Icon::ChevronRight
         }
-        ChannelsMessage::Move(_, true) => Icon::ArrowUp,
-        ChannelsMessage::Move(_, false) => Icon::ArrowDown,
         ChannelsMessage::TailMove(..) => match title {
             "Up" => Icon::ArrowUp,
             "Down" => Icon::ArrowDown,
@@ -668,7 +666,7 @@ fn desktop_tool(
             "To end" => Icon::ArrowDownToLine,
             _ => return None,
         },
-        ChannelsMessage::Remove(_) | ChannelsMessage::TailRemove(_) => Icon::X,
+        ChannelsMessage::TailRemove(_) => Icon::X,
         ChannelsMessage::EditTail => Icon::Pencil,
         ChannelsMessage::TailDiscardPrompt(true) => Icon::Trash2,
         ChannelsMessage::ReviewTail | ChannelsMessage::ApplyTail => {
@@ -693,43 +691,35 @@ fn desktop_tool(
         }
         ChannelsMessage::Add(_) => Icon::Plus,
         ChannelsMessage::Search => Icon::Search,
-        _ => return None,
+        _ => tool_sign(intent)?,
     };
     Some(action(&kit, title.to_owned()).only_icon(sign).quiet())
 }
 
-pub(super) fn control<'a>(
-    c: authoring::personal::PresentationContext<'a>,
-    title: impl Into<String>,
+/// The sign of a command that helps beside a lineup, or stands in every row of
+/// one. It has no ground, and the TV interface shows its word as well.
+fn tool_sign(intent: &ChannelsMessage) -> Option<Icon> {
+    Some(match intent {
+        ChannelsMessage::Refresh => Icon::RefreshCw,
+        ChannelsMessage::Collection(collection::Message::Close(_)) => {
+            Icon::ArrowLeft
+        }
+        ChannelsMessage::Collection(collection::Message::Undo(_))
+        | ChannelsMessage::Lineup(Action::RestoreSource) => Icon::Undo2,
+        ChannelsMessage::Move(_, true) => Icon::ArrowUp,
+        ChannelsMessage::Move(_, false) => Icon::ArrowDown,
+        ChannelsMessage::Remove(_) => Icon::X,
+        _ => return None,
+    })
+}
+
+/// The ID of a control, and what it sends. A change of the session only counts
+/// for the draft that it was made in.
+fn addressed(
+    c: Context<'_>,
+    title: &str,
     intent: ChannelsMessage,
-    enabled: bool,
-    primary: bool,
-) -> Element<'a, UiMessage> {
-    use crate::domains::ui::{
-        theme,
-        views::components::primitives::ControlRole,
-        widgets::keyboard_action::{
-            couch_action_with_ring, keyboard_action_with_id,
-        },
-    };
-    let chosen = primary
-        && matches!(
-            intent,
-            ChannelsMessage::Library(_)
-                | ChannelsMessage::AllLibraries(_)
-                | ChannelsMessage::Manual(_)
-        );
-    let (style, role) = if chosen {
-        (theme::Button::Chosen, ControlRole::Secondary)
-    } else if !enabled {
-        (theme::Button::Disabled, ControlRole::Secondary)
-    } else if primary {
-        (theme::Button::Primary, ControlRole::Primary)
-    } else {
-        (theme::Button::Secondary, ControlRole::Secondary)
-    };
-    let style = style.style();
-    let title = title.into();
+) -> (iced::widget::Id, UiMessage) {
     let key = match &intent {
         ChannelsMessage::LineupEditor(tv::Message::Open(field)) => {
             format!("field:{field:?}")
@@ -761,9 +751,6 @@ pub(super) fn control<'a>(
         ChannelsMessage::Library(id) => format!("library:{id:?}"),
         _ => title.to_owned(),
     };
-    // Resolve the appearance here, then bind it to the same version of
-    // the draft as a labeled control before exposing the action.
-    let tool = desktop_tool(c, &title, &intent);
     let intent = match c.root.domains.ui.state.channels.upcoming.as_ref() {
         Some(draft)
             if matches!(
@@ -791,10 +778,77 @@ pub(super) fn control<'a>(
     } else {
         intent.into()
     };
-    let id = iced::widget::Id::from(format!("lineup:{key}"));
-    if let Some(tool) = tool {
+    (iced::widget::Id::from(format!("lineup:{key}")), event)
+}
+
+/// A command without a ground that keeps its word on the desktop too.
+fn helper<'a>(
+    c: Context<'a>,
+    sign: Icon,
+    title: impl Into<String>,
+    intent: ChannelsMessage,
+    enabled: bool,
+) -> Element<'a, UiMessage> {
+    let sizes = &c.root.domains.ui.state.size_provider;
+    let title = title.into();
+    let (id, event) = addressed(c, &title, intent);
+    let press = enabled.then(|| event.clone());
+    if c.root.interface_mode.is_tenfoot() {
+        let size = if c.tv_editor() { 21.0 } else { 15.0 };
+        let control = couch_helper(sizes, sign, title, size)
+            .padding([c.scale(9.), c.scale(12.)])
+            .on_press_maybe(press);
+        return if enabled {
+            keyboard_action_with_id(control, event, sizes.scale, id)
+        } else {
+            control.into()
+        };
+    }
+    action(&sizes.kit(), title)
+        .bare()
+        .icon(sign)
+        .id(id)
+        .on_press_maybe(press)
+        .into()
+}
+
+pub(super) fn control<'a>(
+    c: authoring::personal::PresentationContext<'a>,
+    title: impl Into<String>,
+    intent: ChannelsMessage,
+    enabled: bool,
+    primary: bool,
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::{
+        theme, views::components::primitives::ControlRole,
+        widgets::keyboard_action::couch_action_with_ring,
+    };
+    let title = title.into();
+    if let Some(tool) = desktop_tool(c, &title, &intent) {
+        let (id, event) = addressed(c, &title, intent);
         return tool.id(id).on_press_maybe(enabled.then_some(event)).into();
     }
+    if let Some(sign) = tool_sign(&intent) {
+        return helper(c, sign, title, intent, enabled);
+    }
+    let chosen = primary
+        && matches!(
+            intent,
+            ChannelsMessage::Library(_)
+                | ChannelsMessage::AllLibraries(_)
+                | ChannelsMessage::Manual(_)
+        );
+    let (style, role) = if chosen {
+        (theme::Button::Chosen, ControlRole::Secondary)
+    } else if !enabled {
+        (theme::Button::Disabled, ControlRole::Secondary)
+    } else if primary {
+        (theme::Button::Primary, ControlRole::Primary)
+    } else {
+        (theme::Button::Secondary, ControlRole::Secondary)
+    };
+    let style = style.style();
+    let (id, event) = addressed(c, &title, intent);
     let b = button(
         text(title)
             .size(

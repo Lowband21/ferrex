@@ -200,6 +200,8 @@ fn session<'a>(
         .push(label(kit, device).strong().fill())
         .push(label(kit, detail).size(Type::Small).ink(Ink::Dim).fill());
     let out = action(kit, "Sign out")
+        .bare()
+        .icon(Icon::LogOut)
         .id(format!("settings-session:{id}"))
         .on_press_maybe(
             may.then(|| account(Message::Ask(Do::RevokeSession(id)))),

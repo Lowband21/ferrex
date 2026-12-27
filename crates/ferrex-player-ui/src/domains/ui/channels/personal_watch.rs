@@ -3,6 +3,7 @@
 //! navigate or play. A title's own page has the watch bar instead.
 use super::{Message, PersonalState, model::*, visual::Context};
 use ferrex_model::MediaID;
+use ferrex_player_kit::Icon;
 use iced::{
     Element,
     widget::{column, row},
@@ -15,11 +16,11 @@ pub(super) fn controls(
 ) -> Element<'static, Message> {
     let mut content = column![].spacing(c.scale(10.0));
     if let Some(error) = &state.watch_error {
-        content = content.push(c.muted(error.clone(), 15.0)).push(c.action(
+        content = content.push(c.muted(error.clone(), 15.0)).push(c.helper(
+            Icon::RefreshCw,
             "Reload watch record",
             Message::RefreshWatch(media),
             true,
-            false,
         ));
     }
     let Some(item) = state.global.get(&media) else {
@@ -75,11 +76,11 @@ pub(super) fn controls(
             .as_ref()
             .is_some_and(|limits| limits.manual_watch && limits.undo)
     {
-        content = content.push(c.action(
+        content = content.push(c.helper(
+            Icon::Undo2,
             "Undo last action",
             Message::Undo(media),
             can_start,
-            false,
         ));
     }
     if let Some(attempt) = pending {
@@ -106,11 +107,11 @@ pub(super) fn controls(
             }
         }
         if rejected {
-            content = content.push(c.action(
+            content = content.push(c.helper(
+                Icon::RefreshCw,
                 "Reload watch record",
                 Message::RefreshWatch(media),
                 true,
-                false,
             ));
         }
     }

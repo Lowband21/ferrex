@@ -234,6 +234,7 @@ fn buttons(kit: &Kit) -> Element<'_, Message> {
         line(vec![
             plain("Check again").lead().id("lead").into(),
             plain("Change folder").id("plain").into(),
+            plain("Look again").bare().id("bare").into(),
             plain("Not now").quiet().id("quiet").into(),
             plain("Stop scan").danger().id("danger").into(),
         ]),

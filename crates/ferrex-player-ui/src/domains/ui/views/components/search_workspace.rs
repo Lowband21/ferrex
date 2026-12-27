@@ -463,6 +463,7 @@ fn problem<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
     };
     let again = again.map(|again| {
         action(kit, "Try again")
+            .bare()
             .id("search-retry-action")
             .on_press(again)
     });
@@ -657,6 +658,8 @@ fn outdated<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
     let builds = !search.is_discovering && draft.can_start();
     let builds = builds.then_some(Message::Search(SearchMessage::Discover));
     let again = action(kit, "Rebuild draft")
+        .bare()
+        .icon(Icon::RefreshCw)
         .id("search-rerun-discovery")
         .on_press_maybe(builds);
     let line = row![prose(kit, notice, Type::Body, Ink::Soft), again]
@@ -824,14 +827,16 @@ fn rest<'a>(state: &'a State, kit: &Kit) -> Vec<Element<'a, Message>> {
     let search = &state.domains.search.state;
     let mut lines = Vec::new();
     if search.next_cursor.is_some() {
-        let word = if search.is_searching {
-            "Loading…"
+        let (sign, word) = if search.is_searching {
+            (Icon::ArrowDown, "Loading…")
         } else if search.lacks_page() {
-            "Retry more titles"
+            (Icon::RefreshCw, "Retry more titles")
         } else {
-            "Load more titles"
+            (Icon::ArrowDown, "Load more titles")
         };
         let more = action(kit, word)
+            .bare()
+            .icon(sign)
             .id("search-load-more")
             .busy(search.is_searching)
             .on_press(Message::Search(SearchMessage::LoadMore));

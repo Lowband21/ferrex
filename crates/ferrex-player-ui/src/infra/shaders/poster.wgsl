@@ -230,29 +230,34 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return output;
 }
 
-// The side of the play button in the middle, as a share of the poster's height.
-// program.rs takes presses in the same square.
+// The side of the square in the middle that plays a title, as a share of the
+// poster's height. program.rs takes presses in the same square.
 const PLAY_BUTTON_SIDE: f32 = 0.16;
+// The triangle in it, as half of one of its sides.
+const PLAY_SIGN: f32 = 0.047;
 // The two signs that turn a poster to the menu on its back, as shares of its
-// width and height, and how far each of them reaches. program.rs takes presses
-// in the same squares.
+// width and height, and how far around each of them a press counts. program.rs
+// takes presses in the same squares.
 const CONNECTIONS_SIGN: vec2<f32> = vec2<f32>(0.85, 0.15);
 const MENU_SIGN: vec2<f32> = vec2<f32>(0.85, 0.85);
 const SIGN_REACH: vec2<f32> = vec2<f32>(0.09, 0.06);
 // The copper of a leading action, in linear light like the colors below.
 const PLAY_LEAD: vec3<f32> = vec3<f32>(0.4735, 0.1946, 0.0865);
-// A square control is dark like the canvas, with a light line around it.
-const CONTROL_REST: vec4<f32> = vec4<f32>(0.0030, 0.0056, 0.0086, 0.82);
-const CONTROL_LINE: vec4<f32> = vec4<f32>(1.0, 1.0, 1.0, 0.5);
-// The same control under the pointer.
-const CONTROL_HOVER: vec3<f32> = vec3<f32>(0.0110, 0.0262, 0.0369);
+// How strong the shadow behind a sign is. The signs have no plate, and this
+// keeps them readable on a white cover. The colors that they turn to under the
+// pointer are darker than white and need more of it.
+const SHADE: f32 = 0.65;
+const SHADE_POINTED: f32 = 0.95;
 
-// A square control over the picture, with a line of one pixel around it.
-// `edge` is the distance to its edge and negative inside.
-fn control_over_art(edge: f32, fill: vec4<f32>, line: vec4<f32>) -> vec4<f32> {
-    let px = edge / max(1e-5, fwidth(edge));
-    let color = mix(fill, line, clamp(1.5 + px, 0.0, 1.0));
-    return vec4<f32>(color.rgb, color.a * clamp(0.5 - px, 0.0, 1.0));
+// A sign over the picture, premultiplied. Its shadow follows the sign: it is
+// as strong as `shade` right beside it and fades ever more slowly, so that
+// nobody sees where it ends. `dist` is the distance to the sign and `px` the
+// size of a pixel, both as shares of the poster's height.
+fn sign_over_art(dist: f32, ink: vec3<f32>, shade: f32, px: f32) -> vec4<f32> {
+    let left = 1.0 - clamp((dist - 0.006) / 0.08, 0.0, 1.0);
+    let dark = shade * left * left;
+    let shape = 1.0 - smoothstep(-0.6 * px, 0.6 * px, dist);
+    return over(vec4<f32>(ink * shape, shape), vec4<f32>(vec3<f32>(0.0), dark));
 }
 
 // The accent for a thin line or a sign over a picture. A dark accent is drawn
@@ -263,71 +268,39 @@ fn accent_over_art(accent: vec3<f32>) -> vec3<f32> {
     return mix(accent, vec3<f32>(1.0), lift);
 }
 
-// Render overlay buttons with hover states
-fn render_overlay_buttons(tex_coord: vec2<f32>, hover_dist: f32, mouse_pos: vec2<f32>, signs: bool, theme_color: vec3<f32>, progress_color: vec3<f32>, aspect_ratio: f32) -> vec4<f32> {
-    // Only render inside poster bounds
-    if hover_dist >= 0.0 {
-        return vec4<f32>(0.0);
-    }
+// The signs over a poster under the pointer, premultiplied. Without a pointer
+// it is at (-1, -1), away from all of them.
+fn signs_over_art(pos: vec2<f32>, mouse_pos: vec2<f32>, corners: bool, progress_color: vec3<f32>, aspect_ratio: f32, px: f32) -> vec4<f32> {
+    // A sign keeps its shape on a poster of any shape.
+    let shape = vec2<f32>(aspect_ratio, 1.0);
+    let white = vec3<f32>(1.0);
 
-    // Check if mouse is valid (not -1, -1)
-    let has_mouse = mouse_pos.x >= 0.0 && mouse_pos.y >= 0.0;
-
-    var button_color = vec4<f32>(0.0);
-
-    // Center play button. Playing is the leading action, so the button turns
-    // to copper under the pointer.
-    let center = vec2<f32>(0.5, 0.5);
-    let play_edge = square_button_sdf_aspect(tex_coord, center, PLAY_BUTTON_SIDE, 0.0, aspect_ratio);
-    let play_hover = has_mouse && square_button_sdf_aspect(mouse_pos, center, PLAY_BUTTON_SIDE, 0.0, aspect_ratio) < 0.0;
-    let play_lead = vec4<f32>(PLAY_LEAD, 1.0);
-    let play = control_over_art(
-        play_edge,
-        select(CONTROL_REST, play_lead, play_hover),
-        select(CONTROL_LINE, play_lead, play_hover),
+    // Playing is the leading action, so its sign turns to copper.
+    let middle = vec2<f32>(0.5);
+    let plays = all(abs((mouse_pos - middle) * shape) < vec2<f32>(0.5 * PLAY_BUTTON_SIDE));
+    let play = sign_over_art(
+        play_distance((pos - middle) * shape, PLAY_SIGN),
+        select(white, PLAY_LEAD, plays),
+        select(SHADE, SHADE_POINTED, plays),
+        px,
     );
-
-    if play.a > 0.0 {
-        button_color = play;
-
-        // The sign keeps its shape on a poster of any shape.
-        let icon_pos = (tex_coord - center) * vec2<f32>(aspect_ratio, 1.0);
-        let icon_dist = play_icon_sdf(icon_pos, vec2<f32>(0.0), PLAY_BUTTON_SIDE * 0.42);
-        let icon_aa = max(1e-5, fwidth(icon_dist) * 0.5);
-        let icon_color = select(
-            vec4<f32>(1.0, 1.0, 1.0, 1.0), // White when not hovered
-            vec4<f32>(CONTROL_REST.rgb, 1.0), // Dark on copper
-            play_hover
-        );
-        let icon_alpha = 1.0 - smoothstep(-icon_aa, icon_aa, icon_dist);
-        button_color = mix(button_color, icon_color, icon_alpha);
+    if !corners {
+        return play;
     }
 
-    if signs {
-        // One is in the upper corner on the right, one in the lower.
-        let upper = tex_coord.y < 0.5;
-        let center = select(MENU_SIGN, CONNECTIONS_SIGN, upper);
-        let shape = vec2<f32>(aspect_ratio, 1.0);
-        let delta = (tex_coord - center) * shape;
-        let beyond = abs(delta) - SIGN_REACH * shape;
-        let highlight = all(abs(mouse_pos - center) <= SIGN_REACH);
-        let accent = vec4<f32>(accent_over_art(progress_color), 1.0);
-        let control = control_over_art(
-            max(beyond.x, beyond.y),
-            select(CONTROL_REST, vec4<f32>(CONTROL_HOVER, 1.0), highlight),
-            select(CONTROL_LINE, accent, highlight),
-        );
-        if control.a > 0.0 {
-            // A sign keeps its shape on a poster of any shape.
-            let place = delta / 0.032;
-            let glyph = select(dots_distance(place), connections_path_distance(place), upper);
-            let soft = 0.6 * fwidth(glyph);
-            let ink = 1.0 - smoothstep(-soft, soft + 0.001, glyph);
-            button_color = mix(control, select(vec4<f32>(1.0), accent, upper), ink);
-        }
-    }
-
-    return button_color;
+    // One is in the upper corner on the right, one in the lower.
+    let upper = pos.y < 0.5;
+    let center = select(MENU_SIGN, CONNECTIONS_SIGN, upper);
+    let turns = all(abs(mouse_pos - center) <= SIGN_REACH);
+    let size = 0.032;
+    let place = (pos - center) * shape / size;
+    let corner = sign_over_art(
+        select(dots_distance(place), connections_path_distance(place), upper) * size,
+        select(white, accent_over_art(progress_color), turns),
+        select(SHADE, SHADE_POINTED, turns),
+        px,
+    );
+    return over(corner, play);
 }
 
 @fragment
@@ -387,6 +360,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let grad = vec2<f32>(dpdx(dist), dpdy(dist));
     let aa = max(1e-3, length(grad));
     let coverage = 1.0 - smoothstep(0.0, aa, dist);
+    let px = max(1e-5, fwidth(input.local_pos.y));
 
     // FAST PATH: Skip expensive calculations for non-hovered, non-animating posters
     // But still render progress indicators and borders
@@ -510,23 +484,17 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Render overlay when hovered and animation complete
     if show_overlay > 0.5 {
-        let hover_dist = dist;
-
         // Dark tinted background (only inside poster bounds); preserve alpha
-        if hover_dist < 0.0 {
+        if dist < 0.0 {
             let overlay_alpha = 0.5;
             let darken_factor = 1.0 - overlay_alpha;
             final_color.r *= darken_factor;
             final_color.g *= darken_factor;
             final_color.b *= darken_factor;
             // final_color.a unchanged
-        }
 
-        // Overlay buttons composed in pre-multiplied space
-        let button_color = render_overlay_buttons(input.local_pos, hover_dist, input.cursor_hint.xy, input.cursor_hint.z > 0.5, input.theme_color, input.progress_color, input.aspect_ratio);
-        if button_color.a > 0.0 {
-            let button_pm = to_premul(button_color);
-            final_color = over(button_pm, final_color);
+            let signs = signs_over_art(input.local_pos, input.cursor_hint.xy, input.cursor_hint.z > 0.5, input.progress_color, input.aspect_ratio, px);
+            final_color = over(signs, final_color);
         }
     }
 
