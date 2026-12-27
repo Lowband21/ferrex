@@ -8,6 +8,11 @@
 pub const MENU_AUTO_CLOSE_MS: u64 = 1000;
 pub const MENU_KEEPALIVE_MS: u64 = 1200;
 
+/// How far apart the two presses of a double click can be. The second one on a
+/// sign finds a turned poster, and must not use what lies in that place now.
+pub const DOUBLE_CLICK: std::time::Duration =
+    std::time::Duration::from_millis(500);
+
 /// Horizontal padding from poster edges (normalized 0-1).
 /// Set to 0.0 for full-width buttons.
 pub const BUTTON_X_PADDING: f32 = 0.0;

@@ -277,6 +277,7 @@ pub fn poster_menu_update(
             if entry.target_face == PosterFace::Front {
                 entry.mark_begin(now);
                 entry.mark_end(now);
+                entry.opened_at = Some(now);
             }
             let unavailable =
                 ui_state.home_rows.actions.unavailable(&instance_key);

@@ -82,7 +82,9 @@ pub(crate) fn turnable_wide<'a>(
             },
             widgets::{image_for, keyboard_action::media_action},
         },
-        infra::shader_widgets::poster::PosterFace,
+        infra::{
+            constants::menu::DOUBLE_CLICK, shader_widgets::poster::PosterFace,
+        },
     };
     use ferrex_core::player_prelude::ImageSize;
     use iced::widget::{mouse_area, text, tooltip};
@@ -155,6 +157,12 @@ pub(crate) fn turnable_wide<'a>(
         )
     };
     let action = UiMessage::PosterMenu(action);
+    // The cross lies where the sign was. The second press of a double click
+    // must not close what the first one opened.
+    let opened = open
+        .then(|| ui.poster_menu_states.get(&key)?.opened_at)
+        .flatten();
+    let pressed = action.clone();
     let sign = icon_text_with_size(icon, 18. * scale).color(color);
     let corner = button(container(sign).center(44. * scale))
         .padding(0)
@@ -162,7 +170,10 @@ pub(crate) fn turnable_wide<'a>(
             ControlStyle::desktop(sizes)
                 .button(ControlRole::Secondary, Default::default()),
         )
-        .on_press(action.clone());
+        .on_press_with(move || match opened {
+            Some(at) if at.elapsed() < DOUBLE_CLICK => UiMessage::NoOp,
+            _ => pressed.clone(),
+        });
     let action = media_action(
         corner,
         action,

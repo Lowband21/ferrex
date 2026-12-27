@@ -3,8 +3,11 @@ use crate::{
         menu::{MenuAppearance, MenuButton, PosterMenuMessage},
         messages::UiMessage,
     },
-    infra::constants::layout::poster::{
-        CONNECTIONS_SIGN, MENU_SIGN, PLAY_BUTTON_SIDE, SIGN_REACH,
+    infra::constants::{
+        layout::poster::{
+            CONNECTIONS_SIGN, MENU_SIGN, PLAY_BUTTON_SIDE, SIGN_REACH,
+        },
+        menu::DOUBLE_CLICK,
     },
     infra::shader_widgets::poster::{
         PosterFace, PosterInstanceKey,
@@ -253,6 +256,13 @@ impl Program<UiMessage> for PosterProgram {
                     }) else {
                         return self.close();
                     };
+                    if self.face == PosterFace::Back
+                        && state
+                            .turned_at
+                            .is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
+                    {
+                        return Some(iced::widget::Action::capture());
+                    }
                     if !self.menu.controller {
                         state.pressed_action = self.hit(normalized);
                     }
@@ -362,6 +372,7 @@ impl Program<UiMessage> for PosterProgram {
                                 }
                                 _ => PosterMenuMessage::Open(key),
                             };
+                            state.turned_at = Some(Instant::now());
                             return Some(iced::widget::Action::publish(
                                 UiMessage::PosterMenu(turn),
                             ));
@@ -514,15 +525,26 @@ mod tests {
         release: Point,
     ) -> Option<UiMessage> {
         let mut state = PosterState::default();
+        click_again(program, &mut state, bounds, press, release)
+    }
+
+    /// A click on a poster that remembers the ones before it.
+    fn click_again(
+        program: &PosterProgram,
+        state: &mut PosterState,
+        bounds: Rectangle,
+        press: Point,
+        release: Point,
+    ) -> Option<UiMessage> {
         program.update(
-            &mut state,
+            state,
             &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
             bounds,
             mouse::Cursor::Available(press),
         );
         program
             .update(
-                &mut state,
+                state,
                 &Event::Mouse(mouse::Event::ButtonReleased(
                     mouse::Button::Left,
                 )),
@@ -648,6 +670,36 @@ mod tests {
                 program.is_hovered = false;
                 assert!(turned(&program, inside).is_none());
             }
+        }
+    }
+
+    #[test]
+    fn a_double_click_on_a_sign_does_nothing_but_turn_the_poster() {
+        let (mut program, bounds, _) = fixture(1.0);
+        program.is_hovered = true;
+        program.menu.connections_hint = true;
+        let (origin, size) =
+            poster_position_and_size(&bounds, program.bounds.as_ref());
+        for [x, y] in [CONNECTIONS_SIGN, MENU_SIGN] {
+            let at =
+                Point::new(origin[0] + size[0] * x, origin[1] + size[1] * y);
+            let mut state = PosterState::default();
+            program.face = PosterFace::Front;
+            let first = click_again(&program, &mut state, bounds, at, at);
+            assert!(first.is_some());
+            // The menu lies there by the time of the second click.
+            program.face = PosterFace::Back;
+            let second = click_again(&program, &mut state, bounds, at, at);
+            assert!(second.is_none());
+            // Later on a click means the row that can be seen.
+            state.turned_at = Instant::now().checked_sub(DOUBLE_CLICK);
+            let later = click_again(&program, &mut state, bounds, at, at);
+            assert!(matches!(
+                later,
+                Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(
+                    ..
+                )))
+            ));
         }
     }
 

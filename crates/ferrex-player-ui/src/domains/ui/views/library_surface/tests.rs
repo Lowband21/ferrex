@@ -83,6 +83,50 @@ async fn signed_in() -> crate::state::State {
 }
 
 #[tokio::test]
+async fn a_double_click_on_the_sign_of_a_wide_card_leaves_it_open() {
+    use crate::{
+        domains::ui::{
+            menu::{PosterMenuMessage, poster_menu_update},
+            messages::UiMessage,
+        },
+        infra::{
+            constants::menu::DOUBLE_CLICK,
+            shader_widgets::poster::PosterInstanceKey,
+        },
+    };
+    let mut state = signed_in().await;
+    let key = PosterInstanceKey::standalone(uuid::Uuid::from_u128(1));
+    let closes = |state: &crate::state::State| {
+        let front = iced::widget::Space::new().width(420.0).height(260.0);
+        let card = view::turnable_wide(
+            state,
+            front.into(),
+            key.clone(),
+            None,
+            SurfaceGeometry::new(ViewMode::Wide, 420.0, 1.0, 0.0, 0.0),
+        );
+        let mut ui = iced_test::Simulator::new(card);
+        ui.click(iced_test::selector::id(format!("wide-turn:{key:?}")))
+            .unwrap();
+        ui.into_messages().any(|message| {
+            matches!(
+                message,
+                UiMessage::PosterMenu(PosterMenuMessage::Close(_))
+            )
+        })
+    };
+    drop(poster_menu_update(
+        &mut state,
+        PosterMenuMessage::ShowConnections(key.clone()),
+    ));
+    assert!(!closes(&state));
+    let menu = state.domains.ui.state.poster_menu_states.get_mut(&key);
+    menu.unwrap().opened_at =
+        std::time::Instant::now().checked_sub(DOUBLE_CLICK);
+    assert!(closes(&state));
+}
+
+#[tokio::test]
 async fn collection_child_keeps_browse_scope_query_and_occurrence_anchor() {
     use crate::domains::ui::{
         shell_ui::{Destination, Scope, UiShellMessage, update_shell_ui},

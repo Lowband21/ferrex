@@ -1,5 +1,6 @@
 use crate::domains::ui::views::virtual_carousel::types::CarouselKey;
 use iced::Point;
+use std::time::Instant;
 use uuid::Uuid;
 
 /// Uniquely identifies a poster widget instance in the UI.
@@ -53,6 +54,8 @@ pub struct PosterState {
     pub pressed_inside: bool,
     /// A drag across two menu rows must not trigger the release target.
     pub(crate) pressed_action: Option<crate::domains::ui::menu::MenuButton>,
+    /// When a press on a sign turned the poster to its back.
+    pub(crate) turned_at: Option<Instant>,
     /// Whether the right button was pressed inside this widget
     pub right_pressed_inside: bool,
 }
