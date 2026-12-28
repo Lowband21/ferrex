@@ -10,7 +10,7 @@ use crate::{
         media::selectors,
         ui::{
             messages::UiMessage,
-            playback_ui::PlaybackMessage,
+            playback_ui::{PlaybackMessage, trailers},
             shell_ui::UiShellMessage,
             types::ViewState,
             views::detail::page::{self, DetailSite, PersonalWatch, Targets},
@@ -18,9 +18,12 @@ use crate::{
     },
     state::State,
 };
-use ferrex_core::player_prelude::{
-    EpisodeID, EpisodeReference, Media, MediaID, MediaIDLike, MovieLike,
-    SeasonID, SeriesID, SeriesLike,
+use ferrex_core::{
+    api::types::trailers::Trailer,
+    player_prelude::{
+        EpisodeID, EpisodeReference, Media, MediaID, MediaIDLike, MovieLike,
+        SeasonID, SeriesID, SeriesLike,
+    },
 };
 use ferrex_presentation::{
     Availability,
@@ -60,16 +63,26 @@ pub(super) enum Art {
     None,
 }
 
+/// What a control is to the bar that every client shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Shared(BarControl),
+    // The local Story alternative shares the primary controller action
+    // but has no separate cross-platform watch-bar control.
+    CatchUp,
+    Trailer,
+}
+
 /// One control, and what pressing it does.
 #[derive(Debug, Clone)]
 pub(super) struct Control {
-    // The local Story alternative shares the primary controller action
-    // but has no separate cross-platform watch-bar control.
-    control: Option<BarControl>,
+    kind: Kind,
     pub(super) label: String,
     /// Why it cannot be used.
     pub(super) reason: Option<String>,
     pub(super) press: Option<DomainMessage>,
+    /// Several of its kind. Pressing it lists them in a panel.
+    pub(super) list: Vec<Control>,
     /// The Rust action it shows, stepped as Activate when pressed (I2).
     pub(super) source: Option<(DetailSite, DetailActionKind)>,
 }
@@ -82,20 +95,30 @@ impl Control {
         reason: Option<String>,
     ) -> Self {
         Self {
-            control: Some(control),
+            kind: Kind::Shared(control),
             label: label.into(),
             reason,
             press,
+            list: Vec::new(),
             source: None,
         }
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.press.is_some()
+        self.press.is_some() || !self.list.is_empty()
     }
 
-    pub(super) fn catch_up(&self) -> bool {
-        self.control.is_none()
+    fn catch_up(&self) -> bool {
+        self.kind == Kind::CatchUp
+    }
+
+    /// Its sign. The shared bar has none for what only this app offers.
+    pub(super) fn icon(&self, shared: BarIcon) -> Icon {
+        match self.kind {
+            Kind::Shared(_) => page::bar_icon(shared),
+            Kind::CatchUp => Icon::History,
+            Kind::Trailer => Icon::Clapperboard,
+        }
     }
 }
 
@@ -107,20 +130,27 @@ pub(super) struct Bar {
 }
 
 impl Bar {
-    fn new(mut controls: Vec<Control>, scope: BarScope) -> Self {
-        let story = controls
-            .iter()
-            .position(Control::catch_up)
-            .map(|index| controls.remove(index));
+    fn new(controls: Vec<Control>, scope: BarScope) -> Self {
+        // What the shared bar does not know goes last and is placed here.
+        let (mut controls, own): (Vec<_>, Vec<_>) = controls
+            .into_iter()
+            .partition(|control| matches!(control.kind, Kind::Shared(_)));
         let kinds = controls
             .iter()
-            .filter_map(|c| c.control)
+            .filter_map(|control| match control.kind {
+                Kind::Shared(kind) => Some(kind),
+                _ => None,
+            })
             .collect::<Vec<_>>();
         let mut placed = watch_bar::watch_bar(&kinds, scope, BarRoom::Wide);
-        if let Some(extra) = story {
-            let slot = page::catch_up_slot(controls.len());
-            placed.more.insert(0, slot);
-            controls.push(extra);
+        for control in own {
+            let index = controls.len();
+            if control.catch_up() {
+                placed.more.insert(0, page::catch_up_slot(index));
+            } else {
+                placed.inline.insert(0, page::trailer_slot(index));
+            }
+            controls.push(control);
         }
         Self { placed, controls }
     }
@@ -177,12 +207,29 @@ impl Bar {
             .map(|slot| (slot, self.of(slot)))
     }
 
-    /// What waits behind `⋯`.
+    /// What waits behind `⋯`, with a list's entries one by one.
     pub(super) fn more(&self) -> Vec<(BarIcon, &Control)> {
         self.placed
             .more
             .iter()
-            .map(|slot| (slot.icon, self.of(slot)))
+            .flat_map(|slot| {
+                let control = self.of(slot);
+                let entries = if control.list.is_empty() {
+                    std::slice::from_ref(control)
+                } else {
+                    &control.list
+                };
+                entries.iter().map(|entry| (slot.icon, entry))
+            })
+            .collect()
+    }
+
+    /// The trailers, where the row has one control for several.
+    pub(super) fn trailers(&self) -> Vec<(BarIcon, &Control)> {
+        self.controls
+            .iter()
+            .flat_map(|control| &control.list)
+            .map(|trailer| (BarIcon::Play, trailer))
             .collect()
     }
 
@@ -608,6 +655,7 @@ impl Page {
             })),
             None,
         ));
+        controls.extend(trailer(state, media));
         let mut page = Self::unavailable("");
         page.media = Some(media);
         page.progress = played(&progress);
@@ -660,6 +708,7 @@ impl Page {
         );
         name_episode(state, &mut controls, next);
         controls.extend(follow(state, id));
+        controls.extend(trailer(state, media));
 
         let genres =
             names(details.genres.iter().map(|genre| genre.name.as_str()));
@@ -904,13 +953,14 @@ fn controls(
                 }
             };
             Control {
-                control: Some(BarControl::Action {
+                kind: Kind::Shared(BarControl::Action {
                     kind: action.kind,
                     enabled: press.is_some(),
                 }),
                 label: action.label.en.clone(),
                 reason,
                 press: press.map(DomainMessage::Ui),
+                list: Vec::new(),
                 source: Some((site, action.kind)),
             }
         })
@@ -921,10 +971,11 @@ fn controls(
         && let Some(source) = controls.first().and_then(|c| c.source)
     {
         controls.push(Control {
-            control: None,
+            kind: Kind::CatchUp,
             label: action.label,
             reason: action.subtitle,
             press: action.on_press.map(DomainMessage::Ui),
+            list: Vec::new(),
             source: Some(source),
         });
     }
@@ -1117,6 +1168,38 @@ fn follow(state: &State, series: SeriesID) -> Option<Control> {
         action.on_press.map(DomainMessage::Ui),
         action.subtitle,
     ))
+}
+
+/// One trailer plays at once. Several share a control that lists them.
+fn trailer(state: &State, media: MediaID) -> Option<Control> {
+    let files = trailers::offered(state, media);
+    let reason = trailers::blocked(state);
+    let control = |label: String, file: Option<&Trailer>| Control {
+        kind: Kind::Trailer,
+        label,
+        reason: reason.clone(),
+        press: file
+            .filter(|_| reason.is_none())
+            .map(|file| DomainMessage::Ui(trailers::press(file))),
+        list: Vec::new(),
+        source: None,
+    };
+    let name = trailers::name(files).into();
+    match files {
+        [] => None,
+        [file] => Some(control(name, Some(file))),
+        files => {
+            let list = files
+                .iter()
+                .filter(|_| reason.is_none())
+                .map(|file| control(trailers::line(file), Some(file)))
+                .collect();
+            Some(Control {
+                list,
+                ..control(name, None)
+            })
+        }
+    }
 }
 
 fn episode_card(state: &State, episode: &EpisodeReference) -> EpisodeCard {

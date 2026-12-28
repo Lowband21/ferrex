@@ -207,7 +207,7 @@ fn eligible(state: &State) -> Option<Uuid> {
         || p.playback_snapshot().is_none()
         || p.current_source.is_none()
         || p.is_resolving_stream_url
-        || p.catalog_playback
+        || p.untitled.is_some()
         || p.companion_start_pending()
         || p.ordinary_recovery_pending
         || p.pending_identified_playback.is_some()
@@ -1517,7 +1517,7 @@ pub(crate) fn intercept(
         | M::ToggleMute => return None,
         // Replacements, shutdown, ordinary acknowledgements and presenter
         // lifecycle still belong to the shell. Snapshot reads stay parked.
-        M::PlayMedia(_)
+        M::PlayTrailer { .. }
         | M::PlayMediaWithId(..)
         | M::PlayIdentifiedOrdinary { .. }
         | M::ContinueMediaIfCurrent { .. }

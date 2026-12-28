@@ -344,6 +344,7 @@ fn movie_actions(
         watch.as_ref(),
         &ActionRow {
             catch_up: page::catch_up(state, &view, &targets, Some(gate)),
+            trailer: page::trailer(state, media_id),
             primary: "play",
             more: "more",
             scoped: false,
@@ -641,7 +642,7 @@ fn poster_menu_face(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::ui::playback_ui::PlaybackMessage;
+    use crate::domains::ui::playback_ui::{PlaybackMessage, trailers};
     use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
     use ferrex_model::MediaID;
     use uuid::Uuid;
@@ -712,6 +713,54 @@ mod tests {
             .units(),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn a_film_offers_its_trailers_right_beside_play() {
+        use crate::{
+            connection::testing::reverify,
+            domains::ui::views::tenfoot::detail::tests::story_movie_details,
+        };
+        use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+        let (mut state, movie_id) = story_movie_details().await;
+        let media = MediaID::Movie(movie_id);
+        state.domains.media.state.user_watch_state =
+            Some(UserWatchState::new());
+        let none = movie_actions(&state, media);
+        assert!(none.iter().all(|action| action.id != "trailer"));
+
+        // One plays at once.
+        let plays = |press: &Option<UiMessage>| match press {
+            Some(UiMessage::Playback(PlaybackMessage::Trailers(
+                trailers::Message::Play(file),
+            ))) => Some(*file),
+            _ => None,
+        };
+        let files = trailers::tests::known(&mut state, 1);
+        let one = movie_actions(&state, media);
+        assert_eq!(one[0].label, "Play");
+        assert_eq!(one[1].label, "Trailer");
+        assert_eq!(plays(&one[1].on_press), Some(files[0].id));
+
+        // Several are a list that says how long each of them is.
+        let files = trailers::tests::known(&mut state, 3);
+        let several = movie_actions(&state, media).remove(1);
+        assert_eq!(several.label, "Trailers");
+        assert!(several.on_press.is_none());
+        let lines = ["1 · 1:31", "2 · 2:31", "3 · 3:31"];
+        assert_eq!(several.menu_items.len(), lines.len());
+        for ((item, file), line) in
+            several.menu_items.iter().zip(&files).zip(lines)
+        {
+            assert_eq!(item.label, format!("Trailer {line}"));
+            assert_eq!(plays(&item.on_press), Some(file.id));
+        }
+
+        // Without the server none can start, and Play beside them says why.
+        drop(reverify(&mut state, Err(ConnectionFailure::Network)));
+        let offline = movie_actions(&state, media).remove(1);
+        assert_eq!(offline.label, "Trailers");
+        assert!(offline.on_press.is_none() && offline.menu_items.is_empty());
     }
 
     fn press(

@@ -244,6 +244,26 @@ async fn stop_invalidates_success_and_failure_even_before_queued_reset_runs() {
 }
 
 #[tokio::test]
+async fn a_trailer_gets_a_ticket_for_its_own_file() {
+    let mut f = Fixture::new();
+    drop(f.start(media()));
+    let file = Uuid::new_v4();
+    let started = f.update(PlayerMessage::PlayTrailer {
+        file,
+        words: "Dune (2021) · Trailer".into(),
+        length: None,
+    });
+    let PlayerMessage::StreamSourceResolved {
+        result: Ok(source), ..
+    } = resolved(started).await
+    else {
+        panic!("a trailer asks for a ticket like a film");
+    };
+    assert!(source.uri().path().ends_with(&file.to_string()));
+    assert!(f.state.current_media_id.is_none());
+}
+
+#[tokio::test]
 async fn failed_completion_is_consumed_once_and_duplicate_success_cannot_load()
 {
     let mut f = Fixture::new();

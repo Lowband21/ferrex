@@ -57,7 +57,15 @@ pub enum PlayerMessage {
         success: bool,
     },
     // Media control
-    PlayMedia(MediaFile),
+    /// Play a trailer from its beginning. It is no title of its own, so
+    /// nothing of it is reported and nothing follows it.
+    PlayTrailer {
+        /// Gets a playback ticket like the file of a film.
+        file: uuid::Uuid,
+        /// What the player calls it: "Dune (2021) · Trailer".
+        words: String,
+        length: Option<Duration>,
+    },
     PlayMediaWithId(MediaFile, MediaID),
     ContinueMediaIfCurrent {
         media: MediaFile,
@@ -207,8 +215,8 @@ impl fmt::Debug for PlayerMessage {
                 write!(f, "VideoLoaded({success})")
             }
             // Media control
-            PlayerMessage::PlayMedia(media) => {
-                write!(f, "PlayMedia({:?})", media)
+            PlayerMessage::PlayTrailer { file, .. } => {
+                write!(f, "PlayTrailer({file})")
             }
             PlayerMessage::ContinueMediaIfCurrent { attempt, .. } => {
                 write!(f, "ContinueMediaIfCurrent({attempt})")

@@ -27,19 +27,10 @@ pub(super) fn supported(state: &State) -> bool {
 /// Recheck on the tap and after asynchronous open and range work. Never
 /// displace a newly admitted movie, channel or party with an older reply.
 pub(super) fn can_start(state: &State) -> bool {
-    let player = &state.domains.player.state;
     state.catalog.pending.is_none()
         && !crate::remote::party::active(state)
         && !state.ordinary_playback.starting()
-        && player.current_source.is_none()
-        && player.pending_source_attempt.is_none()
-        && player.pending_identified_playback.is_none()
-        && player.pending_channel_ticket.is_none()
-        && !player.channel_suspended
-        && !player.ordinary_recovery_pending
-        && !player.is_resolving_stream_url
-        && !player.is_loading_video
-        && player.video_opt.is_none()
+        && state.domains.player.state.idle()
 }
 
 pub struct Prepared {
@@ -210,7 +201,7 @@ pub(super) fn start(
     player.reset();
     player.queue = None;
     player.queue_items.clear();
-    player.catalog_playback = true;
+    player.untitled = Some(Untitled::Personal);
     player.backend_request = backend_request();
     player.pending_resume_position = resume.map(|ms| ms as f32 / 1000.);
     player.last_valid_duration =
@@ -257,7 +248,9 @@ pub(crate) fn observe(state: &mut State, message: &PlayerMessage) {
         return;
     };
     let player = &state.domains.player.state;
-    if !player.catalog_playback || player.playback_attempt != session.attempt {
+    if player.untitled != Some(Untitled::Personal)
+        || player.playback_attempt != session.attempt
+    {
         return;
     }
     let Some(snapshot) = player
@@ -303,9 +296,9 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         return revoke(state);
     }
     let player = &state.domains.player.state;
-    if !player.catalog_playback || player.playback_attempt != p.attempt {
-        if state.domains.player.state.current_source.is_none() {
-            state.domains.player.state.catalog_playback = false;
+    if !plays(state) || player.playback_attempt != p.attempt {
+        if plays(state) && player.current_source.is_none() {
+            state.domains.player.state.untitled = None;
         }
         crate::remote::catalog_output(state, false);
         let pending = state.catalog.pending.as_mut().unwrap();
@@ -412,7 +405,7 @@ pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
         ..Default::default()
     };
     let player = &mut state.domains.player.state;
-    if player.catalog_playback {
+    if player.untitled == Some(Untitled::Personal) {
         player.stop_native_playback();
         player.current_source = None;
         player.current_url = None;
@@ -491,14 +484,12 @@ pub(crate) fn remote_item(
     use ferrex_remote_core::wire::{Item, Kind};
     let p = state.catalog.pending.as_ref()?;
     let source = p.active.as_ref()?;
-    (state.domains.player.state.catalog_playback && p.current(state)).then_some(
-        Item {
-            id: p.id,
-            kind: if source.playback.video {
-                Kind::Video
-            } else {
-                Kind::Audio
-            },
+    (plays(state) && p.current(state)).then_some(Item {
+        id: p.id,
+        kind: if source.playback.video {
+            Kind::Video
+        } else {
+            Kind::Audio
         },
-    )
+    })
 }

@@ -7,6 +7,7 @@ use chrono::{Duration, Utc};
 use ferrex_client_core::feature::FeatureRequest;
 use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
+use ferrex_core::api::types::trailers::Trailer;
 use ferrex_core::player_prelude::{
     ActiveScansResponse, AuthToken, ConfirmClaimResponse, FilterIndicesRequest,
     ImageManifestRequest, ImageManifestResponse, Library, LibraryId,
@@ -50,6 +51,8 @@ pub struct TestApiService {
 struct InnerApiState {
     /// Series watch writes, in order: (TMDB series id, watched).
     series_marks: Vec<(u64, bool)>,
+    /// By the title they lie beside. A title that is not here has none.
+    trailers: HashMap<Uuid, Vec<Trailer>>,
     content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     content_access_legacy: bool,
@@ -149,6 +152,7 @@ impl TestApiService {
         Self {
             inner: Arc::new(RwLock::new(InnerApiState {
                 series_marks: Vec::new(),
+                trailers: HashMap::new(),
                 content_access: None,
                 content_access_legacy: false,
                 channel_fixture: None,
@@ -588,6 +592,15 @@ impl TestApiService {
             .expect("lock poisoned")
             .series_marks
             .clone()
+    }
+
+    /// What this stub answers when a title is asked for its trailers.
+    pub fn set_trailers(&self, title: Uuid, trailers: Vec<Trailer>) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .trailers
+            .insert(title, trailers);
     }
 
     pub fn collection_add_attempts(&self) -> usize {
@@ -1473,6 +1486,11 @@ impl ApiService for TestApiService {
     ) -> RepositoryResult<Option<ferrex_core::player_prelude::NextEpisode>>
     {
         Ok(None)
+    }
+
+    async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>> {
+        let state = self.inner.read().unwrap();
+        Ok(state.trailers.get(&title).cloned().unwrap_or_default())
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{

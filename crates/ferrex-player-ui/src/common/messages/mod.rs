@@ -356,7 +356,6 @@ pub enum CrossDomainEvent {
     LibrarySelectHome, // Select all libraries (show all content)
 
     // Media events
-    MediaStartedPlaying(MediaFile),
     MediaStopped,
     MediaPaused,
     MediaToggleFullscreen, // Toggle fullscreen mode

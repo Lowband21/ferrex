@@ -80,6 +80,16 @@ pub enum ChannelLineupAction {
     LastTitle,
 }
 
+/// What plays without being a title of the library. Nobody's progress is
+/// reported for it, and no other device can take it over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Untitled {
+    /// A video or sound of the personal library, which keeps its own place.
+    Personal,
+    /// A trailer, with the words that say so: "Dune (2021) · Trailer".
+    Trailer(String),
+}
+
 /// Logical pixels the pointer must move from where it last counted to be user
 /// activity. A resting mouse can still report a pixel or two of sensor jitter.
 const POINTER_MOVE_THRESHOLD: f32 = 4.0;
@@ -128,8 +138,7 @@ pub struct PlayerDomainState {
     pub last_channel_checkpoint: Option<Instant>,
     pub last_channel_paused: bool,
     // Current media
-    /// A single leased resource with separate account and position authority.
-    pub catalog_playback: bool,
+    pub untitled: Option<Untitled>,
     pub current_media: Option<MediaFile>,
     pub current_media_id: Option<MediaID>,
     /// Catalog presentation metadata scoped to the requested media identity.
@@ -385,7 +394,7 @@ impl Default for PlayerDomainState {
             last_channel_observation: None,
             last_channel_checkpoint: None,
             last_channel_paused: false,
-            catalog_playback: false,
+            untitled: None,
             current_media: None,
             current_media_id: None,
             presentation_title: None,
@@ -579,7 +588,23 @@ impl PlayerDomainState {
         Some(next)
     }
 
+    /// Whether nothing plays here, and nothing is about to.
+    pub fn idle(&self) -> bool {
+        self.current_source.is_none()
+            && self.pending_source_attempt.is_none()
+            && self.pending_identified_playback.is_none()
+            && self.pending_channel_ticket.is_none()
+            && !self.channel_suspended
+            && !self.ordinary_recovery_pending
+            && !self.is_resolving_stream_url
+            && !self.is_loading_video
+            && self.video_opt.is_none()
+    }
+
     pub(crate) fn named_title(&self) -> Option<&str> {
+        if let Some(Untitled::Trailer(words)) = &self.untitled {
+            return Some(words);
+        }
         self.presentation_title
             .as_ref()
             .filter(|(id, _)| Some(*id) == self.current_media_id)
@@ -614,7 +639,7 @@ impl PlayerDomainState {
         self.ordinary_recovery_pending = false;
         self.pending_channel_ticket = None;
         self.channel_seek_after = None;
-        self.catalog_playback = false;
+        self.untitled = None;
         self.current_media = None;
         self.current_media_id = None;
         self.presentation_title = None;

@@ -150,6 +150,8 @@ pub struct UIDomainState {
     pub navigation: shell_ui::navigation::NavigationHost,
     /// The DetailPage controllers of the frame on top's visit (D17, I2).
     pub(crate) detail_pages: views::detail::page::DetailPages,
+    /// What lies beside the film or the series on top.
+    pub(crate) trailers: playback_ui::trailers::Trailers,
     /// The shared play-intent controller every Play activation steps.
     pub(crate) play_intent: playback_ui::intent::DesktopPlayIntent,
     /// The watch cache's last read failed and nothing is cached (D12).

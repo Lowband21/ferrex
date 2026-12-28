@@ -541,6 +541,7 @@ pub fn update(
         state,
     ));
     tasks.push(bind_controllers(state));
+    tasks.push(crate::domains::ui::playback_ui::trailers::reconcile(state));
     // An address editor that closed without a choice closes the
     // lifecycle's server picker (D6).
     let cancelled = crate::domains::auth::server_recovery::reconcile(state);

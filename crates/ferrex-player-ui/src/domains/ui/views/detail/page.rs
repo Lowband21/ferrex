@@ -7,20 +7,23 @@
 //! A drawn action steps its page's `DetailPage` controller when pressed
 //! ([`DetailPages`]), so a press on a stale view does nothing (I2).
 
-use super::components::{action_row_width, action_width, menu_width};
+use super::components::{
+    action_row_width, action_row_width_beside, action_width, menu_width,
+};
 use crate::domains::ui::views::detail::DetailRailActivationPolicy;
 use crate::{
     domains::ui::{
         channels::{ChannelsMessage, authoring::personal},
         collection_save::CollectionSaveMessage,
         messages::UiMessage,
-        playback_ui::{PlaybackMessage, ordinary},
+        playback_ui::{PlaybackMessage, ordinary, trailers},
         shell_ui::UiShellMessage,
         views::detail::{
             DetailAction, DetailActionMenuItem, DetailArtAspect,
             DetailLayoutPlan, layout_for_state,
         },
     },
+    infra::design_tokens::SizeProvider,
     state::State,
 };
 use ferrex_model::{MediaID, SeriesID};
@@ -711,6 +714,8 @@ pub(crate) fn message(
 pub(crate) struct ActionRow {
     /// A paused start of the same target as the primary action.
     pub(crate) catch_up: Option<DetailAction>,
+    /// What lies beside the title ([`trailer`]).
+    pub(crate) trailer: Option<DetailAction>,
     pub(crate) primary: &'static str,
     /// The menu, which is open by this name.
     pub(crate) more: &'static str,
@@ -782,10 +787,47 @@ pub(crate) fn catch_up_slot(index: usize) -> BarSlot {
     }
 }
 
+/// One trailer plays at once. Several share a menu that lists them.
+pub(crate) fn trailer(state: &State, media: MediaID) -> Option<DetailAction> {
+    let files = trailers::offered(state, media);
+    let name = trailers::name(files);
+    let action = match files {
+        [] => return None,
+        // Play beside it says why.
+        _ if trailers::blocked(state).is_some() => {
+            DetailAction::disabled("trailer", name)
+        }
+        [file] => {
+            DetailAction::secondary("trailer", name, trailers::press(file))
+        }
+        files => {
+            let lines = files.iter().map(|file| {
+                let label = trailers::line(file);
+                DetailActionMenuItem::new(label, trailers::press(file))
+            });
+            DetailAction::menu("trailer", name, lines.collect())
+        }
+    };
+    Some(action.with_icon(Icon::Clapperboard))
+}
+
+/// The shared bar tells the controls of a row apart by their place, and has
+/// none for a trailer. It gets the season's, which only an episode has.
+pub(crate) fn trailer_slot(index: usize) -> BarSlot {
+    BarSlot {
+        index: index as u32,
+        place: BarPlace::Season,
+        icon: BarIcon::Play,
+        short: None,
+    }
+}
+
 /// The width a row has in the window, and the plan its controls are drawn by.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RowRoom {
     plan: DetailLayoutPlan,
+    /// Beside the artwork, where a row stands that is no wider.
+    beside: f32,
     width: f32,
 }
 
@@ -793,8 +835,12 @@ impl RowRoom {
     /// A page's own row, beside or under its artwork.
     pub(crate) fn page(state: &State, aspect: DetailArtAspect) -> Self {
         let plan = layout_for_state(state, aspect);
-        let sizes = &state.domains.ui.state.size_provider;
+        Self::of(plan, &state.domains.ui.state.size_provider)
+    }
+
+    fn of(plan: DetailLayoutPlan, sizes: &SizeProvider) -> Self {
         Self {
+            beside: action_row_width_beside(&plan, sizes),
             width: action_row_width(&plan, sizes),
             plan,
         }
@@ -804,8 +850,30 @@ impl RowRoom {
     pub(crate) fn season(state: &State) -> Self {
         let plan = layout_for_state(state, DetailArtAspect::Poster);
         Self {
+            beside: plan.content_width,
             width: plan.content_width,
             plan,
+        }
+    }
+
+    /// The room for `bar` once it gets another control while somebody looks at
+    /// the page. A row beside the artwork stays there, so what plays does not
+    /// move away.
+    fn staying(self, bar: &WatchBar, width: impl Fn(&BarSlot) -> f32) -> Self {
+        let more = (!bar.more.is_empty()).then(|| menu_width(&self.plan));
+        let gap = self.plan.action_cluster.gap;
+        let controls = bar.primary.iter().chain(&bar.inline);
+        let taken = controls
+            .chain(&bar.retries)
+            .map(width)
+            .chain(more)
+            .map(|control| control + gap)
+            .sum::<f32>()
+            - gap;
+        let stays = taken <= self.beside;
+        Self {
+            width: if stays { self.beside } else { self.width },
+            ..self
         }
     }
 
@@ -969,10 +1037,16 @@ pub(crate) fn standard_actions(
             bar.more.insert(0, slot);
         }
     }
+    let trailer = row.trailer.as_ref().map(|trailer| {
+        buttons.push(trailer.clone());
+        trailer_slot(buttons.len() - 1)
+    });
     // In the row a control has its icon, and its short name if it has one.
+    // What the shared bar does not know has brought its own.
     let drawn = |slot: &BarSlot| {
-        let mut button = buttons[slot.index as usize].clone();
-        if slot.place != BarPlace::Other {
+        let index = slot.index as usize;
+        let mut button = buttons[index].clone();
+        if index < controls.len() {
             button = button.with_icon(bar_icon(slot.icon));
         }
         if let Some(short) = slot.short.as_ref().filter(|_| !row.scoped) {
@@ -980,7 +1054,24 @@ pub(crate) fn standard_actions(
         }
         button
     };
-    if let Some(room) = &row.room {
+    let mut room = row.room;
+    // Whether More is there without the trailer.
+    let mut had_menu = true;
+    if let Some(slot) = trailer {
+        if let Some(space) = room {
+            let width =
+                |slot: &BarSlot| action_width(&drawn(slot), &space.plan);
+            let before = space.fit(bar.clone(), width);
+            had_menu = !before.more.is_empty();
+            room = Some(space.staying(&before, width));
+        }
+        let recap = bar
+            .inline
+            .first()
+            .is_some_and(|first| first.place == BarPlace::Other);
+        bar.inline.insert(usize::from(recap), slot);
+    }
+    if let Some(room) = &room {
         bar = room.fit(bar, |slot| action_width(&drawn(slot), &room.plan));
     }
     let mut actions = bar
@@ -992,9 +1083,12 @@ pub(crate) fn standard_actions(
     let menu = bar
         .more
         .iter()
-        .map(|slot| {
+        .flat_map(|slot| {
             let button = buttons[slot.index as usize].clone();
-            match button.on_press {
+            if !button.menu_items.is_empty() {
+                return button.menu_items;
+            }
+            vec![match button.on_press {
                 Some(message) => {
                     DetailActionMenuItem::new(button.label, message)
                 }
@@ -1002,11 +1096,16 @@ pub(crate) fn standard_actions(
                     button.label,
                     button.subtitle.unwrap_or_default(),
                 ),
-            }
+            }]
         })
         .collect::<Vec<_>>();
     if !menu.is_empty() {
-        actions.push(DetailAction::menu(row.more, "More", menu));
+        let mut more = DetailAction::menu(row.more, "More", menu);
+        // A trailer that has no room itself brings More in the place of Save.
+        // It is as wide then, so the row does not move.
+        more.narrow = had_menu
+            || bar.inline.iter().any(|slot| slot.place == BarPlace::Season);
+        actions.push(more);
     }
     actions.extend(bar.retries.iter().map(drawn));
     for action in &view.recovery {
@@ -1101,12 +1200,16 @@ mod tests {
     };
     use uuid::Uuid;
 
-    /// Whatever the window's size and scale, the row is one line: Play first,
-    /// More last, and every other control in one of them. A wide window shows
-    /// them all; a narrow one gives up saving first and the watched toggle
-    /// last.
-    #[test]
-    fn the_windows_row_never_wraps_and_never_loses_a_control() {
+    /// What the row of a film shows in a window of this size, what waits
+    /// behind More, and whether the row is too wide to stand beside the
+    /// artwork.
+    fn film_row(
+        begun: bool,
+        width: f32,
+        height: f32,
+        scale: f32,
+        trailers: usize,
+    ) -> (Vec<String>, Vec<String>, bool) {
         use crate::{
             domains::ui::views::detail::{
                 DetailInterfaceMode, DetailLayoutInput, solve_detail_layout,
@@ -1122,7 +1225,7 @@ mod tests {
             facts: WatchFacts {
                 knowledge: WatchKnowledge::Known {
                     watched: false,
-                    server_progress: true,
+                    server_progress: begun,
                 },
                 pending: false,
                 manual: true,
@@ -1132,14 +1235,17 @@ mod tests {
             },
             retry: None,
         };
+        let progress = if begun {
+            ProgressFact::Recorded {
+                row: ProgressRow::from_seconds(522.0, 7_200.0, false, false),
+            }
+        } else {
+            ProgressFact::Absent
+        };
         let view = detail_page::project(&DetailFacts {
             kind: DetailKind::Movie,
             playback: PlaybackFacts::Item {
-                progress: ProgressFact::Recorded {
-                    row: ProgressRow::from_seconds(
-                        522.0, 7_200.0, false, false,
-                    ),
-                },
+                progress,
                 playable: true,
             },
             watch: Some(watch.facts),
@@ -1162,58 +1268,76 @@ mod tests {
             watch: Some(media),
             ..Default::default()
         };
-        let row = |width: f32, height: f32, scale: f32| {
-            let sizes =
-                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
-            let plan = solve_detail_layout(DetailLayoutInput::from_runtime(
-                width,
-                height,
-                50.0,
-                DetailInterfaceMode::Desktop,
-                &sizes,
-                &ScaledLayout::new(sizes.scale, grid::EFFECTIVE_SPACING),
-            ));
-            let room = RowRoom {
-                width: action_row_width(&plan, &sizes),
-                plan,
-            };
-            let actions = standard_actions(
-                &view,
-                &targets,
-                Some(&watch),
-                &ActionRow {
-                    catch_up: None,
-                    primary: "play",
-                    more: "more",
-                    scoped: false,
-                    room: Some(room),
-                },
-                BarScope::Title,
-                Vec::new(),
-                None,
-            );
-            let gaps = plan.action_cluster.gap * (actions.len() - 1) as f32;
-            let drawn = actions
-                .iter()
-                .map(|action| action_width(action, &plan))
-                .sum::<f32>()
-                + gaps;
-            assert!(
-                drawn <= room.width || actions.len() == 2,
-                "{width}x{height} at {scale}: {drawn} in {}",
-                room.width
-            );
-            let (more, row) = actions.split_last().unwrap();
-            assert_eq!(more.label, "More");
-            (
-                row.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
-                more.menu_items
-                    .iter()
-                    .map(|item| item.label.clone())
-                    .collect::<Vec<_>>(),
-            )
+        let sizes =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        let plan = solve_detail_layout(DetailLayoutInput::from_runtime(
+            width,
+            height,
+            50.0,
+            DetailInterfaceMode::Desktop,
+            &sizes,
+            &ScaledLayout::new(sizes.scale, grid::EFFECTIVE_SPACING),
+        ));
+        let room = RowRoom::of(plan, &sizes);
+        let lines = (1..=trailers).map(|n| {
+            let label = format!("Trailer {n} · 2:31");
+            DetailActionMenuItem::new(label, UiMessage::NoOp)
+        });
+        let trailer = match trailers {
+            0 => None,
+            1 => Some(DetailAction::secondary(
+                "trailer",
+                "Trailer",
+                UiMessage::NoOp,
+            )),
+            _ => {
+                Some(DetailAction::menu("trailer", "Trailers", lines.collect()))
+            }
         };
-        let (wide, menu) = row(1280.0, 720.0, 1.0);
+        let mut actions = standard_actions(
+            &view,
+            &targets,
+            Some(&watch),
+            &ActionRow {
+                catch_up: None,
+                trailer: trailer
+                    .map(|action| action.with_icon(Icon::Clapperboard)),
+                primary: "play",
+                more: "more",
+                scoped: false,
+                room: Some(room),
+            },
+            BarScope::Title,
+            Vec::new(),
+            None,
+        );
+        let gaps = plan.action_cluster.gap * (actions.len() - 1) as f32;
+        let drawn = actions
+            .iter()
+            .map(|action| action_width(action, &plan))
+            .sum::<f32>()
+            + gaps;
+        assert!(
+            drawn <= room.width || actions.len() == 2,
+            "{width}x{height} at {scale}: {drawn} in {}",
+            room.width
+        );
+        let more = actions.pop_if(|action| action.label == "More");
+        let menu = more.map(|more| more.menu_items).unwrap_or_default();
+        (
+            actions.into_iter().map(|action| action.label).collect(),
+            menu.into_iter().map(|item| item.label).collect(),
+            drawn > room.beside,
+        )
+    }
+
+    /// Whatever the window's size and scale, the row is one line: Play first,
+    /// More last, and every other control in one of them. A wide window shows
+    /// them all; a narrow one gives up saving first and the watched toggle
+    /// last.
+    #[test]
+    fn the_windows_row_never_wraps_and_never_loses_a_control() {
+        let (wide, menu, _) = film_row(true, 1280.0, 720.0, 1.0, 0);
         let resume = detail_page::resume_label(522_000).en;
         let all = [resume.as_str(), "Start over", "Save", "Mark watched"];
         assert_eq!(wide, all);
@@ -1230,7 +1354,7 @@ mod tests {
             (3440.0, 1440.0),
         ] {
             for scale in [0.75, 1.0, 1.5, 2.0] {
-                let (shown, menu) = row(width, height, scale);
+                let (shown, menu, _) = film_row(true, width, height, scale, 0);
                 assert_eq!(shown[0], all[0]);
                 assert_eq!(shown.len() + menu.len(), all.len() + 1);
                 let gone = |label: &str| !shown.iter().any(|s| s == label);
@@ -1240,6 +1364,43 @@ mod tests {
                     gone("Save"),
                     menu.iter().any(|label| label == "Save to collection")
                 );
+            }
+        }
+    }
+
+    /// Trailers come once the server has answered, and somebody may be about
+    /// to press Play. They stand right beside it, or one by one behind More,
+    /// and the row stays on the side of the artwork where it is.
+    #[test]
+    fn trailers_that_come_late_do_not_move_play() {
+        let windows = (480..=2200_u16).step_by(40).flat_map(|width| {
+            let heights = (400..=1080_u16).step_by(80);
+            heights.map(move |height| (f32::from(width), f32::from(height)))
+        });
+        for (width, height) in windows {
+            for scale in [0.75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0] {
+                for begun in [true, false] {
+                    let row =
+                        |count| film_row(begun, width, height, scale, count);
+                    let (before, waiting, below) = row(0);
+                    for (count, name) in [(1, "Trailer"), (3, "Trailers")] {
+                        let (shown, menu, moved) = row(count);
+                        let place = format!("{width}x{height} at {scale}");
+                        assert_eq!(moved, below, "{place}: {shown:?}");
+                        assert_eq!(shown[0], before[0]);
+                        let inline = shown.iter().any(|label| label == name);
+                        assert!(!inline || shown[1] == name, "{place}");
+                        let behind = menu
+                            .iter()
+                            .filter(|label| label.starts_with("Trailer"))
+                            .count();
+                        assert_eq!(behind, if inline { 0 } else { count });
+                        assert_eq!(
+                            shown.len() + menu.len() - behind,
+                            before.len() + waiting.len() + usize::from(inline)
+                        );
+                    }
+                }
             }
         }
     }

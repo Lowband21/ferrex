@@ -82,7 +82,7 @@ fn update_ui_inner(
         if super::catalog::handles_back(state) {
             return super::catalog::back(state);
         }
-        if state.domains.player.state.catalog_playback
+        if state.domains.player.state.untitled.is_some()
             && matches!(
                 state.domains.ui.state.view,
                 super::types::ViewState::VideoError { .. }

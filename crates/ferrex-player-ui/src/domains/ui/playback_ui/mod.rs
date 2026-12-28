@@ -2,6 +2,7 @@ pub(crate) mod intent;
 pub mod ordinary;
 pub(crate) mod origin;
 pub(crate) mod start;
+pub mod trailers;
 pub mod update;
 
 use crate::domains::ui::messages::UiMessage;
@@ -14,6 +15,7 @@ pub use update::update_playback_ui;
 pub enum PlaybackMessage {
     Ordinary(ordinary::Message),
     CatchUp(Box<ordinary::CatchUp>),
+    Trailers(trailers::Message),
     /// A play-intent effect finished; the controller decides whether it
     /// still applies (I2).
     Intent {
@@ -51,6 +53,7 @@ impl PlaybackMessage {
         match self {
             Self::Ordinary(_) => "UI::IdentifiedOrdinary",
             Self::CatchUp(_) => "UI::CatchUp",
+            Self::Trailers(_) => "UI::Trailers",
             Self::Intent { .. } => "UI::PlayIntent",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
@@ -72,6 +75,9 @@ impl std::fmt::Debug for PlaybackMessage {
                 .finish(),
             Self::Intent { op, .. } => write!(f, "UI::PlayIntent({})", op.0),
             Self::CatchUp(_) => f.write_str("UI::CatchUp"),
+            Self::Trailers(value) => {
+                f.debug_tuple("UI::Trailers").field(value).finish()
+            }
             Self::ContinueMedia { attempt, .. } => {
                 write!(f, "UI::ContinueMedia({attempt})")
             }

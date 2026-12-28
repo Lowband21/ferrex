@@ -15,6 +15,7 @@ use ferrex_core::{
     api::types::{
         collections::*,
         setup::{ConfirmClaimResponse, StartClaimResponse},
+        trailers::Trailer,
     },
     player_prelude::{
         ActiveScansResponse, AuthToken, FilterIndicesRequest,
@@ -577,6 +578,9 @@ pub trait ApiService: Send + Sync + Debug {
         &self,
         tmdb_series_id: u64,
     ) -> RepositoryResult<Option<NextEpisode>>;
+
+    /// The trailers that lie beside a film or a series.
+    async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>>;
 
     /// Explicit semantic discovery. Ordinary search never calls this method.
     async fn refine_discovery(

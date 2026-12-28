@@ -7,7 +7,7 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage},
     domains::{
-        auth, library, player,
+        auth, library,
         ui::{
             self,
             scroll_manager::ScrollStateExt,
@@ -324,13 +324,6 @@ pub fn handle_event(
         }
 
         // Media playback events
-        CrossDomainEvent::MediaStartedPlaying(media_file) => {
-            log::info!("[CrossDomain] Media started playing");
-            Task::done(DomainMessage::Player(
-                player::messages::PlayerMessage::PlayMedia(media_file),
-            ))
-        }
-
         CrossDomainEvent::MediaStopped => {
             log::info!("[CrossDomain] Media stopped");
             Task::none()

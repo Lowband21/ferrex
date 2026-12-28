@@ -453,6 +453,78 @@ async fn catch_up_on_the_couch_is_local_and_uses_the_displayed_episode() {
     assert!(request.activation(&state).is_none());
 }
 
+/// Right beside Play, one trailer plays at once and several open a list. The
+/// remote stays where it is when they are known late.
+#[tokio::test]
+async fn trailers_stand_beside_play_and_several_open_a_list() {
+    use crate::domains::ui::playback_ui::trailers::{self, tests::known};
+    let (mut state, series, _, _) = series_detail_state(1, 2, 0, false).await;
+    state.domains.media.state.user_watch_state = Some(UserWatchState::new());
+    open_series(&mut state, series);
+    go(&mut state, SpatialDirection::Up);
+    assert!(Page::read(&state).bar.at(BarPlace::Season).is_none());
+
+    let files = known(&mut state, 1);
+    assert_eq!(at(&state), (CouchRow::Bar, 0));
+    let bar = Page::read(&state).bar;
+    assert_eq!(bar.row()[..2], [BarPlace::Primary, BarPlace::Season]);
+    assert_eq!(bar.at(BarPlace::Season).unwrap().1.label, "Trailer");
+    go(&mut state, SpatialDirection::Right);
+    assert_eq!(at(&state), (CouchRow::Bar, 1));
+    let plays =
+        |file| format!("{:?}", DomainMessage::Ui(trailers::press(file)));
+    assert_eq!(
+        send(&mut state, TenFootDetailMessage::Activate).await,
+        [plays(&files[0])]
+    );
+
+    let files = known(&mut state, 3);
+    let list = |state: &State| {
+        let options = state.domains.ui.state.tenfoot_detail.options?;
+        let page = Page::read(state);
+        let slots = options.slots(&page).into_iter();
+        Some(slots.map(|(_, c)| c.label.clone()).collect::<Vec<_>>())
+    };
+    let quiet = [""; 0];
+    assert_eq!(
+        send(&mut state, TenFootDetailMessage::Activate).await,
+        quiet
+    );
+    assert_eq!(
+        list(&state).unwrap(),
+        ["Trailer 1 · 1:31", "Trailer 2 · 2:31", "Trailer 3 · 3:31"]
+    );
+    go(&mut state, SpatialDirection::Down);
+    assert_eq!(
+        send(&mut state, TenFootDetailMessage::Activate).await,
+        [plays(&files[1])]
+    );
+    assert_eq!(list(&state), None);
+
+    // Back closes the list, on the control that opened it.
+    drop(send(&mut state, TenFootDetailMessage::Activate).await);
+    assert!(list(&state).is_some());
+    assert_eq!(send(&mut state, TenFootDetailMessage::Back).await, quiet);
+    assert_eq!(list(&state), None);
+    assert_eq!(at(&state), (CouchRow::Bar, 1));
+
+    // Without the server it says why, and does nothing.
+    state.connection = Default::default();
+    let bar = Page::read(&state).bar;
+    let (_, control) = bar.at(BarPlace::Season).unwrap();
+    assert_eq!(control.label, "Trailers");
+    assert!(!control.enabled() && control.reason.is_some());
+    assert_eq!(
+        send(&mut state, TenFootDetailMessage::Activate).await,
+        quiet
+    );
+
+    let (mut state, _) = story_movie_details().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    known(&mut state, 1);
+    assert_eq!(Page::read(&state).bar.row()[1], BarPlace::Season);
+}
+
 /// Specials have their own controls behind their tab. A press made on them
 /// after another season was opened does nothing: it never plays or marks a
 /// season it was not drawn for.

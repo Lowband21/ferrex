@@ -39,7 +39,7 @@ use ferrex_presentation::{
         CouchReveal, CouchRow, CouchView,
     },
     detail_page::SectionKind,
-    watch_bar::BarPlace,
+    watch_bar::{BarIcon, BarPlace},
 };
 use iced::{Task, widget::scrollable};
 
@@ -52,7 +52,7 @@ pub struct TenFootDetailState {
     couch: CouchDetail,
     /// The first card each rail draws.
     windows: Vec<(SectionKind, usize)>,
-    /// An open `⋯` or season panel.
+    /// An open panel.
     options: Option<Options>,
     /// The height of About, for reading it a screenful at a time.
     about: Option<(MediaID, u32, f32)>,
@@ -90,25 +90,30 @@ impl TenFootDetailState {
     }
 }
 
-/// A panel over the page: what waits behind `⋯`, or a season's own controls.
+/// What a panel over the page lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    /// What waits behind `⋯`, and Connections after it.
+    More,
+    /// The shown season's own controls.
+    Season,
+    Trailers,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Options {
-    season: bool,
+    panel: Panel,
     index: usize,
 }
 
 impl Options {
-    fn controls<'a>(&self, page: &'a Page) -> Vec<&'a Control> {
-        let slots = if self.season {
-            page.seasons.as_ref().map(|seasons| seasons.bar.all())
-        } else {
-            Some(page.bar.more())
-        };
-        slots
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, control)| control)
-            .collect()
+    fn slots<'a>(&self, page: &'a Page) -> Vec<(BarIcon, &'a Control)> {
+        match (self.panel, &page.seasons) {
+            (Panel::More, _) => page.bar.more(),
+            (Panel::Season, Some(seasons)) => seasons.bar.all(),
+            (Panel::Season, None) => Vec::new(),
+            (Panel::Trailers, _) => page.bar.trailers(),
+        }
     }
 }
 
@@ -334,10 +339,14 @@ fn step(
 
 /// Press `control` as it was `drawn`: a stale or disabled one does nothing.
 fn perform(
-    state: &State,
+    state: &mut State,
+    page: &Page,
     control: &Control,
     drawn: Drawn,
 ) -> DomainUpdateResult {
+    if !control.list.is_empty() {
+        return open_options(state, page, Panel::Trailers);
+    }
     let Some(message) = control.press.clone() else {
         return none();
     };
@@ -362,10 +371,10 @@ fn activate(
     let index = focus.index as usize;
     match focus.row {
         CouchRow::Bar => match page.bar.row().get(index) {
-            Some(BarPlace::More) => open_options(state, page, false),
+            Some(BarPlace::More) => open_options(state, page, Panel::More),
             Some(place) => {
                 page.bar.at(*place).map_or_else(none, |(_, control)| {
-                    perform(state, control, drawn)
+                    perform(state, page, control, drawn)
                 })
             }
             None => none(),
@@ -373,10 +382,10 @@ fn activate(
         CouchRow::Notices => page
             .retries()
             .nth(index)
-            .map_or_else(none, |control| perform(state, control, drawn)),
+            .map_or_else(none, |control| perform(state, page, control, drawn)),
         CouchRow::Section {
             kind: SectionKind::Seasons,
-        } => open_options(state, page, true),
+        } => open_options(state, page, Panel::Season),
         CouchRow::Section { kind } => page
             .rail(kind)
             .and_then(|rail| rail.episode(index))
@@ -392,20 +401,21 @@ fn activate(
 fn open_options(
     state: &mut State,
     page: &Page,
-    season: bool,
+    panel: Panel,
 ) -> DomainUpdateResult {
-    let controls = Options { season, index: 0 }.controls(page);
-    if season && controls.is_empty() {
+    let controls = Options { panel, index: 0 }.slots(page);
+    let more = panel == Panel::More;
+    if !more && controls.is_empty() {
         return none();
     }
     let first = controls
         .iter()
-        .position(|control| control.enabled())
-        .or_else(|| (!season).then_some(controls.len()));
+        .position(|(_, control)| control.enabled())
+        .or_else(|| more.then_some(controls.len()));
     focus_option(
         state,
         Options {
-            season,
+            panel,
             index: first.unwrap_or(0),
         },
     )
@@ -438,18 +448,17 @@ fn update_options(
     use TenFootDetailMessage as M;
     let drawn = Drawn::current(state);
     let page = Page::read(state);
-    let controls = options.controls(&page);
-    let count = controls.len() + usize::from(!options.season);
+    let controls = options.slots(&page);
+    let more = options.panel == Panel::More;
+    let count = controls.len() + usize::from(more);
     let explore = match &message {
         M::Connections(caller) => {
-            if options.season
-                || *caller != state.domains.ui.state.navigation.caller()
-            {
+            if !more || *caller != state.domains.ui.state.navigation.caller() {
                 return none();
             }
             true
         }
-        M::Activate => !options.season && options.index == controls.len(),
+        M::Activate => more && options.index == controls.len(),
         _ => false,
     };
     if explore {
@@ -486,10 +495,11 @@ fn update_options(
             return none();
         }
     };
-    let Some(control) = controls.get(chosen).filter(|c| c.enabled()) else {
+    let chosen = controls.get(chosen).filter(|(_, c)| c.enabled());
+    let Some((_, control)) = chosen else {
         return none();
     };
-    let result = perform(state, control, drawn);
+    let result = perform(state, &page, control, drawn);
     state.domains.ui.state.tenfoot_detail.options = None;
     result
 }
@@ -554,13 +564,15 @@ pub fn update_tenfoot_detail(
             let drawn = Drawn::current(state);
             let page = Page::read(state);
             match couch(state, &page).view().focus.map(|f| (f.row, f.index)) {
-                Some((CouchRow::Bar, _)) => open_options(state, &page, false),
+                Some((CouchRow::Bar, _)) => {
+                    open_options(state, &page, Panel::More)
+                }
                 Some((
                     CouchRow::Section {
                         kind: SectionKind::Seasons,
                     },
                     _,
-                )) => open_options(state, &page, true),
+                )) => open_options(state, &page, Panel::Season),
                 Some((CouchRow::Section { kind }, index)) => page
                     .rail(kind)
                     .and_then(|rail| rail.episode(index as usize))
@@ -575,7 +587,9 @@ pub fn update_tenfoot_detail(
                 Some((CouchRow::Notices, index)) => page
                     .retries()
                     .nth(index as usize)
-                    .map_or_else(none, |retry| perform(state, retry, drawn)),
+                    .map_or_else(none, |retry| {
+                        perform(state, &page, retry, drawn)
+                    }),
                 _ => none(),
             }
         }

@@ -6,7 +6,7 @@ use ferrex_player_playback::contract::{
     EventSequence, PlaybackCapabilities, PlaybackSnapshot, PlaybackSource,
     PlaybackState, PlaybackTarget,
 };
-use ferrex_player_playback::story::EditAction;
+use ferrex_player_playback::{state::Untitled, story::EditAction};
 
 pub(super) mod moments;
 
@@ -572,7 +572,7 @@ async fn story_hidden_controls_wake_on_first_click_without_toggling_playback() {
 }
 
 #[tokio::test]
-async fn story_releases_controls_before_handoff_and_rejects_catalog_playback() {
+async fn story_releases_controls_before_handoff_and_leaves_untitled_playback() {
     let (mut state, id, source) = fixture().await;
     send(&mut state, id, Event::Source(Ok(source)));
     action(&mut state, Action::Open);
@@ -587,9 +587,11 @@ async fn story_releases_controls_before_handoff_and_rejects_catalog_playback() {
     assert!(!state.domains.player.state.story.open);
     assert!(state.story.visit.is_none());
     state.playback_runtime.dispatching = None;
-    state.domains.player.state.catalog_playback = true;
-    assert!(eligible(&state).is_none());
-    state.domains.player.state.catalog_playback = false;
+    for untitled in [Untitled::Personal, Untitled::Trailer("Trailer".into())] {
+        state.domains.player.state.untitled = Some(untitled);
+        assert!(eligible(&state).is_none());
+    }
+    state.domains.player.state.untitled = None;
     state.domains.player.state.ordinary_recovery_pending = true;
     assert!(eligible(&state).is_none());
     state.domains.player.state.ordinary_recovery_pending = false;

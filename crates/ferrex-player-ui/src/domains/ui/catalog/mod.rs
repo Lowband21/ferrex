@@ -21,6 +21,7 @@ use ferrex_player_api::{
     catalog::*,
     history::{HistoryError, HistoryFailure},
 };
+use ferrex_player_playback::state::Untitled;
 use ferrex_presentation::catalog::{
     CatalogAction, CatalogNavigation, CatalogRoute, catalog_action,
 };
@@ -624,6 +625,11 @@ fn discover(state: &mut State) -> Task<DomainMessage> {
     task
 }
 
+/// Whether something of a personal library plays.
+pub(crate) fn plays(state: &State) -> bool {
+    state.domains.player.state.untitled == Some(Untitled::Personal)
+}
+
 fn active(state: &State) -> Option<&Surface> {
     state
         .catalog
@@ -702,9 +708,7 @@ pub(crate) fn choose(
     id: LibraryId,
 ) -> Option<Task<DomainMessage>> {
     let library = libraries(state).find(|(key, _)| *key == id)?.1.id.clone();
-    if state.domains.player.state.catalog_playback
-        || state.catalog.surface.as_ref()?.registering
-    {
+    if plays(state) || state.catalog.surface.as_ref()?.registering {
         return Some(Task::none());
     }
     if visible(state) && state.domains.ui.state.scope == Scope::Library(id) {
@@ -741,7 +745,7 @@ pub(crate) fn layout(state: &State, choice: ViewMode) -> Option<UiMessage> {
 
 pub(crate) fn visible(state: &State) -> bool {
     matches!(state.domains.ui.state.view, ViewState::Library)
-        && !state.domains.player.state.catalog_playback
+        && !plays(state)
         && active(state).is_some_and(|s| {
             !s.managing
                 && s.selected().is_some_and(|folder| {
@@ -794,7 +798,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     // ResetAfterStop clears the player before NavigateAfterPlayback restores
     // the caller. Keep its detail and viewport until that layer actually exits.
     let ui = &state.domains.ui.state;
-    if state.domains.player.state.catalog_playback
+    if plays(state)
         || (matches!(
             ui.view,
             ViewState::Player
@@ -980,6 +984,7 @@ pub(crate) fn update(
     {
         return done(playback::tick(state));
     }
+    let playing = plays(state);
     let s = state.catalog.surface.as_mut().expect("checked controller");
     match message {
         Message::Scrolled(visit, viewport)
@@ -988,10 +993,7 @@ pub(crate) fn update(
             s.grid.scrolled(viewport);
             none()
         }
-        Message::Click(visit, command)
-            if visit == token
-                && !state.domains.player.state.catalog_playback =>
-        {
+        Message::Click(visit, command) if visit == token && !playing => {
             let s = state.catalog.surface.as_ref().expect("checked controller");
             if matches!(command, Action::Retry) {
                 return done(playback::retry(state));

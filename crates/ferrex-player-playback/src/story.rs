@@ -185,7 +185,7 @@ impl ReturnPoint {
             || state.dragging
             || state.story.replay.is_some()
             || state.current_source.is_none()
-            || state.catalog_playback
+            || state.untitled.is_some()
             || !matches!(
                 state.playback_context,
                 crate::channel_mode::PlaybackContext::Ordinary

@@ -83,6 +83,9 @@ pub fn update_playback_ui(
     if let PlaybackMessage::Ordinary(message) = message {
         return super::ordinary::update(state, message);
     }
+    if let PlaybackMessage::Trailers(message) = message {
+        return super::trailers::update(state, message);
+    }
     if let PlaybackMessage::Intent { op, result } = message {
         return match super::intent::deliver(state, op, result) {
             super::intent::Outcome::Launch(media_id, decision) => {
@@ -311,6 +314,9 @@ fn update_playback_ui_inner(
         }
         PlaybackMessage::Ordinary(_) => {
             unreachable!("handled at the root transport adapter")
+        }
+        PlaybackMessage::Trailers(_) => {
+            unreachable!("a trailer is no title to look up")
         }
         PlaybackMessage::Intent { .. } => {
             unreachable!("delivered to the play-intent controller")

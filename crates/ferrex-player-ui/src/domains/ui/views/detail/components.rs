@@ -1362,9 +1362,8 @@ fn stage_actions_below_hero(
         .map(|action| action_width(action, plan))
         .sum::<f32>()
         + plan.action_cluster.gap
-            * model.actions.len().saturating_sub(1) as f32
-        + control_shelf_padding(plan, sizes) * 2.0;
-    required > stage_summary_width(plan, sizes)
+            * model.actions.len().saturating_sub(1) as f32;
+    required > action_row_width_beside(plan, sizes)
 }
 
 /// Kept clear around a row of controls ([`view_control_shelf`]).
@@ -1389,6 +1388,15 @@ pub(super) fn action_row_width(
         DetailComposition::CompactPortrait => stage_summary_width(plan, sizes),
         _ => stage_inner_width(plan, sizes),
     };
+    (width - 2.0 * control_shelf_padding(plan, sizes)).max(1.0)
+}
+
+/// The widest it can be beside the artwork.
+pub(super) fn action_row_width_beside(
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+) -> f32 {
+    let width = stage_summary_width(plan, sizes);
     (width - 2.0 * control_shelf_padding(plan, sizes)).max(1.0)
 }
 
@@ -1418,7 +1426,7 @@ pub(super) fn action_width(
     if action.icon.is_some() && label_length > 16 {
         return extended(224.);
     }
-    if !action.menu_items.is_empty() {
+    if action.narrow {
         return menu_width(plan);
     }
     let desired = if label_length <= 10 {

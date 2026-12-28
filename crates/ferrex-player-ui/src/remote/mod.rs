@@ -1221,7 +1221,7 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
 }
 fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
     crate::domains::player::story::release_for_control(state);
-    if state.domains.player.state.catalog_playback
+    if crate::domains::ui::catalog::plays(state)
         && !matches!(
             &command.body,
             CommandBody::Control {

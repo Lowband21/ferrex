@@ -18,10 +18,10 @@ use crate::{
     },
     film,
     messages::PlayerMessage,
-    state::PlayerDomainState,
+    state::{PlayerDomainState, Untitled},
     video::{close_video, load_video, media_file_metadata_indicates_hdr},
 };
-use ferrex_core::player_prelude::{EpisodeID, MediaID, MovieID};
+use ferrex_core::player_prelude::{EpisodeID, MediaID};
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_foundation::domain::DomainUpdateResult;
 use iced_core::{ContentFit, window::Mode};
@@ -656,7 +656,7 @@ where
             | PlayerMessage::Pause
             | PlayerMessage::PlayIdentifiedOrdinary { .. }
             | PlayerMessage::PlayChannelDirective { .. }
-            | PlayerMessage::PlayMedia(_)
+            | PlayerMessage::PlayTrailer { .. }
             | PlayerMessage::PlayMediaWithId(_, _)
             | PlayerMessage::ContinueMediaIfCurrent { .. }
             | PlayerMessage::NavigateBack
@@ -682,7 +682,7 @@ where
             return DomainUpdateResult::task(Task::none());
         }
         if state.video_opt.is_none()
-            || (state.current_media_id.is_none() && !state.catalog_playback)
+            || (state.current_media_id.is_none() && state.untitled.is_none())
         {
             cancel_seek_drag(state);
             return DomainUpdateResult::task(Task::none());
@@ -1033,7 +1033,9 @@ where
             if !state.admits_playback_end(attempt, generation, sequence) {
                 return DomainUpdateResult::task(Task::none());
             }
+            // The broker knows titles only. The end of anything else is ours.
             if !matches!(state.playback_context, PlaybackContext::Channel(_))
+                && state.untitled.is_none()
                 && state.companion_eof_broker
                 && P::supports_companion_eof_broker()
             {
@@ -1104,17 +1106,42 @@ where
             }
             update_player::<P>(context, PlayerMessage::ResetAfterStop)
         }
-        PlayerMessage::PlayMedia(media) => {
-            // Fallback handler without MediaID - proceed without tracking
-            info!("[Player] PlayMedia without ID - starting playback");
-            // Delegate to PlayMediaWithId with no ID tracking
-            update_player::<P>(
-                context,
-                PlayerMessage::PlayMediaWithId(
-                    media,
-                    MediaID::Movie(MovieID::new_uuid()),
+        PlayerMessage::PlayTrailer {
+            file,
+            words,
+            length,
+        } => {
+            close_video(state);
+            // What played before must not speak for a trailer: neither its
+            // title nor its queue, and above all not its place.
+            state.reset();
+            state.queue = None;
+            state.queue_items.clear();
+            let _ = context.watch_progress.take_pending_resume_position();
+            state.untitled = Some(Untitled::Trailer(words));
+            state.last_valid_duration =
+                length.unwrap_or_default().as_secs_f64();
+
+            let attempt = state.playback_attempt;
+            state.pending_source_attempt = Some(attempt);
+            state.is_resolving_stream_url = true;
+            let api = Arc::clone(&context.api_service);
+            let server_url = context.server_url.to_string();
+            DomainUpdateResult::task(Task::perform(
+                resolve_playback_stream_source(
+                    api,
+                    server_url,
+                    file,
+                    Duration::ZERO,
+                    None,
                 ),
-            )
+                move |result| {
+                    P::playback_message(PlayerMessage::StreamSourceResolved {
+                        attempt,
+                        result,
+                    })
+                },
+            ))
         }
 
         PlayerMessage::NavigateBack => {
@@ -1257,9 +1284,7 @@ where
             state.dragging = false;
             state.last_seek_time = None;
             // Perform the seek on release
-            if let (Some(video), Some(media_id)) =
-                (&mut state.video_opt, state.current_media_id)
-            {
+            if let Some(video) = &mut state.video_opt {
                 if let Some(seek_position) = final_seek_position {
                     log::debug!(
                         "Starting seek to position: {:.2}s",
@@ -1283,6 +1308,9 @@ where
                 {
                     return DomainUpdateResult::task(Task::none());
                 }
+                let Some(media_id) = state.current_media_id else {
+                    return DomainUpdateResult::task(Task::none());
+                };
                 // Send progress update after seek completes
                 return DomainUpdateResult::task(reported_progress_task::<P>(
                     media_id,
@@ -1487,8 +1515,8 @@ where
         }
 
         PlayerMessage::EndOfStream => {
-            // A leased clip never accepts an EOF from the previous decoder.
-            if state.catalog_playback
+            // What has no title never accepts an EOF from the previous decoder.
+            if state.untitled.is_some()
                 && !state.playback_snapshot().is_some_and(|snapshot| {
                     snapshot.generation == state.playback_generation
                         && snapshot.state == PlaybackState::Ended
@@ -2128,7 +2156,7 @@ where
                 .pending_channel_ticket
                 .take()
                 .map_or(PlaybackContext::Ordinary, PlaybackContext::Channel);
-            state.catalog_playback = false;
+            state.untitled = None;
             // Store current media and id
             state.current_media = Some(media.clone());
             state.current_media_id = Some(media_id);
@@ -2326,7 +2354,7 @@ where
 }
 
 fn has_current_playback_source(state: &PlayerDomainState) -> bool {
-    (state.current_media_id.is_some() || state.catalog_playback)
+    (state.current_media_id.is_some() || state.untitled.is_some())
         && (state.current_source.is_some() || state.current_url.is_some())
         && state.pending_source_attempt.is_none()
         && !state.is_resolving_stream_url
@@ -2614,7 +2642,7 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
 
 fn clear_stopped_selection(state: &mut PlayerDomainState) {
     state.pending_track_intent = None;
-    state.catalog_playback = false;
+    state.untitled = None;
     // Keep the already-enqueued normal observation reporters and immutable
     // request bytes. A stopped native selection must not block creation of the
     // empty successor runtime while those independent writes are in flight.
@@ -2983,6 +3011,7 @@ fn final_snapshot_progress(
 mod tests {
     use super::*;
     use crate::contract::{BackendRequest, PlaybackTarget};
+    use ferrex_core::player_prelude::MovieID;
     use ferrex_player_api::testing::TestApiService;
     use std::sync::{Arc, Mutex};
 
@@ -3015,6 +3044,9 @@ mod tests {
             Task::done(message)
         }
 
+        fn supports_companion_eof_broker() -> bool {
+            true
+        }
         fn supports_identified_playback() -> bool {
             true
         }
@@ -3549,6 +3581,91 @@ mod tests {
             )));
             assert!(records.contains(&destination));
         }
+    }
+
+    /// A trailer that plays after a film, on a device that others control.
+    fn playing_trailer(ui: &mut TestUi) -> PlayerDomainState {
+        let mut state = PlayerDomainState {
+            current_media_id: Some(MediaID::Movie(MovieID::new_uuid())),
+            pending_resume_position: Some(42.0),
+            companion_eof_broker: true,
+            ..Default::default()
+        };
+        let play = PlayerMessage::PlayTrailer {
+            file: Uuid::from_u128(42),
+            words: "Dune (2021) · Trailer".into(),
+            length: Some(Duration::from_secs(151)),
+        };
+        assert!(record_update(&mut state, ui, play).is_empty());
+        let snapshot = m1_snapshot(100_000, Some(151_000));
+        state.playback_generation = snapshot.generation;
+        state.test_snapshot = Some(snapshot);
+        state
+    }
+
+    #[test]
+    fn a_trailer_takes_nothing_over_from_the_film_before_it() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let state = playing_trailer(&mut TestUi::default());
+        assert_eq!(state.display_title(), Some("Dune (2021) · Trailer"));
+        assert_eq!(state.current_media_id, None);
+        assert_eq!(state.pending_resume_position, None);
+        assert_eq!(state.last_valid_duration, 151.0);
+        assert!(!state.idle());
+    }
+
+    #[test]
+    fn nobody_learns_how_far_a_trailer_was_watched() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for (leave, to) in [
+            (PlayerMessage::Stop, RecordedMessage::Back),
+            (PlayerMessage::NavigateBack, RecordedMessage::Back),
+            (PlayerMessage::NavigateHome, RecordedMessage::Home),
+        ] {
+            let mut ui = TestUi::default();
+            let mut state = playing_trailer(&mut ui);
+            let mut records = record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat,
+            );
+            records.extend(record_update(&mut state, &mut ui, leave));
+            assert_eq!(
+                records,
+                [RecordedMessage::Playback("ResetAfterStop".into()), to]
+            );
+        }
+    }
+
+    #[test]
+    fn a_trailer_ends_by_itself_and_nothing_follows_it() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut ui = TestUi::default();
+        let mut state = playing_trailer(&mut ui);
+        let snapshot = state.test_snapshot.as_mut().unwrap();
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Eof);
+        let ended = PlayerMessage::PlaybackEnded {
+            attempt: state.playback_attempt,
+            generation: snapshot.generation,
+            sequence: snapshot.last_sequence.unwrap().get(),
+        };
+        assert_eq!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat
+            ),
+            [RecordedMessage::Playback("EndOfStream".into())]
+        );
+        assert_eq!(
+            record_update(&mut state, &mut ui, ended),
+            [
+                RecordedMessage::Playback("ResetAfterStop".into()),
+                RecordedMessage::Back
+            ]
+        );
+        assert_eq!(ui.error, None);
     }
 
     #[test]

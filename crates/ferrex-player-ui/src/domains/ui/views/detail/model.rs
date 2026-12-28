@@ -403,6 +403,8 @@ pub struct DetailAction {
     pub on_press: Option<UiMessage>,
     pub menu_items: Vec<DetailActionMenuItem>,
     pub(crate) menu_open: bool,
+    /// Only as wide as the dots and the short word of More need.
+    pub(crate) narrow: bool,
 }
 
 impl DetailAction {
@@ -420,6 +422,7 @@ impl DetailAction {
             on_press: Some(on_press),
             menu_items: Vec::new(),
             menu_open: false,
+            narrow: false,
         }
     }
 
@@ -437,6 +440,7 @@ impl DetailAction {
             on_press: Some(on_press),
             menu_items: Vec::new(),
             menu_open: false,
+            narrow: false,
         }
     }
 
@@ -450,6 +454,7 @@ impl DetailAction {
             on_press: None,
             menu_items: Vec::new(),
             menu_open: false,
+            narrow: false,
         }
     }
 
@@ -467,6 +472,7 @@ impl DetailAction {
             on_press: None,
             menu_items,
             menu_open: false,
+            narrow: false,
         }
     }
 

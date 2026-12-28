@@ -416,7 +416,8 @@ fn channel_source_input(
 /// Queued inputs are process/connection bound and are never persisted or replayed.
 pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
     use crate::domains::ui::{
-        messages::UiMessage, playback_ui::PlaybackMessage,
+        messages::UiMessage,
+        playback_ui::{PlaybackMessage, trailers},
     };
     if state.domains.player.state.story.open
         && state.playback_runtime.dispatching.is_none()
@@ -493,7 +494,8 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
             | PlaybackMessage::PlayMediaWithId(_)
             | PlaybackMessage::PlayMediaWithIdFromStart(_)
             | PlaybackMessage::PlayMediaWithIdAt(..)
-            | PlaybackMessage::PlaySeriesNextEpisode(_),
+            | PlaybackMessage::PlaySeriesNextEpisode(_)
+            | PlaybackMessage::Trailers(trailers::Message::Play(_)),
         )) => (true, false),
         DomainMessage::Ui(UiMessage::Channels(input))
             if channel_source_input(input) =>
@@ -680,7 +682,7 @@ fn changes_output(player: &PlayerMessage) -> bool {
         PlayerMessage::PlayPersonalChannelDirective { .. }
             | PlayerMessage::PlayIdentifiedOrdinary { .. }
             | PlayerMessage::PlayChannelDirective { .. }
-            | PlayerMessage::PlayMedia(_)
+            | PlayerMessage::PlayTrailer { .. }
             | PlayerMessage::PlayMediaWithId(_, _)
             | PlayerMessage::ContinueMediaIfCurrent { .. }
             | PlayerMessage::NavigateBack

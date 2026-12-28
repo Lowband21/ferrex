@@ -2,6 +2,7 @@
 //! input, the shared controller, layout, measuring and scrolling.
 use super::*;
 use crate::domains::ui::{
+    playback_ui::trailers::tests::known,
     shell_ui::{navigation, tenfoot::HeaderTarget},
     types::ViewState,
     views::tenfoot::detail::{focus_id, option_id, tests::series_detail_state},
@@ -199,6 +200,48 @@ async fn season_tabs_show_their_episodes_as_the_remote_moves() {
     frame.controller(SpatialAction::Back).await;
     assert!(!drawn(&mut frame, "Mark season watched"));
     assert_eq!(frame.resting(), (SEASONS, 1));
+}
+
+/// A trailer that is known late moves nothing under the remote. Back from it
+/// is on its button again. A watch party plays titles, so it offers none.
+#[tokio::test]
+async fn back_from_a_trailer_is_on_its_button_again() {
+    use SpatialDirection as D;
+    let mut frame = series(Size::new(1920.0, 1080.0), 1.0).await;
+    let offered = |frame: &mut Frame| {
+        let texts = frame.text_bounds().0;
+        texts.iter().any(|(text, _)| text == "Trailer")
+    };
+    let focused = |frame: &mut Frame| {
+        let detail = &frame.state.domains.ui.state.tenfoot_detail;
+        let id = focus_id(detail.focus().unwrap());
+        frame.measurement().containers[&id].bounds
+    };
+    assert_eq!(frame.go(D::Up).await, (CouchRow::Bar, 0));
+    assert!(!offered(&mut frame));
+    let play = focused(&mut frame);
+    known(&mut frame.state, 1);
+    frame.layout_tick().await;
+    assert!(offered(&mut frame));
+    assert_eq!(focused(&mut frame), play);
+
+    // This server hands out no ticket, so it ends at the player's own words.
+    assert_eq!(frame.go(D::Right).await, (CouchRow::Bar, 1));
+    frame.controller(SpatialAction::Activate).await;
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::VideoError { .. }
+    ));
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::SeriesDetail { .. }
+    ));
+    assert_eq!(frame.resting(), (CouchRow::Bar, 1));
+
+    host_a_party(&mut frame.state);
+    assert!(!offered(&mut frame));
 }
 
 /// Left from Play lands on Back at the top of the sidebar, and it returns to

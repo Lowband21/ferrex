@@ -6,7 +6,7 @@
 use super::{
     super::components::{self, INK, MUTED, PRIMARY, label, measure},
     super::content_width,
-    Drawn, Options, TenFootDetailMessage as Message, couch,
+    Drawn, Options, Panel, TenFootDetailMessage as Message, couch,
     data::{
         Art, Bar, Cards, Control, EpisodeCard, Notice, Page, PersonCard, Rail,
         Seasons,
@@ -18,10 +18,7 @@ use crate::{
     domains::ui::{
         messages::UiMessage,
         theme,
-        views::{
-            detail::page::bar_icon,
-            library_surface::card_text::{self, Treatment},
-        },
+        views::library_surface::card_text::{self, Treatment},
         widgets::image_for,
     },
     infra::shader_widgets::poster::animation::AnimationBehavior,
@@ -479,11 +476,7 @@ fn bar<'a>(
                     };
                     let tint = control_tint(control, primary);
                     let mark = mark_tint(slot.icon, control, tint);
-                    let icon = if control.catch_up() {
-                        Icon::History
-                    } else {
-                        bar_icon(slot.icon)
-                    };
+                    let icon = control.icon(slot.icon);
                     (
                         row![
                             icon_text_with_size(icon, m.px(BAR_ICON))
@@ -1036,40 +1029,38 @@ fn about<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
     .into()
 }
 
-/// What waits behind `⋯`, or a season's own controls: full names, one under
-/// another, and why any is off.
+/// What waits behind `⋯`, a season's own controls or the trailers: full names,
+/// one under another, and why any is off.
 fn options_panel<'a>(
     draw: &Draw<'a>,
     page: &Page,
     options: Options,
 ) -> Element<'a, UiMessage> {
     let m = &draw.m;
-    let (title, detail, slots) = if options.season {
-        let seasons = page.seasons.as_ref();
-        let shown =
-            seasons.and_then(|seasons| seasons.tabs.get(seasons.shown?));
-        (
-            shown.map_or_else(|| "Season".into(), |tab| tab.label.clone()),
-            shown.and_then(|tab| {
-                ferrex_presentation::watch_actions::watch_badge(
-                    tab.watched,
-                    tab.total,
-                    0,
-                )
-            }),
-            seasons.map(|seasons| seasons.bar.all()).unwrap_or_default(),
-        )
-    } else {
-        (page.title.clone(), None, page.bar.more())
+    let (title, detail) = match options.panel {
+        Panel::More => (page.title.clone(), None),
+        Panel::Trailers => ("Trailers".into(), Some(page.title.clone())),
+        Panel::Season => {
+            let seasons = page.seasons.as_ref();
+            let shown =
+                seasons.and_then(|seasons| seasons.tabs.get(seasons.shown?));
+            (
+                shown.map_or_else(|| "Season".into(), |tab| tab.label.clone()),
+                shown.and_then(|tab| {
+                    ferrex_presentation::watch_actions::watch_badge(
+                        tab.watched,
+                        tab.total,
+                        0,
+                    )
+                }),
+            )
+        }
     };
+    let slots = options.slots(page);
     let mut list = Column::new().spacing(m.px(4.0));
     let connection_index = slots.len();
     for (index, (mark, control)) in slots.into_iter().enumerate() {
-        let icon = if control.catch_up() {
-            Icon::History
-        } else {
-            bar_icon(mark)
-        };
+        let icon = control.icon(mark);
         let tint = control_tint(control, false);
         let mut copy =
             column![label(control.label.clone(), m.px(12.0)).color(tint)];
@@ -1103,7 +1094,7 @@ fn options_panel<'a>(
             .id(option_id(index)),
         );
     }
-    if !options.season {
+    if options.panel == Panel::More {
         let ring = draw.ring(options.index == connection_index);
         let caller = draw.state.domains.ui.state.navigation.caller();
         list = list.push(

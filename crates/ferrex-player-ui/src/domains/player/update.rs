@@ -293,7 +293,7 @@ pub fn update_player(
     }
     let starts = match &message {
         PlayerMessage::PlayMediaWithId(_, _)
-        | PlayerMessage::PlayMedia(_)
+        | PlayerMessage::PlayTrailer { .. }
         | PlayerMessage::PlayIdentifiedOrdinary { .. } => true,
         PlayerMessage::ContinueMediaIfCurrent { attempt, .. } => {
             *attempt == state.domains.player.state.playback_attempt

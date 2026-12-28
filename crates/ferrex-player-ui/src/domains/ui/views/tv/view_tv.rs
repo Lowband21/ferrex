@@ -1269,6 +1269,10 @@ fn tv_actions(
                     None
                 }
             }),
+            trailer: input
+                .state
+                .zip(input.save)
+                .and_then(|(state, title)| page::trailer(state, title)),
             primary: input.primary,
             more: if season_row {
                 "season-more"
@@ -1777,6 +1781,24 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// A trailer is the series', so its episodes do not repeat it.
+    #[tokio::test]
+    async fn only_the_page_of_a_series_offers_its_trailer() {
+        use crate::domains::ui::{
+            playback_ui::trailers::tests::known,
+            views::tenfoot::detail::tests::story_details,
+        };
+        let (mut state, series_id, episodes) = story_details().await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let offers = |page: Element<'static, UiMessage>| {
+            iced_test::Simulator::new(page).find("Trailer").is_ok()
+        };
+        assert!(!offers(view_series_detail(&state, series_id)));
+        known(&mut state, 1);
+        assert!(offers(view_series_detail(&state, series_id)));
+        assert!(!offers(view_episode_detail(&state, &episodes[0])));
     }
 
     #[test]
