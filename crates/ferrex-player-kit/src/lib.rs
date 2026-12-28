@@ -25,6 +25,7 @@
 //! | --- | --- |
 //! | a page of sections, a list, the work and its details | [`workbench()`], [`rail()`], [`section()`] |
 //! | panes that can be resized | [`split()`] with a [`Seam`], their sizes in [`Panes`] |
+//! | a page that scrolls, with a ground down to the end of the window | [`reaching()`] |
 //! | the bars that frame the work | [`header()`], [`cell()`], [`tabs()`], [`bar()`], [`foot()`], [`statement()`] |
 //! | a button, several joined ones, or those of a dialog | [`action()`], [`actions()`], [`footer()`] |
 //! | an input | [`field`], and [`pin()`] for a PIN |
@@ -80,7 +81,7 @@ pub mod typeface;
 pub mod workbench;
 
 pub use action::{action, actions, footer};
-pub use arrange::{ends, joined, keyed};
+pub use arrange::{ends, joined, keyed, reaching};
 pub use bar::{bar, cell, foot, header, statement, tabs};
 pub use choice::{chips, choice, icon_toggle, segments, switch, toggle};
 pub use dialog::{alone, dialog, over};

@@ -17,15 +17,15 @@ use ferrex_player_kit::workbench::{
 use ferrex_player_kit::{
     Icon, Kit, above, action, alone, artwork, attention, bar, cell, changes,
     choice, decision, dialog, ends, focus, framed, item, label, menu,
-    notice::News, on_picture, over, picture, pin, popup, press, ruled, scroll,
-    segments, setting, slider, split, statement, surface, switch, table, tabs,
-    toast, tone,
+    notice::News, on_picture, over, picture, pin, popup, press, reaching,
+    ruled, scroll, segments, setting, slider, split, statement, surface,
+    switch, table, tabs, toast, tone,
 };
 use iced::advanced::input_method;
 use iced::advanced::widget::{Id, Operation};
 use iced::border::Radius;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
-use iced::widget::{Column, Space, button, image, row};
+use iced::widget::{Column, Space, button, container, image, row};
 use iced::{Color, Element, Event, Length, Rectangle, Size, mouse};
 use iced_test::selector::{Candidate, Target};
 use stage::{Stage, pressed};
@@ -1913,6 +1913,24 @@ fn a_sentence_on_top_of_a_page_goes_on_on_a_second_line() {
         // Two lines are enough at 430. At 220 the second one is cut.
         assert_eq!(lines, [1.0, 2.0, 2.0]);
     }
+}
+
+#[test]
+fn the_lower_part_of_a_short_page_reaches_the_end_of_the_window() {
+    let mut stage = Stage::new(300.0, 700.0);
+    let mut lower = |upper: f32, lower: f32| {
+        let part = |id: &'static str, height: f32| {
+            container(Space::new().height(height)).id(id).width(50.0)
+        };
+        let page = reaching(400.0, part("upper", upper), part("lower", lower));
+        let view: Element<'_, Said> = page.into();
+        let lower = stage.find(view, Id::new("lower")).unwrap();
+        (lower.x, lower.y, lower.y + lower.height)
+    };
+    assert_eq!(lower(100.0, 50.0), (0.0, 100.0, 400.0));
+    // A longer page keeps its length, whatever is above.
+    assert_eq!(lower(100.0, 500.0), (0.0, 100.0, 600.0));
+    assert_eq!(lower(450.0, 50.0), (0.0, 450.0, 500.0));
 }
 
 #[test]

@@ -308,9 +308,8 @@ pub fn detail_foreground_surface_tokens(
     // takes its own tones, whatever the artwork.
     if plan.composition != DetailComposition::TenFoot {
         background = match surface {
-            DetailForegroundSurface::StageField => {
-                tone::PANEL.scale_alpha(0.42)
-            }
+            // The view behind the page has it, see [`super::ground`].
+            DetailForegroundSurface::StageField => Color::TRANSPARENT,
             DetailForegroundSurface::ProjectionShelf
             | DetailForegroundSurface::FactRibbon => {
                 tone::PANEL.scale_alpha(0.96)

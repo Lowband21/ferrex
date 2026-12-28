@@ -25,7 +25,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, Priority};
-use ferrex_player_kit::{picture::corner, word};
+use ferrex_player_kit::{picture::corner, reaching, word};
 use ferrex_presentation::{
     couch_detail::{CouchFocus, CouchRow},
     detail_page::SectionKind,
@@ -275,8 +275,9 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
         rows = rows.push(about(&draw, &page));
     }
     let inset = m.inset(state);
-    // One field under everything the page says, so no edge shows where the rows
-    // begin: darkest under the words at the left, and everywhere further down.
+    // One field under everything the page says and down to the end of the
+    // screen, so no edge shows where the rows begin or end: darkest under the
+    // words at the left, and everywhere further down.
     let shade = |radians: f32, stops: [(f32, f32); 3]| {
         let mut gradient = Linear::new(iced::Radians(radians));
         for (offset, alpha) in stops {
@@ -287,7 +288,8 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
             ..Default::default()
         }
     };
-    let content = container(column![
+    let content = container(reaching(
+        components::content_height(state),
         container(hero(&draw, &page)).padding([m.px(20.0), inset]),
         container(rows)
             .width(Length::Fill)
@@ -298,7 +300,7 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
                 right: 0.0,
             })
             .style(shade(PI, [(0.0, 0.0), (0.14, 0.7), (1.0, 0.7)])),
-    ])
+    ))
     .width(Length::Fill)
     .style(shade(FRAC_PI_2, [(0.0, 0.88), (0.55, 0.6), (1.0, 0.1)]));
     let scroll = scrollable(content)

@@ -400,9 +400,10 @@ fn view_content(
                 | ViewState::SeriesDetail { .. }
                 | ViewState::SeasonDetail { .. }
                 | ViewState::EpisodeDetail { .. } => {
+                    use crate::domains::ui::views::detail;
                     // Wrap content in scrollable for detail views
-                    scrollable(content)
-                        .id(crate::domains::ui::views::detail::desktop_detail_scrollable_id())
+                    let page = scrollable(content)
+                        .id(detail::desktop_detail_scrollable_id())
                         .on_scroll(|viewport| {
                             DomainMessage::Ui(
                                 InteractionMessage::DetailViewScrolled(
@@ -412,8 +413,8 @@ fn view_content(
                             )
                         })
                         .width(Length::Fill)
-                        .height(Length::Fill)
-                        .into()
+                        .height(Length::Fill);
+                    container(page).style(detail::ground).into()
                 }
                 _ => {
                     // Library and other views already have their own scrollable

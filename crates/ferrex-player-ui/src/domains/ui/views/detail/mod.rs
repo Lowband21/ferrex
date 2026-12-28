@@ -27,6 +27,13 @@ pub fn desktop_detail_scrollable_id() -> iced::widget::Id {
     iced::widget::Id::new(DESKTOP_DETAIL_SCROLLABLE_ID)
 }
 
+/// The ground of a title page on the desktop. It lies behind the view and not
+/// behind the page, so that it does not end where a short page does.
+pub(crate) fn ground(_: &iced::Theme) -> iced::widget::container::Style {
+    let ground = ferrex_player_kit::tone::PANEL.scale_alpha(0.42);
+    iced::widget::container::Style::default().background(ground)
+}
+
 /// The foreground, virtual rails and theater backdrop all share this
 /// geometry. Rail preparation can run *before* navigation, while Browse
 /// still owns a two-row toolbar, so measure the destination header here.

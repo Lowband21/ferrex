@@ -1,7 +1,8 @@
-//! Arrangements that Iced's rows do not offer: a line whose right end keeps
-//! its room, cells that touch and give way evenly, words that run over
-//! several lines with an input after the last one, and things whose places
-//! follow from how wide they are.
+//! Arrangements that Iced's rows and columns do not offer: a line whose right
+//! end keeps its room, cells that touch and give way evenly, words that run
+//! over several lines with an input after the last one, things whose places
+//! follow from how wide they are, and a page that reaches the end of the
+//! window.
 
 use crate::paint::{Side, quad, strip};
 use crate::tokens::{Kit, height};
@@ -1046,6 +1047,160 @@ pub(crate) fn lines(
         y += height + 1.0;
     }
     places
+}
+
+/// Puts one part of a page that scrolls above another, and lets the lower one
+/// reach down to `height`, which is that of the view.
+///
+/// So its ground does not stop in the middle of the window when there is
+/// little on the page.
+pub fn reaching<'a, Message: 'a>(
+    height: f32,
+    upper: impl Into<Element<'a, Message>>,
+    lower: impl Into<Element<'a, Message>>,
+) -> Reaching<'a, Message> {
+    Reaching {
+        height,
+        parts: [upper.into(), lower.into()],
+    }
+}
+
+/// See [`reaching`].
+pub struct Reaching<'a, Message> {
+    height: f32,
+    parts: [Element<'a, Message>; 2],
+}
+
+crate::opaque_debug!(Reaching);
+
+impl<Message> Widget<Message, Theme, Renderer> for Reaching<'_, Message> {
+    fn children(&self) -> Vec<Tree> {
+        self.parts.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.parts);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let limits = limits.loose();
+        let mut place = |index: usize, limits: &layout::Limits| {
+            self.parts[index].as_widget_mut().layout(
+                &mut tree.children[index],
+                renderer,
+                limits,
+            )
+        };
+        let upper = place(0, &limits);
+        let below = upper.size().height;
+        let left = (self.height - below).max(0.0);
+        let lower = place(1, &limits.min_height(left));
+        let end = below + lower.size().height;
+        layout::Node::with_children(
+            Size::new(limits.max().width, end),
+            vec![upper, lower.move_to(Point::new(0.0, below))],
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operate(&mut self.parts, tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        update(
+            &mut self.parts,
+            tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        interaction(&self.parts, tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        draw(
+            &self.parts,
+            tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        overlays(
+            &mut self.parts,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, Message: 'a> From<Reaching<'a, Message>> for Element<'a, Message> {
+    fn from(page: Reaching<'a, Message>) -> Self {
+        Self::new(page)
+    }
 }
 
 /// Content that starts afresh whenever its key changes.
