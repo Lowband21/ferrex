@@ -249,9 +249,7 @@ impl<'s> Style<'s> {
                 sizes.spacing.lg
             },
             secondary: colors.secondary(Palette::TEXT_SECONDARY),
-            accent: colors.focus(crate::infra::theme::accent::focus_on_slate(
-                theme::design_accent(),
-            )),
+            accent: colors.focus(theme::design_accent()),
             sizes,
         }
     }
@@ -765,11 +763,7 @@ fn in_room<'a>(
         let glyph = platform(m);
         let details = row![
             icon(glyph, style.body * 1.25).color(if m.host {
-                style
-                    .colors
-                    .focus(crate::infra::theme::accent::focus_on_slate(
-                        theme::design_accent(),
-                    ))
+                style.colors.focus(theme::design_accent())
             } else {
                 style.secondary
             }),

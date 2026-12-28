@@ -8,7 +8,6 @@ use iced::{
 };
 
 use crate::domains::ui::{messages::UiMessage, theme};
-use crate::infra::theme::accent;
 use lucide_icons::Icon;
 
 use super::{state::VirtualCarouselState, types::CarouselKey};
@@ -140,7 +139,7 @@ where
     };
 
     let title_color = if is_active {
-        accent()
+        theme::design_accent()
     } else {
         theme::MediaServerTheme::TEXT_PRIMARY
     };

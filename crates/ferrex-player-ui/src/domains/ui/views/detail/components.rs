@@ -2962,14 +2962,15 @@ fn media_rail_card_content(
             // card would run through the caption and progress track.
             let width = sizes.scale(2.);
             let corner = rail_art_corner(metrics);
+            let color = theme::design_accent();
             iced::widget::stack![
                 image,
                 container(Space::new())
                     .width(metrics.art_width)
                     .height(metrics.art_height)
-                    .style(move |theme: &Theme| container::Style {
+                    .style(move |_| container::Style {
                         border: Border {
-                            color: theme.palette().primary,
+                            color,
                             width,
                             radius: corner.into(),
                         },

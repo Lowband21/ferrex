@@ -204,9 +204,10 @@ pub fn accent_foreground(background: Color) -> Color {
     iced::theme::palette::readable(background, MediaServerTheme::TEXT_PRIMARY)
 }
 
-/// Resolve the same explicit user/preview accent for ordinary detail controls.
+/// The accent for words, lines and marks on the panels of the app. A dark one
+/// is lightened until it can be seen there.
 pub fn design_accent() -> Color {
-    accent()
+    focus_on_slate(accent())
 }
 
 #[cfg(test)]

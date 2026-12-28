@@ -80,9 +80,7 @@ impl<'s> Layout<'s> {
             heading: sizes.font.display,
             text: colors.primary(Palette::TEXT_PRIMARY),
             muted: colors.secondary(Palette::TEXT_SECONDARY),
-            focus: colors.focus(crate::infra::theme::accent::focus_on_slate(
-                theme::design_accent(),
-            )),
+            focus: colors.focus(theme::design_accent()),
         }
     }
 
