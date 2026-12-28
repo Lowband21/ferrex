@@ -211,6 +211,9 @@ def exercise(browser, base, width, height, out=None):
     requested = []
 
     def response(r):
+        # The site makes no blobs. These are WebKit's own, and they reach no server.
+        if r.url.startswith("blob:" + base):
+            return
         expected_404 = r.status == 404 and r.url == base + "gone/old/page/"
         if (r.status >= 400 and not expected_404) or not r.url.startswith(base):
             failed.append((r.status, r.url))
