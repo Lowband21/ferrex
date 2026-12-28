@@ -281,14 +281,12 @@ impl Control {
             .into();
         }
         if enabled {
-            return components::action(
-                self.label,
-                id,
-                message,
-                self.primary,
-                nav::focused(state, &key),
-                scale,
-            );
+            let (word, focused) = (self.label, nav::focused(state, &key));
+            return if self.primary {
+                components::leading_action(word, id, message, focused, scale)
+            } else {
+                components::action(word, id, message, false, focused, scale)
+            };
         }
         let look = if self.primary {
             Button::Primary

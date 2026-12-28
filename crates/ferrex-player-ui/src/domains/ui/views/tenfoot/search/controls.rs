@@ -4,7 +4,8 @@ use crate::{
     domains::ui::{
         theme,
         views::components::primitives::{
-            ControlRole, ControlState, ControlStyle, couch_helper,
+            ControlRole, ControlState, ControlStyle, couch_choice, couch_entry,
+            couch_helper,
         },
         widgets::keyboard_action::couch_action,
     },
@@ -58,14 +59,30 @@ pub(super) fn tab<'a>(
     message: DomainMessage,
     shown: bool,
 ) -> Element<'a, DomainMessage> {
-    if shown {
-        return action(state, id, title, Some(message), true);
-    }
     let sizes = &state.domains.ui.state.size_provider;
-    let look = ControlStyle::couch(sizes)
-        .button(ControlRole::Quiet, ControlState::default());
-    let control = word(state, title, Length::Shrink).style(look);
+    let look = ControlState {
+        selected: shown,
+        ..Default::default()
+    };
+    let control = word(state, title, Length::Shrink)
+        .on_press(message.clone())
+        .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look));
+    let control = couch_choice(control, shown, sizes.scale);
     reached(state, id, control, Some(message), Length::Shrink)
+}
+
+/// One entry of a list, over what else there is to know about it.
+pub(super) fn entry<'a>(
+    state: &State,
+    id: impl Into<iced::widget::Id>,
+    title: String,
+    detail: String,
+    message: DomainMessage,
+) -> Element<'a, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let action = Some(message);
+    let control = couch_entry(sizes, title, detail, action.clone(), false);
+    reached(state, id, control, action, Length::Shrink)
 }
 
 /// A command that only helps beside the results, behind its sign.
@@ -77,7 +94,8 @@ pub(in crate::domains::ui::views::tenfoot) fn helper<'a>(
     message: Option<DomainMessage>,
 ) -> Element<'a, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
-    let control = couch_helper(sizes, sign, title.into(), 24.0);
+    let control = couch_helper(sizes, sign, title.into(), 24.0)
+        .on_press_maybe(message.clone());
     reached(state, id, control, message, Length::Shrink)
 }
 
@@ -118,7 +136,9 @@ pub(super) fn action_with_width<'a>(
         },
         ..Default::default()
     };
-    let control = word(state, title, width).style(look);
+    let control = word(state, title, width)
+        .on_press_maybe(message.clone())
+        .style(look);
     reached(state, id, control, message, width)
 }
 
@@ -145,12 +165,11 @@ fn word<'a>(
 fn reached<'a>(
     state: &State,
     id: impl Into<iced::widget::Id>,
-    control: button::Button<'a, DomainMessage>,
+    control: impl Into<Element<'a, DomainMessage>>,
     message: Option<DomainMessage>,
     width: Length,
 ) -> Element<'a, DomainMessage> {
     let id = id.into();
-    let control = control.on_press_maybe(message.clone());
     let control = container(control).id(id.clone()).width(width);
     let scale = state.domains.ui.state.size_provider.scale;
     match message {

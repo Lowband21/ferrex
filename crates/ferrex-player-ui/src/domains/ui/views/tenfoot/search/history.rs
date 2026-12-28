@@ -122,31 +122,20 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             .unwrap_or_default();
         let open = Focus::Open(entry.id);
         let delete = Focus::Delete(entry.id);
-        let entry_content = column![
-            controls::action(
-                state,
-                open.id(),
-                entry.label().into_owned(),
-                Some(message(Message::Resume(entry.id))),
-                false
-            ),
-            controls::label(
-                state,
-                format!(
-                    "{} · {date}",
-                    if entry.pending() {
-                        "Check status"
-                    } else if entry.discover {
-                        "Draft"
-                    } else {
-                        "Search"
-                    }
-                ),
-                20.0,
-                true
-            ),
-        ]
-        .spacing(sizes.scale(6.0));
+        let kind = if entry.pending() {
+            "Check status"
+        } else if entry.discover {
+            "Draft"
+        } else {
+            "Search"
+        };
+        let entry_content = controls::entry(
+            state,
+            open.id(),
+            entry.label().into_owned(),
+            format!("{kind} · {date}"),
+            message(Message::Resume(entry.id)),
+        );
         content = content.push(
             row![
                 container(entry_content).width(Length::Fill),

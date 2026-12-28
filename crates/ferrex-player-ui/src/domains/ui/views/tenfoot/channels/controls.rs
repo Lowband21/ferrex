@@ -6,7 +6,8 @@ use crate::{
             authoring::personal::{self, Message, PresentationContext},
         },
         views::components::primitives::{
-            ControlRole, ControlState, ControlStyle, couch_helper,
+            ControlRole, ControlState, ControlStyle, couch_choice, couch_entry,
+            couch_helper,
         },
         widgets::keyboard_action::couch_action_with_ring,
     },
@@ -50,19 +51,34 @@ pub(super) fn tab<'a>(
     action: Message,
     shown: bool,
 ) -> Element<'a, DomainMessage> {
-    if shown {
-        return self::action(c, label, action, true, true);
-    }
     let id = personal::action_id(&action);
     let action = message(action);
     let sizes = &c.root.domains.ui.state.size_provider;
-    let look = ControlStyle::couch(sizes)
-        .button(ControlRole::Quiet, ControlState::default());
+    let look = ControlState {
+        selected: shown,
+        ..Default::default()
+    };
     let control = button(c.label(label.into(), 24.0))
         .on_press(action.clone())
         .padding([c.scale(12.0), c.scale(18.0)])
-        .style(look);
+        .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look));
+    let control = couch_choice(control, shown, sizes.scale);
     reached(c, id, control, Some(action))
+}
+
+/// One entry of a list, over what else there is to know about it. Only the
+/// current one has a ground.
+pub(super) fn entry<'a>(
+    c: PresentationContext<'a>,
+    id: iced::widget::Id,
+    title: String,
+    detail: String,
+    action: Option<DomainMessage>,
+    current: bool,
+) -> Element<'a, DomainMessage> {
+    let sizes = &c.root.domains.ui.state.size_provider;
+    let control = couch_entry(sizes, title, detail, action.clone(), current);
+    reached(c, id, control, action)
 }
 
 /// A command that only helps beside what the page shows, or stands in every
@@ -141,7 +157,7 @@ pub(super) fn retained_domain_action<'a>(
 fn reached<'a>(
     c: PresentationContext<'a>,
     id: iced::widget::Id,
-    control: button::Button<'a, DomainMessage>,
+    control: impl Into<Element<'a, DomainMessage>>,
     action: Option<DomainMessage>,
 ) -> Element<'a, DomainMessage> {
     let control = container(control).id(id.clone()).width(Length::Shrink);

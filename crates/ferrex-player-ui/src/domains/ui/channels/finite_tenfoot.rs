@@ -188,14 +188,17 @@ pub fn finite_tenfoot_actions(
                 crate::domains::ui::channels::has_editable_upcoming,
             )
         {
-            actions.push(action(
-                s,
-                "upcoming",
-                "Edit upcoming",
-                ChannelsMessage::BeginTailEdit,
-                idle && crate::domains::ui::channels::upcoming_editable(s),
-                false,
-            ));
+            actions.push(
+                action(
+                    s,
+                    "upcoming",
+                    "Edit upcoming",
+                    ChannelsMessage::BeginTailEdit,
+                    idle && crate::domains::ui::channels::upcoming_editable(s),
+                    false,
+                )
+                .helps(Icon::ListOrdered),
+            );
         }
         if let Some(order) = order {
             actions.push(action(
@@ -310,14 +313,17 @@ pub fn finite_tenfoot_actions(
             .iter()
             .any(|d| Some(d.id) == s.selected && !d.archived)
     {
-        actions.push(action(
-            s,
-            "edit-here",
-            "Edit saved lineup",
-            lineup::tv::bind(s, ChannelsMessage::Edit),
-            true,
-            false,
-        ));
+        actions.push(
+            action(
+                s,
+                "edit-here",
+                "Edit saved lineup",
+                lineup::tv::bind(s, ChannelsMessage::Edit),
+                true,
+                false,
+            )
+            .helps(Icon::Pencil),
+        );
     }
     actions.push(FiniteAction {
         id: id(s.selected, "editor"),
@@ -326,7 +332,7 @@ pub fn finite_tenfoot_actions(
         } else {
             "Edit lineup in Desktop mode".into()
         },
-        sign: None,
+        sign: Some(Icon::Monitor),
         message: if idle { editor } else { None },
         primary: false,
         retain_focus: false,

@@ -1,12 +1,16 @@
 //! Stateless action composition. Callers own stable identity, focus and messages.
 use super::{ControlRole, ControlState, ControlStyle};
 use crate::{
-    common::ui_utils::icon_text_with_size, infra::design_tokens::SizeProvider,
+    common::ui_utils::icon_text_with_size,
+    infra::{
+        design_tokens::{SizeProvider, SurfaceTokens},
+        theme::{accent, accent::focus_on_slate},
+    },
 };
-use ferrex_player_kit::Icon;
+use ferrex_player_kit::{Icon, word};
 use iced::{
-    Alignment, Element,
-    widget::{button, row, text},
+    Alignment, Element, Length,
+    widget::{Space, button, column, container, row, stack, text},
 };
 
 /// A labelled desktop command, including its native keyboard target. Keep
@@ -68,4 +72,59 @@ pub(crate) fn couch_helper<'a, M: Clone + 'a>(
     )
     .padding([sizes.scale(12.0), size * 0.6])
     .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look))
+}
+
+/// One entry of a list on television: what it is called, over what else there
+/// is to know. The list says what belongs together, so an entry has no ground
+/// of its own, except the one that is current. It is only as wide as its words,
+/// because the remote goes to the nearest middle.
+pub(crate) fn couch_entry<'a, M: Clone + 'a>(
+    sizes: &SizeProvider,
+    title: impl text::IntoFragment<'a>,
+    detail: impl text::IntoFragment<'a>,
+    message: Option<M>,
+    current: bool,
+) -> button::Button<'a, M> {
+    let surfaces = SurfaceTokens::from_sizes(sizes);
+    let soft = surfaces.secondary(word::SOFT);
+    // One that leads nowhere still has something to say.
+    let ink = match message {
+        Some(_) => surfaces.primary(word::TEXT),
+        None => soft,
+    };
+    let title = text(title)
+        .size(sizes.scale_font(24.0))
+        .font(ControlRole::Quiet.font())
+        .color(ink);
+    let detail = text(detail).size(sizes.scale_font(20.0)).color(soft);
+    let look = ControlState {
+        selected: current,
+        ..Default::default()
+    };
+    button(column![title, detail].spacing(sizes.scale(4.0)))
+        .padding([sizes.scale(8.0), sizes.scale(14.0)])
+        .on_press_maybe(message)
+        .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look))
+}
+
+/// One of several on television, of which one is shown. Under that one is the
+/// line in the accent that marks it in a bar and on the side as well.
+pub(crate) fn couch_choice<'a, M: 'a>(
+    control: impl Into<Element<'a, M>>,
+    shown: bool,
+    scale: f32,
+) -> Element<'a, M> {
+    let control = control.into();
+    if !shown {
+        return control;
+    }
+    let line = container(Space::new())
+        .width(Length::Fill)
+        .height(2.0 * scale)
+        .style(|_| container::Style {
+            background: Some(focus_on_slate(accent()).into()),
+            ..Default::default()
+        });
+    let line = column![Space::new().height(Length::Fill), line];
+    stack![control, line].into()
 }

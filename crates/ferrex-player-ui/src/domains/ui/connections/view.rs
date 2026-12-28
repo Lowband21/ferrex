@@ -448,52 +448,14 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
 }
 
 /// Keep the native poster and its original right-click actions. Make the
-/// connection glyph part of the artwork and the entire front a direct target.
+/// connection glyph part of the artwork and the entire front a direct target,
+/// on a television too.
 pub(crate) fn detail_art(
     art: Element<'static, UiMessage>,
     s: f32,
 ) -> Element<'static, UiMessage> {
     let sign = on_picture(&Kit::new(s), Icon::Waypoints, "Connections");
-    front(art, sign.whole().into())
-}
-
-/// The same on a television, where the glyph lies on a plate.
-pub(crate) fn couch_art(
-    art: Element<'static, UiMessage>,
-    width: f32,
-    height: f32,
-    s: f32,
-) -> Element<'static, UiMessage> {
-    let mut mark =
-        row![icon_text_with_size(Icon::Waypoints, 18. * s).color(live())]
-            .spacing(7. * s)
-            .align_y(Alignment::Center);
-    if width >= 145. * s {
-        mark = mark.push(label_text("Connections", 14. * s).color(INK));
-    }
-    let badge = container(mark).padding([7. * s, 10. * s]).style(move |_| {
-        container::Style {
-            background: Some(tone::CANVAS.scale_alpha(0.9).into()),
-            border: Border {
-                color: tone::SEAM_STRONG,
-                width: 1.,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    });
-    let badge = container(badge)
-        .align_right(width)
-        .align_bottom(height)
-        .padding(7. * s);
-    front(art, badge.into())
-}
-
-fn front(
-    art: Element<'static, UiMessage>,
-    sign: Element<'static, UiMessage>,
-) -> Element<'static, UiMessage> {
-    button(iced::widget::stack![art, sign])
+    button(iced::widget::stack![art, sign.whole()])
         .padding(0)
         .on_press(Message::Start.into())
         .style(|_, _| button::Style {

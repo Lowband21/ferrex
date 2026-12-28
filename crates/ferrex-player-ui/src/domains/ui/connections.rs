@@ -28,7 +28,7 @@ use uuid::Uuid;
 mod page;
 mod view;
 pub use view::compose;
-pub(crate) use view::{couch_art, detail_art};
+pub(crate) use view::detail_art;
 #[cfg(test)]
 mod tests;
 

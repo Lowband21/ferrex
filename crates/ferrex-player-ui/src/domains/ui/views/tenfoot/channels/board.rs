@@ -223,8 +223,8 @@ fn board_contents<'a>(
             let desktop = editor(EditorTarget::Channel(id));
             content=content.push(row![
             controls::action(c,"Edit here",Message::Edit(id),desktop.is_some(),true),
-            controls::domain_action(c,iced::widget::Id::from("tenfoot-channel-desktop"),
-                "Edit sources & schedule in Desktop mode",desktop,false)
+            controls::domain_helper(c,iced::widget::Id::from("tenfoot-channel-desktop"),
+                Icon::Monitor,"Edit sources & schedule in Desktop mode",desktop)
         ].spacing(c.scale(12.)).wrap()).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to change its progress and playback settings."},22.));
         }
         for (index, source) in board.sources.iter().enumerate() {
@@ -232,22 +232,22 @@ fn board_contents<'a>(
                 .current
                 .as_ref()
                 .is_some_and(|turn| turn.source_id == source.id);
-            let label = format!(
-                "{:02}   {}   ·   {}{}{}",
-                index + 1,
-                source.title,
+            let title = format!("{:02}   {}", index + 1, source.title);
+            let detail = format!(
+                "{}{}{}",
                 personal::progress_label(source.progress),
                 if source.caught_up == CaughtUp::Repeat {
-                    "   ·   Repeat when caught up"
+                    " · Repeat when caught up"
                 } else {
                     ""
                 },
-                if selected { "   ·   Current turn" } else { "" }
+                if selected { " · Current turn" } else { "" }
             );
-            content = content.push(controls::domain_action(
+            content = content.push(controls::entry(
                 c,
                 personal::focus_id(&FocusKey::BoardSource(id, source.id)),
-                label,
+                title,
+                detail,
                 editor(EditorTarget::ChannelSource {
                     channel_id: id,
                     source_id: source.id,
@@ -293,14 +293,14 @@ fn board_contents<'a>(
                         true,
                         true
                     ),
-                    controls::domain_action(
+                    controls::domain_helper(
                         c,
                         iced::widget::Id::from(format!(
                             "tenfoot-channel-retained-draft:{id}"
                         )),
+                        Icon::Monitor,
                         "Continue channel draft in Desktop mode",
                         editor(EditorTarget::RetainedChannelDraft),
-                        false
                     ),
                 ]
                 .spacing(c.scale(14.0)),
@@ -336,14 +336,14 @@ fn board_contents<'a>(
         ].spacing(c.scale(16.));
         if let Some(hint) = hint {
             empty =
-                empty.push(c.muted(hint, 22.)).push(controls::domain_action(
+                empty.push(c.muted(hint, 22.)).push(controls::domain_helper(
                     c,
                     iced::widget::Id::from(format!(
                         "tenfoot-channel-retained-draft:{id}"
                     )),
+                    Icon::Monitor,
                     "Continue channel draft in Desktop mode",
                     editor(EditorTarget::RetainedChannelDraft),
-                    false,
                 ));
         }
         let panel = container(empty)

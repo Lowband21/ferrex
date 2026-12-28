@@ -358,11 +358,10 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
     let builder_key = nav::key("collections-controls", "builder", "activate");
     let (title, entry) =
         state.domains.ui.state.search_sessions.builder_entry(state);
-    let builder = action(
+    let builder = components::leading_action(
         title,
         nav::widget_id(&builder_key),
         UiMessage::SearchSession(entry),
-        true,
         nav::focused(state, &builder_key),
         scale,
     );

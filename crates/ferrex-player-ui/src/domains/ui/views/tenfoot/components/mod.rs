@@ -8,7 +8,7 @@ pub mod poster_reveal;
 use crate::{
     domains::ui::{
         messages::UiMessage,
-        views::components::primitives::ControlRole,
+        views::components::primitives::{ControlRole, couch_choice},
         widgets::{
             image_for,
             keyboard_action::{couch_action, couch_cover},
@@ -195,9 +195,26 @@ pub fn action<'a>(
     action_slot(title, id, Some(message), selected, focused, scale)
 }
 
+/// The one command that most people come to a page for.
+pub fn leading_action<'a>(
+    title: impl Into<String>,
+    id: impl Into<iced::widget::Id>,
+    message: UiMessage,
+    focused: bool,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    command(
+        title.into(),
+        id.into(),
+        Some(message),
+        Rest::Leading,
+        focused,
+        scale,
+    )
+}
+
 /// A temporarily unavailable button keeps its native dimensions, but loses
-/// both its pointer command and its keyboard binding. At rest it is a bare
-/// word. A frame shows where the remote is.
+/// both its pointer command and its keyboard binding.
 pub(super) fn action_slot<'a>(
     title: impl Into<String>,
     id: impl Into<iced::widget::Id>,
@@ -206,8 +223,33 @@ pub(super) fn action_slot<'a>(
     focused: bool,
     scale: f32,
 ) -> Element<'a, UiMessage> {
+    let rest = if selected { Rest::Chosen } else { Rest::Bare };
+    command(title.into(), id.into(), message, rest, focused, scale)
+}
+
+/// What a command looks like while neither the remote nor the pointer is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    /// Only a word.
+    Bare,
+    /// On a plate.
+    Leading,
+    /// One of several, of which this one is shown. It has a ground, and the
+    /// line in the accent below it.
+    Chosen,
+}
+
+/// A frame shows where the remote is.
+fn command<'a>(
+    title: String,
+    id: iced::widget::Id,
+    message: Option<UiMessage>,
+    rest: Rest,
+    focused: bool,
+    scale: f32,
+) -> Element<'a, UiMessage> {
     let ink = if message.is_some() { PRIMARY } else { MUTED };
-    let word = label(title.into(), 22.0 * scale)
+    let word = label(title, 22.0 * scale)
         .font(ControlRole::Quiet.font())
         .color(ink);
     let control = button(word)
@@ -218,27 +260,28 @@ pub(super) fn action_slot<'a>(
                 status,
                 button::Status::Hovered | button::Status::Pressed
             );
+            let line = match rest {
+                _ if focused => PRIMARY,
+                Rest::Leading => EDGE,
+                Rest::Bare | Rest::Chosen => Color::TRANSPARENT,
+            };
             button::Style {
                 text_color: PRIMARY,
-                background: (selected || answers)
+                background: (rest != Rest::Bare || answers)
                     .then(|| Color::from_rgb8(20, 35, 42).into()),
                 border: Border {
-                    color: if focused {
-                        PRIMARY
-                    } else if selected {
-                        EDGE
-                    } else {
-                        Color::TRANSPARENT
-                    },
+                    color: line,
                     width: if focused { 3.0 * scale } else { scale },
                     ..Default::default()
                 },
                 ..Default::default()
             }
         });
+    let shown = rest == Rest::Chosen && !focused;
+    let control = couch_choice(control, shown, scale);
     match message {
         Some(message) => couch_action(control, message, scale, id),
-        None => control.into(),
+        None => control,
     }
 }
 

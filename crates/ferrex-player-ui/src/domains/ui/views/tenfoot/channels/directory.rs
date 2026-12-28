@@ -348,16 +348,16 @@ fn creation<'a>(
         }
     }
     if !order && let Some(open) = editor(lineup) {
-        choices = choices.push(controls::domain_action(
+        choices = choices.push(controls::domain_helper(
             c,
             iced::widget::Id::from("tenfoot-lineup-desktop"),
+            Icon::Monitor,
             if resume {
                 "Continue lineup in Desktop mode"
             } else {
                 "Build in Desktop mode"
             },
             Some(open),
-            false,
         ));
     }
     column![
