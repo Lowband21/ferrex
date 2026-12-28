@@ -60,6 +60,8 @@ sealed interface ImageResolution {
     val key: ImageRequestKey
     val label: String
     val stale: Boolean
+    /** Earliest permitted manifest lookup, even if a cached token can still be displayed. */
+    val retryNotBeforeMillis: Long? get() = null
 
     data class Ready(
         override val key: ImageRequestKey,
@@ -67,6 +69,7 @@ sealed interface ImageResolution {
         val token: String,
         override val stale: Boolean = false,
         val offlineMessage: String? = null,
+        override val retryNotBeforeMillis: Long? = null,
     ) : ImageResolution {
         override val label: String = if (stale) "stale-offline-ready" else "ready"
     }
@@ -87,7 +90,7 @@ sealed interface ImageResolution {
         val retryable: Boolean,
         override val stale: Boolean = false,
         val requiresAuthentication: Boolean = false,
-        val retryNotBeforeMillis: Long? = null,
+        override val retryNotBeforeMillis: Long? = null,
     ) : ImageResolution {
         override val label: String = if (stale) "stale-offline-failed" else "failed"
     }

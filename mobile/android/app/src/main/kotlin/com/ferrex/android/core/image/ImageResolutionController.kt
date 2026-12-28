@@ -48,10 +48,7 @@ data class ImageResolutionRetryPolicy(
                 minimumPendingRetryDelayMillis,
                 (resolution.retryAtMillis - nowMillis).coerceAtLeast(0L),
             )
-            is ImageResolution.Failed -> if (resolution.retryable) maxOf(
-                failedOrMissingRetryDelayMillis,
-                (resolution.retryNotBeforeMillis ?: nowMillis) - nowMillis,
-            ) else null
+            is ImageResolution.Failed -> if (resolution.retryable) failedOrMissingRetryDelayMillis else null
             is ImageResolution.Placeholder -> null
             is ImageResolution.Ready -> null
             null -> failedOrMissingRetryDelayMillis
@@ -84,6 +81,11 @@ class ImageResolutionController(
         val failures = mutableMapOf<ImageRequestKey, Int>()
         val revalidate = mutableSetOf<ImageRequestKey>()
         val rejected = mutableMapOf<ImageRequestKey, String>()
+
+        // Apply the server's limit equally to timers, a broken cached token and explicit wakes.
+        fun schedule(key: ImageRequestKey, value: ImageResolution?, at: Long) {
+            deadlines[key] = maxOf(at, value?.retryNotBeforeMillis ?: at)
+        }
 
         // Adding a neighbour to the viewport cannot restart the retry budget
         // of an image still on screen or shorten its server-provided delay.
@@ -137,8 +139,7 @@ class ImageResolutionController(
             }
             if (retry) {
                 window.failures.remove(key)
-                val notBefore = (value as? ImageResolution.Failed)?.retryNotBeforeMillis
-                window.deadlines[key] = maxOf(now, notBefore ?: now)
+                window.schedule(key, value, now)
             }
         }
         window.wake.trySend(Unit)
@@ -156,7 +157,7 @@ class ImageResolutionController(
         if (!current(ready) || ready.key in window.rejected) return
         window.rejected[ready.key] = ready.token
         window.revalidate.add(ready.key)
-        window.deadlines[ready.key] = clockMillis() + 50
+        window.schedule(ready.key, _state.value.resolutionFor(ready.key), clockMillis() + 50)
         window.wake.trySend(Unit)
     }
 
@@ -247,7 +248,7 @@ class ImageResolutionController(
                 window.failures[key] = count
                 if (count > 3) continue
             }
-            window.deadlines[key] = now + delay.coerceAtLeast(1)
+            window.schedule(key, value, now + delay.coerceAtLeast(1))
         }
         while (readyCache.size > maximumReadyEntries) readyCache.remove(readyCache.keys.first())
         _state.value = _state.value.copy(resolutions = merged, resolving = false)

@@ -30,7 +30,9 @@ pub enum RepositoryError {
     /// The server asked the caller to wait before repeating this read.
     #[error("HTTP {status} requested a delay of {delay:?}")]
     RetryAfter {
+        /// HTTP status of the response carrying Retry-After.
         status: u16,
+        /// Minimum wait from receipt, including for an absolute HTTP date.
         delay: std::time::Duration,
     },
 

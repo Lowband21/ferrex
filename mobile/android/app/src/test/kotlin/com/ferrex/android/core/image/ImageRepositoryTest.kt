@@ -12,6 +12,11 @@ import ferrex.image.ImageManifestEntry
 import ferrex.image.ImageManifestRequest
 import ferrex.image.ImageManifestResponse
 import ferrex.image.ImageStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -133,6 +138,49 @@ class ImageRepositoryTest {
         assertEquals("stale-offline-ready", ready.label)
         assertEquals("offline", ready.offlineMessage)
         assertEquals("http://ferrex.local/api/v1/images/blob/cached-token", ready.url)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aBrokenCachedBlobCannotBypassManifestRetryAfterOnResumeOrRestoration() = runTest {
+        val fixture = Fixture()
+        val image = key(41, BrowseImageCategory.Poster)
+        val repository = ImageRepository(
+            fixture.transport, fixture.cache, StandardTestDispatcher(testScheduler), clockMillis = { currentTime },
+        )
+        val controller = ImageResolutionController(repository, backgroundScope, clockMillis = { currentTime })
+        fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(image, ManifestImageStatus.Ready("old")))
+        fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Http(429, "busy", 12_000))
+        controller.setVisibleImages(fixture.scope, listOf(image))
+        runCurrent()
+        val stale = controller.state.value.resolutionFor(image) as ImageResolution.Ready
+        assertTrue(stale.stale)
+
+        // The cached token is still usable until the image request reports it missing.
+        controller.checkToken(stale)
+        advanceTimeBy(6_000)
+        controller.retryVisibleNow(restored = false)
+        advanceTimeBy(5_999)
+        assertEquals(1, fixture.transport.requested.size)
+        assertEquals(12_000L, controller.state.value.scheduledRetryAtMillis)
+
+        fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Http(503, "busy", 20_000))
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(32_000L, controller.state.value.scheduledRetryAtMillis)
+        controller.retryVisibleNow()
+        advanceTimeBy(19_999)
+        assertEquals(2, fixture.transport.requested.size)
+
+        fixture.transport.result = LibrarySyncResult.Success(
+            listOf(ImageManifestRecord(image, ManifestImageStatus.Ready("new"))),
+        )
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals("new", (controller.state.value.resolutionFor(image) as ImageResolution.Ready).token)
+        assertEquals(3, fixture.transport.requested.size)
+        assertNull(controller.state.value.scheduledRetryAtMillis)
+        controller.close()
     }
 
     @Test
