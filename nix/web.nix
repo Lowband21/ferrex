@@ -79,10 +79,20 @@ folder.overrideAttrs (old: {
         (pkgs.python3.withPackages (python: [ python.playwright ]))
       ];
       PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
-      FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+      # Nix hides the rules of the system, which say what "monospace" is. WebKit
+      # would take a font whose lines have no height.
+      FONTCONFIG_FILE = pkgs.makeFontsConf {
+        fontDirectories = [ pkgs.dejavu_fonts ];
+        includes = [ "${pkgs.fontconfig.out}/etc/fonts/conf.d" ];
+      };
+      # WebKit draws with OpenGL. Without a driver it opens no page, and says
+      # nothing.
+      __EGL_VENDOR_LIBRARY_DIRS = "${pkgs.mesa}/share/glvnd/egl_vendor.d";
     } ''
       export HOME=$(mktemp -d)
-      python3 ${../crates/ferrex-web}/trial.py ${folder} ${samples} "$out"
+      # All three take less than ten minutes.
+      timeout --verbose 1500 python3 ${../crates/ferrex-web}/trial.py \
+        ${folder} ${samples} "$out"
     '';
   };
 })
