@@ -148,6 +148,15 @@ fn view_content(
         };
     }
 
+    if state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        == Some(window_id)
+        && let Some(finder) =
+            crate::domains::ui::playback_ui::ordinary::finder::view(state)
+    {
+        return finder;
+    }
     // Dedicated Search window content
     if state
         .windows

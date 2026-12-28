@@ -1,0 +1,75 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Select a track only from lines inside a played interval. In particular\n-- a newly added line in an unseen episode cannot win a language tie.\nWITH eligible AS (\n    SELECT x.ord, x.file, t.id AS source, t.extracted_at, t.language_code,\n           g.cue_index, g.id AS segment, octet_length(g.cue_text) AS bytes\n    FROM unnest($1::uuid[], $2::bigint[], $3::bigint[], $9::bigint[])\n        WITH ORDINALITY AS x(file, lo, hi, changed_ms, ord)\n    JOIN transcript_sources t ON t.media_file_id = x.file AND t.status = 'active'\n    JOIN media_files f ON f.id = t.media_file_id AND f.library_id = t.library_id\n        AND f.media_id = t.media_id AND f.media_type = t.media_type\n    JOIN transcript_segments g ON g.transcript_source_id = t.id\n        AND g.start_ms >= x.lo AND g.end_ms <= x.hi\n    WHERE f.library_id = $4 AND f.is_available AND f.tombstoned_at IS NULL\n      AND ferrex.content_account_can_read_library($5, f.library_id)\n      AND t.purged_at IS NULL AND t.invalidated_at IS NULL AND t.extracted_at IS NOT NULL\n      -- A newly watched replacement may still have the old index on disk.\n      AND extract(epoch FROM t.extracted_at) * 1000 >= x.changed_ms\n      AND g.status = 'active' AND g.invalidated_at IS NULL AND g.purged_at IS NULL\n      AND octet_length(g.cue_text) <= 4096\n), chosen AS (\n    SELECT DISTINCT ON (file) file, source\n    FROM eligible\n    ORDER BY file, (lower(language_code) = lower($6)) DESC,\n             (split_part(lower(language_code), '-', 1)\n              IN (lower($10), lower($11))) DESC,\n             language_code, source\n), recent AS (\n    SELECT e.ord, e.source, e.extracted_at, e.language_code, e.segment, e.cue_index, e.bytes\n    FROM eligible e JOIN chosen c USING (file, source)\n    ORDER BY e.ord DESC, e.cue_index DESC\n    LIMIT $7\n), bounded AS (\n    SELECT ord, source, extracted_at, language_code, segment,\n           sum(bytes) OVER (ORDER BY ord DESC, cue_index DESC) AS used\n    FROM recent\n)\n-- Join the text payload only after bounding both cue count and bytes.\nSELECT ord AS \"ord!\", source AS \"source!\", extracted_at AS \"extracted_at!\",\n       g.start_ms AS \"start_ms!\", g.end_ms AS \"end_ms!\", g.cue_text AS \"cue_text!\",\n       coalesce(bounded.language_code, 'und')::text AS \"language!\",\n       -- Only the manual single-file replay needs this fact. A different\n       -- track may have a line in a gap on the requested one. That makes\n       -- only this moment unavailable.\n       CASE WHEN $12::boolean AND $6 <> '' THEN EXISTS (\n           SELECT FROM transcript_sources t\n           WHERE t.library_id = $4 AND t.media_file_id = ($1::uuid[])[1]\n             AND t.status = 'active' AND t.purged_at IS NULL AND t.invalidated_at IS NULL\n             AND t.extracted_at IS NOT NULL\n             AND extract(epoch FROM t.extracted_at) * 1000 >= ($9::bigint[])[1]\n             AND (lower(t.language_code) = lower($6)\n                  OR split_part(lower(t.language_code), '-', 1) IN (lower($10), lower($11)))\n       ) ELSE false END AS \"has_language!\"\nFROM bounded JOIN transcript_segments g ON g.id = bounded.segment\nWHERE used <= $8\nORDER BY ord, g.start_ms, g.cue_index\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ord!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "extracted_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "start_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "end_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "cue_text!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "language!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "has_language!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int8Array",
+        "Int8Array",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8Array",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "531e02f04323e809ef8f8684ad75014af56a25377f67e89fe21c8ac784346846"
+}

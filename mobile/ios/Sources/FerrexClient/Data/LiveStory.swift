@@ -10,6 +10,8 @@ struct StorySource: Decodable, Equatable {
     // Remains stable across a change in enrollment on this exact file.
     var file_revision: String? = nil
     var pause_context: Bool? = nil
+    // These two playback controls work without enrolling in Story history.
+    var tools: Bool? = nil
 }
 
 struct StorySpan: Encodable, Equatable {
@@ -146,6 +148,18 @@ struct StoryConnection {
             default: "No matching scenes in the parts you've played."
             }
         }
+
+        var exchangeNotice: String {
+            switch reason {
+            case "audio_unavailable": "This exchange isn’t available in your audio language."
+            case "no_text_track": "Replay needs a text subtitle track. This video doesn’t have one, but you can still rewind."
+            case "dialogue_disabled": "This server doesn’t allow replay to read subtitles. You can still rewind the video."
+            case "subtitle_unavailable": "No captions in the selected language. Choose another subtitle language or rewind."
+            case "no_dialogue": "No complete line here. Try replay just after someone finishes speaking."
+            case "no_recent_line": "No recent line has finished. Try again just after someone speaks."
+            default: "No complete exchange found here. You can still rewind the video."
+            }
+        }
     }
     struct Threads: Decodable, CustomDebugStringConvertible {
         let phrases: [String]
@@ -174,7 +188,7 @@ struct StoryConnection {
         return tag
     }
 
-    private func exchange(_ request: NativeRequest) async throws -> NativeResponse {
+    func sendStoryRequest(_ request: NativeRequest) async throws -> NativeResponse {
         try Task.checkCancellation()
         try requireCurrent()
         let answer = try await send(request)
@@ -187,7 +201,7 @@ struct StoryConnection {
         var request = request
         request.maximumResponseBytes = limit
         request.replayAfterRefresh = request.method == .get
-        let response = try await exchange(request)
+        let response = try await sendStoryRequest(request)
         guard response.status == 200, response.body.count <= limit else { throw NativeRequestError.undecodable }
         let answer: NativeEnvelope<T> = try response.decodeJSON()
         guard answer.status == "success" else { throw NativeRequestError.undecodable }
@@ -293,7 +307,7 @@ struct StoryConnection {
             throw NativeRequestError.invalidPath
         }
         let length = Int(last - first + 1)
-        let answer = try await exchange(NativeRequest(path: "api/v1/story/reels/\(reel.id.uuidString.lowercased())",
+        let answer = try await sendStoryRequest(NativeRequest(path: "api/v1/story/reels/\(reel.id.uuidString.lowercased())",
             headers: ["Range": "bytes=\(first)-\(last)", "Accept-Encoding": "identity"],
             accept: .mediaType("video/mp4"), evidence: .accessRefusal, maximumResponseBytes: length))
         guard answer.status == 206, answer.header("Content-Type") == "video/mp4",

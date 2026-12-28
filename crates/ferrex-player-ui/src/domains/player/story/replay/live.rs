@@ -1,7 +1,10 @@
 //! A temporary server sends a throwaway login on stdin. Run desktop player
 //! actions and HTTP tasks on a real libmpv decoder with null outputs.
 use super::*;
-use crate::domains::player::update::update_player;
+use crate::domains::{
+    player::update::update_player,
+    ui::playback_ui::ordinary::finder::tests::first_visit_picture,
+};
 use ferrex_player_playback::{
     channel_mode::{
         IdentifiedPlaybackBinding, OrdinaryObservationQueue,
@@ -233,6 +236,24 @@ async fn play(
                 .unwrap()
                 .generation;
             assert_ne!(child, p.playback_generation);
+            if p.story.exchange && !replay.paused && replay.elapsed_ms > 0 {
+                assert_eq!(
+                    replay.captions,
+                    Some(true),
+                    "the exchange must not start before subtitles"
+                );
+                assert!(!p.story.busy);
+                assert!(
+                    p.video_opt
+                        .as_ref()
+                        .unwrap()
+                        .story_snapshot()
+                        .unwrap()
+                        .tracks
+                        .selected_subtitle
+                        .is_some()
+                );
+            }
             if replay.elapsed_ms > 0 && generation != Some(child) {
                 windows += 1;
                 generation = Some(child);
@@ -408,6 +429,122 @@ async fn story_live_player() {
     deliver(&mut visit, &mut state, load).await;
     assert!(state.domains.player.state.story.available);
     assert!(!state.domains.player.state.story.enabled);
+    // A first visit can request a real image without enabling Story.
+    // Previewing it (even selecting a start) must leave this session and
+    // its ordinary position intact until a normal Play command is sent.
+    assert!(visit.connection.anchor(current).await.unwrap().is_none());
+    let started = Instant::now();
+    let choice = first_visit_picture(
+        visit.connection.clone(),
+        state.domains.player.state.current_media_id.unwrap(),
+        current,
+        start,
+    )
+    .await;
+    eprintln!(
+        "Story trial first picture decoded in {:?}",
+        started.elapsed()
+    );
+    visit.connection.recover(&choice).await.unwrap();
+    assert!(visit.connection.anchor(current).await.unwrap().is_none());
+    assert!(!visit.connection.source(current).await.unwrap().enabled);
+    assert_eq!(parent(&mut state, true).await, start);
+    eprintln!(
+        "Story trial opened a private first-visit picture without moving the decoder"
+    );
+    // No Story history, an automatic English dub, and a moving parent.
+    // The action must work on its own without the menu or any opt-in.
+    let before_cc = state
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .tracks
+        .selected_subtitle
+        .clone();
+    state
+        .domains
+        .player
+        .state
+        .video_opt
+        .as_mut()
+        .unwrap()
+        .set_paused(false);
+    let deadline = Instant::now() + Duration::from_secs(16);
+    let last = loop {
+        let at = parent(&mut state, false).await;
+        let task = visit.advance(&mut state);
+        deliver(&mut visit, &mut state, task).await;
+        if at >= 13_250 {
+            break at;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(55)).await;
+    };
+    assert!(!state.domains.player.state.story.open);
+    let start_request = Instant::now();
+    choose(&mut visit, &mut state, Action::Exchange).await;
+    if visit.active.is_none() {
+        parent(&mut state, true).await;
+        let task = visit.advance(&mut state);
+        deliver(&mut visit, &mut state, task).await;
+    }
+    if visit.active.is_none() {
+        let story = &state.domains.player.state.story;
+        panic!(
+            "missing first exchange at {last}, window {:?}, blocked {:?}, status {:?}, busy {}",
+            visit.navigation.window.at(last),
+            story.exchange_blocked,
+            story.status,
+            story.busy
+        );
+    }
+    let replay = &visit.active.as_ref().unwrap().prepared.reel;
+    assert_eq!(replay.clips, 1);
+    assert!(
+        replay.moments[0].source_ms >= start
+            && replay.moments[0].source_ms <= 12_000
+    );
+    assert!(replay.moments[0].source_ms + replay.duration_ms <= last);
+    let prepared = start_request.elapsed();
+    let (windows, returned) = play(&mut visit, &mut state, false).await;
+    assert_eq!(windows, 1);
+    let resumed = parent(&mut state, false).await;
+    assert!(resumed.abs_diff(last) < 600);
+    let player = &mut state.domains.player.state;
+    assert_eq!(
+        player.playback_snapshot().unwrap().tracks.selected_subtitle,
+        before_cc
+    );
+    assert_eq!(
+        ReturnPoint::track_languages(player).0.as_deref(),
+        Some("en")
+    );
+    assert!(
+        !player.story.enabled && !player.story.open && !player.story.exchange
+    );
+    player.video_opt.as_mut().unwrap().set_paused(true);
+    parent(&mut state, true).await;
+    eprintln!(
+        "Story first-visit exchange prepared in {prepared:?}, moving again in {:?}, drift {} ms",
+        returned.elapsed(),
+        resumed.abs_diff(last)
+    );
+    drop(update_player(
+        &mut state,
+        PlayerMessage::SeekTo(Duration::from_millis(start)),
+    ));
+    let start = parent(&mut state, true).await;
+    assert!(start.abs_diff(11_000) < 500);
+    // parent() waits on the native video itself. The real window loop
+    // also projects the completed seek onto the controls. This event
+    // must not send a progress heartbeat during the private trial.
+    drop(update_player(
+        &mut state,
+        PlayerMessage::PlaybackEventsReady,
+    ));
+    assert!(ReturnPoint::paused(&state.domains.player.state).is_some());
     // Simulate the one-shot detail intent after the ordinary player has
     // acknowledged its target. Neither the resume offset nor enrollment
     // should confer permission to play scenes from an unseen episode.
@@ -628,6 +765,56 @@ async fn story_live_player() {
     let (windows, _) = play(&mut visit, &mut state, false).await;
     assert_eq!(windows, 1);
     assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
+
+    // A standalone exchange uses the recent foreground clock. It must use
+    // the chosen dub, select captions before releasing the private decoder,
+    // and preserve the ordinary subtitle setting and position on return.
+    assert!(state.domains.player.state.story.tools);
+    let original_cc = state
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .tracks
+        .selected_subtitle
+        .clone();
+    let began = Instant::now();
+    choose(&mut visit, &mut state, Action::Exchange).await;
+    if visit.active.is_none() {
+        let story = &state.domains.player.state.story;
+        panic!(
+            "missing paused exchange at {anchor}, window {:?}, blocked {:?}, status {:?}, busy {}",
+            visit.navigation.window.at(anchor),
+            story.exchange_blocked,
+            story.status,
+            story.busy
+        );
+    }
+    let clip = &visit.active.as_ref().unwrap().prepared.reel;
+    assert_eq!(clip.clips, 1);
+    assert_eq!(clip.moments.len(), 1);
+    assert_eq!(clip.moments[0].episode, Some(2));
+    assert!(
+        clip.moments[0].source_ms >= 11_000
+            && clip.moments[0].source_ms + clip.duration_ms <= anchor
+    );
+    let prepared = began.elapsed();
+    assert_eq!(play(&mut visit, &mut state, false).await.0, 1);
+    assert!(parent(&mut state, true).await.abs_diff(anchor) < 100);
+    let player = &state.domains.player.state;
+    assert_eq!(
+        player.playback_snapshot().unwrap().tracks.selected_subtitle,
+        original_cc
+    );
+    assert_eq!(
+        ReturnPoint::track_languages(player).0.as_deref(),
+        Some("en")
+    );
+    assert!(!player.story.exchange && !player.story.open);
+    eprintln!(
+        "Story exchange CC prepared in {prepared:?}, returned to original audio, captions and pause"
+    );
 
     // Repeated visits force a second window even on short test footage.
     let binding = Binding {

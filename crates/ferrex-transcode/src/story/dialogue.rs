@@ -60,6 +60,7 @@ fn select(
     facts: &MediaFacts,
     language: Option<&str>,
     allowed: &[String],
+    require_language: bool,
 ) -> Result<Vec<u32>, Dialogue> {
     if facts.subtitles.is_empty() {
         return Err(Dialogue::NoTrack);
@@ -102,6 +103,9 @@ fn select(
                 }
                 _ => 0,
             };
+            if require_language && language.is_some() && score == 0 {
+                return None;
+            }
             let rank = (
                 !label.forced,
                 score,
@@ -167,7 +171,9 @@ pub fn dialogue(
     language: Option<&str>,
     allowed: &[String],
 ) -> Result<Vec<Cue>, Error> {
-    match read_dialogue(source, facts, spans, language, allowed, || false)? {
+    match read_dialogue(source, facts, spans, language, allowed, false, || {
+        false
+    })? {
         Dialogue::Lines(cues) => Ok(cues),
         _ => Ok(Vec::new()),
     }
@@ -175,13 +181,15 @@ pub fn dialogue(
 
 /// As [`dialogue()`], with a reason for missing text and cooperative
 /// cancellation between disk reads. A cancelled request returns
-/// [`Error::Timeout`] and never a partial result.
+/// [`Error::Timeout`] and never a partial result. For a one-shot
+/// captioned exchange, require the requested language when present.
 pub fn read_dialogue(
     source: &Source,
     facts: &MediaFacts,
     spans: &[Range<u64>],
     language: Option<&str>,
     allowed: &[String],
+    require_language: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Dialogue, Error> {
     if spans.len() > 512 || allowed.len() > MAX_SELECTION_TRACKS {
@@ -196,7 +204,7 @@ pub fn read_dialogue(
     if spans.is_empty() {
         return Ok(Dialogue::Lines(Vec::new()));
     }
-    let tracks = match select(facts, language, allowed) {
+    let tracks = match select(facts, language, allowed, require_language) {
         Ok(tracks) => tracks,
         Err(missing) => return Ok(missing),
     };

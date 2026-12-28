@@ -129,6 +129,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         story.partyTime = { [weak self] in self?.party?.storyTime($0) }
         native?.onStoryObservation = { [weak story] file, value in story?.observe(file: file, value: value) }
         native?.onStoryInvalidated = { [weak story] in story?.leave(resume: false) }
+        native?.onStorySeek = { [weak story] in story?.clearExchangeClock() }
         changes.session = (owner as? LivePlaybackOwner)?.owner.session
         (owner as? LivePlaybackOwner)?.owner.onChannelTransport = { [weak self] launch, playing in
             guard let self, let channel = self.channel, channel.launch == launch else { return }
@@ -209,13 +210,19 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     // Ask only for the eligible detail target. This is a read of the source,
     // never enrollment, a pause lookup or playback preparation.
     func storyAvailable(for file: String) async -> Bool {
+        await detailStory(for: file)?.catchUp == true
+    }
+
+    func detailStory(for file: String) async -> DetailStoryAccess? {
         guard let id = UUID(uuidString: file), let storyData, let session = storyData.featureSession,
-              let authority, Self.sameSession(authority, session.scope.authority) else { return false }
+              let authority, Self.sameSession(authority, session.scope.authority) else { return nil }
         let connection = StoryConnection(data: storyData, session: session)
         guard let source = try? await connection.source(id), !Task.isCancelled,
               storyData.featureSession == session, let current = self.authority,
-              Self.sameSession(current, authority) else { return false }
-        return source.enabled || (session.fullAccess && source.can_manage == true)
+              Self.sameSession(current, authority) else { return nil }
+        let tools = source.tools == true && source.file_revision?.isEmpty == false
+        return DetailStoryAccess(catchUp: source.enabled || (session.fullAccess && source.can_manage == true),
+                                 places: tools ? PlaceAccess(source: source, connection: connection) : nil)
     }
 
     var catchUpBlocker: String? {
@@ -228,6 +235,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     func play(_ request: DetailPlayRequest) {
+        if request.originalPlace != nil {
+            // A repair is a normal explicit start, including on Retry.
+            // Never send its private resume snapshot to a shared queue.
+            guard !request.mpv, !request.catchUp, channel == nil, party?.room == nil,
+                  party?.checking != true, party?.showing != true else { return }
+        }
         if request.catchUp {
             guard catchUpBlocker == nil, !request.mpv else { return }
             activate(request, paused: true)
@@ -250,16 +263,16 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     func playInParty(_ request: DetailPlayRequest) {
-        guard !request.catchUp else { return }
+        guard !request.catchUp, request.originalPlace == nil else { return }
         activate(request, paused: true)
     }
 
     private func activate(_ request: DetailPlayRequest, paused: Bool,
-                          queue: PlayerEpisodeQueue? = nil, confirmed: Bool = false) {
+                          queue: PlayerEpisodeQueue? = nil, confirmed: Bool = false, keepLayer: Bool = false) {
         guard let authority else { return }
         startPaused = paused
         let tap = PlaybackDiagnostics.shared.playStart()
-        if !confirmed { replaceCurrent(keepLayer: queue != nil) }
+        if !confirmed { replaceCurrent(keepLayer: queue != nil || keepLayer) }
         episodes = queue
         self.tap = tap
         self.request = request
@@ -316,6 +329,25 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     var canUseStory: Bool { canObserveStory && story.available }
 
+    var originalPlace: PlaceReturn? {
+        guard channel == nil, layer != nil, canChangePlayback else { return nil }
+        return request?.originalPlace
+    }
+
+    /// Keep the previous resume point in this player only, even if the
+    /// recovered start is in a different episode. Recheck its edition.
+    func restore(_ place: PlaceReturn, generation: Int) async -> Bool {
+        guard generation == self.generation, place == originalPlace,
+              let access = await detailStory(for: place.target.subject.file.id)?.places,
+              access.source.file_revision == place.revision, generation == self.generation,
+              place == originalPlace, let request, !Task.isCancelled else { return false }
+        let next = DetailPlayRequest(target: place.target.target, subject: place.target.subject,
+                                     start: .at(seconds: Double(place.positionMS) / 1_000), mpv: false,
+                                     caller: request.caller, title: place.target.title)
+        activate(next, paused: false, keepLayer: true)
+        return true
+    }
+
     /// Never launch an item from a dismissed sheet into a later installation,
     /// or apply a local speed or episode change to a shared timeline.
     var canChangePlayback: Bool {
@@ -341,6 +373,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     func setRate(_ value: Float, generation: Int) {
         guard generation == self.generation, canChangePlayback, (0.5...2).contains(value) else { return }
+        // Changing speed interrupts the decoder clock. Take the user's
+        // input at the last moving sample, before applying that change.
+        if status == .playing { story.markInteraction() }
         owner.setRate(value)
     }
 
@@ -380,7 +415,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         var target = max(0, seconds)
         if let duration = position?.duration, duration > 0 { target = min(target, duration) }
         if let party, party.controlling { party.seek(to: target); return }
+        let playing = status == .playing && (position?.duration.map { target < $0 } ?? true)
         owner.seek(seconds: target)
+        story.seeking(to: target, playing: playing)
     }
 
     // MARK: ShellPlaybackSlot

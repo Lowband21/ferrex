@@ -112,7 +112,9 @@ pub fn story_choice<'a>(
     };
     let icon = match action {
         StoryAction::Callback => Icon::Rewind,
-        StoryAction::Recent => Icon::RotateCcw,
+        StoryAction::Exchange => Icon::RotateCcw,
+        StoryAction::Restore => Icon::Undo2,
+        StoryAction::RewindTen | StoryAction::Recent => Icon::Rewind,
         StoryAction::Earlier | StoryAction::Movie => Icon::ListVideo,
         StoryAction::TogglePause => Icon::Eye,
         StoryAction::RetryContext => Icon::RefreshCw,
@@ -864,7 +866,72 @@ impl PlayerDomainState {
             }
         };
         let play_size = player_controls::CONTROL_BUTTONS_HEIGHT * scale;
-        let transport = row![
+        let navigation = self.story.available
+            && self.story.tools
+            && controls == Transport::Local;
+        let compact = width < 542. * scale;
+        let tight = width < 459. * scale;
+        let side_width = if tight {
+            60.
+        } else if compact {
+            108.
+        } else {
+            138.
+        };
+        let shortcut = |exchange: bool| -> Element<'_, PlayerMessage> {
+            if !navigation {
+                return Space::new().into();
+            }
+            let (action, icon, label, tip) = if exchange {
+                (
+                    StoryAction::Exchange,
+                    Icon::RotateCcw,
+                    if tight { "CC" } else { "Replay · CC" },
+                    "Replay the last exchange with temporary captions (Shift + R)",
+                )
+            } else {
+                (
+                    StoryAction::Open,
+                    Icon::Clapperboard,
+                    "Story",
+                    "Story menu (R)",
+                )
+            };
+            let why = exchange
+                .then(|| self.story.disabled_reason(&action))
+                .flatten();
+            let mut content =
+                row![].spacing(6. * scale).align_y(Alignment::Center);
+            if !compact || tight && exchange {
+                content = content.push(icon_text(icon).size(17. * scale));
+            }
+            content = content.push(text(label).font(MEDIUM).size(14. * scale));
+            // A disabled button should explain itself without sending the
+            // same press through to the video's play/pause surface.
+            let control = button(container(content).center_y(40. * scale))
+                .on_press_maybe(
+                    why.is_none().then_some(PlayerMessage::Story(action)),
+                )
+                .style(theme::button_transparent)
+                .padding([0., 7. * scale]);
+            hinted(
+                iced::widget::opaque(control),
+                why.unwrap_or(tip),
+                tooltip::Position::Top,
+                scale,
+            )
+        };
+        // Keep the familiar transport centered even when tools become
+        // available a moment after the first frame.
+        let mut transport = row![];
+        if navigation {
+            transport = transport.push(
+                container(shortcut(true))
+                    .width(side_width * scale)
+                    .align_x(Alignment::End),
+            );
+        }
+        let middle = row![
             if neighbors {
                 labelled_icon_button(
                     Icon::SkipBack,
@@ -973,6 +1040,13 @@ impl PlayerDomainState {
         ]
         .spacing(6.0 * scale)
         .align_y(Alignment::Center);
+        transport = transport.push(middle);
+        if navigation {
+            transport = transport
+                .push(container(shortcut(false)).width(side_width * scale));
+        }
+        let transport =
+            transport.spacing(6. * scale).align_y(Alignment::Center);
         let volume = slider(0.0..=1.0, self.volume, PlayerMessage::SetVolume)
             .step(0.01)
             .width(Length::Fixed(if width < 1_020.0 * scale {
@@ -1080,7 +1154,7 @@ impl PlayerDomainState {
         ]
         .push(quality)
         .push(about)
-        .push(self.story.available.then(|| {
+        .push((self.story.available && !navigation).then(|| {
             let word = container(text("Story").size(15.0 * scale));
             hinted(
                 button(word.center_y(40.0 * scale))
@@ -1099,15 +1173,55 @@ impl PlayerDomainState {
         ))
         .spacing(6.0 * scale)
         .align_y(Alignment::Center);
-        let timing = row![
+        // At large UI scales the clock already has its own row. A fourth
+        // row for Restore would scroll Stop and the clock below the film.
+        let separate_clock = width < (580. + more) * scale;
+        let mut restore = self
+            .story
+            .restore
+            .as_deref()
+            .filter(|_| navigation && !self.story.open)
+            .map(|label| -> Element<'_, PlayerMessage> {
+                // Allow for a full hh:mm:ss / hh:mm:ss clock on small screens.
+                let compact = width < 470. * scale;
+                let words = if compact { "Restore" } else { label };
+                let button = button(
+                    row![icon_text(Icon::Undo2), text(words).size(15. * scale)]
+                        .spacing(8. * scale)
+                        .align_y(Alignment::Center),
+                )
+                .style(theme::button_raised)
+                .padding([7. * scale, 13. * scale])
+                .on_press(PlayerMessage::Story(StoryAction::Restore));
+                if compact {
+                    hinted(
+                        button,
+                        label.to_owned(),
+                        tooltip::Position::Top,
+                        scale,
+                    )
+                } else {
+                    button.into()
+                }
+            });
+        let mut timing = row![
             icon_button(Icon::Square, Some(PlayerMessage::Stop), scale),
             time
         ]
         .spacing(6. * scale)
         .align_y(Alignment::Center);
+        if separate_clock && let Some(button) = restore.take() {
+            timing = timing.push(Space::new().width(6. * scale)).push(button);
+        }
         // Give timing and options equal space either side of Play.
         let single_row = 2. * more
-            + if self.story.available { 140. } else { 0. }
+            + if navigation {
+                2. * side_width + 12.
+            } else if self.story.available {
+                140.
+            } else {
+                0.
+            }
             + if neighbors {
                 1020.
             } else if self.queue.is_some() {
@@ -1118,20 +1232,19 @@ impl PlayerDomainState {
         let mut height = play_size;
         let buttons = if width < single_row * scale {
             height += (6. + 40.) * scale;
-            let tools: Element<'_, PlayerMessage> =
-                if width < (580. + more) * scale {
-                    height += (4. + 40.) * scale;
-                    column![
-                        container(options.wrap()).center_x(Length::Fill),
-                        container(timing).center_x(Length::Fill)
-                    ]
-                    .spacing(4. * scale)
+            let tools: Element<'_, PlayerMessage> = if separate_clock {
+                height += (4. + 40.) * scale;
+                column![
+                    container(options.wrap()).center_x(Length::Fill),
+                    container(timing).center_x(Length::Fill)
+                ]
+                .spacing(4. * scale)
+                .into()
+            } else {
+                row![container(timing).width(Length::Fill), options]
+                    .align_y(Alignment::Center)
                     .into()
-                } else {
-                    row![container(timing).width(Length::Fill), options]
-                        .align_y(Alignment::Center)
-                        .into()
-                };
+            };
             column![container(transport.wrap()).center_x(Length::Fill), tools,]
                 .spacing(6.0 * scale)
                 .into()
@@ -1147,6 +1260,14 @@ impl PlayerDomainState {
             .align_y(Alignment::Center)
             .into()
         };
+        if let Some(restore) = restore {
+            return (
+                column![container(restore).center_x(Length::Fill), buttons]
+                    .spacing(6. * scale)
+                    .into(),
+                height + 44. * scale,
+            );
+        }
         (buttons, height)
     }
 
@@ -1155,8 +1276,14 @@ impl PlayerDomainState {
         &self,
         scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
-        let shortcuts =
+        let mut shortcuts =
             shortcuts(self.seek_controls_enabled(), self.story.available);
+        if self.story.tools && self.story.available {
+            shortcuts.insert(
+                shortcuts.len().saturating_sub(1),
+                ("Shift + R", "Replay exchange · CC"),
+            );
+        }
         container(
             column![
                 // Header
@@ -1671,7 +1798,13 @@ impl PlayerDomainState {
         };
         let remaining = replay.duration_ms.saturating_sub(replay.elapsed_ms);
         let seconds = remaining.div_ceil(1_000);
-        let label = if self.story.shared {
+        let label = if self.story.exchange {
+            if self.story.busy {
+                "Starting captions…".into()
+            } else {
+                format!("Replay  ·  {} s left", seconds)
+            }
+        } else if self.story.shared {
             if replay.paused {
                 "Waiting for all screens…".to_owned()
             } else {

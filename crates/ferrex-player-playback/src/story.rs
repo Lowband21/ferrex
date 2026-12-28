@@ -35,6 +35,9 @@ pub enum Action {
     Callback,
     Recap,
     Recent,
+    Exchange,
+    RewindTen,
+    Restore,
     OnPause(Uuid, OnPause),
     TogglePause,
     Earlier,
@@ -62,6 +65,11 @@ impl fmt::Debug for Action {
 #[derive(Default)]
 pub struct Controls {
     pub available: bool,
+    pub tools: bool,
+    pub restore: Option<String>,
+    /// Preparing or playing a one-off dialogue replay.
+    pub exchange: bool,
+    pub exchange_blocked: Option<&'static str>,
     pub shared: bool,
     pub can_manage: bool,
     pub enabled: bool,
@@ -431,6 +439,11 @@ impl Controls {
     }
 
     pub fn label(&self, action: &Action, fallback: &str) -> String {
+        if *action == Action::Restore
+            && let Some(label) = self.restore.as_ref()
+        {
+            return label.clone();
+        }
         if *action == Action::ConfirmMovie
             && let Some(ms) = self.pause.confirm_movie
         {
@@ -487,6 +500,9 @@ impl Controls {
     pub fn choices(&self) -> Vec<(Action, &'static str)> {
         let mut actions = Vec::new();
         if let Some(replay) = &self.replay {
+            if self.exchange && self.busy {
+                return vec![(Action::Back, "Cancel")];
+            }
             if self.shared {
                 actions.push((Action::Back, "End replay for everyone"));
             } else {
@@ -512,16 +528,31 @@ impl Controls {
             {
                 actions.push((
                     Action::PreviousScene,
-                    if replay.elapsed_ms < first.until_ms {
+                    if self.exchange {
+                        "Replay again"
+                    } else if replay.elapsed_ms < first.until_ms {
                         "Replay scene"
                     } else {
                         "Previous scene"
                     },
                 ));
-                if replay.scene_start(true).is_some() {
+                if !self.exchange && replay.scene_start(true).is_some() {
                     actions.push((Action::NextScene, "Next scene"));
                 }
             }
+            return actions;
+        }
+        if self.exchange {
+            if !self.busy {
+                actions.push((Action::RewindTen, "Rewind 10 seconds"));
+                if self.exchange_blocked.is_none() {
+                    actions.push((Action::Exchange, "Try again"));
+                }
+            }
+            actions.push((
+                Action::Back,
+                if self.busy { "Cancel" } else { "Back to video" },
+            ));
             return actions;
         }
         if self.shared {
@@ -596,6 +627,15 @@ impl Controls {
                     actions.push((Action::Back, "Back"));
                     return actions;
                 }
+                if self.tools {
+                    if self.restore.is_some() {
+                        actions.push((
+                            Action::Restore,
+                            "Restore previous position",
+                        ))
+                    }
+                    actions.push((Action::Exchange, "Replay exchange · CC"));
+                }
                 actions.push((
                     Action::Callback,
                     if self.pause.has_choices() {
@@ -645,8 +685,19 @@ impl Controls {
                         "My story edits",
                     ));
                 }
-            } else if self.can_manage {
-                actions.push((Action::Enable, "Turn on Story"));
+            } else {
+                if self.tools {
+                    if self.restore.is_some() {
+                        actions.push((
+                            Action::Restore,
+                            "Restore previous position",
+                        ))
+                    }
+                    actions.push((Action::Exchange, "Replay exchange · CC"));
+                }
+                if self.can_manage {
+                    actions.push((Action::Enable, "Turn on Story"));
+                }
             }
             if self.pause.supported && (self.enabled || self.can_manage) {
                 actions.push((
@@ -714,6 +765,58 @@ impl Point {
             && wall <= 2.0
             && advance > 0
             && advance as f64 <= wall * self.speed * 1_000. + 125.
+    }
+}
+
+/// A rolling, local clock for deliberate one-shot replays. Unlike Evidence
+/// this never produces reports. Keep the last complete interval on a pause,
+/// and discard it on a seek, a background transition or another file.
+#[derive(Default)]
+pub struct ExchangeWindow {
+    point: Option<Point>,
+    recent: Option<StoryRange>,
+}
+
+impl fmt::Debug for ExchangeWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExchangeWindow").finish_non_exhaustive()
+    }
+}
+
+impl ExchangeWindow {
+    pub fn observe(&mut self, snapshot: &PlaybackSnapshot, now: Instant) {
+        if snapshot.is_paused() {
+            return;
+        }
+        let Some(point) = Point::read(snapshot, now) else {
+            *self = Self::default();
+            return;
+        };
+        if let Some(old) = &self.point {
+            if point.generation == old.generation
+                && point.sequence == old.sequence
+            {
+                return;
+            }
+            if point.follows(old) {
+                let from = self.recent.map_or(old.first_ms, |v| v.start_ms);
+                self.recent = Some(StoryRange {
+                    start_ms: from.max(point.ms.saturating_sub(30_000)),
+                    end_ms: point.ms,
+                });
+            } else {
+                self.recent = None;
+            }
+        }
+        self.point = Some(point);
+    }
+
+    pub fn at(&self, position_ms: u64) -> Option<StoryRange> {
+        let at = self.recent?;
+        (at.end_ms <= position_ms
+            && position_ms - at.end_ms <= 1_100
+            && at.end_ms.saturating_sub(at.start_ms) >= 500)
+            .then_some(at)
     }
 }
 
@@ -871,6 +974,85 @@ mod tests {
                     end_ms: 12_000
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn story_exchange_window_stops_at_a_seek_and_keeps_the_last_playing_clock_on_pause()
+     {
+        let mut s = snapshot();
+        let mut clock = ExchangeWindow::default();
+        let now = Instant::now();
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Playing));
+        for i in 0..=72 {
+            position(&mut s, 50_000 + i * 500);
+            clock.observe(&s, now + Duration::from_millis(i * 500));
+        }
+        assert_eq!(
+            clock.at(86_000),
+            Some(StoryRange {
+                start_ms: 56_000,
+                end_ms: 86_000
+            })
+        );
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Paused));
+        clock.observe(&s, now + Duration::from_secs(400));
+        assert_eq!(clock.at(86_700).unwrap().end_ms, 86_000);
+        assert!(clock.at(85_900).is_none() && clock.at(88_000).is_none());
+        emit(&mut s, PlaybackEvent::StateChanged(PlaybackState::Playing));
+        emit(
+            &mut s,
+            PlaybackEvent::SeekCompleted {
+                position: Duration::from_millis(85_900),
+            },
+        );
+        position(&mut s, 86_100);
+        clock.observe(&s, now + Duration::from_secs(401));
+        assert!(
+            clock.at(86_100).is_none(),
+            "an overlapping seek also breaks the window"
+        );
+        position(&mut s, 86_600);
+        clock.observe(&s, now + Duration::from_millis(401_500));
+        assert_eq!(
+            clock.at(86_600),
+            Some(StoryRange {
+                start_ms: 86_100,
+                end_ms: 86_600
+            })
+        );
+    }
+
+    #[test]
+    fn story_direct_exchange_offers_a_reason_and_a_rewind_without_enrollment() {
+        let mut controls = Controls {
+            available: true,
+            tools: true,
+            ..Default::default()
+        };
+        assert!(
+            controls
+                .choices()
+                .iter()
+                .any(|(a, _)| *a == Action::Exchange)
+        );
+        controls.open = true;
+        controls.busy = true;
+        controls.exchange = true;
+        assert_eq!(controls.choices(), [(Action::Back, "Cancel")]);
+        controls.busy = false;
+        controls.exchange_blocked = Some("Play through a line first.");
+        assert_eq!(
+            controls.disabled_reason(&Action::Exchange),
+            controls.exchange_blocked
+        );
+        assert_eq!(
+            controls
+                .choices()
+                .iter()
+                .map(|v| v.0.clone())
+                .collect::<Vec<_>>(),
+            [Action::RewindTen, Action::Back]
         );
     }
 

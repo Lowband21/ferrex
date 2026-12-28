@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO story_anchors AS old\n    (account_id, generation, library_id, title_id, is_movie, file_id, revision, position_ms)\nSELECT v.account_id, v.generation, f.library_id, $4, $5, f.id, $7, $8\nFROM story_viewers v\nJOIN media_files f ON f.id = $6 AND f.is_available AND f.tombstoned_at IS NULL\nJOIN account_content_policies p ON p.account_id = v.account_id AND p.revision = $9\nJOIN users u ON u.id = p.account_id AND u.is_active\nJOIN content_access_server a ON a.server_id = $10 AND a.corpus_revision = $11\nWHERE v.account_id = $1 AND v.generation = $2\n  AND f.library_id = $3 AND f.media_id = $12\n  AND ferrex.content_account_can_read_library($1, f.library_id)\nON CONFLICT (account_id, library_id, title_id, is_movie) DO UPDATE SET\n    file_id = excluded.file_id, revision = excluded.revision, position_ms = excluded.position_ms\nWHERE old.generation = excluded.generation\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "407ff10ce2a6953eac2117f7d7b4ed342f7d8abd5c058734045b42211ed684ef"
+}

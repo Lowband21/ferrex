@@ -182,6 +182,7 @@ internal fun TvMediaDetailScreen(
     restoreFocus: Boolean = true,
     manualWatch: com.ferrex.android.core.watch.GlobalWatchPresentation? = null,
     onManualWatch: ((() -> kotlinx.coroutines.Deferred<com.ferrex.android.core.watch.ManualWatchOutcome>) -> Unit)? = null,
+    placeHost: com.ferrex.android.ui.detail.StoryPlaceHost? = null,
 ) {
     val networkEnabled = connectionStatus.networkActionsEnabled
     val ordinaryPage = remember(detailResult, watchState, libraryFreshness, imageResolutions, networkEnabled,
@@ -259,7 +260,12 @@ internal fun TvMediaDetailScreen(
             val seasonBar = remember(selector?.actions) {
                 selector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.WIDE) } ?: DetailWatchBar.Empty
             }
+            val findPlace = com.ferrex.android.ui.detail.findMyPlace(placeHost, detailResult, page, pageSession, pageRevision, tv = true)
             val notices = buildList {
+                if (findPlace != null) {
+                    add(TvDetailNotice("place", "Lost your place?", "Browse silent stills without moving your saved place.",
+                        "Find my place", true) { findPlace() })
+                }
                 val recap = page?.storyCatchUp(detailResult)
                 if (recap != null && onCatchUp != null && pageRevision != null) {
                     add(TvDetailNotice("story", "Story", recap.disabledReason ?: "Revisit earlier scenes before you continue.",

@@ -67,6 +67,7 @@ class PhoneDetailComposition(
     val onConnections: (() -> Unit)? = null,
     val onCatchUp: (() -> Unit)? = null,
     val catchUpReason: String? = null,
+    val onFindPlace: (() -> Unit)? = null,
 )
 /** A control beside the page's Rust actions; [control] says which, so the bar places it. */
 class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
@@ -210,14 +211,24 @@ internal fun PhoneCompactDetail(
                     }
                 }
                 PhoneWatchBar(bar, "phone-detail", prominent = true, itemTag) { it.select(callbacks.onAction) }
-                composition.onCatchUp?.let { open ->
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(open, Modifier.heightIn(min = 48.dp).testTag("phone-detail-catch-up"),
-                            enabled = composition.catchUpReason == null) { Text("Catch me up") }
-                        Text(composition.catchUpReason ?: "Revisit earlier scenes before you continue.",
-                            style = MaterialTheme.typography.bodySmall)
+                if (composition.onFindPlace != null || composition.onCatchUp != null) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        composition.onFindPlace?.let { open ->
+                            OutlinedButton(open, Modifier.heightIn(min = 48.dp).testTag("phone-detail-find-place")) {
+                                Text("Find my place")
+                            }
+                        }
+                        composition.onCatchUp?.let { open ->
+                            TextButton(open, Modifier.heightIn(min = 48.dp).testTag("phone-detail-catch-up"),
+                                enabled = composition.catchUpReason == null) { Text("Catch me up") }
+                        }
                     }
+                    val hint = when {
+                        composition.onCatchUp != null && composition.catchUpReason != null -> composition.catchUpReason
+                        composition.onFindPlace != null -> "Look through silent stills without moving your saved place."
+                        else -> "Revisit earlier scenes before you continue."
+                    }
+                    Text(hint, style = MaterialTheme.typography.bodySmall)
                 }
                 composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
                 bar.primary?.takeIf { !it.enabled }?.let { Text(it.reason ?: "Playback unavailable", style = MaterialTheme.typography.bodySmall) }

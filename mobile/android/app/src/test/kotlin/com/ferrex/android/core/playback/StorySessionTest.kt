@@ -75,9 +75,12 @@ class StorySessionTest {
     private var time = 0L
     private var samples = 0
     private var tracks = Tracks.EMPTY
+    private var onSeek: (Long) -> Unit = { error("Unexpected parent seek") }
     private val parent: Player by lazy {
-        Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+        Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
             when (method.name) {
+                "seekTo" -> onSeek(args!!.single() as Long)
+                "isCommandAvailable" -> args!!.single() == Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
                 "getPlaybackState" -> Player.STATE_READY
                 "getPlayerError" -> null
                 "isPlayingAd" -> false
@@ -126,6 +129,7 @@ class StorySessionTest {
     private fun request() = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
 
     private class ReplayPlayer {
+        var tracks = Tracks.EMPTY
         var playing = true
         var at = 1_000L
         val seeks = mutableListOf<Long>()
@@ -134,6 +138,7 @@ class StorySessionTest {
                 "getPlaybackState" -> Player.STATE_READY
                 "getDuration" -> 12_000L
                 "getCurrentPosition" -> at
+                "getCurrentTracks" -> tracks
                 "getPlayWhenReady" -> playing
                 "play" -> { playing = true }
                 "pause" -> { playing = false }
@@ -697,6 +702,242 @@ class StorySessionTest {
             assertEquals(30_000L, position)
             assertEquals(1L, intent)
             assertFalse(key(KeyEvent.KEYCODE_MEDIA_PLAY))
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    private fun tools(enabled: Boolean = false) = ok(
+        """{"file_id":"$file","enabled":$enabled,"tools":true,"revision":"cut","file_revision":"edition"}""")
+
+    private fun exchangeReply() = ok("""{"reel":{"id":"$id","bytes":73,"duration_ms":1000,"clips":1,
+        "moments":[{"until_ms":1000,"source_ms":30100}]}}""")
+
+    @Test fun toolsDoNotEnrollAViewerAndTheReplayReturnsToTheirRunningFrameAndTracks() = runBlocking {
+        fun track(mime: String, language: String, selected: Boolean) = Tracks.Group(
+            TrackGroup(Format.Builder().setSampleMimeType(mime).setLanguage(language).build()),
+            false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(selected))
+        tracks = Tracks(listOf(track("audio/ac3", "ar", false), track("audio/aac", "de", true),
+            track("text/vtt", "fr", true)))
+        tools()
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.exchangeAvailable }
+            request()
+            assertFalse(story.available)
+            assertFalse(story.enabled)
+            assertNull(story.beforeScreenInput(PlaybackControl.SeekBack))
+            story.show()
+            assertFalse(story.open)
+            time = 1400
+            position = 31_400
+            exchangeReply()
+            story.exchange()
+            assertTrue(story.exchanging)
+            assertFalse(playing)
+            until { !story.busy }
+            val item = requireNotNull(story.reader)
+            val call = request()
+            assertEquals("/p/api/v1/story/exchange", call.path)
+            val body = call.body.readUtf8()
+            assertTrue(body.contains("\"from_ms\":30000"))
+            assertTrue(body.contains("\"position_ms\":31400"))
+            assertTrue(body.contains("\"language\":\"fr\""))
+            assertTrue(body.contains("\"audio_language\":\"de\""))
+            val child = ReplayPlayer().apply { playing = false }
+            assertFalse(story.startCaptioned(item, child.player))
+            assertTrue(story.mediaControl(PlaybackControl.SetPlaying(true)))
+            assertFalse(child.playing)
+            child.tracks = Tracks(listOf(track("text/vtt", "fr", true)))
+            assertTrue(story.startCaptioned(item, child.player))
+            assertTrue(child.playing)
+            assertFalse(playing)
+            assertFalse(story.seekScene(false))
+            story.ended(item, failed = false)
+            assertFalse(child.playing)
+            assertTrue(playing)
+            assertEquals(31_400L, position)
+            assertEquals(2L, intent)
+            assertFalse(story.open)
+            assertFalse(item.current())
+            assertEquals(2, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun exchangeNeverFillsASeekGapOrReversesAnInterveningIntent() = runBlocking {
+        tools()
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.exchangeAvailable }
+            request()
+            position = 62_000
+            time = 500
+            story.exchange()
+            assertTrue(story.exchanging)
+            assertFalse(story.busy)
+            assertTrue(story.message.orEmpty().contains("without skipping"))
+            assertEquals(1, server.requestCount)
+            story.back()
+            assertTrue(playing)
+            position = 63_000
+            time = 1500
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"reel":null}}""")
+                .setBodyDelay(800, TimeUnit.MILLISECONDS))
+            story.exchange()
+            until { server.requestCount == 2 }
+            assertTrue(story.busy)
+            intent++
+            story.back()
+            assertFalse(story.open)
+            assertFalse(playing)
+            assertNull(story.reader)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun captionMissesExplainWhatCanChangeAndOnlyATransientFailureOffersRetry() = runBlocking {
+        tools()
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.exchangeAvailable }
+            request()
+            time = 1500
+            position = 31_500
+            for ((reason, explanation) in listOf(
+                "no_text_track" to "text subtitle track",
+                "dialogue_disabled" to "server operator",
+                "subtitle_unavailable" to "another subtitle language",
+                "no_dialogue" to "this part",
+            )) {
+                ok("""{"reel":null,"reason":"$reason"}""")
+                story.exchange()
+                until { !story.busy }
+                assertEquals("/p/api/v1/story/exchange", request().path)
+                assertTrue(story.message.orEmpty().contains(explanation))
+                assertTrue(story.canRewind)
+                assertFalse(story.retryableExchange)
+                story.retryExchange()
+                assertFalse(story.busy)
+                assertFalse(playing)
+                story.back()
+                assertTrue(playing)
+            }
+            server.enqueue(MockResponse().setResponseCode(503))
+            story.exchange()
+            until { !story.busy }
+            request()
+            assertTrue(story.retryableExchange)
+            exchangeReply()
+            story.retryExchange()
+            until { !story.busy }
+            story.ended(requireNotNull(story.reader), failed = false)
+            assertTrue(playing)
+            assertEquals(31_500L, position)
+            assertEquals(7, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun aPausedExchangeRestoresPauseAndADecoderFailureOffersRetryOnTheSameFrame() = runBlocking {
+        tools()
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.exchangeAvailable }
+            request()
+            time = 1500
+            position = 31_500
+            playing = false
+            exchangeReply()
+            story.exchange()
+            until { !story.busy }
+            request()
+            story.ended(requireNotNull(story.reader), failed = true)
+            assertTrue(story.open && story.retryableExchange)
+            assertFalse(playing)
+            assertNull(story.reader)
+            exchangeReply()
+            story.retryExchange()
+            until { !story.busy }
+            request()
+            story.ended(requireNotNull(story.reader), failed = false)
+            assertFalse(story.open)
+            assertFalse(playing)
+            assertEquals(0L, intent)
+            assertEquals(31_500L, position)
+            assertEquals(3, server.requestCount)
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun televisionKeepsTheReasonAndExplicitRewindVisibleWithoutReturningToAStoryMenu() = runBlocking {
+        tools()
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.exchangeAvailable }
+            request()
+            time = 1200
+            position = 31_200
+            onSeek = { position = it }
+            ok("""{"reel":null,"reason":"no_dialogue"}""")
+            story.exchange()
+            until { !story.busy }
+            RenderedScreen(960, 540) { StoryPanel(story, tv = true, parent = parent) }.use { screen ->
+                assertEquals("Return to 0:31", screen.focused())
+                assertTrue(screen.visible("No timed dialogue is available for this part."))
+                assertEquals("Rewind 10 seconds", screen.says("story:exchange-rewind"))
+                assertEquals(31_200L, position)
+                assertFalse(playing)
+                screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertEquals("Rewind 10 seconds", screen.focused())
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFalse(story.open)
+                assertTrue(playing)
+                assertEquals(21_200L, position)
+                assertEquals(2, server.requestCount)
+            }
+        } finally { story.stop(); observation.cancelAndJoin() }
+    }
+
+    @Test fun anchorRequiresObservedLocalInputDuringEnrolledSoloPlayback() = runBlocking {
+        tools(enabled = true)
+        val story = session()
+        val observation = launch { story.observe() }
+        try {
+            until { story.exchangeAvailable }
+            request()
+            assertNull(story.beforeScreenInput(PlaybackControl.SetPlaying(false)))
+            assertNull(story.beforeScreenInput(PlaybackControl.Next))
+            assertNull(story.beforeScreenInput(PlaybackControl.Previous))
+            playing = false
+            assertNull(story.beforeScreenInput(PlaybackControl.SeekBack))
+            playing = true
+            requireNotNull(story.beforeScreenInput(PlaybackControl.SeekForward)).invoke()
+            val ignored = requireNotNull(story.beforeScreenInput(PlaybackControl.Seek(55_000)))
+            position += 10
+            ignored()
+            delay(500)
+            assertEquals(1, server.requestCount)
+            val first = requireNotNull(story.beforeScreenInput(PlaybackControl.SeekBack))
+            position = 20_000
+            first()
+            val second = requireNotNull(story.beforeScreenInput(PlaybackControl.SeekForward))
+            ok("""{"anchor":{"file_id":"$file","file_revision":"edition","position_ms":20000}}""")
+            position = 50_000
+            second()
+            until { server.requestCount >= 2 }
+            val write = request()
+            assertEquals("/p/api/v1/story/anchor", write.path)
+            assertEquals("""{"file_id":"$file","revision":"cut","position_ms":20000}""", write.body.readUtf8())
+            val third = requireNotNull(story.beforeScreenInput(PlaybackControl.SeekBack))
+            position = 10_000
+            third()
+            story.interrupt()
+            delay(500)
+            assertEquals(2, server.requestCount)
         } finally { story.stop(); observation.cancelAndJoin() }
     }
 

@@ -51,7 +51,7 @@ pub(super) async fn download(c: &Console, reel: &StoryReel) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn captions(
+pub(super) async fn captions(
     c: &Console,
     reel: &StoryReel,
     folder: &Path,
@@ -73,7 +73,11 @@ async fn captions(
 
 // The same dub moves from stream 2 to 1. The default on both files is
 // Japanese. French only has a commentary on the second file.
-fn audio_fixture(folder: &Path, second: bool, words: &str) -> Result<()> {
+pub(super) fn audio_fixture(
+    folder: &Path,
+    second: bool,
+    words: &str,
+) -> Result<()> {
     let captions = folder.join("link.srt");
     std::fs::write(&captions, words)?;
     let mut mux = Command::new("ffmpeg");

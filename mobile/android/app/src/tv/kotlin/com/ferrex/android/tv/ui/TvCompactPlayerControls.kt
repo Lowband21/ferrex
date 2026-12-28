@@ -36,14 +36,15 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     modifier: Modifier = Modifier, queue: com.ferrex.presentation.core.Queue? = null,
     onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs,
     onDevices: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false,
-    onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null, onStory: (() -> Unit)? = null) {
+    onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null, onStory: (() -> Unit)? = null,
+    onExchange: (() -> Unit)? = null) {
 
     ModernBrowseTypography {
         // Allow room for Devices alongside quality, diagnostics and the
         // queue even at the largest TV scale. Each button keeps a full cell.
         val enlarged = LocalTvUiScale.current > 1.2f
         val gap = if (enlarged) 4 else 8
-        val extras = listOfNotNull(onDevices, onQuality, onDetails, onStory).size
+        val extras = listOfNotNull(onDevices, onQuality, onDetails, onStory, onExchange).size
         val navigation = if (queue != null) 2 else if (channelNext != null) 1 else 0
         val dividers = if (navigation > 0) 2 else 1
         val count = 7 + extras + navigation
@@ -65,6 +66,7 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
             Row(Modifier.width(rowWidth).height(58.dp), horizontalArrangement = Arrangement.spacedBy(gap.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlayerIconControl("back", "Back", onBack)
                 PlayerIconControl("previous", queue?.previousLabel ?: "Previous episode", onPrevious, enabled = queue?.canPrevious == true)
+                if (onExchange != null) PlayerIconControl("exchange", "Replay exchange · CC", onExchange)
                 PlayerIconControl("backward", "Seek back 10 seconds", onSeekBack, seekSeconds = 10)
                 PlayerIconControl(if (isPlaying) "pause" else "play", if (isPlaying) "Pause playback" else "Play playback", onPlayPause, safeFocus)
                 PlayerIconControl("forward", "Seek forward 30 seconds", onSeekForward, seekSeconds = 30)
@@ -118,8 +120,8 @@ private fun RowScope.PlayerIconControl(glyph: String, label: String, onClick: ()
             focusRequester = focus, contentDescription = label, testTag = "tv-player:$glyph",
             onFocused = { focused = true }, containerColor = Color.Transparent) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (seekSeconds != null) {
-                    PlayerSeekGlyph(seekSeconds, forward = glyph == "forward", enabled = enabled)
+                if (seekSeconds != null || glyph == "exchange") {
+                    PlayerSeekGlyph(seekSeconds?.toString() ?: "CC", forward = glyph == "forward", enabled = enabled)
                 } else {
                     PlayerGlyph(glyph, enabled)
                 }
@@ -132,12 +134,12 @@ private fun RowScope.PlayerIconControl(glyph: String, label: String, onClick: ()
 }
 
 @Composable
-private fun PlayerSeekGlyph(seconds: Int, forward: Boolean, enabled: Boolean) {
+private fun PlayerSeekGlyph(label: String, forward: Boolean, enabled: Boolean) {
     val color = Color(0xFFF2F2EB).copy(alpha = if (enabled) 1f else .4f)
     // Keep the digits sized to the ring. The focus label uses normal text scaling.
     val digitSize = with(LocalDensity.current) { 11.dp.toSp() }
     val digits = rememberTextMeasurer().measure(
-        text = seconds.toString(),
+        text = label,
         style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(
             fontSize = digitSize,
             lineHeight = digitSize,

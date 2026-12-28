@@ -38,6 +38,7 @@ internal fun TvHomePlaybackHost(
     onOpenDiagnostics: () -> Unit,
     channelNext: com.ferrex.android.tv.ui.channels.TvChannelPlayerPresentation? = null,
     watchParty: com.ferrex.android.core.remote.WatchParty? = null,
+    placeReturn: com.ferrex.android.ui.player.StoryReturnAction? = null,
 ): Boolean {
     if (
         playbackContract == null || playbackSession == null ||
@@ -73,6 +74,7 @@ internal fun TvHomePlaybackHost(
         tvDialogVisible = partyOpen || confirmNext != null,
         session = playbackSession,
         chrome = PlayerChrome.Tv,
+        placeReturn = placeReturn,
         onBack = onBack,
         onChangeServer = onChangeServer,
         onSignOut = onSignOut,
@@ -93,7 +95,8 @@ internal fun TvHomePlaybackHost(
                 queue = others.queue.takeUnless { inParty }, onPrevious = others.previous, onNext = others.next, onQueue = others.open,
                 bufferedPositionMs = buffered,
                 onQuality = panels.quality, onDetails = panels.details,
-                onStory = panels.story?.let { open -> { guarded(open) } })
+                onStory = panels.story?.let { open -> { guarded(open) } },
+                onExchange = panels.exchange?.let { replay -> { guarded(replay) } })
 
         },
     )

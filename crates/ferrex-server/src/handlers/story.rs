@@ -44,6 +44,7 @@ use uuid::Uuid;
 mod dialogue;
 mod edits;
 mod familiar;
+mod navigation;
 mod party;
 mod pause;
 
@@ -59,6 +60,12 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::COVERAGE, post(coverage))
         .route(route::CONTEXT, post(pause::context))
         .route(route::PREVIEW, post(preview))
+        .route(route::EXCHANGE, post(navigation::exchange))
+        .route(route::PLACES, post(navigation::places))
+        .route(route::STILL, post(navigation::still))
+        .route(route::ANCHOR, post(navigation::input))
+        .route(route::READ_ANCHOR, get(navigation::anchor))
+        .route(route::RECOVER, post(navigation::recover))
         .route(route::THREADS, post(threads))
         .route(route::TOGETHER, post(party::together))
         .route(route::REEL, get(reel))
@@ -660,7 +667,13 @@ async fn render(
         }
     }
     let clips = plan.clips.len() as u16;
-    let intervals = if clock.is_none() { plan.clips } else { vec![] };
+    // An explicit seek into the current file never establishes permission
+    // to use a moment in a persistent edit.
+    let intervals = if clock.is_none() && !played.evidence.one_shot() {
+        plan.clips
+    } else {
+        vec![]
+    };
     let id = preparation
         .publish(played.evidence, bytes, clock, intervals, content)
         .ok_or_else(busy)?;

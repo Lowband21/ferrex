@@ -76,6 +76,122 @@ class StoryConnectionTest {
         assertEquals("zh-Hant-TW", "zh-Hant-TW".storyLanguage())
     }
 
+    @Test fun exchangeIsIndependentOfHistoryAndCappedAtTheActualRunAndCurrentLanguage() = runBlocking {
+        source(false)
+        val old = api.source()
+        take()
+        assertFalse(old.tools)
+        assertTrue(runCatching { api.exchange(old, 100, 1200, null, null) }.isFailure)
+        assertEquals(1, server.requestCount)
+        ok("""{"file_id":"$file","enabled":false,"revision":"cut","tools":true}""")
+        val current = api.source()
+        take()
+        assertTrue(current.tools)
+        assertFalse(current.enabled)
+        assertTrue(runCatching { api.markInput(current, 100) }.isFailure)
+        assertTrue(runCatching { api.exchange(current, 0, 30001, null, null) }.isFailure)
+        assertEquals(2, server.requestCount)
+        val result = """{"reel":{"id":"$id","bytes":73,"duration_ms":1000,"clips":1,"moments":[{"until_ms":1000,"source_ms":200}]}}"""
+        ok(result)
+        assertEquals(1000L, api.exchange(current, 100, 1200, "fr", "de").reel?.duration)
+        val request = take()
+        assertEquals("/home/api/v1/story/exchange", request.path)
+        assertEquals("POST", request.method)
+        val fields = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals(setOf("file_id", "revision", "from_ms", "position_ms", "language", "audio_language"), fields.keys)
+        assertEquals("cut", fields.getValue("revision").jsonPrimitive.content)
+        assertEquals("100", fields.getValue("from_ms").jsonPrimitive.content)
+        assertEquals("1200", fields.getValue("position_ms").jsonPrimitive.content)
+        assertEquals("fr", fields.getValue("language").jsonPrimitive.content)
+        assertEquals("de", fields.getValue("audio_language").jsonPrimitive.content)
+        for (bad in listOf(
+            result.replace("source_ms\":200", "source_ms\":99"),
+            result.replace("source_ms\":200", "source_ms\":201"),
+            result.replace("until_ms\":1000", "until_ms\":999"),
+            result.replace("clips\":1", "clips\":1,\"next_offset\":1"),
+            result.replace("clips\":1", "clips\":2"),
+            result.replace("""[{"until_ms":1000,"source_ms":200}]""", "[]"),
+        )) {
+            ok(bad)
+            assertTrue(runCatching { api.exchange(current, 100, 1200, "fr", "de") }.isFailure)
+            take()
+        }
+        ok("""{"reel":null,"reason":"audio_unavailable"}""")
+        assertTrue(api.exchange(current, 100, 1200, "fr", "de").emptyExchange().contains("audio language"))
+    }
+
+    @Test fun finderUsesThePhotographForImagesAndTheEarlierEntranceForRecovery() = runBlocking {
+        val point = """{"file_id":"$file","file_revision":"cut","position_ms":4400}"""
+        val still = point.replace("4400", "4950")
+        ok("""{"file_id":"$file","file_revision":"cut","duration_ms":7200,"marks":[
+            {"start_ms":0,"still_ms":301,"kind":"chapter"},
+            {"start_ms":4400,"still_ms":4950,"kind":"dialogue"}]}""")
+        val plan = api.places(5000, "fr")
+        val list = take()
+        assertEquals("POST", list.method)
+        assertEquals("/home/api/v1/story/places", list.path)
+        val fields = Json.parseToJsonElement(list.body.readUtf8()).jsonObject
+        assertEquals("5000", fields.getValue("limit_ms").jsonPrimitive.content)
+        assertEquals("fr", fields.getValue("language").jsonPrimitive.content)
+        assertEquals(file, fields.getValue("file_id").jsonPrimitive.content)
+        server.enqueue(MockResponse().setBody("jpeg").setHeader("Content-Type", "image/jpeg"))
+        assertArrayEquals("jpeg".encodeToByteArray(), api.still(plan.photograph(1)))
+        val image = take()
+        assertEquals("POST", image.method)
+        assertEquals("/home/api/v1/story/still", image.path)
+        assertEquals("image/jpeg", image.getHeader("Accept"))
+        assertEquals("no-cache, no-store", image.getHeader("Cache-Control"))
+        assertEquals(still, image.body.readUtf8())
+        ok(point)
+        api.recover(plan.point(1))
+        val commit = take()
+        assertEquals("POST", commit.method)
+        assertEquals("/home/api/v1/story/recover", commit.path)
+        assertEquals(point, commit.body.readUtf8())
+        for (mismatch in listOf(still, point.replace("cut", "new"), point.replace(file, id))) {
+            ok(mismatch)
+            assertTrue(runCatching { api.recover(plan.point(1)) }.isFailure)
+            take()
+        }
+        authorized = false
+        assertTrue(runCatching { api.still(plan.photograph(1)) }.isFailure)
+        assertTrue(runCatching { api.recover(plan.point(1)) }.isFailure)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test fun imageReadsRejectOversizedEmptyAndNonJpegResponsesAndMismatchedFilesBeforeDispatch() = runBlocking {
+        val point = StoryPlace(file, "A", 1000)
+        assertTrue(runCatching { api.still(StoryPlace(id, "A", 1000)) }.isFailure)
+        assertTrue(runCatching { api.recover(StoryPlace(id, "A", 1000)) }.isFailure)
+        assertTrue(runCatching { api.places(0) }.isFailure)
+        assertEquals(0, server.requestCount)
+        for (invalid in listOf(
+            MockResponse().setBody("{}").setHeader("Content-Type", "application/json"),
+            MockResponse().setBody("").setHeader("Content-Type", "image/jpeg"),
+            MockResponse().setBody("x".repeat(512 * 1024 + 1)).setHeader("Content-Type", "image/jpeg"),
+            MockResponse().setResponseCode(302).setHeader("Location", server.url("/other")),
+        )) {
+            server.enqueue(invalid)
+            assertTrue(runCatching { api.still(point) }.isFailure)
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun deliberateInputUsesTheAccountRevisionAndReadsTheLastCompatibleEdition() = runBlocking {
+        ok("""{"anchor":null}""")
+        assertNull(api.anchor())
+        assertEquals("/home/api/v1/story/anchor/$file", take().path)
+        val current = StorySource(file, "account", enabled = true, fileRevision = "cut", tools = true)
+        ok("""{"anchor":{"file_id":"$file","file_revision":"cut","position_ms":500}}""")
+        api.markInput(current, 500)
+        val post = take()
+        assertEquals("POST", post.method)
+        assertEquals("/home/api/v1/story/anchor", post.path)
+        assertEquals("""{"file_id":"$file","revision":"account","position_ms":500}""", post.body.readUtf8())
+        ok("""{"anchor":{"file_id":"$id","file_revision":"earlier","position_ms":400}}""")
+        assertEquals(id, api.anchor()?.file)
+    }
+
     @Test fun personalOriginsRequireACompleteStrictlyIncreasingHalfOpenTimeline() {
         val earlier = StoryMoment(5_000, 123_000, 0, 32_767)
         val film = StoryMoment(12_000, 604_800_000)

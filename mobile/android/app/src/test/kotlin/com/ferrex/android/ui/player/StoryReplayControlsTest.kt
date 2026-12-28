@@ -34,11 +34,11 @@ class StoryReplayControlsTest {
     private var label by mutableStateOf("End shared replay")
     private var clicks = 0
 
-    private fun replay(tv: Boolean) = RenderedScreen(640, 360, television = tv) {
+    private fun replay(tv: Boolean, quietStart: Boolean = false) = RenderedScreen(640, 360, television = tv) {
         Dialog(onDismissRequest = {}) {
             val first = remember { FocusRequester() }
             val text = label
-            StoryReplayControls(tv, playing, first, { false }) { visible ->
+            StoryReplayControls(tv, playing, first, { false }, quietStart) { visible ->
                 if (visible) Row {
                     Button({ clicks++ }, Modifier.focusRequester(first).storyFocus(tv).testTag("action")) {
                         Text(text)
@@ -66,6 +66,20 @@ class StoryReplayControlsTest {
             assertEquals(0, clicks)
             screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
             assertEquals(1, clicks)
+        }
+    }
+
+    @Test fun captionedReplayKeepsCancelWhileLoadingAndClearsTheFirstSpokenFrame() {
+        label = "Cancel"
+        replay(tv = false, quietStart = true).use { screen ->
+            assertEquals("Cancel", screen.says("action"))
+            label = "Return"
+            playing = true
+            screen.settle()
+            assertNull(screen.says("action"))
+            screen.tap("story:show-controls")
+            assertEquals("Return", screen.says("action"))
+            assertEquals(0, clicks)
         }
     }
 

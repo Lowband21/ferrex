@@ -20,6 +20,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod edits;
+mod navigation;
 
 type Result<T> = std::result::Result<T, HistoryError>;
 
@@ -121,6 +122,8 @@ impl StoryConnection {
                 5
             } else if editing {
                 600
+            } else if path == route::EXCHANGE {
+                20
             } else if path == route::PREVIEW {
                 150
             } else {
@@ -149,6 +152,8 @@ impl StoryConnection {
         {
             let limit = if editing {
                 edit::MAX_DOCUMENT + 16 * 1024
+            } else if path == route::PLACES {
+                48 * 1024
             } else {
                 16 * 1024
             };

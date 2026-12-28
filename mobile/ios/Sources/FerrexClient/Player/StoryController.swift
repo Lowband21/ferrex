@@ -63,6 +63,16 @@ final class StoryController {
     private(set) var reportFailed = false
     private(set) var includeEarlier = false
     private(set) var confirmation: StoryConfirmation?
+    private(set) var exchangeReady = false
+    private(set) var exchange: Range<UInt64>?
+    private(set) var exchangeRetry = false
+    @ObservationIgnored private var exchangeClock = StoryExchangeClock()
+    @ObservationIgnored private var exchangeDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var seekAnchor: (target: UInt64, expires: ContinuousClock.Instant)?
+    @ObservationIgnored private var anchorWrite: Task<Void, Never>?
+    var offersExchange: Bool {
+        available && room == nil && !unverified && source?.tools == true && draft.marking == nil
+    }
     private let preferences: (any FerrexPreferenceStore)?
     private var locallyHidden = false
     @ObservationIgnored private var lookup: Task<Void, Never>?
@@ -156,6 +166,7 @@ final class StoryController {
                 // old vote. Never infer coverage across a party command.
                 reports?.enqueue(evidence.interrupt())
                 leave(resume: false)
+                clearExchangeClock()
                 forgetLastReplay()
                 clearEditor()
                 query = ""
@@ -196,6 +207,7 @@ final class StoryController {
         binding = (value.file_id, value.revision, value.file_revision)
         unverified = false
         if source != value || (value.enabled && reports == nil) {
+            if source != nil { clearExchangeClock() }
             evidence = StoryEvidence()
             forgetLastReplay()
             clearVisit()
@@ -225,17 +237,60 @@ final class StoryController {
     }
 
     func observe(file: UUID, value: NativeMediaSession.Observation?) {
-        guard self.file == file, let reports, !unverified else { return }
-        reports.enqueue(evidence.observe(!showing && permitted() ? value : nil))
+        guard self.file == file, !unverified else { return }
+        let observed = !showing && permitted() ? value : nil
+        if room == nil, source?.tools == true {
+            exchangeClock.observe(observed)
+            if exchangeReady != exchangeClock.ready { exchangeReady = exchangeClock.ready }
+            if let seekAnchor, let observed, observed.playing {
+                self.seekAnchor = nil
+                let at = observed.positionUS / 1_000
+                if seekAnchor.expires > .now, max(at, seekAnchor.target) - min(at, seekAnchor.target) < 2_000 {
+                    markInteraction()
+                }
+            }
+        }
+        if let reports { reports.enqueue(evidence.observe(observed)) }
+    }
+
+    func clearExchangeClock() {
+        exchangeClock = StoryExchangeClock()
+        exchangeReady = false
+        seekAnchor = nil
+        anchorWrite?.cancel()
+        anchorWrite = nil
+    }
+
+    func seeking(to seconds: Double, playing: Bool) {
+        clearExchangeClock()
+        guard playing, offersExchange, source?.enabled == true, (0...604_800).contains(seconds) else { return }
+        seekAnchor = (UInt64(seconds * 1_000), .now + .seconds(6))
+    }
+
+    /// Only after a deliberate interaction. No timer, pause, stop or
+    /// automatic episode transition can advance this suggested starting point.
+    func markInteraction() {
+        guard !showing, offersExchange, let source, source.enabled, let connection,
+              let position = exchangeClock.activePosition else { return }
+        anchorWrite?.cancel()
+        anchorWrite = Task { @MainActor [weak self] in
+            guard let self, self.source == source, self.offersExchange else { return }
+            try? await connection.markAnchor(source, at: position)
+        }
     }
 
     func present(shortcut: StoryPauseCard.Choice = .open) {
+        guard beginHold(shortcut) else { return }
+        // Only opening the history menu counts as seeing its invitation.
+        if source?.enabled == false { invited = true }
+        refresh(shortcut: shortcut)
+    }
+
+    private func beginHold(_ shortcut: StoryPauseCard.Choice) -> Bool {
         guard !showing, available, let connection, (try? connection.requireCurrent()) != nil,
-              let source, let point = owner?.holdForStory(file: source.file_id) else { return }
+              let source, let point = owner?.holdForStory(file: source.file_id) else { return false }
         reports?.enqueue(evidence.interrupt())
         clearMoment()
-        // A viewer who declines setup has already seen the invitation.
-        if !source.enabled { invited = true }
         showing = true
         token = point.token
         pendingRecap = shortcut == .recap ? point.token : nil
@@ -251,7 +306,7 @@ final class StoryController {
                 self.tick(point.token)
             }
         }
-        refresh(shortcut: shortcut)
+        return true
     }
 
     private func current(_ token: UUID) -> Bool {
@@ -852,11 +907,14 @@ final class StoryController {
         }
     }
 
-    private func start(_ resource: CatalogResourceLoader, reel: StoryReel, token: UUID) {
+    private func start(_ resource: CatalogResourceLoader, reel: StoryReel, token: UUID,
+                       captions: (AVMediaSelectionGroup, AVMediaSelectionOption)? = nil) {
         guard together != nil || owner?.activateStoryAudio(token) == true, current(token) else {
             resource.retire()
+            if loader === resource { loader = nil }
             if current(token), editClock == nil, together == nil {
                 busy = false
+                exchangeRetry = exchange != nil
                 notice = "Audio couldn’t start. Check your audio output and try again."
             } else {
                 leave(resume: false)
@@ -869,6 +927,16 @@ final class StoryController {
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = false
         player.actionAtItemEnd = .pause
+        if let (group, option) = captions {
+            // The first line matters. Select the temporary track on the
+            // private item before even the first call to play().
+            player.appliesMediaSelectionCriteriaAutomatically = false
+            item.select(option, in: group)
+            if group.allowsEmptySelection {
+                captionGroup = group
+                captionsEnabled = true
+            }
+        }
         loader = resource
         engine = player
         if replayOverlay == nil { replayOverlay = StoryReplayOverlay() }
@@ -961,6 +1029,11 @@ final class StoryController {
 
     private func tick(_ token: UUID) {
         guard current(token), together?.expired != true else { leave(resume: false); return }
+        if exchange != nil, busy, let exchangeDeadline, ContinuousClock.now >= exchangeDeadline {
+            action?.cancel()
+            exchangeUnavailable()
+            return
+        }
         if editClock?.failed == true { editUnavailable(); return }
         if !busy, engine == nil, let pausePoint, snapshot() != pausePoint {
             clearMoment()
@@ -972,8 +1045,11 @@ final class StoryController {
         guard let engine, let loader else { return }
         let now = ContinuousClock.now
         guard now - lastVerified < .seconds(7), engine.status != .failed,
-              let item = engine.currentItem, item.status != .failed else { leave(); return }
-        if item.status == .readyToPlay, captionLoad == nil { loadCaptions(item, token: token) }
+              let item = engine.currentItem, item.status != .failed else {
+            if exchange != nil { exchangeUnavailable() } else { leave() }
+            return
+        }
+        if item.status == .readyToPlay, captionLoad == nil, exchange == nil { loadCaptions(item, token: token) }
         if now - lastVerified >= .seconds(2), probe == nil {
             probe = Task { @MainActor [weak self] in
                 do {
@@ -982,7 +1058,9 @@ final class StoryController {
                     self.lastVerified = .now
                     self.probe = nil
                 } catch {
-                    if self?.token == token, self?.loader === loader { self?.leave() }
+                    guard let self, self.token == token, self.loader === loader else { return }
+                    if self.exchange != nil, self.current(token) { self.exchangeUnavailable(error) }
+                    else { self.leave() }
                 }
             }
         }
@@ -1042,7 +1120,9 @@ final class StoryController {
                 recordEdit()
             }
         }
-        if !paused, now - motionAt >= .seconds(15) { leave() }
+        if !paused, now - motionAt >= .seconds(15) {
+            if exchange != nil { exchangeUnavailable() } else { leave() }
+        }
     }
 
     func leave(resume: Bool = true) {
@@ -1063,6 +1143,9 @@ final class StoryController {
         monitor = nil
         stopDecoder()
         captionChoice = nil
+        exchange = nil
+        exchangeRetry = false
+        exchangeDeadline = nil
         scenePicker = nil
         edits = nil
         cuts = nil
@@ -1118,6 +1201,7 @@ final class StoryController {
 
     func suspend() {
         leave(resume: false)
+        clearExchangeClock()
         clearVisit()
         forgetLastReplay()
         loading?.cancel()
@@ -1133,6 +1217,84 @@ final class StoryController {
         query = ""
         thread = nil
         unverified = false
+    }
+}
+
+extension StoryController {
+    /// Bypass enrollment and the history menu. The only input is a
+    /// contiguous, already played stretch from this installation.
+    @discardableResult
+    func replayExchange() -> Bool {
+        guard offersExchange, exchangeReady, !busy, beginHold(.open) else { return false }
+        guard let window = exchangeClock.window(at: position) else {
+            leave()
+            clearExchangeClock()
+            return false
+        }
+        exchange = window
+        prepareExchange()
+        return true
+    }
+
+    func prepareExchange() {
+        guard let token, current(token), let connection, let source, source.tools == true, let exchange,
+              room == nil, !busy, !unverified, engine == nil else { return }
+        busy = true
+        exchangeRetry = false
+        exchangeDeadline = .now + .seconds(20)
+        notice = nil
+        let selected = owner?.storyLanguages(token)
+        let audio = StoryConnection.languageCode(selected?.audio)
+        let captions = StoryConnection.languageCode(selected?.captions) ?? audio
+            ?? Locale.current.language.languageCode?.identifier
+        action = Task { @MainActor [weak self] in
+            do {
+                let result = try await connection.replayExchange(source, from: exchange.lowerBound,
+                    to: exchange.upperBound, captions: captions, audio: audio)
+                guard !Task.isCancelled, self?.current(token) == true else { return }
+                guard let reel = result.reel else {
+                    self?.busy = false
+                    self?.notice = result.exchangeNotice
+                    return
+                }
+                let probe = try await connection.chunk(reel, first: 0, last: 0)
+                guard !Task.isCancelled, self?.current(token) == true else { return }
+                let resource = try CatalogResourceLoader(probe: probe, requireCurrent: connection.requireCurrent,
+                    read: { try await connection.chunk(reel, first: $0, last: $1) })
+                // Cancellation during the caption probe must retire every
+                // outstanding byte read, before there is a player item.
+                self?.loader = resource
+                guard let group = try? await resource.asset.loadMediaSelectionGroup(for: .legible),
+                      let option = group.options.first(where: \.isPlayable) else {
+                    resource.retire()
+                    throw NativeRequestError.undecodable
+                }
+                guard !Task.isCancelled, let self, self.current(token) else { resource.retire(); return }
+                self.start(resource, reel: reel, token: token, captions: (group, option))
+            } catch {
+                guard !Task.isCancelled, let self, self.current(token) else { return }
+                self.exchangeUnavailable(error)
+            }
+        }
+    }
+
+    private func exchangeUnavailable(_ error: Error? = nil) {
+        stopDecoder()
+        busy = false
+        if let error, StoryConnection.needsFreshTitle(error) {
+            exchangeRetry = false
+            notice = "This replay is no longer available. You can still rewind or reopen the title."
+            return
+        }
+        exchangeRetry = true
+        notice = "Couldn’t load the captioned replay. You’re still at the same place."
+    }
+
+    func rewindInstead() -> Double? {
+        guard exchange != nil, let token, current(token), engine == nil, !busy else { return nil }
+        let target = max(0, Double(position) / 1_000 - 15)
+        leave()
+        return target
     }
 }
 

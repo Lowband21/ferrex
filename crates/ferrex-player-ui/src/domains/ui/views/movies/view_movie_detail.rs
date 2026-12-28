@@ -348,6 +348,7 @@ fn movie_actions(
         &targets,
         watch.as_ref(),
         &ActionRow {
+            find: page::find_place(state, &view, &targets, Some(gate)),
             catch_up: page::catch_up(state, &view, &targets, Some(gate)),
             trailer: page::trailer(state, media_id),
             primary: "play",

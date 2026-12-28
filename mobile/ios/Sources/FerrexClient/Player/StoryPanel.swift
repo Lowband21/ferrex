@@ -192,6 +192,8 @@ struct StoryPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             if story.participating {
                 Text(story.paused ? "Waiting for everyone…" : "Party replay").font(.headline)
+            } else if story.exchange != nil {
+                Text("Replay exchange").font(.headline)
             } else if let origin = story.origin {
                 Text(verbatim: origin.label).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             } else {
@@ -205,7 +207,8 @@ struct StoryPanel: View {
         HStack(spacing: 8) {
             if story.origin != nil {
                 Button { story.changeScene(forward: false) } label: {
-                    Label(story.firstScene ? "Replay scene" : "Previous scene", systemImage: "backward.end.fill")
+                    let title = story.exchange == nil ? (story.firstScene ? "Replay scene" : "Previous scene") : "Replay exchange"
+                    Label(title, systemImage: "backward.end.fill")
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityIdentifier("story-previous-scene")
@@ -218,7 +221,7 @@ struct StoryPanel: View {
                 .disabled(story.engine == nil)
                 .keyboardShortcut(.space, modifiers: [])
             }
-            if story.origin != nil {
+            if story.origin != nil, story.exchange == nil {
                 Button { story.changeScene(forward: true) } label: {
                     Label("Next scene", systemImage: "forward.end.fill").frame(width: 44, height: 44)
                 }

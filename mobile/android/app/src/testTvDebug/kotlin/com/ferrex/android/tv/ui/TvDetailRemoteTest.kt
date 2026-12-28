@@ -41,6 +41,7 @@ class TvDetailRemoteTest {
     private var follows = 0
     private var connections: (() -> Unit)? = null
     private var offerStory = false
+    private var places: com.ferrex.android.ui.detail.StoryPlaceHost? = null
     private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val opened = mutableListOf<MediaRouteArgs>()
     private val played = mutableListOf<PlaybackRouteContract>()
@@ -187,6 +188,31 @@ class TvDetailRemoteTest {
         assertEquals(sample.episodeId(2, 4), played.single().logicalMediaId)
     }
 
+    @Test(timeout = 120_000) fun findMyPlaceIsOnePressBelowResumeAndCancellationDoesNotMoveIt() {
+        val page = sample.movie()
+        val movie = page.copy(detail = page.detail.copy(fileId = "10000000-0000-4000-8000-000000000001"))
+        var reads = 0
+        places = com.ferrex.android.ui.detail.StoryPlaceHost("visit", null, { reads++; null }, { true }, { route, _ -> played += route })
+        offerStory = true
+        visit(movie) {
+            assertStarts("Resume · 42:00", requireNotNull(focused()))
+            assertStarts("Find my place", go(DOWN))
+            assertEquals(0, reads)
+            press(OK)
+            assertEquals("Try again", focused())
+            assertTrue(visible("Preview unavailable"))
+            press(UP)
+            assertEquals("Cancel", focused())
+            press(OK)
+            assertEquals(1, reads)
+            assertStarts("Find my place", requireNotNull(focused()))
+            assertStarts("Resume · 42:00", go(UP))
+            assertTrue(played.isEmpty())
+            assertTrue(marked.isEmpty())
+            assertTrue(catchUp.isEmpty())
+        }
+    }
+
     @Test(timeout = 120_000) fun storySitsUnderResumeAndUsesTheSameEpisodeWithoutStartingOrdinaryPlay() {
         offerStory = true
         var visits = 0
@@ -227,6 +253,7 @@ class TvDetailRemoteTest {
                 onBulkWatch = { target, watched -> marked += target to watched }, bulkWatchAvailable = true,
                 onPlaybackContract = { played += it },
                 onCatchUp = if (offerStory) ({ catchUp += it }) else null,
+                placeHost = places,
                 onOpenDetail = { route ->
                     opened += route
                     // A season is a selection on the same page, as the navigation controller makes it.

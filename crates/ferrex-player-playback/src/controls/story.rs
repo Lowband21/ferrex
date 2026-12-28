@@ -89,6 +89,60 @@ fn header<'a>(
         .into()
 }
 
+fn exchange_panel(
+    story: &Controls,
+    size: Size,
+    scale: f32,
+) -> Element<'_, PlayerMessage> {
+    let head = row![
+        icon_text(Icon::RotateCcw)
+            .size(19. * scale)
+            .color(theme::accent()),
+        text("Replay exchange")
+            .size(19. * scale)
+            .font(super::STRONG),
+        Space::new().width(Length::Fill),
+        text("CC")
+            .size(14. * scale)
+            .color(theme::accent())
+            .font(super::STRONG),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(10. * scale);
+    let mut body = column![
+        head,
+        text(story.status.unwrap_or("Preparing the replay…")).size(16. * scale)
+    ]
+    .spacing(12. * scale);
+    if story.busy {
+        body = body.push(
+            text("Captions are on just for this replay.")
+                .size(14. * scale)
+                .color(theme::QUIET),
+        );
+    }
+    let mut options = row![].align_y(Alignment::Center).spacing(6. * scale);
+    for (action, title) in story.choices() {
+        let primary = action == StoryAction::RewindTen;
+        options = options.push(
+            button(text(title).size(14. * scale))
+                .padding([9. * scale, 11. * scale])
+                .style(if primary {
+                    theme::button_play
+                } else {
+                    theme::button_ghost
+                })
+                .on_press(PlayerMessage::Story(action)),
+        );
+    }
+    let panel = container(body.push(options.wrap()))
+        .padding(18. * scale)
+        .width((414. * scale).min(size.width - 12.).max(1.));
+    container(scrollable(panel).style(theme::scrollable_dark))
+        .max_height((size.height - 16.).max(1.))
+        .into()
+}
+
 impl PlayerDomainState {
     pub(crate) fn story_panel(
         &self,
@@ -96,6 +150,9 @@ impl PlayerDomainState {
         scale: f32,
     ) -> Element<'_, PlayerMessage> {
         let story = &self.story;
+        if story.exchange {
+            return exchange_panel(story, size, scale);
+        }
         let title = story.edits.selection().map_or_else(
             || {
                 if story.edits.open {

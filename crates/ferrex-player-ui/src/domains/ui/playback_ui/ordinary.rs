@@ -23,6 +23,7 @@ use iced::Task;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 mod catch_up;
+pub mod finder;
 pub use catch_up::CatchUp;
 pub(crate) use catch_up::take_catch_up;
 pub(crate) mod connected;
@@ -44,6 +45,7 @@ pub struct Start {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Finder(Box<finder::Event>),
     Legacy(legacy::Message),
     Start(Start),
     Observe(OrdinaryViewingObservationRequest),
@@ -173,6 +175,8 @@ enum Projections {
 
 #[derive(Debug, Default)]
 pub(crate) struct Controller {
+    finder: Option<Box<finder::Picker>>,
+    restore: Option<finder::Restore>,
     catch_up: Option<Box<CatchUp>>,
     scope: Option<Scope>,
     api: Option<PersonalChannelApi>,
@@ -213,6 +217,7 @@ impl Controller {
 /// reject asynchronous completions; outgoing progress writes remain owned here.
 pub(crate) fn cancel_pending(state: &mut State) {
     state.ordinary_playback.catch_up = None;
+    state.ordinary_playback.restore = None;
     state.ordinary_playback.begin = None;
     state.ordinary_playback.deferred = None;
     state.ordinary_playback.watch_read = None;
@@ -267,6 +272,7 @@ fn update_player(
 /// delivery epoch. A mode switch must not discard an outgoing ordinary sample.
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     catch_up::synchronize(state);
+    finder::synchronize(state);
     if state
         .ordinary_playback
         .scope
@@ -368,6 +374,7 @@ fn install(
     );
     // The decoder gets its own attempt when the ordinary start is installed.
     // Bind only after that transition, never to an earlier lookup attempt.
+    finder::advance_admission(state, start.attempt, media_id, file, true);
     catch_up::installed(state, start.catch_up);
     task
 }
@@ -430,6 +437,13 @@ fn start(
             start.attempt,
             start.media.media_id,
             start.media.id,
+        );
+        finder::advance_admission(
+            state,
+            start.attempt,
+            start.media.media_id,
+            start.media.id,
+            false,
         );
         start.attempt = state.domains.player.state.playback_attempt;
     }
@@ -692,6 +706,11 @@ fn submit_sample(state: &mut State, delivery: Uuid) -> Task<DomainMessage> {
 pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
     let housekeeping = synchronize(state);
     let task = match value {
+        Message::Finder(event) => {
+            let mut outcome = finder::update(state, *event);
+            outcome.task = Task::batch([housekeeping, outcome.task]);
+            return outcome;
+        }
         Message::Legacy(value) => {
             let mut update = legacy::update(state, value);
             update.task = Task::batch([housekeeping, update.task]);

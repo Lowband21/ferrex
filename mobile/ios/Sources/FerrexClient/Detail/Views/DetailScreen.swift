@@ -45,11 +45,16 @@ final class DetailModelHolder {
 struct DetailScreen: View {
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
+    @Environment(\.scenePhase) private var scene
     @State private var credits = DetailCredits()
     @State private var compactHeader = false
     let model: DetailPageModel
     let images: (any DetailImageSource)?
-    @State private var storyFor: DetailShownActions? = nil
+    @State private var storyFor: (shown: DetailShownActions, access: DetailStoryAccess)?
+    @State private var picker: PlaceFinder?
+    @State private var pendingStart: PlaceFinder?
+    @State private var refreshAfterPicker = false
+    @State private var placeNotice: String?
 
     var body: some View {
         Group {
@@ -83,13 +88,47 @@ struct DetailScreen: View {
             }
         }
         .connectionsPresentation(.detail(model.item))
-        .task(id: model.catchUp?.shown) {
-            storyFor = nil
-            guard let shown = model.catchUp?.shown, await model.canOfferStory(in: shown) else { return }
-            storyFor = shown
+        .task(id: model.storyActions) { await readStoryControls() }
+        .fullScreenCover(item: $picker, onDismiss: playChosenPlace) { finder in
+            PlaceFinderView(finder: finder) { exit in
+                switch exit {
+                case .play: pendingStart = finder
+                case .reload:
+                    refreshAfterPicker = true
+                    finder.close()
+                case .cancel: finder.close()
+                }
+                picker = nil
+            }
         }
         .background { DetailPalette.canvas.ignoresSafeArea() }
         .foregroundStyle(DetailPalette.text)
+    }
+
+    private func readStoryControls() async {
+        storyFor = nil
+        guard let shown = model.storyActions, let access = await model.detailStory(in: shown) else { return }
+        storyFor = (shown, access)
+    }
+
+    /// Let the picker finish dismissing before the player takes over
+    /// the screen, and recheck the visit and grant at that handoff.
+    private func playChosenPlace() {
+        if refreshAfterPicker {
+            refreshAfterPicker = false
+            storyFor = nil
+            Task {
+                await model.load()
+                await readStoryControls()
+            }
+            return
+        }
+        guard let finder = pendingStart else { return }
+        pendingStart = nil
+        if scene != .active || !model.playFromPlace(finder) {
+            placeNotice = "This title changed. Check the current resume point before trying again."
+        }
+        finder.close()
     }
 
     private var backButton: some View {
@@ -149,26 +188,30 @@ struct DetailScreen: View {
         DetailActionBar(shown: model.actions) { action, shown in
             Task { await model.activate(action, in: shown) }
         }
-        if let story = model.catchUp, storyFor == story.shown {
-            Button { Task { await model.openStory(in: story.shown) } } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Catch me up").font(.subheadline.weight(.semibold))
-                        Text(story.blocker ?? story.hint)
-                            .font(.footnote)
-                            .foregroundStyle(DetailPalette.muted)
-                            .fixedSize(horizontal: false, vertical: true)
+        if let storyFor, storyFor.shown == model.storyActions,
+           storyFor.access.places != nil || (storyFor.access.catchUp && model.catchUp != nil) {
+            VStack(alignment: .leading, spacing: 10) {
+                if let places = storyFor.access.places {
+                    let firstSeriesVisit = content.kind == .series && model.catchUp == nil
+                    let hint = firstSeriesVisit ? "Check episode openings, then look closer with silent previews."
+                        : "Lost your place? Look through silent previews before you play."
+                    storyButton("Find my place", icon: "photo.on.rectangle.angled", hint: hint,
+                                blocker: model.placeBlocker, id: "detail-find-place") {
+                        placeNotice = nil
+                        picker = model.findMyPlace(in: storyFor.shown, access: places)
+                        if picker == nil { placeNotice = "This preview is no longer available. Reopen the title to try again." }
                     }
                 }
-                .foregroundStyle(story.blocker == nil ? DetailPalette.accent : DetailPalette.muted)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                if storyFor.access.catchUp, let story = model.catchUp, story.shown == storyFor.shown {
+                    storyButton("Catch me up", icon: "clock.arrow.circlepath", hint: story.hint,
+                                blocker: story.blocker, id: "detail-story-catch-up") {
+                        Task { await model.openStory(in: story.shown) }
+                    }
+                }
             }
-            .multilineTextAlignment(.leading)
-            .buttonStyle(.plain)
-            .disabled(story.blocker != nil)
-            .accessibilityIdentifier("detail-story-catch-up")
+        }
+        if let placeNotice {
+            Text(placeNotice).font(.callout).foregroundStyle(DetailPalette.warning)
         }
         if let series = model.followSeriesID, let features = store?.features,
            let session = features.session, session.fullAccess {
@@ -238,6 +281,30 @@ struct DetailScreen: View {
         DetailDisclosure(facts: content.facts, quietRails: quietRails(), recovery: model.recovery) { action in
             Task { await model.activate(action, in: shown) }
         }
+    }
+
+    @ViewBuilder
+    private func storyButton(_ title: String, icon: String, hint: String, blocker: String?, id: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).frame(width: 24)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Text(blocker ?? hint)
+                        .font(.footnote)
+                        .foregroundStyle(DetailPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(blocker == nil ? DetailPalette.accent : DetailPalette.muted)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .multilineTextAlignment(.leading)
+        .buttonStyle(.plain)
+        .disabled(blocker != nil)
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder

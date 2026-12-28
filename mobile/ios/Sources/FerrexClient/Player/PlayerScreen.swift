@@ -16,8 +16,12 @@ struct PlayerScreen: View {
     @State private var film: NativeFilmView?
     @State private var interaction = 0
     @State private var endingLineup: Int?
+    @State private var unsettledExchange = false
+    @State private var restoring: Int?
+    @State private var hiddenPlace: Int?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     var body: some View {
         ZStack {
@@ -27,7 +31,11 @@ struct PlayerScreen: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             if controller.story.showing {
-                StoryPanel(story: controller.story)
+                if controller.story.exchange != nil, controller.story.replayOverlay == nil {
+                    StoryExchangePanel(story: controller.story) { controller.seek(to: $0) }
+                } else {
+                    StoryPanel(story: controller.story)
+                }
             } else {
                 content
                 about
@@ -48,6 +56,8 @@ struct PlayerScreen: View {
         .confirmLineupEnd($endingLineup, controller: controller)
         .onChange(of: controller.playbackGeneration) { _, _ in
             endingLineup = nil
+            restoring = nil
+            unsettledExchange = false
             sheet = nil
             panel = nil
             scrubbing = false
@@ -76,10 +86,13 @@ struct PlayerScreen: View {
             let story = controller.story
             if phase != .active {
                 controller.cancelCatchUp()
+                restoring = nil
+                story.clearExchangeClock()
                 story.stopPause()
             }
             let protected = story.engine != nil || story.participating || !story.threads.isEmpty
                 || !story.query.isEmpty || story.context != nil || story.loadingContext || story.confirmation != nil
+                || story.exchange != nil
             if phase == .background || (phase == .inactive && protected) {
                 controller.story.leave(resume: false)
             }
@@ -103,6 +116,20 @@ struct PlayerScreen: View {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             if ticket == hideAfter { visible = false }
         }
+        .task(id: unsettledExchange) {
+            guard unsettledExchange else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            unsettledExchange = false
+        }
+        .task(id: restoring) {
+            guard let generation = restoring, let place = controller.originalPlace else { restoring = nil; return }
+            let restored = await controller.restore(place, generation: generation)
+            guard !Task.isCancelled, restoring == generation else { return }
+            restoring = nil
+            if !restored, generation == controller.playbackGeneration {
+                display.message = "Couldn’t verify your original resume point. Playback hasn’t changed."
+            }
+        }
         .task(id: visible) {
             while visible, !Task.isCancelled {
                 let now = controller.owner.filmView()
@@ -122,7 +149,7 @@ struct PlayerScreen: View {
     /// Only user activity or playback state affects this task. Position
     /// updates are isolated to PlayerTimeline.
     private var hideAfter: Int? {
-        guard visible, !controller.story.showing, controller.status == .playing, !scrubbing, !voiceOver,
+        guard visible, !controller.story.showing, controller.status == .playing, !scrubbing, !voiceOver, restoring == nil,
               sheet == nil, panel == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true,
               display.message == nil else { return nil }
         return interaction
@@ -159,6 +186,10 @@ struct PlayerScreen: View {
                 }
                 .accessibilityAction(.escape) { panel = nil }
                 .frame(maxWidth: .infinity, alignment: .trailing)
+            } else if visible, panel == nil, !needsAudioRetry, let place = controller.originalPlace,
+                      hiddenPlace != controller.playbackGeneration {
+                returnButton(place)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else if !allowsStoryPause || controller.story.suggestion == nil {
                 FilmNote(note: controller.owner.note, controls: visible)
                     .id(controller.playbackGeneration)
@@ -169,6 +200,41 @@ struct PlayerScreen: View {
         .padding(.top, 58)
         .padding(.horizontal, 10)
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func returnButton(_ place: PlaceReturn) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                show()
+                restoring = controller.playbackGeneration
+            } label: {
+                HStack(spacing: 8) {
+                    if restoring != nil { ProgressView().tint(.white) }
+                    else { Image(systemName: "arrow.uturn.backward") }
+                    Text("Return to \(place.label)").monospacedDigit()
+                }
+                .padding(.leading, 14)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .disabled(restoring != nil || scrubbing || choosingRoute)
+            .accessibilityHint("Play from your original resume point.")
+            .accessibilityIdentifier("player-return-to-resume")
+            Button {
+                restoring = nil
+                hiddenPlace = controller.playbackGeneration
+                show()
+            } label: {
+                Image(systemName: "xmark")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Dismiss original resume point")
+        }
+        .font(.subheadline.weight(.medium))
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
     }
 
     @ViewBuilder
@@ -222,7 +288,8 @@ struct PlayerScreen: View {
             Spacer(minLength: allowsStoryPause ? 44 : 0)
                 .frame(maxWidth: .infinity)
                 .overlay {
-                    if allowsStoryPause, let card = controller.story.suggestion {
+                    if allowsStoryPause, let card = controller.story.suggestion,
+                       controller.originalPlace == nil || hiddenPlace == controller.playbackGeneration {
                         StoryPauseView(story: controller.story, card: card)
                             .id(card.id)
                             .padding(.horizontal, 14)
@@ -236,7 +303,7 @@ struct PlayerScreen: View {
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             } else {
-                transport
+                transportWithReplay
                     .disabled(controller.channel?.changing == true)
             }
             Spacer(minLength: 0)
@@ -333,6 +400,65 @@ struct PlayerScreen: View {
     private var isPlaying: Bool {
         if let room = controller.party?.room { return room.timeline.ratePpm > 0 }
         return controller.status == .playing || controller.status == .buffering
+    }
+
+    @ViewBuilder private var transportWithReplay: some View {
+        if controller.story.offersExchange, !controller.catchingUp {
+            if verticalSize == .compact {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        exchangeButton.frame(width: 104)
+                        transport
+                        Color.clear.frame(width: 104, height: 1).allowsHitTesting(false)
+                    }
+                    .frame(minWidth: 512)
+                    VStack(spacing: 0) { transport; exchangeButton }
+                }
+            } else {
+                transport
+                exchangeButton
+            }
+        } else {
+            transport
+        }
+    }
+
+    private var exchangeButton: some View {
+        let ready = controller.story.exchangeReady && !scrubbing && !choosingRoute &&
+            controller.status != .buffering && !needsAudioRetry
+        let wait = unsettledExchange || (!ready && controller.status == .paused)
+        return Button {
+            show()
+            panel = nil
+            unsettledExchange = !controller.story.replayExchange()
+        } label: {
+            HStack(spacing: 6) {
+                if wait {
+                    Text(unsettledExchange ? "Wait for playback" : "Play a little first")
+                        .font(.caption.weight(.medium)).lineLimit(2)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Replay exchange", systemImage: "arrow.counterclockwise").fixedSize()
+                        Text("Replay").fixedSize()
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    Text("CC").font(.caption2.bold()).padding(.horizontal, 3)
+                        .overlay { RoundedRectangle(cornerRadius: 3).stroke(lineWidth: 1) }
+                }
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 36)
+            .background(.black.opacity(0.7), in: Capsule())
+            .opacity(ready ? 1 : 0.65)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!ready)
+        .keyboardShortcut("r", modifiers: [.shift])
+        .accessibilityLabel("Replay exchange with captions")
+        .accessibilityHint(ready ? "Replay the last exchange, then return here." : "Play through a line first.")
+        .accessibilityIdentifier("player-replay-exchange")
     }
 
     private var transport: some View {

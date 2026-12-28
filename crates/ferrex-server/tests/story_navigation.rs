@@ -9,6 +9,8 @@ mod cut;
 mod dialogue;
 #[path = "story_navigation/familiar.rs"]
 mod familiar;
+#[path = "story_navigation/navigation.rs"]
+mod navigation;
 #[path = "story_navigation/party.rs"]
 mod party;
 #[path = "story_navigation/pause.rs"]
@@ -161,7 +163,10 @@ async fn operator_opt_in_precedes_consent_and_preserves_it(
             reply.assert_status(StatusCode::NOT_FOUND);
             reply.assert_header("cache-control", "private, no-store");
         }
-        for path in ["coverage", "context", "preview", "together", "edits"] {
+        for path in [
+            "coverage", "context", "preview", "together", "edits", "exchange",
+            "places", "still", "recover", "anchor",
+        ] {
             c.server
                 .post(&format!("/api/v1/story/{path}"))
                 .add_header("authorization", &c.bearer)
@@ -179,6 +184,7 @@ async fn operator_opt_in_precedes_consent_and_preserves_it(
     blocked().await;
     setting(&c, "experimental.story", true).await;
     assert!(!access().await.headers().contains_key("x-ferrex-story"));
+    access().await.assert_header("x-ferrex-story-tools", "1");
     let enrolled = async || {
         let choice: Value = c.get("/api/v1/story/settings").await;
         choice["enabled"].as_bool().unwrap()
@@ -497,19 +503,28 @@ async fn lines(
     file: Uuid,
     words: &[(i64, i64, &str)],
 ) -> Result<Uuid> {
+    lines_in(pool, file, "en", words).await
+}
+
+async fn lines_in(
+    pool: &PgPool,
+    file: Uuid,
+    language: &str,
+    words: &[(i64, i64, &str)],
+) -> Result<Uuid> {
     let track:Uuid = sqlx::query_scalar("INSERT INTO transcript_sources
         (library_id,media_id,media_type,media_file_id,source_kind,language_code,
          source_key,source_content_hash,segment_count,extracted_at)
-        SELECT library_id,media_id,media_type,id,'manual','en','first',repeat('a',64),
+        SELECT library_id,media_id,media_type,id,'manual',$3,'first',repeat('a',64),
                $2,now() FROM media_files WHERE id=$1 RETURNING id")
-        .bind(file).bind(words.len() as i32).fetch_one(pool).await?;
+        .bind(file).bind(words.len() as i32).bind(language).fetch_one(pool).await?;
     for (i, (start, end, text)) in words.iter().enumerate() {
         sqlx::query("INSERT INTO transcript_segments
             (transcript_source_id,library_id,media_id,media_type,media_file_id,
              language_code,cue_index,start_ms,end_ms,cue_text,segment_hash)
-            SELECT $1,library_id,media_id,media_type,id,'en',$2,$3,$4,$5,repeat('b',64)
+            SELECT $1,library_id,media_id,media_type,id,$7,$2,$3,$4,$5,repeat('b',64)
             FROM media_files WHERE id=$6")
-            .bind(track).bind(i as i32).bind(start).bind(end).bind(text).bind(file)
+            .bind(track).bind(i as i32).bind(start).bind(end).bind(text).bind(file).bind(language)
             .execute(pool).await?;
     }
     Ok(track)
@@ -1056,11 +1071,7 @@ async fn a_party_intersects_reports_before_reading_dialogue(
     Ok(())
 }
 
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-#[ignore = "measure first and repeat requests against a generated 1080p film"]
-async fn hd_replay_preparation(pool: PgPool) -> Result<()> {
-    let folder = tempfile::tempdir()?;
-    let path = folder.path().join("story.mkv");
+fn hd_film(path: &Path, seconds: u32) -> Result<()> {
     let status = Command::new("ffmpeg")
         .args([
             "-v",
@@ -1070,11 +1081,11 @@ async fn hd_replay_preparation(pool: PgPool) -> Result<()> {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=s=1920x1080:r=24000/1001:d=21",
+            &format!("testsrc2=s=1920x1080:r=24000/1001:d={seconds}"),
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:sample_rate=48000:duration=21",
+            &format!("sine=frequency=440:sample_rate=48000:duration={seconds}"),
             "-c:v",
             "libx264",
             "-threads:v",
@@ -1086,9 +1097,18 @@ async fn hd_replay_preparation(pool: PgPool) -> Result<()> {
             "-c:a",
             "aac",
         ])
-        .arg(&path)
+        .arg(path)
         .status()?;
     anyhow::ensure!(status.success(), "could not prepare an HD film");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "measure first and repeat requests against a generated 1080p film"]
+async fn hd_replay_preparation(pool: PgPool) -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("story.mkv");
+    hd_film(&path, 21)?;
     let c = Console::with_story(&pool).await?;
     settings(&c, true).await;
     let file = add_film(&pool, &path).await?;

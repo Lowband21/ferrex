@@ -14,8 +14,11 @@ WHERE v.account_id = $1 AND v.generation = $2
   AND ferrex.content_account_can_read_library($1, f.library_id)
 ON CONFLICT (account_id, file_id) DO UPDATE SET
     revision = excluded.revision,
+    withheld = CASE WHEN old.revision = excluded.revision
+                    THEN old.withheld - excluded.played ELSE '{}'::int8multirange END,
     played = CASE WHEN old.revision = excluded.revision
                   THEN old.played + excluded.played ELSE excluded.played END
 WHERE old.generation = excluded.generation AND
     (old.revision <> excluded.revision OR
-     pg_column_size(old.played + excluded.played) <= 131072)
+     (pg_column_size(old.played + excluded.played) <= 131072 AND
+      pg_column_size(old.withheld - excluded.played) <= 131072))

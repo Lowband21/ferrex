@@ -1,10 +1,79 @@
 ---
 title: Revisit a scene with Story
-description: Replay an earlier exchange, get a short reminder or follow a phrase across episodes without losing your place.
+description: Hear the last exchange with captions, find your place after autoplay, or revisit an earlier scene.
 sidebar:
   order: 3.5
   label: Story
 ---
+
+If you missed an answer, try **Replay · CC** in the player. If the
+next episode kept playing after you fell asleep, open the title and
+choose **Find my place**.
+
+Both work on a first visit when the operator has enabled
+[Story (Experimental)](/operator/settings/#experimentalstory).
+You can use either on your own screen without turning on personal
+Story history. Browsing pictures and watching a replay leave your
+ordinary progress alone.
+
+## Hear the last exchange
+
+Suppose a witness answers a question. The camera stays on the judge
+for twelve seconds. Jumping back ten seconds would land in the silence.
+
+Choose the curved replay arrow marked **CC** or **Replay exchange**
+in the player controls. On desktop, press **Shift + R**. Ferrex looks
+back up to 30 seconds in the uninterrupted stretch you just played.
+It uses the timing of completed subtitle lines to pick one continuous
+piece, including the question when it can. There’s no cut to an earlier
+episode. Captions come on for the replay.
+
+At the end, or when you go back, the video returns to your place with
+its previous audio and subtitle settings. If you paused, it stays paused.
+If you were watching, it continues.
+
+Try it soon after a line ends. If you just skipped ahead, play
+through an exchange first. Without usable text subtitles, use ordinary
+rewind. A replay can also be unavailable if the server can’t provide
+the chosen language.
+
+## Find my place
+
+Open a movie, series or episode and choose **Find my place**. Check
+**More** if there’s little room beside Play. You’ll see a silent picture
+and its time. The normal **Resume** button still works as before.
+
+1. Move forward one picture at a time, or choose **Scan**. On desktop
+   you can hold **Right**. On a phone you can hold the picture.
+2. At the first unfamiliar picture, release your hold or choose
+   **This is new**. Ferrex steps back one moment. Choose **Earlier** if
+   you’re unsure. You can close at any time without starting the video.
+3. Check the time and choose **Play from here**. The ordinary player
+   takes over. If you had a resume point, you can return to it from
+   the player controls during this viewing.
+
+On a new series, start with one opening picture per episode. If the
+third episode looks new, **This is new** takes you inside the second
+episode to find the last part you remember. Pictures can show material
+you haven’t seen. Move slowly and stop when you’re unsure.
+
+Already know the first few seasons? While looking through episode
+openings, choose **Next season**. On desktop, look under **Start
+elsewhere** or **More**. On iPhone, tap **…**. Each jump stops at the
+first available episode of that season.
+
+Ferrex uses chapter starts and breaks in dialogue where it can.
+Other steps are timed intervals. A picture is a cue for your memory,
+and the start may be partway through a scene. Silent movies work too.
+
+With personal Story history on, Ferrex can start near a recent control
+change such as adjusting the volume in the player. It keeps one such
+point per title on your account. Playback alone can’t tell who was in
+the room. When you start earlier with this tool, Story leaves later
+material out of ordinary reminders until you play through it again.
+This doesn’t clear watched flags or rewrite episode history.
+
+## Revisit an earlier line
 
 You’re halfway through a new episode. A character mentions a blue envelope.
 You remember seeing it, but can’t place the scene.
@@ -322,7 +391,7 @@ You can cancel. Coverage never transfers from one cut to another.
 ## Delete your Story data
 
 **Turn off Story** asks for confirmation. It deletes the account’s played
-ranges, saved edits and edit resume points from this server across devices.
+ranges, recovery points, saved edits and edit resume points from this server across devices.
 Export any instructions you want to keep first. Ordinary watch history,
 the original files and copies you exported stay intact. In the player,
 a successful deletion closes the panel and shows a confirmation.
@@ -331,5 +400,5 @@ You can still do this from account settings after losing access to a
 library.
 
 Existing [server backups](/operator/backups/) can still hold earlier
-settings, intervals and edits. Restoring one can bring that information
+settings, intervals, recovery points and edits. Restoring one can bring that information
 back. Temporary replays disappear when the server stops.

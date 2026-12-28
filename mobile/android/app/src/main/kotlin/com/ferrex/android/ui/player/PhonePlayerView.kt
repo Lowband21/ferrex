@@ -52,6 +52,22 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val centerPadding = Rect(center.paddingLeft, center.paddingTop, center.paddingRight, center.paddingBottom)
     private val transport = (0 until center.childCount).map(center::getChildAt)
     private val transportLayouts = transport.associateWith { LinearLayout.LayoutParams(it.layoutParams as LinearLayout.LayoutParams) }
+    // Keep the captioned replay next to the stock seek control. Media3
+    // still owns all five transport buttons and the normal rewind amount.
+    private val exchange = ImageButton(context).apply {
+        visibility = View.GONE
+        describe("Replay exchange with captions")
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            leftMargin = dp(4)
+            rightMargin = dp(4)
+        }
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        val selectable = TypedValue()
+        context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, selectable, true)
+        setBackgroundResource(selectable.resourceId)
+        setImageDrawable(PhonePlayerIcon(PhonePlayerGlyph.Exchange))
+        center.addView(this, 1)
+    }
     private val time = findViewById<LinearLayout>(Media3R.id.exo_time)
     private val timeSeparator = time.getChildAt(1)
     private val timeOrientation = time.orientation
@@ -106,7 +122,8 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val available = View.MeasureSpec.getSize(widthMeasureSpec) - controls.paddingLeft - controls.paddingRight
-        val normalTransportWidth = transportLayouts.values.sumOf { it.width + it.leftMargin + it.rightMargin }
+        val normalTransportWidth = transportLayouts.values.sumOf { it.width + it.leftMargin + it.rightMargin } +
+            if (exchange.visibility == View.VISIBLE) dp(56) else 0
         val normalTimeWidth = (0 until time.childCount).sumOf { index ->
             val child = time.getChildAt(index)
             if (child is TextView) kotlin.math.ceil(child.paint.measureText(child.text.toString())).toInt() + child.paddingLeft + child.paddingRight else 0
@@ -120,6 +137,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private fun reflowTransport(useCompact: Boolean) {
         compact = useCompact
         transport.forEach { (it.parent as? ViewGroup)?.removeView(it) }
+        (exchange.parent as? ViewGroup)?.removeView(exchange)
         center.removeAllViews()
         // The stock 24 dp side padding would clip the three-button row at narrow
         // safe widths even after reflow. Preserve its vertical spacing and wide layout.
@@ -139,7 +157,11 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
                 }
                 (if (index in listOf(0, 2, 4)) main else jumps).addView(view, params)
             }
-        } else transport.forEach { center.addView(it, LinearLayout.LayoutParams(transportLayouts.getValue(it))) }
+            jumps.addView(exchange, 1)
+        } else {
+            transport.forEach { center.addView(it, LinearLayout.LayoutParams(transportLayouts.getValue(it))) }
+            center.addView(exchange, 1)
+        }
         time.orientation = if (compact) LinearLayout.VERTICAL else timeOrientation
         time.gravity = if (compact) Gravity.CENTER else timeGravity
         timeSeparator.visibility = if (compact) View.GONE else View.VISIBLE
@@ -182,7 +204,10 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         onDetails: (() -> Unit)? = null,
         open: FilmPanel? = null,
         onStory: (() -> Unit)? = null,
+        onExchange: (() -> Unit)? = null,
     ) {
+        exchange.visibility = if (onExchange != null) View.VISIBLE else View.GONE
+        exchange.onAction { onExchange?.invoke() }
         story.visibility = if (onStory != null) View.VISIBLE else View.GONE
         story.describe("Story replays")
         story.onAction { onStory?.invoke() }
@@ -244,7 +269,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     }
 }
 
-private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture, Quality, Details, Story }
+private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture, Quality, Details, Story, Exchange }
 
 /** Small monochrome glyphs match the existing Media3 action row without new resources/theme. */
 private class PhonePlayerIcon(
@@ -270,6 +295,13 @@ private class PhonePlayerIcon(
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
         when (glyph) {
+            PhonePlayerGlyph.Exchange -> {
+                canvas.drawArc(2.5f, 2.5f, 21.5f, 21.5f, 225f, 293f, false, paint)
+                canvas.drawLine(5.28f, 1.78f, 5.28f, 5.28f, paint)
+                canvas.drawLine(5.28f, 5.28f, 8.78f, 5.28f, paint)
+                canvas.drawArc(6.6f, 9.8f, 11.0f, 14.7f, 49f, 262f, false, paint)
+                canvas.drawArc(13f, 9.8f, 17.4f, 14.7f, 49f, 262f, false, paint)
+            }
             PhonePlayerGlyph.Queue -> {
                 canvas.drawLine(3f, 5f, 21f, 5f, paint)
                 canvas.drawLine(3f, 11f, 21f, 11f, paint)

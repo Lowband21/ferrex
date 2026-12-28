@@ -103,6 +103,7 @@ internal fun PhoneDetailScreen(
     listState: androidx.compose.foundation.lazy.LazyListState? = null,
     onPlayOn: ((PlaybackRouteContract) -> Boolean)? = null,
     onCatchUp: ((PlaybackRouteContract) -> Unit)? = null,
+    placeHost: StoryPlaceHost? = null,
 ) {
     val bulkActions = com.ferrex.android.ui.watch.LocalBulkWatchActions.current
     val surfacedFreshness = remember(libraryFreshness) {
@@ -242,6 +243,7 @@ internal fun PhoneDetailScreen(
                         if (pageSession.activate(pageRevision, recap)) recap.playbackContract?.let(onCatchUp)
                     }) else null,
                     catchUpReason = recap?.disabledReason,
+                    onFindPlace = findMyPlace(placeHost, detailResult, page, pageSession, pageRevision, tv = false),
                     listState = listState,
                     onConnections = onConnections,
                     callerLabel = callerLabel,

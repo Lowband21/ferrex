@@ -239,6 +239,108 @@ final class StoryDecoderTests: XCTestCase {
         XCTAssertEqual(server.actions.filter { $0 == "ready" }.count, votesAtStart)
     }
 
+    func testExchangeSelectsItsOwnCaptionsBeforePlayAndReturnsWithoutChangingTheFilm() async throws {
+        let data = ExchangeFixture()
+        data.owner.allowAudio = true
+        data.owner.audio = "fr_FR"
+        data.movie = try XCTUnwrap(Data(base64Encoded: Self.captionedMovie, options: .ignoreUnknownCharacters))
+        let story = try await data.follow()
+        defer { story.retire() }
+        data.played(story)
+        XCTAssertTrue(story.replayExchange())
+        try await playerEventually("The captioned replay did not start", seconds: 12) {
+            (story.engine?.currentTime().seconds ?? 0) > 0.05
+        }
+        story.toggle()
+        let engine = try XCTUnwrap(story.engine)
+        let item = try XCTUnwrap(engine.currentItem)
+        let legible = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let group = try XCTUnwrap(legible)
+        let chosen = try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: group))
+        XCTAssertTrue(chosen.isPlayable)
+        XCTAssertEqual(data.requests.first?["language"] as? String, "fr-FR")
+        XCTAssertEqual(data.requests.first?["audio_language"] as? String, "fr-FR")
+        XCTAssertNil(data.owner.captions)
+        XCTAssertTrue(data.owner.returned.isEmpty)
+        if group.allowsEmptySelection {
+            XCTAssertEqual(story.captionsEnabled, true)
+            story.toggleCaptions()
+            XCTAssertEqual(story.captionsEnabled, false)
+        }
+        story.toggle()
+        try await playerEventually("The exchange did not release its hold", seconds: 10) { !story.showing }
+        XCTAssertNil(engine.currentItem)
+        XCTAssertNil(story.captionsEnabled)
+        XCTAssertNil(data.owner.captions)
+        XCTAssertEqual(data.owner.audio, "fr_FR")
+        XCTAssertEqual(data.owner.returned, [true])
+        XCTAssertFalse(story.canAddLastReplay)
+        XCTAssertEqual(data.reports, 0)
+    }
+
+    // A three-second silent navy frame with one French mov_text subtitle.
+    // Recreate entirely from synthetic inputs with FFmpeg
+    // printf '1\n00:00:00,000 --> 00:00:02,850\nLe phare est allumé.\n\n' | \
+    // ffmpeg -f lavfi -i color=c=navy:s=160x90:r=4:d=3 -f srt -i pipe:0 -map 0:v -map 1:s \
+    //     -c:v libx264 -pix_fmt yuv420p -c:s mov_text -metadata:s:s:0 language=fra \
+    //     -disposition:s:0 0 -movflags +faststart -an -t 3 sample.mp4
+    private static let captionedMovie = """
+    AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAXHbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAC7gAAQAA
+    AQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAwAAAv10cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAC7gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAA
+    AAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAABaAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAu4AAAgAAABAAAAAAJ1
+    bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAwABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRl
+    b0hhbmRsZXIAAAACIG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAA
+    AQAAAeBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAWgBIAAAASAAAAAAA
+    AAABFUxhdmM2Mi4yOC4xMDAgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKN+TARAAADAAEA
+    AAMACA8SJZYBAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAACWIAAAAAAAAAGHN0dHMAAAAAAAAA
+    AQAAAAwAABAAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAABoY3R0cwAAAAAAAAALAAAAAQAAIAAAAAABAABQAAAAAAEAACAAAAAA
+    AQAAAAAAAAABAAAQAAAAAAEAAFAAAAAAAQAAIAAAAAABAAAAAAAAAAEAABAAAAAAAQAAQAAAAAACAAAQAAAAAChzdHNjAAAA
+    AAAAAAIAAAABAAAAAwAAAAEAAAACAAAACQAAAAEAAABEc3RzegAAAAAAAAAAAAAADAAAAt0AAAAQAAAADQAAAA0AAAANAAAA
+    FgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAABhzdGNvAAAAAAAAAAIAAAX3AAAJCAAAAfR0cmFrAAAAXHRraGQAAAADAAAA
+    AAAAAAAAAAACAAAAAAAACyIAAAAAAAAAAAAAAAMAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAA
+    AAAAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAsiAAAAAAABAAAAAAFsbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAA9C
+    QAArfNAaQQAAAAAAMGhkbHIAAAAAAAAAAHNidGwAAAAAAAAAAAAAAABTdWJ0aXRsZUhhbmRsZXIAAAABFG1pbmYAAAAMbm1o
+    ZAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAADcc3RibAAAAGRzdHNkAAAAAAAAAAEAAABUdHgz
+    ZwAAAAAAAAABAAAAAAH/AAAA/wAAAAAAAAAAAAAAAAABABD/////AAAAEmZ0YWIAAQABBUFyaWFsAAAAFGJ0cnQAAAAAAAAA
+    RgAAAEYAAAAgc3R0cwAAAAAAAAACAAAAAQArfNAAAAABAAAAAAAAABxzdHNjAAAAAAAAAAEAAAABAAAAAQAAAAEAAAAcc3Rz
+    egAAAAAAAAAAAAAAAgAAABcAAAACAAAAGHN0Y28AAAAAAAAAAgAACPEAAAmTAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRs
+    cgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDAA
+    AAAIZnJlZQAAA6ZtZGF0AAACnwYF//+b3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCAtIEguMjY0L01QRUctNCBB
+    VkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRp
+    b25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEg
+    cHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEg
+    Y3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0zIGxvb2thaGVh
+    ZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9
+    MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEg
+    d2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj00IHNjZW5lY3V0PTQwIGludHJh
+    X3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBx
+    cG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAANmWIhAAU//7s2n4FNzAOOfOaEvIdK3K6mnpi
+    Z2Lm+kpHAGFe1MsA1gfApo6nubIEjAAQIDZx4QAAAAxBmiRsQT/+tSqAHjAAAAAJQZ5CeII/ABFxABVMZSBwaGFyZSBlc3Qg
+    YWxsdW3DqS4AAAAJAZ5hdEEPACDgAAAACQGeY2pBDwAg4QAAABJBmmhJqEFomUwIJf/+tSqAHjEAAAALQZ6GRREsEf8AEXEA
+    AAAJAZ6ldEEPACDhAAAACQGep2pBDwAg4AAAABJBmqtJqEFsmUwIIf/+qlUAPGAAAAALQZ7JRRUsEf8AEXEAAAAJAZ7qakEP
+    ACDgAAA=
+    """
+
+    func testExchangeWithMissingCaptionTrackOffersRewindBeforeAnyPlayback() async throws {
+        let data = ExchangeFixture()
+        data.owner.allowAudio = true
+        data.movie = try await makeMovie()
+        let story = try await data.follow()
+        defer { story.retire() }
+        data.played(story)
+        XCTAssertTrue(story.replayExchange())
+        try await playerEventually("A captionless MP4 was accepted", seconds: 12) { !story.busy }
+        XCTAssertTrue(story.showing)
+        XCTAssertNil(story.engine)
+        XCTAssertTrue(story.exchangeRetry)
+        XCTAssertNotNil(story.notice)
+        XCTAssertTrue(data.owner.returned.isEmpty)
+        story.leave()
+        XCTAssertEqual(data.owner.returned, [true])
+        XCTAssertEqual(data.reports, 0)
+    }
+
     private func makeMovie() async throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: url) }

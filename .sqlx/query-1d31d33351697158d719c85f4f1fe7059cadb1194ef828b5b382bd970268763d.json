@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.file_id AS \"file!\", a.revision AS \"revision!\", a.position_ms AS \"position!\"\nFROM story_anchors a\nWHERE a.account_id = $1 AND a.generation = $2 AND a.library_id = $3\n  AND a.title_id = $4 AND a.is_movie = $5\n  AND ferrex.content_account_can_read_library($1, $3)\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "position!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1d31d33351697158d719c85f4f1fe7059cadb1194ef828b5b382bd970268763d"
+}

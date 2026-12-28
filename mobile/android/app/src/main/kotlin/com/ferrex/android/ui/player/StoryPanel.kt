@@ -150,8 +150,8 @@ internal fun rememberStory(
 internal fun StoryPanel(story: StorySession, tv: Boolean, parent: Player) {
     if (!story.open) return
     if (!tv) story.document?.let { StoryDocumentPicker(story, it) }
-    var captions by remember(story, story.playback) {
-        mutableStateOf(parent.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected })
+    var captions by remember(story, story.playback, story.exchanging) {
+        mutableStateOf(story.exchanging || parent.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected })
     }
     // Preserve the TV user's chosen scale across the dialog window.
     val density = LocalDensity.current
@@ -188,6 +188,10 @@ internal fun Modifier.storyFocus(tv: Boolean): Modifier {
 
 @Composable
 internal fun StoryChoices(story: StorySession, tv: Boolean) {
+    if (story.exchanging) {
+        ExchangeNotice(story, tv)
+        return
+    }
     val selected = story.selected
     val starts = story.sceneStarts
     if (selected != null && starts != null && story.canManage && !story.unverified && !story.busy) {
@@ -429,11 +433,13 @@ private fun StoryVideo(
         return
     }
     val group = remember(reader) { story.together }
-    val scenes = group == null && edit == null && reader.reel.moments.isNotEmpty()
+    val exchange = remember(reader) { story.exchanging }
+    val scenes = !exchange && group == null && edit == null && reader.reel.moments.isNotEmpty()
+    var waitingForText by remember(reader) { mutableStateOf(exchange) }
     var playing by remember(reader) { mutableStateOf(group == null) }
     var buffering by remember(reader) { mutableStateOf(true) }
     var subtitle by remember(reader) { mutableStateOf<TrackGroup?>(null) }
-    val first = remember(player) { FocusRequester() }
+    val first = remember(player, waitingForText) { FocusRequester() }
     // An edit reuses the decoder. Keep the idle timer running through
     // checkpointing and short buffers between its windows.
     var autoHide by remember(player) { mutableStateOf(false) }
@@ -469,6 +475,12 @@ private fun StoryVideo(
                 subtitle = tracks.groups.firstOrNull {
                     it.type == C.TRACK_TYPE_TEXT && it.length > 0 && it.isTrackSupported(0)
                 }?.mediaTrackGroup
+                // Do not let the first line run past while the caption
+                // override is still being installed on this child decoder.
+                if (waitingForText && tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) {
+                    waitingForText = false
+                    if (!story.startCaptioned(reader, player)) finish(true)
+                }
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 playing = playWhenReady
@@ -487,7 +499,7 @@ private fun StoryVideo(
                 if (playbackState == Player.STATE_ENDED) finish(false)
             }
         }
-        story.attachDecoder(reader, player)
+        if (!exchange) story.attachDecoder(reader, player)
         player.addListener(listener)
         try {
             player.volume = parent.volume.coerceIn(0f, 1f)
@@ -498,7 +510,7 @@ private fun StoryVideo(
                 .createMediaSource(media)
             player.setMediaSource(source)
             player.prepare()
-            if (group == null) player.play()
+            if (group == null && !exchange) player.play()
         } catch (_: Exception) {
             finish(true)
         }
@@ -528,6 +540,12 @@ private fun StoryVideo(
             .apply { if (captions) setOverrideForType(TrackSelectionOverride(text, 0)) }
             .build()
     }
+    LaunchedEffect(reader, waitingForText) {
+        if (waitingForText) {
+            delay(12_000)
+            if (waitingForText) finish(true)
+        }
+    }
     // A buffered or paused edit is still subject to revocation.
     LaunchedEffect(reader) {
         while (isActive) {
@@ -549,7 +567,7 @@ private fun StoryVideo(
             showSpinner = true
         } else showSpinner = false
     }
-    StoryReplayControls(tv, autoHide, first, story::mediaKey) { visible ->
+    StoryReplayControls(tv, autoHide, first, story::mediaKey, quietStart = exchange) { visible ->
         AndroidView(
             factory = { PlayerView(it).apply {
                 useController = false
@@ -563,7 +581,7 @@ private fun StoryVideo(
             onRelease = { it.player = null },
             modifier = Modifier.fillMaxSize(),
         )
-        if (showSpinner) CircularProgressIndicator(Modifier.align(Alignment.Center))
+        if (showSpinner || waitingForText) CircularProgressIndicator(Modifier.align(Alignment.Center))
         if (!visible) return@StoryReplayControls
         // Observe scene boundaries only while the focus targets are attached.
         var origin by remember(reader) { mutableStateOf<StoryMoment?>(null) }
@@ -584,6 +602,8 @@ private fun StoryVideo(
         val label = when {
             group != null && !playing -> if (group.phase == "playing") "Starting together…" else "Waiting for every screen to load…"
             edit != null -> "${storyTime(edit.position)} / ${storyTime(edit.edit.duration)}"
+            waitingForText -> "Loading captions…"
+            exchange -> "Back to ${storyTime(story.pausedAt)} after replay"
             else -> origin?.let(::storyOrigin)
         }
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(12.dp),
@@ -592,14 +612,20 @@ private fun StoryVideo(
                 if (label != null) Text(label, Modifier.background(Color.Black.copy(alpha = .75f)).padding(8.dp),
                     color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-            if (subtitle != null) Button(toggleCaptions, Modifier.storyFocus(tv)) {
+            if (subtitle != null && !waitingForText) Button(toggleCaptions, Modifier.storyFocus(tv)) {
                 Text(if (captions) "Captions on" else "Captions off")
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(if (scenes) 2.dp else 10.dp)) {
-            if (group != null) {
+            if (waitingForText) {
+                Button(story::back, Modifier.focusRequester(first).storyFocus(tv)) { Text("Cancel") }
+            } else if (group != null) {
                 Button(story::back, Modifier.focusRequester(first).storyFocus(tv)) { Text("End shared replay") }
+            } else if (exchange && !tv) {
+                StorySceneButton(if (playing) "pause" else "play", if (playing) "Pause" else "Play",
+                    tv, Modifier.focusRequester(first)) { if (playing) player.pause() else player.play() }
+                StorySceneButton("back", "Return to video", tv, click = story::back)
             } else if (scenes) {
                 StorySceneButton("previous-scene", "Previous scene", tv) { story.seekScene(false) }
                 StorySceneButton(if (playing) "pause" else "play", if (playing) "Pause" else "Play",

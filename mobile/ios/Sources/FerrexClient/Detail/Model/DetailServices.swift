@@ -57,6 +57,29 @@ struct DetailPlayRequest: Hashable, Sendable {
     var title: String
     /// Open personal Story before the first Play, at the original start.
     var catchUp = false
+    /// A reversible Find my place launch. Never a watch or enrollment write.
+    var originalPlace: PlaceReturn? = nil
+}
+
+struct PlaceReturn: Hashable, Sendable {
+    let target: DetailPlayable
+    let revision: String
+    let positionMS: UInt64
+
+    var label: String {
+        let prefix = target.coordinates.map { "S\($0.season) E\($0.episode) · " } ?? ""
+        return prefix + StoryMoment.timestamp(positionMS)
+    }
+}
+
+struct PlaceAccess {
+    let source: StorySource
+    let connection: StoryConnection
+}
+
+struct DetailStoryAccess {
+    let catchUp: Bool
+    let places: PlaceAccess?
 }
 
 /// Seam: the player slice (slice 10, `PlayIntentHandle`).
@@ -64,12 +87,16 @@ struct DetailPlayRequest: Hashable, Sendable {
 protocol DetailPlaybackRequesting: AnyObject {
     var catchUpBlocker: String? { get }
     func storyAvailable(for file: String) async -> Bool
+    func detailStory(for file: String) async -> DetailStoryAccess?
     func play(_ request: DetailPlayRequest)
 }
 
 extension DetailPlaybackRequesting {
     var catchUpBlocker: String? { "Story isn’t available on this device." }
     func storyAvailable(for file: String) async -> Bool { false }
+    func detailStory(for file: String) async -> DetailStoryAccess? {
+        await storyAvailable(for: file) ? DetailStoryAccess(catchUp: true, places: nil) : nil
+    }
 }
 
 /// The navigation a detail page asks for. Every call names the caller token

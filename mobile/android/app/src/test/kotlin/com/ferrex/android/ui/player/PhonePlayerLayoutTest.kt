@@ -50,7 +50,12 @@ class PhonePlayerLayoutTest {
             player.updateActions(null, false, false, {}, "Fit", false, {})
             val story = (0 until row.childCount).map(row::getChildAt).single { it.contentDescription == "Story replays" }
             assertEquals(View.GONE, story.visibility)
+            val transport = player.findViewById<android.view.ViewGroup>(Media3R.id.exo_center_controls)
+            val exchange = (0 until transport.childCount).map(transport::getChildAt)
+                .single { it.contentDescription == "Replay exchange with captions" }
+            assertEquals(View.GONE, exchange.visibility)
             player.updateActions(null, false, false, {}, "Fit", false, {}, onStory = { opened = true })
+            assertEquals(View.GONE, exchange.visibility)
             assertEquals(View.VISIBLE, story.visibility)
             story.performClick()
             assertTrue(opened)
@@ -64,8 +69,10 @@ class PhonePlayerLayoutTest {
             val context = ContextThemeWrapper(activity.get().createConfigurationContext(config), com.ferrex.android.R.style.Theme_Ferrex)
             val player = PhonePlayerView(context)
             var toggles = 0
+            var exchanges = 0
             var qualities = 0; var details = 0; var barHeight = 0
-            player.updateActions(null, true, true, { toggles++ }, "Fit", false, {}, onQuality = { qualities++ }, onDetails = { details++ })
+            player.updateActions(null, true, true, { toggles++ }, "Fit", false, {}, onQuality = { qualities++ },
+                onDetails = { details++ }, onExchange = { exchanges++ })
             player.onBarHeight = { barHeight = it }
             player.controllerShowTimeoutMs = 0
             player.setControllerAnimationEnabled(false)
@@ -118,6 +125,11 @@ class PhonePlayerLayoutTest {
                 val footer = player.findViewById<android.view.ViewGroup>(Media3R.id.exo_bottom_bar)
                 fun descendants(view: View): List<View> = listOf(view) + if (view is android.view.ViewGroup)
                     (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
+                val exchange = descendants(controls).single { it.contentDescription == "Replay exchange with captions" }
+                assertTarget(exchange)
+                assertTrue(jumpBack in descendants(exchange.parent as View))
+                exchange.performClick()
+                assertEquals(1, exchanges)
                 val lock = descendants(footer).single { it.contentDescription == "Unlock player orientation" }
                 val lineup = descendants(footer).single { it.contentDescription == "Open play queue" }
                 if (!lock.isShown || !lineup.isShown) {
@@ -133,6 +145,9 @@ class PhonePlayerLayoutTest {
                 layout(640, 360)
                 assertSame(jumpBack, player.findViewById<View>(Media3R.id.exo_rew_with_amount))
                 assertSame(jumpForward, player.findViewById<View>(Media3R.id.exo_ffwd_with_amount))
+                assertTrue(jumpBack in descendants(exchange.parent as View))
+                exchange.performClick()
+                assertEquals(2, exchanges)
                 assertNotNull(player.findViewById<View>(Media3R.id.exo_progress))
                 // What a film can be chosen as opens above the time bar.
                 val bar = Rect().also(player.findViewById<View>(Media3R.id.exo_progress)::getGlobalVisibleRect)

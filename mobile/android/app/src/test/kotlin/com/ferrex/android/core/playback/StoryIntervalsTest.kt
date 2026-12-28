@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StoryIntervalsTest {
+    @Test fun anExchangeKeepsTheLastThirtySecondsAcrossARealPauseAndNeverAcrossAJump() {
+        val run = ExchangeRun()
+        assertNull(run.start(0))
+        for (i in 0L..38L) run.sample(20_000 + i * 1_000, i * 1_000, 1f)
+        assertEquals(28_000L, run.start(58_000))
+        run.sample(58_000, 500_000, 1f)
+        assertEquals(28_000L, run.start(58_000))
+        run.sample(76_000, 500_001, 1f)
+        assertNull(run.start(76_000))
+        run.sample(77_000, 500_501, 2f)
+        assertEquals(76_000L, run.start(77_000))
+        run.sample(74_000, 500_502, 2f)
+        assertNull(run.start(74_000))
+        run.sample(74_500, 503_500, 1f)
+        assertNull(run.start(74_500))
+        run.sample(74_700, 503_700, 1f)
+        assertEquals(74_500L, run.start(74_700))
+        run.clear()
+        assertNull(run.start(74_700))
+    }
+
     @Test fun onlyContinuousRenderedTimeCounts() {
         val log = StoryIntervals()
         // Resume in the middle. A listener interrupts on a small seek

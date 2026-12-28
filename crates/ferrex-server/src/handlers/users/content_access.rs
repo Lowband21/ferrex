@@ -135,6 +135,8 @@ pub async fn current_snapshot(
         .get(&ferrex_settings::catalog::experimental::STORY)
     {
         response.insert("x-ferrex-story", HeaderValue::from_static("off"));
+    } else {
+        response.insert("x-ferrex-story-tools", HeaderValue::from_static("1"));
     }
     if player {
         crate::handlers::connections::prepare(&state, corpus);

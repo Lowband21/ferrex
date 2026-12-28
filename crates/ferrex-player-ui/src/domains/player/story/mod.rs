@@ -2,6 +2,7 @@
 //! All network completions carry the visit ID. A separate operation ID
 //! invalidates an abandoned preview even if the same menu opens again.
 mod edits;
+mod exchange;
 mod pause;
 mod replay;
 #[cfg(test)]
@@ -63,6 +64,15 @@ fn guidance(reason: StoryMiss) -> &'static str {
         }
         StoryMiss::AudioUnavailable => {
             "Story couldn’t match your audio language in every clip. Choose another audio track to try again."
+        }
+        StoryMiss::NoTextTrack => {
+            "This video needs text subtitles to replay dialogue."
+        }
+        StoryMiss::DialogueDisabled => {
+            "Your server doesn’t allow reading these subtitles."
+        }
+        StoryMiss::SubtitleUnavailable => {
+            "No text subtitles match your language. Choose another subtitle track."
         }
         StoryMiss::NoMatch | StoryMiss::Unknown => NO_MATCH,
     }
@@ -131,6 +141,7 @@ struct Visit {
     connection: StoryConnection,
     source: Option<StorySource>,
     evidence: Evidence,
+    navigation: exchange::Navigation,
     focus_after: Option<EventSequence>,
     last_report: Instant,
     reporting: bool,
@@ -182,6 +193,7 @@ enum Preview {
 #[derive(Clone)]
 enum Event {
     Tick,
+    InputSaved,
     Source(Result<StorySource, HistoryError>),
     Context(Uuid, Result<Arc<StoryContext>, HistoryFailure>),
     Report(String, Result<(), HistoryError>),
@@ -269,6 +281,7 @@ impl Visit {
             connection,
             source: None,
             evidence: Evidence::default(),
+            navigation: Default::default(),
             focus_after: None,
             last_report: Instant::now(),
             reporting: false,
@@ -329,6 +342,7 @@ impl Visit {
         }
         self.import = None;
         player.story.open = false;
+        player.story.exchange = false;
         player.story.busy = self.saving;
         player.story.replay = None;
         player.story.status = None;
@@ -375,12 +389,42 @@ impl Visit {
         state: &mut State,
         action: Action,
     ) -> Task<DomainMessage> {
+        if action == Action::Restore {
+            if self.active.is_some()
+                || state.domains.player.state.story.restore.is_none()
+            {
+                return Task::none();
+            }
+            if state.domains.player.state.story.open {
+                self.close(state)
+            }
+            return crate::domains::ui::playback_ui::ordinary::finder::restore(
+                state,
+            );
+        }
+        if action == Action::Exchange {
+            return self.exchange(state);
+        }
+        if action == Action::RewindTen {
+            let surface = &state.domains.player.state.story;
+            if surface.exchange
+                && surface.open
+                && !surface.busy
+                && self.active.is_none()
+            {
+                self.close(state);
+                return Task::done(DomainMessage::Player(
+                    PlayerMessage::SeekRelative(-10.),
+                ));
+            }
+            return Task::none();
+        }
         if let Action::OnPause(token, shortcut) = action {
             return self.shortcut(state, token, shortcut);
         }
         if action == Action::Open
             && self.active.is_none()
-            && self.source.as_ref().is_some_and(|s| s.enabled)
+            && self.source.as_ref().is_some_and(|s| s.enabled || s.tools)
             && !state.domains.player.state.menu_is_open()
         {
             // Observe the last confirmed playing position before pausing.
@@ -495,6 +539,9 @@ impl Visit {
             return bookmark.unwrap_or_else(Task::none);
         }
         if let Some(replay) = &mut self.active {
+            if p.story.exchange && p.story.busy {
+                return Task::none();
+            }
             p.story.show_replay_controls(Instant::now());
             if action == Action::Captions {
                 replay.toggle_captions(p);
@@ -720,6 +767,8 @@ impl Visit {
 
     fn interrupt_visibility(&mut self, player: &PlayerDomainState) {
         self.evidence.interrupt();
+        self.navigation.window = Default::default();
+        self.navigation.seeking = None;
         // A foreground redraw may still carry the last background sample.
         self.focus_after = player
             .playback_snapshot()
@@ -770,7 +819,13 @@ impl Visit {
                 s.last_position_sequence.is_some_and(|seq| seq > after)
             })
         {
-            self.evidence.observe(s, now);
+            if player.story.tools {
+                self.navigation.window.observe(s, now);
+                self.navigation.settled(player);
+            }
+            if player.story.enabled {
+                self.evidence.observe(s, now);
+            }
         } else {
             self.evidence.interrupt();
         }
@@ -780,8 +835,23 @@ impl Visit {
         if self.active.is_some() || self.source.is_none() {
             return Task::none();
         }
+        if state.domains.player.state.story.tools {
+            state.domains.player.state.story.restore=crate::domains::ui::playback_ui::ordinary::finder::restore_label(state);
+        }
+        if state.domains.player.state.story.exchange {
+            return self.prepare_exchange(&mut state.domains.player.state);
+        }
         if let Some(task) = self.catch_up(state) {
             return task;
+        }
+        self.sample(state);
+        if state.domains.player.state.story.tools
+            && !state.domains.player.state.story.open
+        {
+            self.navigation.refresh(&mut state.domains.player.state);
+            if let Some(task) = self.input_task() {
+                return task;
+            }
         }
         if !self.source.as_ref().is_some_and(|s| s.enabled) {
             if Self::foreground(state) {
@@ -789,7 +859,6 @@ impl Visit {
             }
             return Task::none();
         }
-        self.sample(state);
         if self.reporting {
             return Task::none();
         }
@@ -962,6 +1031,7 @@ impl Visit {
         let p = &mut state.domains.player.state;
         match event {
             Event::Tick => return self.poll(state),
+            Event::InputSaved => self.navigation.sending = false,
             Event::Context(token, result) => self.context(state, token, result),
             Event::Edited(token, reply) => {
                 self.edited(&mut p.story, token, reply)
@@ -1036,6 +1106,12 @@ impl Visit {
                         && state.companion_api.story_management_allowed();
                     p.story.unverified = false;
                     p.story.enabled = source.enabled;
+                    p.story.tools = source.tools && self.room.is_none();
+                    self.navigation.unavailable = None;
+                    if !source.enabled {
+                        self.navigation.input = None;
+                        self.navigation.seeking = None;
+                    }
                     p.story.pause.supported =
                         source.pause_context && self.room.is_none();
                     p.story.pause.hidden =
@@ -1096,6 +1172,21 @@ impl Visit {
                 if !matches!(result, Ok(Preview::Empty(StoryMiss::NoCoverage)))
                 {
                     p.story.pause.recap_after_confirm = false;
+                }
+                if p.story.exchange {
+                    match &result {
+                        Ok(Preview::Ready(_)) => {}
+                        Ok(Preview::Empty(reason)) => {
+                            self.navigation.miss(p, *reason);
+                            return Task::none();
+                        }
+                        _ => {
+                            p.story.status = Some(
+                                "Couldn’t prepare the exchange. Try again or rewind the video.",
+                            );
+                            return Task::none();
+                        }
+                    }
                 }
                 match result {
                     Ok(Preview::Ready(prepared)) => {
@@ -1202,7 +1293,12 @@ impl Visit {
         ) {
             Some(task) => task,
             None => {
+                let controls = &state.domains.player.state.story;
+                let failed = controls.exchange && controls.busy;
                 self.close(state);
+                if failed {
+                    state.domains.player.state.show_track_notification("Captions didn’t load. Use rewind to hear the line again.".into());
+                }
                 Task::none()
             }
         }
@@ -1212,6 +1308,7 @@ impl Visit {
 pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
     let controls = &state.domains.player.state.story;
     if controls.enabled
+        || controls.tools
         || controls.open
         || state
             .story
@@ -1219,7 +1316,9 @@ pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
             .as_ref()
             .is_some_and(|v| v.catch_up.is_some())
     {
-        let interval = if controls.shared && controls.replay.is_some() {
+        let interval = if controls.exchange
+            || (controls.shared && controls.replay.is_some())
+        {
             50
         } else {
             500
@@ -1428,14 +1527,82 @@ pub(crate) fn intercept(
                 v.active.is_none()
                     && v.attached(state)
                     && v.connection.current()
-                    && v.source.as_ref().is_some_and(|s| s.enabled)
+                    && v.source.as_ref().is_some_and(|s| s.enabled || s.tools)
             })
             && Visit::foreground(state);
+    let seek_press = matches!(
+        message,
+        M::SeekBarPressed
+            | M::SeekRelative(_)
+            | M::SeekRelativeWithoutControls(_)
+            | M::ChapterSelected(_)
+    );
+    let anchor = if state.playback_runtime.dispatching.is_none()
+        && (seek_press
+            || matches!(
+                message,
+                M::SetVolume(_)
+                    | M::AdjustVolume(_)
+                    | M::SetMuted(_)
+                    | M::ToggleMute
+                    | M::AudioTrackSelected(_)
+                    | M::SubtitleTrackSelected(_)
+                    | M::SetPlaybackSpeed(_)
+            ))
+        && Visit::foreground(state)
+    {
+        let p = &state.domains.player.state;
+        p.playback_snapshot()
+            .filter(|s| {
+                p.story.enabled
+                    && p.story.tools
+                    && !p.story.open
+                    && s.is_playing()
+                    && !s.buffer.buffering
+                    && !p.dragging
+                    && !p.seeking
+                    && p.ordinary_seek_confirmed(s)
+                    && s.duration.is_none_or(|d| s.position < d)
+            })
+            .and_then(|s| {
+                Some((s.last_sequence?, s.position.as_millis() as u64))
+            })
+    } else {
+        None
+    };
     let visit = state.story.visit.as_mut()?;
+    if matches!(
+        message,
+        M::AudioTrackSelected(_)
+            | M::SubtitleTrackSelected(_)
+            | M::EditionSelected(_)
+    ) {
+        visit.navigation.unavailable = None;
+        visit.navigation.declined = None;
+    }
+    if let Some((sequence, position)) = anchor {
+        if seek_press {
+            visit.navigation.seeking =
+                Some((sequence, position, Instant::now()));
+        } else {
+            visit.navigation.seeking = None;
+            visit.navigation.input = Some((position, Instant::now()));
+        }
+    }
     if manual {
         visit.catch_up = None;
     }
-    if interrupted {
+    // Only input that reaches the ordinary decoder can end its recent
+    // dialogue window. A seek intercepted during a private replay never
+    // moves the parent, so it must not take Replay away on return.
+    if interrupted && !state.domains.player.state.story.open {
+        if !matches!(
+            message,
+            M::Play | M::Pause | M::PlayPause | M::VideoClicked
+        ) {
+            visit.navigation.window = Default::default();
+            visit.navigation.declined = None;
+        }
         // A line can finish between the last poll and the pause click.
         // Only a confirmed playing sample can finish the interval. Never
         // infer a tail from wall time or from the eventual paused position.
@@ -1443,9 +1610,7 @@ pub(crate) fn intercept(
             visit.sample_player(&state.domains.player.state, true);
         }
         visit.evidence.interrupt();
-        if !state.domains.player.state.story.open {
-            visit.forget_pause(&mut state.domains.player.state.story);
-        }
+        visit.forget_pause(&mut state.domains.player.state.story);
     }
     let open = state.domains.player.state.story.open;
     let active = visit.active.is_some();
@@ -1501,6 +1666,9 @@ pub(crate) fn intercept(
         M::ToggleSubtitles if active => Some(Action::Captions),
         M::PlaybackEventsReady if active => None,
         M::Play | M::Pause if active => {
+            if state.domains.player.state.story.busy {
+                return Some(Task::none());
+            }
             if visit.room.is_none()
                 && let Some(video) = &mut state.domains.player.state.video_opt
             {

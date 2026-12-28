@@ -59,6 +59,7 @@ pub(super) struct Prepared {
 }
 
 enum Kind {
+    Exchange,
     Replay(StoryPreview),
     Shared(sync::Vote),
     Edit {
@@ -108,6 +109,20 @@ pub(super) async fn prepare(
         .map(Preview::Ready)
 }
 
+pub(super) async fn exchange(
+    connection: StoryConnection,
+    request: StoryExchange,
+    point: ReturnPoint,
+) -> Result<Preview, ()> {
+    let result = connection.exchange(&request).await.map_err(|_| ())?;
+    let Some(reel) = result.reel else {
+        return Ok(Preview::Empty(result.reason.unwrap_or(StoryMiss::NoMatch)));
+    };
+    open(connection, Kind::Exchange, point, reel)
+        .await
+        .map(Preview::Ready)
+}
+
 async fn open(
     connection: StoryConnection,
     kind: Kind,
@@ -148,6 +163,7 @@ pub(super) struct Active {
     // An edit can span multiple decoders. Keep this screen's caption
     // choice across windows, including a window with no text track.
     captions: bool,
+    waiting_for_captions: Option<Instant>,
 }
 
 impl Active {
@@ -161,7 +177,10 @@ impl Active {
             return None;
         }
         let source = PlaybackSource::new(prepared.local.url().clone())
-            .with_start_paused(matches!(&prepared.kind, Kind::Shared(_)))
+            .with_start_paused(matches!(
+                &prepared.kind,
+                Kind::Shared(_) | Kind::Exchange
+            ))
             .with_header("Authorization", prepared.local.authorization())
             .with_title("Story replay");
         if !prepared.point.start(player, &source) {
@@ -169,9 +188,10 @@ impl Active {
         }
         let point = prepared.point.clone();
         player.story.show_replay_controls(Instant::now());
-        let captions = player
-            .playback_snapshot()
-            .is_some_and(|s| s.tracks.selected_subtitle.is_some());
+        let captions = matches!(prepared.kind, Kind::Exchange)
+            || player
+                .playback_snapshot()
+                .is_some_and(|s| s.tracks.selected_subtitle.is_some());
         Some(Self::playing(player, prepared, point, captions))
     }
 
@@ -183,12 +203,14 @@ impl Active {
     ) -> Self {
         player.story.status = None;
         let shared = matches!(&prepared.kind, Kind::Shared(_));
+        let exchange = matches!(prepared.kind, Kind::Exchange);
+        player.story.busy = exchange;
         player.story.replay = Some(Replay {
             clips: prepared.reel.clips,
             moments: prepared.reel.moments.clone(),
             duration_ms: prepared.reel.duration_ms,
             elapsed_ms: 0,
-            paused: shared,
+            paused: shared || exchange,
             captions: None,
         });
         let flow = Flow::new(&prepared);
@@ -196,6 +218,7 @@ impl Active {
         Self {
             flow,
             captions,
+            waiting_for_captions: exchange.then(Instant::now),
             schedule: shared.then(sync::Schedule::default),
             point,
             last_verified: prepared.verified,
@@ -249,7 +272,7 @@ impl Active {
         player: &mut PlayerDomainState,
         forward: bool,
     ) {
-        if !matches!(self.prepared.kind, Kind::Replay(_))
+        if !matches!(self.prepared.kind, Kind::Replay(_) | Kind::Exchange)
             || self.last_verified.elapsed() >= STALE
         {
             return;
@@ -435,6 +458,21 @@ impl Active {
             }
         } else {
             replay.captions = None;
+        }
+        // A single sentence can be over before the track list arrives.
+        // Start the child paused, and wait for the selected track to be
+        // acknowledged on that decoder before releasing its clock.
+        if let Some(since) = self.waiting_for_captions {
+            if since.elapsed() > Duration::from_secs(6) {
+                return None;
+            }
+            if replay.captions == Some(true) && replay.paused {
+                video
+                    .apply_command(PlaybackCommand::SetPaused(false))
+                    .ok()?;
+                self.waiting_for_captions = None;
+                player.story.busy = false;
+            }
         }
         if let Some(flow) = &mut self.flow
             && let Some(task) = flow.advance(

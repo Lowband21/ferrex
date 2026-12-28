@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Intersect all participants before taking a page or consulting dialogue.\n-- One viewer is the ordinary case. A missing report grants no common time.\nWITH people AS (\n    SELECT * FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY\n        AS p(account_id, generation, ord)\n), common AS (\n    SELECT f.id AS file_id, array_agg(c.revision ORDER BY p.ord) AS revisions,\n           e.season_number, e.episode_number, range_intersect_agg(c.played - c.withheld) AS played\n    FROM people p\n    JOIN story_coverage c USING (account_id, generation)\n    JOIN media_files f ON f.id = c.file_id AND f.library_id = $3\n    LEFT JOIN episode_references e ON e.id = f.media_id AND f.media_type = 'episode'\n        AND (e.file_id = f.id OR EXISTS (\n            SELECT FROM episode_file_memberships x\n            WHERE x.file_id = f.id AND x.episode_id = e.id))\n    WHERE f.is_available AND f.tombstoned_at IS NULL\n      AND (f.id = $4 OR (e.series_id = $6 AND\n           (e.season_number, e.episode_number) < ($7, $8)))\n    GROUP BY f.id, e.season_number, e.episode_number\n    HAVING count(*) = cardinality($1)\n)\nSELECT c.file_id AS \"file_id!\", c.revisions AS \"revisions!\",\n       lower(r.played) AS \"start_ms!\", upper(r.played) AS \"end_ms!\"\nFROM common c\nCROSS JOIN LATERAL unnest(CASE WHEN c.file_id = $4 THEN\n    c.played * int8multirange(int8range(0::bigint, $5, '[)'))\n    ELSE c.played END) AS r(played)\nORDER BY (c.file_id = $4) DESC, c.season_number DESC, c.episode_number DESC,\n         c.file_id, lower(r.played) DESC\nLIMIT $9\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revisions!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 2,
+        "name": "start_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "end_ms!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int2",
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d8933326efeb4a7bf60d0c055379e67d4e52dc0e75fae87f904f29813abdb563"
+}

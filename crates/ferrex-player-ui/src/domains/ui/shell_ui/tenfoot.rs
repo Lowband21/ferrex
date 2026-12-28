@@ -1358,6 +1358,13 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             return super::update_shell_ui(state, target.message());
         }
         Message::Input(action) => {
+            if let Some(result) =
+                super::super::playback_ui::ordinary::finder::spatial(
+                    state, action,
+                )
+            {
+                return result;
+            }
             if crate::remote::controller::is_open(state) {
                 return super::remote_scope::controller_input(state, action);
             }

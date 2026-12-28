@@ -5,7 +5,7 @@ WITH people AS (
         AS p(account_id, generation, ord)
 ), common AS (
     SELECT f.id AS file_id, array_agg(c.revision ORDER BY p.ord) AS revisions,
-           e.season_number, e.episode_number, range_intersect_agg(c.played) AS played
+           e.season_number, e.episode_number, range_intersect_agg(c.played - c.withheld) AS played
     FROM people p
     JOIN story_coverage c USING (account_id, generation)
     JOIN media_files f ON f.id = c.file_id AND f.library_id = $3

@@ -22,6 +22,8 @@ use uuid::Uuid;
 pub mod edit;
 #[cfg(test)]
 mod evaluation;
+mod navigation;
+pub use navigation::{exchange, places};
 mod pause;
 mod selection;
 #[cfg(test)]

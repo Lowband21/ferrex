@@ -37,7 +37,7 @@ Check the status again before offering another change.
 
 1. Call `GET /source/{file_id}` for the exact file playing. Hide Story on
    older servers that lack this route. The reply includes `enabled`,
-   `can_manage`, `pause_context` and an opaque `revision`. Do not reuse a revision across
+   `can_manage`, `pause_context`, `tools` and an opaque `revision`. Do not reuse a revision across
    users, servers or enrollments.
    Compare the opaque `file_revision` across enrollment changes. The
    account revision may rotate on a confirmed toggle only if both file
@@ -48,7 +48,7 @@ Check the status again before offering another change.
    version of the file.
 2. With a full login, send `PUT /settings` with `{"enabled":true}` after
    consent. Reload the source. Disabling Story deletes the viewer's
-   coverage and saved edits, including checkpoints. Ask before erasing.
+   coverage, recovery points and saved edits, including checkpoints. Ask before erasing.
 3. Observe successive, confirmed positions while the original is
    playing. Split the evidence on any discontinuity, seek, buffering,
    backgrounding or change of rate. Send `POST /coverage` with
@@ -102,6 +102,78 @@ An unavailable or changed source, a revoked grant, an administrative
 stop or expired media should end the replay. After a server restart,
 resolve a new source and request a new reel. Never retry a failed reel
 read against the full source URL.
+
+## Manual replay and finding a place
+
+Offer **Find my place** only after a positive `X-Ferrex-Story-Tools: 1`
+on this login's authenticated content access response. Use `tools` on
+the current Story source for **Replay exchange**. Treat an absent flag
+as false. The operator gate, stream permissions, source checks and
+administrative stops apply to both. Neither control turns on Story
+history. Both are local solo playback actions.
+
+### Replay exchange
+
+Send `POST /exchange` with `file_id`, `revision`, `from_ms`,
+`position_ms`, optional caption `language` and optional `audio_language`.
+Bound the request to at most 30 seconds of consecutive foreground
+playback on this decoder. End at the last confirmed playing sample
+at or before the pause. Drop the local window on a seek or loss of
+visibility. Never submit it as a coverage report for an unenrolled viewer.
+
+The result has the preview shape. Accept only one continuous clip on
+that clock. Omit trailing silence after the last completed line, keeping
+a short reaction. Inspect `reason` on a miss. Distinguish a quiet stretch
+(`no_dialogue` or `no_recent_line`) from `no_text_track`,
+`dialogue_disabled`, `subtitle_unavailable` or `audio_unavailable`.
+Offer ordinary rewind and a way back. Reserve a retry for temporary
+errors. An exchange isn’t a source for a saved edit.
+
+Park the original before starting a protected decoder. Select captions
+and wait for confirmation before releasing its clock. Avoid displaying a
+menu over the subtitles. Return on Back or end of replay with the
+parent's original running state, audio and subtitle selections.
+
+### Silent pictures
+
+1. Resolve the primary detail action against the current account, file
+   and detail visit. Keep an optional old resume point in memory for this
+   viewing. Use only the same library, series and regular episode order.
+   On a fresh series, offer an explicit forward pass by episode.
+2. `GET /anchor/{file_id}` returns an optional `anchor` containing
+   `file_id`, `file_revision` and `position_ms`. Check the selected
+   edition and resume limit. The point can be in an earlier episode.
+   Treat a missing point as ordinary. Only an enrolled profile can
+   replace it with `POST /anchor` using `file_id`, the current account
+   `revision` and `position_ms`. Coalesce deliberate local gestures.
+   Exclude automatic playback, stop and remote synchronization.
+3. `POST /places` accepts `file_id`, optional `language` and optional
+   exclusive `limit_ms`. Cap the resume file at its saved position.
+   The response has `file_id`, `file_revision`, `duration_ms` and up to
+   480 ordered `marks`. A mark has `start_ms`, `still_ms` and a kind of
+   `chapter`, `dialogue` or `interval`. Its picture precedes the next
+   mark and the exclusive limit. A timed step makes no claim about
+   where a narrative scene begins.
+4. For a picture, `POST /still` with `file_id`, `file_revision` and
+   `position_ms` set to `still_ms`. Expect raw `image/jpeg`, up to
+   512 KiB and 960 × 540. Keep only a small visit-local buffer. Never
+   put a frame in the artwork cache. Discard late reads on a visit or
+   account change. Advance only after the preceding picture has been
+   visible for its full interval. Stop at episode boundaries during
+   the pass through an episode.
+5. On the first unfamiliar picture step back one, then await explicit
+   confirmation. Only **Play from here** sends `POST /recover` with
+   the selected mark’s `start_ms` as `position_ms` and the same file
+   and file revision. Require the verified point in the reply before
+   initiating ordinary playback. Cancellation while browsing has no
+   write path.
+
+For enrolled accounts the recovery transaction replaces the single
+per-title anchor and masks previously played time at and after the
+selected point from normal Story evidence. Alternate cuts and later
+episodes are included. Fresh coverage restores only the intervals
+actually replayed. The request leaves ordinary history intact. Starting
+the selected video then follows the usual progress rules.
 
 ## Pause suggestions
 

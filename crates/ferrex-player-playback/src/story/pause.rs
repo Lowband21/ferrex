@@ -288,6 +288,7 @@ impl Controls {
 
     pub fn main_panel(&self) -> bool {
         self.enabled
+            && !self.exchange
             && !self.shared
             && !self.unverified
             && self.replay.is_none()
@@ -312,6 +313,34 @@ impl Controls {
     ) -> Option<&'static str> {
         if self.busy && *action != Action::Back {
             return Some("Preparing Story. Choose Back to cancel.");
+        }
+        if *action == Action::Exchange {
+            if !self.tools || self.shared {
+                return Some("Replay an exchange while watching on your own.");
+            }
+            if let Some(reason) = self.exchange_blocked {
+                return Some(reason);
+            }
+            if !self.pause.report_failed
+                && let Some(context) = &self.pause.context
+            {
+                return match context.dialogue {
+                    StoryDialogue::NoTrack => Some(
+                        "This video needs text subtitles to replay dialogue.",
+                    ),
+                    StoryDialogue::Unsupported => {
+                        Some("Picture subtitles can’t identify spoken lines.")
+                    }
+                    StoryDialogue::Disabled => {
+                        Some("Your server has subtitle reading turned off.")
+                    }
+                    StoryDialogue::Restricted => {
+                        Some("There’s no permitted text track for this video.")
+                    }
+                    _ => None,
+                };
+            }
+            return None;
         }
         if !self.main_panel() || self.pause.report_failed {
             return None;
@@ -358,6 +387,15 @@ impl Controls {
             StoryMiss::AudioUnavailable => Some(
                 "Story couldn’t match the current audio language in every clip.",
             ),
+            StoryMiss::NoTextTrack => {
+                Some("This video needs text subtitles to replay dialogue.")
+            }
+            StoryMiss::DialogueDisabled => {
+                Some("Your server doesn’t allow reading these subtitles.")
+            }
+            StoryMiss::SubtitleUnavailable => {
+                Some("Choose a language with text subtitles.")
+            }
             StoryMiss::Unknown => None,
         };
         match action {

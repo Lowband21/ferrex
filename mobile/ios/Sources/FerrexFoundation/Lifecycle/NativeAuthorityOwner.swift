@@ -2783,6 +2783,7 @@ public final class NativeAuthorityOwner {
     /// would be indistinguishable from ordinary playback.
     public var onStoryObservation: (@MainActor (UUID, NativeMediaSession.Observation?) -> Void)?
     public var onStoryInvalidated: (@MainActor () -> Void)?
+    public var onStorySeek: (@MainActor () -> Void)?
     private var storyHold: (token: UUID, attempt: UUID, file: UUID, resume: Bool)?
 
     private func interruptStory() {
@@ -2959,6 +2960,7 @@ public final class NativeAuthorityOwner {
             reportProgress()
         case .seek(let seconds):
             guard seconds.isFinite, seconds >= 0, seconds * 1_000_000 < Double(UInt64.max) else { return }
+            onStorySeek?()
             jump = (from: observation?.positionUS ?? 0, to: UInt64(seconds * 1_000_000))
             if activeEngine == .local {
                 timeline.seekingLocal(to: seconds)

@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub mod edit;
 mod familiar;
+mod navigation;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoryError {
@@ -152,6 +153,7 @@ impl Cut {
         StorySource {
             can_manage,
             pause_context: true,
+            tools: true,
             file_id: self.file(),
             file_revision: self.file_revision.clone(),
             enabled: self.source.generation.is_some(),
@@ -176,6 +178,8 @@ pub struct Evidence {
     pub dialogue_revision: Option<u64>,
     edit: Option<Uuid>,
     familiar: Option<familiar::Familiar>,
+    one_shot: bool,
+    subtitle_mismatch: bool,
 }
 
 impl Evidence {
@@ -517,11 +521,20 @@ impl StoryRepository {
             story::MAX_TEXT_BYTES as i64,
             &changed,
             short,
-            long
+            long,
+            evidence.one_shot
         )
         .fetch_all(&self.pool)
         .await?;
         for row in cues {
+            if evidence.one_shot
+                && !language.is_empty()
+                && !ferrex_transcode::language::short(&row.language)
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(short))
+            {
+                evidence.subtitle_mismatch = !row.has_language;
+                continue;
+            }
             let span = spans
                 .get_mut((row.ord - 1) as usize)
                 .ok_or(StoryError::Changed)?;

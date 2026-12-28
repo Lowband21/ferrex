@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Serialize overlapping reports with one UPSERT. If enrollment ends,\n-- the generation no longer matches and a delayed report cannot re-enroll.\nINSERT INTO story_coverage AS old (account_id, generation, file_id, revision, played)\nSELECT v.account_id, v.generation, f.id, $4, r.played\nFROM story_viewers v\nJOIN media_files f ON f.id = $3 AND f.is_available AND f.tombstoned_at IS NULL\nJOIN account_content_policies p ON p.account_id = v.account_id AND p.revision = $7\nJOIN users u ON u.id = p.account_id AND u.is_active\nJOIN content_access_server a ON a.server_id = $8 AND a.corpus_revision = $9\nCROSS JOIN (SELECT range_agg(int8range(lo, hi, '[)')) AS played\n            FROM unnest($5::bigint[], $6::bigint[]) AS x(lo, hi)) r\nWHERE v.account_id = $1 AND v.generation = $2\n  AND f.media_id = $10 AND f.library_id = $11\n  AND ferrex.content_account_can_read_library($1, f.library_id)\nON CONFLICT (account_id, file_id) DO UPDATE SET\n    revision = excluded.revision,\n    withheld = CASE WHEN old.revision = excluded.revision\n                    THEN old.withheld - excluded.played ELSE '{}'::int8multirange END,\n    played = CASE WHEN old.revision = excluded.revision\n                  THEN old.played + excluded.played ELSE excluded.played END\nWHERE old.generation = excluded.generation AND\n    (old.revision <> excluded.revision OR\n     (pg_column_size(old.played + excluded.played) <= 131072 AND\n      pg_column_size(old.withheld - excluded.played) <= 131072))\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8Array",
+        "Int8Array",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "28ff4ce00dfdd09b0782bb0ca4d9d1019e06c99c3344738503204191773c9cab"
+}

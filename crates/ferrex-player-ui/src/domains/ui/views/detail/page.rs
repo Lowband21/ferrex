@@ -713,6 +713,8 @@ pub(crate) fn message(
 /// One row of actions: its ids, of which the primary keeps the page's historic
 /// one, and how it is drawn.
 pub(crate) struct ActionRow {
+    /// A silent recognition pass from this title.
+    pub(crate) find: Option<DetailAction>,
     /// A paused start of the same target as the primary action.
     pub(crate) catch_up: Option<DetailAction>,
     /// What lies beside the title ([`trailer`]).
@@ -725,6 +727,38 @@ pub(crate) struct ActionRow {
     pub(crate) scoped: bool,
     /// The width it has; none where nothing is drawn.
     pub(crate) room: Option<RowRoom>,
+}
+
+pub(crate) fn find_place(
+    state: &State,
+    view: &DetailPageView,
+    targets: &Targets,
+    gate: Option<Gate>,
+) -> Option<DetailAction> {
+    let primary = view
+        .actions
+        .iter()
+        .find(|a| a.role == ActionRole::Primary)?;
+    let DetailEffect::Play { subject, .. } = primary.effect else {
+        return None;
+    };
+    let offer = ordinary::finder::offer(state, targets.subject(subject)?)?;
+    let id = "find-place";
+    let label = "Find my place";
+    let button = match (&primary.availability, offer) {
+        (Availability::Enabled, Ok(message)) => DetailAction::secondary(
+            id,
+            label,
+            gated(gate, primary.kind, Some(message.into()))?,
+        ),
+        (Availability::Disabled { reason }, _) => {
+            DetailAction::disabled(id, label).with_subtitle(reason.en.clone())
+        }
+        (_, Err(reason)) => {
+            DetailAction::disabled(id, label).with_subtitle(reason)
+        }
+    };
+    Some(button.with_icon(Icon::Film))
 }
 
 pub(super) const CATCH_UP_ID: &str = "catch-up";
@@ -1015,7 +1049,17 @@ pub(crate) fn standard_actions(
         .chain(extras)
         .unzip();
     let mut bar = watch_bar(&controls, scope, BarRoom::Wide);
-    if let (Some(extra), Some(primary)) = (&row.catch_up, &bar.primary) {
+    // Give recognition the adjacent place. On older servers the existing
+    // recap keeps it. Avoid a third competing start on a wide page.
+    if row.find.is_some()
+        && let Some(recap) = &row.catch_up
+    {
+        bar.more.insert(0, catch_up_slot(buttons.len()));
+        buttons.push(recap.clone());
+    }
+    if let (Some(extra), Some(primary)) =
+        (row.find.as_ref().or(row.catch_up.as_ref()), &bar.primary)
+    {
         let inline = row.room.is_none_or(|room| {
             let width = |slot: &BarSlot| {
                 action_width(&buttons[slot.index as usize], &room.plan)
@@ -1300,6 +1344,7 @@ mod tests {
             &targets,
             Some(&watch),
             &ActionRow {
+                find: None,
                 catch_up: None,
                 trailer: trailer
                     .map(|action| action.with_icon(Icon::Clapperboard)),

@@ -149,6 +149,7 @@ struct AccessPublication {
     current: Option<(u64, ContentAccessReceipt)>,
     first_home: Option<FirstHomeOffer>,
     story_disabled: Option<u64>,
+    story_tools: Option<u64>,
 }
 
 impl AccessPublication {
@@ -866,6 +867,14 @@ impl ApiClient {
     pub fn story_supported(&self) -> bool {
         let generation = self.session_generation.load(Ordering::SeqCst);
         self.verified.read().story_disabled != Some(generation)
+    }
+
+    /// A positive, session-bound signal from a server with player tools.
+    pub fn story_tools_supported(&self) -> bool {
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let lease = self.verified.read();
+        lease.story_tools == Some(generation)
+            && lease.story_disabled != Some(generation)
     }
 
     /// UI hint only. The send path checks scope again at dispatch.
@@ -2468,6 +2477,10 @@ impl ApiClient {
                 status: status.as_u16(),
             });
         }
+        let story_tools = response
+            .headers()
+            .get("x-ferrex-story-tools")
+            .is_some_and(|v| v == "1");
         let story_disabled = response
             .headers()
             .get("x-ferrex-story")
@@ -2490,6 +2503,7 @@ impl ApiClient {
             if !self.is_retired()
                 && self.session_generation.load(Ordering::SeqCst) == generation
             {
+                publication.story_tools = story_tools.then_some(generation);
                 publication.story_disabled =
                     story_disabled.then_some(generation);
                 if first {

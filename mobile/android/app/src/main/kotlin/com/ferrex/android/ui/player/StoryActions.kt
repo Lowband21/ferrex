@@ -38,6 +38,42 @@ import com.ferrex.android.core.playback.StoryShortcut
 import com.ferrex.android.ui.components.RemoteDialogFocus
 import com.ferrex.android.ui.components.storyVisibilityLabel
 
+/** The short replay has no parent menu. A miss stays at the same
+ * frame until the viewer explicitly chooses to seek or return. */
+@Composable
+private fun ExchangeNoticeContent(story: StorySession, tv: Boolean, first: FocusRequester) {
+    val status = story.message
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Replay exchange · CC", style = MaterialTheme.typography.titleLarge)
+        Text(status ?: "Finding the last complete lines…",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("story:exchange-notice"))
+        if (story.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Button(story::back, Modifier.fillMaxWidth().focusRequester(first).storyFocus(tv)) {
+            Text(if (story.busy) "Cancel" else "Return to ${storyTime(story.pausedAt)}")
+        }
+        if (!story.busy) {
+            if (story.pausedAt > 0) OutlinedButton(story::rewindInstead,
+                Modifier.fillMaxWidth().storyFocus(tv).testTag("story:exchange-rewind"), enabled = story.canRewind) {
+                Text(if (story.pausedAt >= 10_000) "Rewind 10 seconds" else "Go to the beginning")
+            }
+            if (story.pausedAt > 0 && !story.canRewind) {
+                Text("Rewind is unavailable on this stream.", style = MaterialTheme.typography.bodySmall)
+            }
+            if (story.retryableExchange) TextButton(story::retryExchange, Modifier.fillMaxWidth().storyFocus(tv)) {
+                Text("Try again")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ExchangeNotice(story: StorySession, tv: Boolean) {
+    val first = remember { FocusRequester() }
+    RemoteDialogFocus(tv, first)
+    ExchangeNoticeContent(story, tv, first)
+}
+
 /** Keep actions mounted during a request. A short, fixed notice stays in
  * view even when the viewer is at the bottom of the list. */
 @Composable

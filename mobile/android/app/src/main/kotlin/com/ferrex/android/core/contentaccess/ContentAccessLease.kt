@@ -63,7 +63,8 @@ internal fun verifyContentAccess(client: OkHttpClient, server: String, bearer: S
                 else -> LeaseReply.Lease(lease.version.toLong(), lease.requestNonce, lease.serverNow)
             }
             ContentAccessAnswer(ConnectionResult.Verified(snapshot.shared(), reply, started),
-                snapshot.copy(storySupported = response.header("X-Ferrex-Story") != "off"))
+                snapshot.copy(storySupported = response.header("X-Ferrex-Story") != "off",
+                    storyTools = response.header("X-Ferrex-Story-Tools") == "1"))
         }
     } catch (_: IOException) {
         failed(ConnectionFailure.Network)

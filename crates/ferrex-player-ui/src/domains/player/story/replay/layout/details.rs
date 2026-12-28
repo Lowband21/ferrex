@@ -31,8 +31,16 @@ pub(super) async fn returning_series(renderer: &mut iced::Renderer) {
         ("details-new", 0.0),
         ("details-resume", 361.25),
         ("details-movie", 253.5),
+        ("find-detail", 253.5),
     ] {
-        let (state, media) = if name == "details-movie" {
+        let finder = name == "find-detail";
+        if finder {
+            crate::domains::ui::playback_ui::ordinary::finder::tests::enable(
+                &mut film,
+            )
+            .await;
+        }
+        let (state, media) = if name == "details-movie" || finder {
             (&mut *film, MediaID::Movie(movie_id))
         } else {
             (&mut *state, MediaID::Episode(episode_id))
@@ -51,7 +59,7 @@ pub(super) async fn returning_series(renderer: &mut iced::Renderer) {
                 );
             }
             _ => {
-                let id = if name == "details-movie" {
+                let id = if name == "details-movie" || finder {
                     movie_id.0
                 } else {
                     episode_id.0
@@ -76,7 +84,9 @@ pub(super) async fn returning_series(renderer: &mut iced::Renderer) {
             "details-next" | "details-series-resume" => {
                 tv::view_series_detail(state, series_id)
             }
-            "details-movie" => movies::view_movie_detail(state, movie_id),
+            "details-movie" | "find-detail" => {
+                movies::view_movie_detail(state, movie_id)
+            }
             _ => tv::view_episode_detail(state, &episode_id),
         };
         let mut ui = UserInterface::build(
@@ -123,7 +133,11 @@ pub(super) async fn returning_series(renderer: &mut iced::Renderer) {
                 .unwrap();
             }
         }
-        let mut find = Selector::find("Catch me up");
+        let mut find = Selector::find(if finder {
+            "Find my place"
+        } else {
+            "Catch me up"
+        });
         ui.operate(
             renderer,
             &mut iced::advanced::widget::operation::black_box(&mut find),
@@ -164,6 +178,21 @@ pub(super) async fn returning_series(renderer: &mut iced::Renderer) {
                 let result = page::activate(state, *tap);
                 let mut stream = iced_runtime::task::into_stream(result.task)
                     .expect("a live detail action");
+                if finder {
+                    let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+                        UiMessage::Playback(msg),
+                    ))) = stream.next().await
+                    else {
+                        panic!("missing picker activation")
+                    };
+                    assert!(stream.next().await.is_none());
+                    drop(crate::domains::ui::playback_ui::update_playback_ui(
+                        state, msg,
+                    ));
+                    assert!(crate::domains::ui::playback_ui::ordinary::finder::active(state));
+                    hits += 1;
+                    continue;
+                }
                 let Some(iced_runtime::Action::Output(DomainMessage::Ui(
                     UiMessage::Playback(PlaybackMessage::CatchUp(request)),
                 ))) = stream.next().await

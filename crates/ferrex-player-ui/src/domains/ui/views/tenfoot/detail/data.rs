@@ -71,6 +71,7 @@ enum Kind {
     // The local Story alternative shares the primary controller action
     // but has no separate cross-platform watch-bar control.
     CatchUp,
+    Finder,
     Trailer,
 }
 
@@ -110,7 +111,7 @@ impl Control {
     }
 
     fn catch_up(&self) -> bool {
-        self.kind == Kind::CatchUp
+        matches!(self.kind, Kind::CatchUp | Kind::Finder)
     }
 
     /// Its sign. The shared bar has none for what only this app offers.
@@ -118,6 +119,7 @@ impl Control {
         match self.kind {
             Kind::Shared(_) => page::bar_icon(shared),
             Kind::CatchUp => Icon::History,
+            Kind::Finder => Icon::Film,
             Kind::Trailer => Icon::Clapperboard,
         }
     }
@@ -1045,6 +1047,20 @@ fn controls(
     {
         controls.push(Control {
             kind: Kind::CatchUp,
+            label: action.label,
+            reason: action.subtitle,
+            press: action.on_press.map(DomainMessage::Ui),
+            list: Vec::new(),
+            source: Some(source),
+        });
+    }
+    if site == DetailSite::TenFoot
+        && kind != DetailKind::Season
+        && let Some(action) = page::find_place(state, &view, targets, None)
+        && let Some(source) = controls.first().and_then(|c| c.source)
+    {
+        controls.push(Control {
+            kind: Kind::Finder,
             label: action.label,
             reason: action.subtitle,
             press: action.on_press.map(DomainMessage::Ui),

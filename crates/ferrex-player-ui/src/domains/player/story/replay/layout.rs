@@ -55,8 +55,18 @@ fn screen(
     let mut frame = Vec::new();
     let mut cursor = mouse::Cursor::Unavailable;
     for pass in 0..3 {
-        if pass == 1 && name == "no-track-hover" {
-            let mut find = Selector::find("Show me why");
+        if pass == 1
+            && matches!(
+                name,
+                "no-track-hover" | "exchange-hover" | "exchange-hover-couch"
+            )
+        {
+            let label = if name.starts_with("exchange-hover") {
+                "Replay · CC"
+            } else {
+                "Show me why"
+            };
+            let mut find = Selector::find(label);
             ui.operate(
                 renderer,
                 &mut iced::advanced::widget::operation::black_box(&mut find),
@@ -171,10 +181,33 @@ fn screen(
         // Exercise the actual iced hit targets, including propagation to the
         // background on disabled rows and on a click inside the pause card.
         let press = match (name, label) {
+            (
+                "exchange"
+                | "exchange-couch"
+                | "exchange-compact"
+                | "recovery-couch"
+                | "recovery-couch-wide",
+                "Replay · CC" | "CC",
+            ) => Some(Some(Action::Exchange)),
+            ("exchange-missing", "Rewind 10 seconds") => {
+                Some(Some(Action::RewindTen))
+            }
+            (
+                "transport-recovery" | "recovery-couch" | "recovery-couch-wide",
+                "Restore S1 E3  ·  19:20",
+            ) => Some(Some(Action::Restore)),
+            (
+                "restore-compact" | "restore-long",
+                "Restore S12 E145  ·  1:02:48",
+            ) => Some(Some(Action::Restore)),
+            ("restore-small", "Restore") => Some(Some(Action::Restore)),
             ("pause" | "pause-couch", "Earlier in S1 E1  ·  03:21") => {
                 Some(None)
             }
             ("no-track-hover" | "preparing", "Show me why") => Some(None),
+            ("exchange-hover" | "exchange-hover-couch", "Replay · CC") => {
+                Some(None)
+            }
             ("no-track", "Replay last 12 seconds") => {
                 Some(Some(Action::Recent))
             }
@@ -290,6 +323,148 @@ async fn story_layout_in_desktop_and_couch_players() {
         }
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    state.domains.player.state.controls = true;
+    {
+        let story = &mut state.domains.player.state.story;
+        story.tools = true;
+        story.open = false;
+    }
+    screen(
+        &state,
+        &mut renderer,
+        "exchange",
+        false,
+        1.,
+        &["Replay · CC", "Story"],
+    );
+    state.domains.player.state.story.exchange_blocked =
+        Some("This video needs text subtitles to replay dialogue.");
+    screen(
+        &state,
+        &mut renderer,
+        "exchange-hover",
+        false,
+        1.,
+        &["Replay · CC", "Story"],
+    );
+    screen(
+        &state,
+        &mut renderer,
+        "exchange-hover-couch",
+        true,
+        1.,
+        &["Replay · CC", "Story"],
+    );
+    state.domains.player.state.story.exchange_blocked = None;
+    screen(
+        &state,
+        &mut renderer,
+        "exchange-couch",
+        true,
+        1.,
+        &["Replay · CC", "Story"],
+    );
+    state.window_size = iced::Size::new(640., 360.);
+    screen(
+        &state,
+        &mut renderer,
+        "exchange-compact",
+        false,
+        1.25,
+        &["Replay · CC", "Story"],
+    );
+    state.window_size = iced::Size::new(1280., 720.);
+    state.domains.player.state.story.restore =
+        Some("Restore S1 E3  ·  19:20".into());
+    screen(
+        &state,
+        &mut renderer,
+        "transport-recovery",
+        false,
+        1.,
+        &["Restore S1 E3  ·  19:20"],
+    );
+    screen(
+        &state,
+        &mut renderer,
+        "recovery-couch",
+        true,
+        1.,
+        &["Replay · CC", "Restore S1 E3  ·  19:20", "Story"],
+    );
+    state.window_size = iced::Size::new(1920., 1080.);
+    screen(
+        &state,
+        &mut renderer,
+        "recovery-couch-wide",
+        true,
+        1.,
+        &["Replay · CC", "Restore S1 E3  ·  19:20", "Story"],
+    );
+    state.domains.player.state.story.restore =
+        Some("Restore S12 E145  ·  1:02:48".into());
+    let player = &mut state.domains.player.state;
+    let old_clock = (player.last_valid_position, player.last_valid_duration);
+    player.last_valid_position = 3661.;
+    player.last_valid_duration = 7322.;
+    state.window_size = iced::Size::new(640., 360.);
+    screen(
+        &state,
+        &mut renderer,
+        "restore-compact",
+        false,
+        1.25,
+        &[
+            "Restore S12 E145  ·  1:02:48",
+            "Replay · CC",
+            "01:01:01 / 02:02:02",
+        ],
+    );
+    state.window_size = iced::Size::new(480., 330.);
+    screen(
+        &state,
+        &mut renderer,
+        "restore-small",
+        false,
+        1.,
+        &["Restore", "CC", "01:01:01 / 02:02:02"],
+    );
+    let player = &mut state.domains.player.state;
+    (player.last_valid_position, player.last_valid_duration) = old_clock;
+    state.window_size = iced::Size::new(1280., 720.);
+    screen(
+        &state,
+        &mut renderer,
+        "restore-long",
+        true,
+        1.,
+        &["Restore S12 E145  ·  1:02:48", "Replay · CC"],
+    );
+    {
+        let story = &mut state.domains.player.state.story;
+        story.restore = None;
+        story.open = true;
+        story.exchange = true;
+        story.status = Some(
+            "No complete captioned line here. Try just after someone speaks.",
+        );
+        story.exchange_blocked = story.status;
+    }
+    screen(
+        &state,
+        &mut renderer,
+        "exchange-missing",
+        false,
+        1.,
+        &["Replay exchange", "Rewind 10 seconds", "Back to video"],
+    );
+    {
+        let story = &mut state.domains.player.state.story;
+        story.tools = false;
+        story.exchange = false;
+        story.status = None;
+        story.exchange_blocked = None;
     }
     screen(
         &state,
@@ -522,6 +697,24 @@ async fn story_layout_in_desktop_and_couch_players() {
     screen(&state, &mut renderer, "desktop-hidden", false, 1.25, &[]);
     state.window_size = iced::Size::new(1280., 720.);
     screen(&state, &mut renderer, "couch-hidden", true, 1., &[]);
+    let story = &mut state.domains.player.state.story;
+    story.tools = true;
+    story.exchange = true;
+    let single = story.replay.as_mut().unwrap();
+    single.clips = 1;
+    single.moments.truncate(1);
+    single.duration_ms = single.moments[0].until_ms;
+    single.elapsed_ms = 1_000;
+    assert!(!story.choices().iter().any(|(a, _)| *a == Action::NextScene));
+    story.show_replay_controls(Instant::now());
+    screen(
+        &state,
+        &mut renderer,
+        "exchange-cc",
+        false,
+        1.,
+        &["Return to video", "Captions on", "Replay again"],
+    );
     drop(state);
     Box::pin(details::returning_series(&mut renderer)).await;
 }

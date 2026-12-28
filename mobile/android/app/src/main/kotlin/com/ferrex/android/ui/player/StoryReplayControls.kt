@@ -49,12 +49,13 @@ private fun touchExploration(): Boolean {
 @Composable
 internal fun StoryReplayControls(
     tv: Boolean, autoHide: Boolean, first: FocusRequester, mediaKey: (KeyEvent) -> Boolean,
+    quietStart: Boolean = false,
     content: @Composable BoxScope.(visible: Boolean) -> Unit,
 ) {
     val picture = remember { FocusRequester() }
     val waking = remember { mutableSetOf<Int>() }
     var interaction by remember { mutableIntStateOf(0) }
-    var shown by remember { mutableStateOf(true) }
+    var shown by remember { mutableStateOf(!quietStart) }
     val pinned = touchExploration() || !autoHide
     val visible = pinned || shown
     val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
@@ -64,7 +65,7 @@ internal fun StoryReplayControls(
         if (!pinned) {
             delay(timeout)
             shown = false
-        } else shown = true
+        } else if (!quietStart || interaction > 0) shown = true
     }
     RemoteDialogFocus(tv, if (visible) first else picture)
     Box(Modifier.fillMaxSize().background(Color.Black)

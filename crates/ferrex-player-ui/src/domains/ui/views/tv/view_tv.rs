@@ -1265,6 +1265,18 @@ fn tv_actions(
         &targets,
         input.watch.as_ref(),
         &page::ActionRow {
+            find: input.state.and_then(|state| {
+                if !season_row
+                    && matches!(
+                        input.kind,
+                        DetailKind::Series | DetailKind::Episode
+                    )
+                {
+                    page::find_place(state, &view, &targets, gate)
+                } else {
+                    None
+                }
+            }),
             catch_up: input.state.and_then(|state| {
                 if matches!(
                     input.kind,

@@ -685,6 +685,7 @@ mod tests {
             enabled: true,
             can_manage: true,
             pause_context: false,
+            tools: false,
         };
         let first = Binding {
             file_id: Uuid::new_v4(),
@@ -741,6 +742,7 @@ mod tests {
             enabled: true,
             can_manage: true,
             pause_context: false,
+            tools: false,
         };
         let earlier = Scene {
             source: 0,

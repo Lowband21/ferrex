@@ -43,6 +43,7 @@ class TvDeviceEntryTest {
         val playback = FocusRequester()
         var opened by mutableStateOf(false)
         var storyOpened = false
+        var exchanges = 0
         var timestamp = 0L
         fun frame() {
             repeat(10) {
@@ -78,13 +79,23 @@ class TvDeviceEntryTest {
                         TvCompactPlayerControls(20_000, 60_000, true, "English", "Off", playback,
                             {}, {}, {}, {}, {}, {}, channelNext = TvChannelPlayerPresentation("Next", true, {}),
                             onQuality = {}, onDetails = {}, onDevices = { opened = true }, partyOpen = opened,
-                            onStory = { storyOpened = true })
+                            onStory = { storyOpened = true }, onExchange = { exchanges++ })
                     }
                 }
             }
             controller.visible()
             root.dispatchWindowFocusChanged(true)
             frame()
+            playback.requestFocus()
+            frame()
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertTrue(control("backward").config[SemanticsProperties.Focused])
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            val exchange = control("exchange")
+            assertTrue(exchange.config[SemanticsProperties.Focused])
+            assertTrue(exchange.boundsInRoot.width >= 48 && exchange.boundsInRoot.right <= control("backward").boundsInRoot.left)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(1, exchanges)
             playback.requestFocus()
             frame()
             for (tag in listOf("forward", "audio", "subtitle", "quality", "status", "story", "devices")) {

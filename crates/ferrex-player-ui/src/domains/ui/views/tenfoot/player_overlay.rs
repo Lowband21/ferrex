@@ -68,6 +68,8 @@ const EXIT_ID: &str = "10ft.player.exit";
 const QUEUE_ID: &str = "10ft.player.queue";
 const OUTPUTS_ID: &str = "10ft.player.outputs";
 const STORY_ID: &str = "10ft.player.story";
+const EXCHANGE_ID: &str = "10ft.player.exchange";
+const RESTORE_ID: &str = "10ft.player.restore";
 const PAUSE_ACTIONS: [&str; 2] =
     ["10ft.player.pause-story", "10ft.player.pause-follow"];
 const COMMAND_IDS: [&str; 9] = [
@@ -367,6 +369,20 @@ impl PlayerOverlayLayout {
     const FOCUS_MARGIN_X: f32 = 8.0;
     const FOCUS_MARGIN_Y: f32 = 6.0;
     const STORY_W: f32 = 62.0;
+    const EXCHANGE_W: f32 = 152.;
+    const RESTORE_W: f32 = 248.;
+    fn exchange_enabled_at(width: f32) -> bool {
+        Self::transport_row_x(width)
+            - Self::PANEL_PAD_LEFT
+            - Self::CONTROL_ROW_GAP
+            >= Self::EXCHANGE_W
+    }
+    fn restore_enabled_at(width: f32) -> bool {
+        Self::transport_row_x(width)
+            - Self::PANEL_PAD_LEFT
+            - Self::CONTROL_ROW_GAP
+            >= Self::RESTORE_W
+    }
     const SUBTITLE_W: f32 = 66.0;
     const AUDIO_W: f32 = 86.0;
     const ICON_W: f32 = 50.0;
@@ -524,6 +540,8 @@ impl PlayerOverlayLayout {
     fn command_button_width(id: &str) -> f32 {
         match id {
             STORY_ID => Self::STORY_W,
+            EXCHANGE_ID => Self::EXCHANGE_W,
+            RESTORE_ID => Self::RESTORE_W,
             SUBTITLE_ID => Self::SUBTITLE_W,
             AUDIO_ID => Self::AUDIO_W,
             QUALITY_ID | DETAILS_ID => Self::ICON_W,
@@ -597,6 +615,9 @@ struct TenFootPlayerInputSnapshot {
     has_qualities: bool,
     has_details: bool,
     has_story: bool,
+    exchange: bool,
+    restore: bool,
+    exchange_blocked: Option<&'static str>,
     disabled_story: Vec<StoryAction>,
     pause_actions: [Option<StoryAction>; 2],
 }
@@ -619,6 +640,21 @@ impl TenFootPlayerInputSnapshot {
             has_qualities: player.quality_scale().is_some(),
             has_details: player.has_film_details(),
             has_story: player.story.available,
+            exchange: player.story.available
+                && player.story.tools
+                && !player.story.shared
+                && PlayerOverlayLayout::exchange_enabled_at(
+                    viewport.width / state.domains.ui.state.size_provider.scale,
+                ),
+            restore: player.story.tools
+                && !player.story.shared
+                && player.story.restore.is_some()
+                && PlayerOverlayLayout::restore_enabled_at(
+                    viewport.width / state.domains.ui.state.size_provider.scale,
+                ),
+            exchange_blocked: player
+                .story
+                .disabled_reason(&StoryAction::Exchange),
             pause_actions: if menu.is_none()
                 && overlay_visible
                 && player.track_notification.is_none()
@@ -703,6 +739,48 @@ impl TenFootPlayerInputSnapshot {
             }
             if control.id.as_str() == STORY_ID {
                 control.enabled &= self.has_story;
+            }
+        }
+        if (self.exchange || self.restore)
+            && self.has_internal_video
+            && self.overlay_visible
+        {
+            let scale = f32::from_bits(self.scale_bits);
+            let w = f32::from_bits(self.viewport_width_bits) / scale;
+            let h = f32::from_bits(self.viewport_height_bits) / scale;
+            let left = PlayerOverlayLayout::transport_row_x(w);
+            let x = left
+                - PlayerOverlayLayout::CONTROL_ROW_GAP
+                - PlayerOverlayLayout::EXCHANGE_W;
+            let y = PlayerOverlayLayout::control_row_y(w, h)
+                + (PlayerOverlayLayout::CONTROL_ROW_H
+                    - PlayerOverlayLayout::COMMAND_H)
+                    * 0.5;
+            let mut add = |id: &'static str, at: f32| {
+                let width = PlayerOverlayLayout::command_button_width(id);
+                controls.push(SpatialFocusable::new(
+                    id,
+                    FocusRect::new(
+                        at * scale,
+                        y * scale,
+                        width * scale,
+                        PlayerOverlayLayout::COMMAND_H * scale,
+                    ),
+                ));
+            };
+            if self.exchange && self.exchange_blocked.is_none() {
+                add(EXCHANGE_ID, x)
+            }
+            if self.restore {
+                // Leave Next and Previous in place. In the wide layout the
+                // playback options occupy the right side of this same row.
+                let at = if PlayerOverlayLayout::stacked(w) {
+                    left + PlayerOverlayLayout::transport_row_width()
+                        + PlayerOverlayLayout::CONTROL_ROW_GAP
+                } else {
+                    x - PlayerOverlayLayout::RESTORE_W
+                };
+                add(RESTORE_ID, at);
             }
         }
         // Append after the transport so that the first Select always
@@ -1362,11 +1440,73 @@ fn overlay(
     .spacing(PlayerOverlayLayout::PROGRESS_ROW_GAP * scale)
     .align_y(Alignment::Center)
     .height(PlayerOverlayLayout::PROGRESS_ROW_H * scale);
+    let exchange: Element<'_, PlayerMessage> = if controls.exchange {
+        let reason = controls.exchange_blocked;
+        let label = text("Replay · CC")
+            .size(18. * scale)
+            .line_height(1.)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center();
+        let label = if reason.is_some() {
+            label.color(OFF)
+        } else {
+            label
+        };
+        let item = command_control(
+            EXCHANGE_ID,
+            label.into(),
+            reason
+                .is_none()
+                .then(|| PlayerMessage::Story(StoryAction::Exchange)),
+            &focused_id,
+            scale,
+        );
+        if let Some(why) = reason {
+            // At couch scale the seek bar runs directly behind this text.
+            // Give it the same opaque surface as the desktop transport.
+            iced::widget::tooltip(
+                iced::widget::opaque(item),
+                container(text(why).size(17. * scale)).max_width(346. * scale),
+                iced::widget::tooltip::Position::Top,
+            )
+            .style(ferrex_player_playback::theme::container_tip)
+            .gap(4. * scale)
+            .padding(10. * scale)
+            .into()
+        } else {
+            item
+        }
+    } else {
+        Space::new().into()
+    };
+    let restore: Element<'_, PlayerMessage> = if controls.restore
+        && let Some(label) = &player.story.restore
+    {
+        command_button(
+            RESTORE_ID,
+            label.clone(),
+            PlayerMessage::Story(StoryAction::Restore),
+            &focused_id,
+            scale,
+        )
+    } else {
+        Space::new().width(0.).into()
+    };
     let controls: Element<'_, PlayerMessage> = if stacked {
         column![
-            container(transport)
-                .center_x(Length::Fill)
-                .height(PlayerOverlayLayout::CONTROL_ROW_H * scale),
+            row![
+                container(exchange)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End),
+                transport,
+                container(restore)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Start)
+            ]
+            .align_y(Alignment::Center)
+            .spacing(PlayerOverlayLayout::CONTROL_ROW_GAP * scale)
+            .height(PlayerOverlayLayout::CONTROL_ROW_H * scale),
             container(command_row)
                 .center_x(Length::Fill)
                 .height(PlayerOverlayLayout::COMMAND_H * scale),
@@ -1376,15 +1516,23 @@ fn overlay(
     } else {
         row![
             container(
-                column![
-                    text(action_label(state, &focused_id))
-                        .size(22.0 * scale)
-                        .color(accent()),
-                    text("Back hides · OK selects")
-                        .size(15.0 * scale)
-                        .color(MediaServerTheme::TEXT_SECONDARY),
+                row![
+                    container(
+                        column![
+                            text(action_label(state, &focused_id))
+                                .size(22.0 * scale)
+                                .color(accent()),
+                            text("Back hides · OK selects")
+                                .size(15.0 * scale)
+                                .color(MediaServerTheme::TEXT_SECONDARY),
+                        ]
+                        .spacing(2.0 * scale)
+                    )
+                    .width(Length::Fill),
+                    restore,
+                    exchange
                 ]
-                .spacing(2.0 * scale)
+                .align_y(Alignment::Center)
             )
             .width(Length::Fill),
             container(transport).width(Length::Shrink),
@@ -1495,6 +1643,8 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             PlayerMenu::Audio => "Audio tracks",
             PlayerMenu::Quality => "Quality",
             PlayerMenu::Details => "About this playback",
+            PlayerMenu::Story if player.story.exchange =>
+                "Replay exchange · CC",
             PlayerMenu::Story => "Story",
             PlayerMenu::Queue if finishing => "Skip the last title?",
             PlayerMenu::Queue if channel_lineup(player) => player
@@ -1725,6 +1875,8 @@ fn action_label(state: &State, focused_id: &str) -> String {
         QUALITY_ID => "Choose the quality",
         DETAILS_ID => "About this playback",
         STORY_ID => "Story replay",
+        EXCHANGE_ID => "Replay exchange with captions",
+        RESTORE_ID => "Restore saved position",
         id if PAUSE_ACTIONS.contains(&id) => {
             "Story suggestion  ·  Back to dismiss"
         }
@@ -2228,6 +2380,8 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         QUALITY_ID => PlayerMessage::ToggleQualityScale,
         DETAILS_ID => PlayerMessage::ToggleFilmDetails,
         STORY_ID => PlayerMessage::Story(StoryAction::Open),
+        EXCHANGE_ID => PlayerMessage::Story(StoryAction::Exchange),
+        RESTORE_ID => PlayerMessage::Story(StoryAction::Restore),
         FULLSCREEN_ID => PlayerMessage::ToggleFullscreen,
         EXIT_ID => PlayerMessage::NavigateBack,
         _ => PlayerMessage::ShowControls,
@@ -2538,6 +2692,68 @@ mod tests {
     }
 
     #[test]
+    fn story_recovery_actions_stay_beside_transport_and_leave_play_selected() {
+        for (width, height) in [(1280.0_f32, 720.0_f32), (1920., 1080.)] {
+            let mut input = completion_snapshot(None, vec![]);
+            input.viewport_width_bits = width.to_bits();
+            input.viewport_height_bits = height.to_bits();
+            input.exchange = true;
+            input.restore = true;
+            assert!(PlayerOverlayLayout::restore_enabled_at(width));
+            let mut state = SpatialFocusState::default();
+            state.set_focusables(input.focusables());
+            assert!(state.focus(PLAY_ID));
+            let stacked = PlayerOverlayLayout::stacked(width);
+            let dir = if stacked {
+                SpatialDirection::Right
+            } else {
+                SpatialDirection::Left
+            };
+            let recovery = if stacked {
+                vec![FORWARD_ID, NEXT_ID, RESTORE_ID]
+            } else {
+                vec![REWIND_ID, PREVIOUS_ID, EXCHANGE_ID, RESTORE_ID]
+            };
+            for id in recovery {
+                assert_eq!(
+                    state.move_focus(dir).map(SpatialFocusId::as_str),
+                    Some(id)
+                );
+            }
+            if stacked {
+                assert!(state.focus(PLAY_ID));
+                for id in [REWIND_ID, PREVIOUS_ID, EXCHANGE_ID] {
+                    assert_eq!(
+                        state
+                            .move_focus(SpatialDirection::Left)
+                            .map(SpatialFocusId::as_str),
+                        Some(id)
+                    );
+                }
+            }
+            input.exchange_blocked = Some("No text subtitles");
+            let controls = input.focusables();
+            assert!(!controls.iter().any(|c| c.id.as_str() == EXCHANGE_ID));
+            assert!(controls.iter().any(|c| c.id.as_str() == RESTORE_ID));
+            input.overlay_visible = false;
+            assert!(
+                !input
+                    .focusables()
+                    .iter()
+                    .any(|c| matches!(c.id.as_str(), EXCHANGE_ID | RESTORE_ID))
+            );
+        }
+        assert!(matches!(
+            player_message_for_focus(RESTORE_ID),
+            PlayerMessage::Story(StoryAction::Restore)
+        ));
+        assert!(matches!(
+            player_message_for_focus(EXCHANGE_ID),
+            PlayerMessage::Story(StoryAction::Exchange)
+        ));
+    }
+
+    #[test]
     fn overlay_spatial_focus_moves_using_layout_rectangles() {
         for has_story in [true, false] {
             let mut input = completion_snapshot(None, vec![]);
@@ -2762,6 +2978,9 @@ mod tests {
             has_qualities: true,
             has_details: true,
             has_story: true,
+            exchange: false,
+            restore: false,
+            exchange_blocked: None,
             disabled_story: vec![],
             pause_actions: [None, None],
         }

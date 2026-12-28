@@ -9,6 +9,7 @@
 
 mod captions;
 mod dialogue;
+pub mod places;
 mod render;
 
 #[cfg(test)]

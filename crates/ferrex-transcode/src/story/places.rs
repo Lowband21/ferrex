@@ -1,0 +1,194 @@
+//! On-demand, silent pictures for finding a lost place. Read the source on
+//! its presentation clock and keep all intermediate data in memory. The
+//! caller rechecks access and file identity before returning either result.
+
+use super::{Error, Source};
+use crate::{
+    editing::{MAX_ALLOCATION, MAX_PIXELS, MAX_SOURCE_MS, Media},
+    hardware::{Route, Routes, colours},
+    plan::{VideoCodec, VideoTarget, inside},
+    tools::{Tools, local_file},
+};
+use bytes::Bytes;
+use ferrex_model::playback::facts::Transfer;
+use std::time::Duration;
+use tokio::{sync::Semaphore, time::timeout};
+
+#[cfg(test)]
+mod tests;
+
+const CHAPTER_LIMIT: usize = 2048;
+const CHAPTER_BYTES: usize = 64 << 10;
+const PROBE_TIME: Duration = Duration::from_secs(3);
+const FRAME_TIME: Duration = Duration::from_secs(6);
+/// Upper bound for one JPEG, including its headers.
+pub const MAX_STILL_BYTES: usize = 512 << 10;
+
+// Header reads do not tie up a converter. A still also takes the same
+// conversion slot as a Story replay, respecting the server's stream limit.
+static PROBES: Semaphore = Semaphore::const_new(2);
+static PICTURES: Semaphore = Semaphore::const_new(1);
+
+fn starts(
+    bytes: &[u8],
+    origin: i64,
+    duration_ms: u64,
+) -> Result<Vec<u64>, Error> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Failed)?;
+    let mut starts = Vec::new();
+    for (index, field) in text.lines().enumerate() {
+        if index >= CHAPTER_LIMIT {
+            return Err(Error::TooLarge);
+        }
+        let Ok(seconds) = field.trim().parse::<f64>() else {
+            continue;
+        };
+        if !seconds.is_finite() {
+            continue;
+        }
+        let time = (seconds * 1_000_000.0).round() as i64;
+        let Ok(time) = u64::try_from(time.saturating_sub(origin)) else {
+            continue;
+        };
+        let start_ms = time / 1000;
+        if start_ms < duration_ms {
+            starts.push(start_ms);
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    Ok(starts)
+}
+
+/// Sorted chapter entrances in milliseconds from the start of playback.
+/// Ask for timestamps alone. A chapter name or summary can spoil the film.
+pub async fn chapters(
+    routes: &Routes,
+    source: &Source,
+) -> Result<Vec<u64>, Error> {
+    let _permit = PROBES.try_acquire().map_err(|_| Error::Busy)?;
+    let work = async {
+        let media = source.resolve(routes).await?;
+        let mut probe = routes.tools().ffprobe();
+        probe
+            .args(["-v", "error", "-max_alloc", &MAX_ALLOCATION.to_string()])
+            .args(["-protocol_whitelist", "file", "-f", media.format])
+            .args(["-show_entries", "chapter=start_time", "-of", "csv=p=0"])
+            .arg(local_file(&source.path));
+        let output = Tools::output(probe, CHAPTER_BYTES, PROBE_TIME).await?;
+        source.check().await?;
+        starts(&output, media.origin, media.duration_ms)
+    };
+    timeout(PROBE_TIME, work)
+        .await
+        .map_err(|_| Error::Timeout)?
+}
+
+fn target(routes: &Routes, media: &Media) -> Result<VideoTarget, Error> {
+    let limit = routes.limits().largest.limits().ok_or(Error::Unsupported)?;
+    let size = media.video.display_size();
+    let bounds = (limit.width.min(960), limit.height.min(540));
+    // inside() takes landscape bounds, even for an upright phone video.
+    let bounds = if size.1 > size.0 {
+        (bounds.1, bounds.0)
+    } else {
+        bounds
+    };
+    let (width, height) = inside(size, bounds);
+    // Use the same colour conversion and hardware accounting as a replay.
+    // Only the software recipe's filter is used. The JPEG has no bitrate.
+    Ok(VideoTarget {
+        codec: VideoCodec::H264,
+        width,
+        height,
+        transfer: Transfer::Sdr,
+        bit_depth: 8,
+        frame_rate: None,
+        bit_rate: limit.bit_rate,
+        steady: true,
+        burn: None,
+    })
+}
+
+/// Read the picture on screen at this point. A seek may land at an earlier
+/// keyframe. Reject pictures after the request, even if only one millisecond
+/// separates the viewer's last position from a cut. Keep at most a quarter
+/// second of scaled pictures, capped at 32 frames even with damaged clocks.
+pub async fn still(
+    routes: &Routes,
+    source: &Source,
+    position_ms: u64,
+) -> Result<Bytes, Error> {
+    if position_ms >= MAX_SOURCE_MS {
+        return Err(Error::Invalid);
+    }
+    if !routes.limits().convert {
+        return Err(Error::Unsupported);
+    }
+    // Allow a request to catch up with an in-flight prefetch. Do not let
+    // abandoned browsing queue a long series of expensive decodes.
+    let _permit = timeout(Duration::from_millis(500), PICTURES.acquire())
+        .await
+        .map_err(|_| Error::Busy)?
+        .map_err(|_| Error::Busy)?;
+    let slot = routes.begin_story().ok_or(Error::Busy)?;
+    let work = async {
+        let media = source.resolve(routes).await?;
+        if position_ms >= media.duration_ms {
+            return Err(Error::Invalid);
+        }
+        let features = routes.features().await?;
+        let video = &media.video;
+        if !features.has("mjpeg")
+            || video.needs_dolby_vision() && !features.has("tonemapx")
+        {
+            return Err(Error::Unsupported);
+        }
+        let target = target(routes, &media)?;
+        slot.story_part(&features, video, &target);
+        let recipe = Route::Software.recipe(&features, video, &target);
+        let labels = colours::complete(video);
+        let from = position_ms.saturating_sub(250);
+        let first = media.origin + (from * 1000) as i64;
+        let after = media.origin + (position_ms * 1000) as i64 + 1;
+        let filter = format!(
+            "settb=AVTB,trim=start_pts={first}:end_pts={after},\
+             trim=end_frame=32,{labels}{},sidedata=mode=delete,\
+             reverse,trim=end_frame=1,setpts=PTS-STARTPTS,\
+             colorspace=all=bt709:range=tv:format=yuv420p,\
+             scale=out_range=pc:out_color_matrix=bt601,format=yuvj420p",
+            recipe.filter
+        );
+        let mut command = routes.tools().ffmpeg();
+        command
+            .args(["-v", "error", "-nostdin", "-nostats", "-xerror"])
+            .args(["-copyts", "-threads", "2", "-filter_threads", "1"])
+            .args(["-max_alloc", &MAX_ALLOCATION.to_string()])
+            .args(["-max_pixels", &MAX_PIXELS.to_string()])
+            .args(["-protocol_whitelist", "file", "-f", media.format]);
+        if from > 0 {
+            command.args(["-noaccurate_seek", "-ss", &format!("{from}ms")]);
+        }
+        command
+            .arg("-i")
+            .arg(local_file(&source.path))
+            .args(["-map", &format!("0:{}", video.index)])
+            .args(["-an", "-sn", "-dn", "-map_chapters", "-1"])
+            .args(["-map_metadata", "-1", "-map_metadata:s", "-1"])
+            .args(["-vf", &filter, "-frames:v", "1"])
+            .args(["-fps_mode", "passthrough", "-flags:v", "+bitexact"])
+            .args(["-c:v", "mjpeg", "-threads:v", "1"])
+            .args(["-q:v", "4", "-f", "image2pipe", "pipe:1"]);
+        let frame = Tools::output(command, MAX_STILL_BYTES, FRAME_TIME).await?;
+        source.check().await?;
+        // FFmpeg can exit successfully without producing any picture.
+        if !frame.starts_with(&[0xff, 0xd8]) || !frame.ends_with(&[0xff, 0xd9])
+        {
+            return Err(Error::Failed);
+        }
+        Ok(Bytes::from(frame))
+    };
+    timeout(FRAME_TIME, work)
+        .await
+        .map_err(|_| Error::Timeout)?
+}

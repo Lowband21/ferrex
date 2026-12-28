@@ -69,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -334,7 +335,10 @@ class FilmQueueActions(
     val queue: com.ferrex.presentation.core.Queue?, val previous: () -> Unit, val next: () -> Unit, val open: () -> Unit)
 
 /** Opens what there is to choose or to know about the film. Null where there is nothing. */
-class FilmPanelActions(val quality: (() -> Unit)?, val details: (() -> Unit)?, val story: (() -> Unit)? = null)
+class FilmPanelActions(
+    val quality: (() -> Unit)?, val details: (() -> Unit)?,
+    val story: (() -> Unit)? = null, val exchange: (() -> Unit)? = null,
+)
 
 @Composable
 fun PlayerScreen(
@@ -347,6 +351,7 @@ fun PlayerScreen(
     tvControlsContent: TvPlayerControlsContent? = null,
     tvDialogVisible: Boolean = false,
     localDevices: (@Composable (current: () -> Boolean) -> Unit)? = null,
+    placeReturn: StoryReturnAction? = null,
 ) {
     val visit = session.presentationVisit ?: return
     val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
@@ -426,6 +431,7 @@ fun PlayerScreen(
                 tvControlsContent = tvControlsContent,
                 tvDialogVisible = tvDialogVisible,
                 localDevices = localDevices,
+                placeReturn = placeReturn,
             )
             is PlaybackPlayerState.Error -> if (!videoOnly && recovery == null) PlaybackErrorPanel(
                 failure = state.failure,
@@ -961,6 +967,7 @@ private fun PlayerContent(
     tvControlsContent: TvPlayerControlsContent? = null,
     tvDialogVisible: Boolean = false,
     localDevices: (@Composable (current: () -> Boolean) -> Unit)? = null,
+    placeReturn: StoryReturnAction? = null,
 ) {
     val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
     val videoOnly = picture?.videoOnly == true
@@ -1085,6 +1092,10 @@ private fun PlayerContent(
                     onDetails = film?.details?.ifEmpty { null }?.let { { filmPanel = FilmPanel.Details.takeIf { filmPanel != it } } },
                     open = filmPanel,
                     onStory = onStory,
+                    onExchange = if (story?.exchangeAvailable == true && !tvDialogVisible) ({
+                        filmPanel = null
+                        story.exchange()
+                    }) else null,
                 )
             },
             onRelease = { view ->
@@ -1106,6 +1117,7 @@ private fun PlayerContent(
                 tvDialogVisible = tvDialogVisible || story?.open == true,
                 onOpenStory = onStory,
                 story = story.takeUnless { queueOpen || localNowPlayingOpen },
+                placeReturn = placeReturn.takeUnless { queueOpen || localNowPlayingOpen },
                 onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                 note = note,
                 modifier = Modifier.fillMaxSize(),
@@ -1114,11 +1126,19 @@ private fun PlayerContent(
             val safe = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             val overBar = Modifier.padding(bottom = with(LocalDensity.current) { barHeight.toDp() })
                 .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal))
-            FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(top = 8.dp, start = 8.dp))
-            if (story != null && controlsVisible && filmPanel == null && note == null &&
-                !queueOpen && !localNowPlayingOpen) {
-                StoryPauseCard(story, tv = false, Modifier.align(Alignment.TopStart)
-                    .windowInsetsPadding(safe).padding(8.dp))
+            if (placeReturn != null && (controlsVisible || placeReturn.ticket.pending) && filmPanel == null && !queueOpen &&
+                !localNowPlayingOpen && story?.open != true && attached) {
+                Column(Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(8.dp)) {
+                    StoryReturnButton(placeReturn, tv = false)
+                    FilmNote(note, controlsVisible)
+                }
+            } else {
+                FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(top = 8.dp, start = 8.dp))
+                if (story != null && controlsVisible && filmPanel == null && note == null &&
+                    !queueOpen && !localNowPlayingOpen) {
+                    StoryPauseCard(story, tv = false, Modifier.align(Alignment.TopStart)
+                        .windowInsetsPadding(safe).padding(8.dp))
+                }
             }
             when (filmPanel) {
                 FilmPanel.Quality -> film?.scale?.let { scale ->
@@ -1223,6 +1243,7 @@ internal fun TvPlayerOverlay(
     onOpenStory: (() -> Unit)? = null,
     onOpenQueue: () -> Unit = {},
     story: com.ferrex.android.core.playback.StorySession? = null,
+    placeReturn: StoryReturnAction? = null,
 ) {
     var overlayState by remember(player) {
         mutableStateOf(
@@ -1243,6 +1264,13 @@ internal fun TvPlayerOverlay(
     val queue by session.queue.collectAsState()
     val rootFocusRequester = remember(player) { FocusRequester() }
     val safeControlFocusRequester = remember(player) { FocusRequester() }
+    val returnFocus = remember(player) { FocusRequester() }
+    var returningFocused by remember(player) { mutableStateOf(false) }
+    val returnAction = placeReturn?.takeIf {
+        (overlayState.controlsVisible || it.ticket.pending) &&
+            overlayState.picker == null && !tvDialogVisible && attached()
+    }
+    val returnEnabled = returnAction?.ticket?.pending == false
     // Focus moves to Play/Pause during the OK press that shows the controls.
     // Consume the rest of that press so the newly focused button stays idle.
     val consumedActivationKey = remember(player) { arrayOfNulls<Key>(1) }
@@ -1302,8 +1330,9 @@ internal fun TvPlayerOverlay(
         runCatching { rootFocusRequester.requestFocus() }
     }
 
-    LaunchedEffect(overlayState.controlsVisible, overlayState.picker) {
-        if (overlayState.picker == null) {
+    LaunchedEffect(overlayState.controlsVisible, overlayState.picker, returnEnabled) {
+        if (!returnEnabled) returningFocused = false
+        if (overlayState.picker == null && !returningFocused) {
             if (overlayState.controlsVisible) {
                 runCatching { safeControlFocusRequester.requestFocus() }
             } else {
@@ -1312,8 +1341,8 @@ internal fun TvPlayerOverlay(
         }
     }
 
-    LaunchedEffect(overlayState.controlsVisible, overlayState.isPlaying, overlayState.picker, interactionTick, tvDialogVisible) {
-        if (!tvDialogVisible && overlayState.controlsVisible && overlayState.isPlaying && overlayState.picker == null) {
+    LaunchedEffect(overlayState.controlsVisible, overlayState.isPlaying, overlayState.picker, interactionTick, tvDialogVisible, returningFocused) {
+        if (!tvDialogVisible && !returningFocused && overlayState.controlsVisible && overlayState.isPlaying && overlayState.picker == null) {
             delay(TV_AUTO_HIDE_MS)
             dispatch(TvPlaybackOverlayEvent.AutoHideTimeout)
         }
@@ -1361,6 +1390,21 @@ internal fun TvPlayerOverlay(
             .fillMaxSize()
             .focusRequester(rootFocusRequester)
             .onPreviewKeyEvent { event ->
+                if (returnEnabled && event.key == Key.DirectionUp && event.type == KeyEventType.KeyDown) {
+                    returnFocus.requestFocus()
+                    return@onPreviewKeyEvent true
+                }
+                if (returnEnabled && returningFocused && event.key != Key.Back) {
+                    if (event.key == Key.DirectionDown && event.type == KeyEventType.KeyDown) {
+                        if (overlayState.controlsVisible) safeControlFocusRequester.requestFocus()
+                        else {
+                            rootFocusRequester.requestFocus()
+                            dispatch(TvPlaybackOverlayEvent.DpadVertical)
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
                 if (event.key == Key.Back && (overlayState.controlsVisible || backIsDown[0])) {
                     // Compose would spend the first press on taking the focus out of the controls, or of a list over them.
                     val pressed = event.type == KeyEventType.KeyDown
@@ -1468,7 +1512,7 @@ internal fun TvPlayerOverlay(
                     FilmPanelActions(
                         film?.scale?.let { { dispatch(TvPlaybackOverlayEvent.OpenQuality) } },
                         film?.details?.ifEmpty { null }?.let { { dispatch(TvPlaybackOverlayEvent.OpenDetails) } },
-                        onOpenStory))
+                        onOpenStory, if (story?.exchangeAvailable == true) story::exchange else null))
             } else {
             Column(
                 modifier = Modifier.padding(
@@ -1484,6 +1528,10 @@ internal fun TvPlayerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (story?.exchangeAvailable == true) TvControlButton(
+                        onClick = story::exchange,
+                        modifier = Modifier.semantics { contentDescription = "Replay exchange with captions" },
+                    ) { Text("↶ CC") }
                     TvControlButton(
                         onClick = {
                             if (attached()) player.seekTo((player.currentPosition - SEEK_BACK_MS).coerceAtLeast(0L))
@@ -1558,7 +1606,15 @@ internal fun TvPlayerOverlay(
             }
         }
 
-        if (story != null && controlsVisible && overlayState.picker == null && !tvDialogVisible && pendingSeek == null) {
+        if (returnAction != null) {
+            StoryReturnButton(returnAction, tv = true, Modifier.align(Alignment.TopEnd).padding(end = 40.dp, top = 24.dp)
+                // This is a real remote target even when the window last saw
+                // touch input. Use the same OK handling as the transport.
+                .focusRequester(returnFocus)
+                .focusProperties { canFocus = returnEnabled }
+                .onFocusChanged { returningFocused = it.isFocused }
+                .tvRemoteActivation(returnEnabled, returnAction.activate))
+        } else if (story != null && controlsVisible && overlayState.picker == null && !tvDialogVisible && pendingSeek == null) {
             StoryPauseCard(story, tv = true, Modifier.align(Alignment.TopEnd).padding(end = 40.dp, top = 24.dp))
         }
         FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).padding(start = 40.dp, top = 28.dp))

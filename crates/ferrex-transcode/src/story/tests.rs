@@ -613,8 +613,16 @@ async fn embedded_dialogue_never_clips_across_a_gap_or_reads_a_sidecar() {
         );
         let last = [3000..4000, 4500..4900];
         let read_last = |facts: &MediaFacts, allowed: &[String]| {
-            read_dialogue(&source, facts, &last, Some("en"), allowed, || false)
-                .unwrap()
+            read_dialogue(
+                &source,
+                facts,
+                &last,
+                Some("en"),
+                allowed,
+                false,
+                || false,
+            )
+            .unwrap()
         };
         assert!(matches!(
             read_last(&facts, &[]),
@@ -657,7 +665,7 @@ async fn embedded_dialogue_never_clips_across_a_gap_or_reads_a_sidecar() {
         // Cooperatively stop even an already running blocking read.
         let started = std::cell::Cell::new(false);
         assert_eq!(
-            read_dialogue(&source, &facts, &spans, None, &[], || {
+            read_dialogue(&source, &facts, &spans, None, &[], false, || {
                 started.replace(true)
             })
             .unwrap_err(),

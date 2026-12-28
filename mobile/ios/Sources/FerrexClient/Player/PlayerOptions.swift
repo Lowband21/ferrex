@@ -46,7 +46,11 @@ struct PlayerOptions: View {
     private var contents: some View {
         switch choice {
         case .tracks:
-            PlayerTracks(owner: controller.owner)
+            PlayerTracks(owner: controller.owner) {
+                if generation == controller.playbackGeneration, controller.status == .playing {
+                    controller.story.markInteraction()
+                }
+            }
         case .speed:
             List([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
                 PlayerChoice(label: Self.rateLabel(rate), selected: rate == controller.owner.rate) {
@@ -87,6 +91,7 @@ struct PlayerOptions: View {
 
 private struct PlayerTracks: View {
     let owner: any PlaybackOwnerPort
+    let didSelect: () -> Void
     @State private var tracks: NativePlaybackTracks?
     @State private var error: String?
     @State private var attempt = 0
@@ -147,6 +152,7 @@ private struct PlayerTracks: View {
             defer { changing = false }
             do {
                 try await owner.selectTrack(choice, generation: tracks.generation)
+                didSelect()
                 dismiss()
             } catch LocalMediaError.refused(let message) {
                 self.error = message

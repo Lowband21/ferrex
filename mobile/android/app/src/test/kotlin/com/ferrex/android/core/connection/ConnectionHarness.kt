@@ -94,6 +94,7 @@ internal class FakeServer(private val user: String = ACCOUNT, private val leaseS
     val logins = ConcurrentHashMap<String, Pair<String, String>>()
     @Volatile var verifyStatus = 200
     @Volatile var storyDisabled = false
+    @Volatile var storyTools = false
     /** Every request goes unanswered (the connection is reset at once). */
     @Volatile var down = false
     /** Verification answers are cut off mid-body. */
@@ -127,6 +128,7 @@ internal class FakeServer(private val user: String = ACCOUNT, private val leaseS
                         cutAccess -> lease(account, request).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
                         else -> lease(account, request).apply {
                             if (storyDisabled) setHeader("X-Ferrex-Story", "off")
+                            if (storyTools) setHeader("X-Ferrex-Story-Tools", "1")
                         }
                     }
                     "/api/v1/auth/refresh" -> {

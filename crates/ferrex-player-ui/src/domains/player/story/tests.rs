@@ -97,6 +97,7 @@ pub(super) async fn fixture_with_login(
             enabled: true,
             can_manage: true,
             pause_context: false,
+            tools: false,
         },
     )
 }
@@ -115,6 +116,7 @@ pub(crate) fn source_ready(state: &mut State) {
         enabled: true,
         can_manage: true,
         pause_context: true,
+        tools: false,
     };
     let id = visit.id;
     send(state, id, Event::Source(Ok(source)));
@@ -1117,4 +1119,81 @@ async fn shell_back_closes_the_top_story_panel_before_leaving_the_player() {
     assert!(state.domains.player.state.story.open);
     back(&mut state);
     assert!(!state.domains.player.state.story.open);
+}
+
+#[tokio::test]
+async fn story_input_is_an_opted_in_control_gesture_and_a_completed_local_seek()
+{
+    use ferrex_player_playback::contract::{
+        PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+    };
+    let (mut state, id, mut source) = fixture().await;
+    source.tools = true;
+    send(&mut state, id, Event::Source(Ok(source)));
+    playing_sample(&mut state, 31_000);
+    let input = |s: &State| {
+        s.story
+            .visit
+            .as_ref()
+            .unwrap()
+            .navigation
+            .input
+            .map(|v| v.0)
+    };
+    for action in [
+        PlayerMessage::PlayPause,
+        PlayerMessage::Pause,
+        PlayerMessage::Play,
+    ] {
+        drop(intercept(&mut state, &action));
+        assert_eq!(input(&state), None);
+    }
+    drop(intercept(&mut state, &PlayerMessage::SeekRelative(30.)));
+    assert_eq!(input(&state), None);
+    let snapshot = state.domains.player.state.test_snapshot.as_mut().unwrap();
+    let event = PlaybackEventEnvelope {
+        generation: snapshot.generation,
+        sequence: EventSequence::new(31_020),
+        event: PlaybackEvent::SeekCompleted {
+            position: Duration::from_secs(61),
+        },
+    };
+    let _ = reduce_event(snapshot, event);
+    playing_sample(&mut state, 61_150);
+    assert_eq!(input(&state), Some(31_000));
+    drop(intercept(&mut state, &PlayerMessage::AdjustVolume(-0.05)));
+    assert_eq!(input(&state), Some(61_150));
+    state.windows.focused = None;
+    playing_sample(&mut state, 61_400);
+    drop(intercept(&mut state, &PlayerMessage::AdjustVolume(0.05)));
+    assert_eq!(input(&state), Some(61_150));
+}
+
+#[tokio::test]
+async fn story_direct_replay_first_visit_explains_missing_track_and_never_enrolls()
+ {
+    let (mut state, id, mut source) = fixture().await;
+    source.enabled = false;
+    source.tools = true;
+    send(&mut state, id, Event::Source(Ok(source)));
+    playing_sample(&mut state, 31_000);
+    drop(intercept(&mut state, &PlayerMessage::AdjustVolume(0.05)));
+    let visit = state.story.visit.as_mut().unwrap();
+    assert!(
+        visit.navigation.input.is_none() && visit.evidence.take().is_empty()
+    );
+    visit
+        .navigation
+        .miss(&mut state.domains.player.state, StoryMiss::NoTextTrack);
+    playing_sample(&mut state, 31_100);
+    assert_eq!(
+        state
+            .domains
+            .player
+            .state
+            .story
+            .disabled_reason(&Action::Exchange),
+        Some(guidance(StoryMiss::NoTextTrack))
+    );
+    assert!(!state.domains.player.state.story.enabled);
 }

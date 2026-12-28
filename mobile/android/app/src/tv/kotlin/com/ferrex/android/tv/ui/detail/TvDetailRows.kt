@@ -396,7 +396,11 @@ internal class TvDetailNotice(val key: String, val title: String, val message: S
 internal fun TvNoticeRow(notice: TvDetailNotice, focus: CouchFocus, couch: TvCouchPage) {
     Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer, TvCompactGeometry.artShape).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BrowseIcon("status", size = 16.dp, tint = ModernBrowseTheme.Copper)
+        when (notice.key) {
+            "place" -> BrowseIcon("image", size = 16.dp, tint = ModernBrowseTheme.Teal)
+            "story" -> BrowseIcon("story", size = 16.dp, tint = ModernBrowseTheme.Teal)
+            else -> BrowseIcon("status", size = 16.dp, tint = ModernBrowseTheme.Copper)
+        }
         Column(Modifier.weight(1f)) {
             TvCompactText(notice.title, TvCompactTextRole.CardTitle)
             notice.message?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }

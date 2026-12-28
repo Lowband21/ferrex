@@ -425,6 +425,52 @@ pub(crate) async fn story_movie_details()
 }
 
 #[tokio::test]
+async fn story_finder_can_open_beside_play_and_return_focus_on_the_couch() {
+    use crate::{
+        common::focus::SpatialAction,
+        domains::ui::playback_ui::ordinary::{self, finder},
+    };
+    let (mut state, _, episodes) = story_details().await;
+    finder::tests::enable(&mut state).await;
+    let mut watch = UserWatchState::new();
+    watch.completed.insert(episodes[0].to_uuid());
+    state.domains.media.state.user_watch_state = Some(watch);
+    let attempt = state.domains.player.state.playback_attempt;
+    go(&mut state, SpatialDirection::Up);
+    let page = Page::read(&state);
+    assert_eq!(page.bar.row()[..2], [BarPlace::Primary, BarPlace::Other]);
+    let (_, control) = page.bar.at(BarPlace::Other).unwrap();
+    assert_eq!(control.label, "Find my place");
+    assert!(
+        page.bar
+            .more()
+            .iter()
+            .any(|(_, c)| c.label == "Catch me up")
+    );
+    go(&mut state, SpatialDirection::Right);
+    assert_eq!(at(&state), (CouchRow::Bar, 1));
+    let press = control.press.as_ref().unwrap();
+    assert_eq!(
+        send(&mut state, TenFootDetailMessage::Activate).await,
+        [format!("{press:?}")]
+    );
+    let DomainMessage::Ui(UiMessage::Playback(PlaybackMessage::Ordinary(
+        message,
+    ))) = press
+    else {
+        panic!("expected the local picker")
+    };
+    assert!(matches!(message, ordinary::Message::Finder(_)));
+    drop(ordinary::update(&mut state, message.clone()));
+    assert!(finder::active(&state));
+    // Back is available while the server is still preparing the first picture.
+    drop(finder::spatial(&mut state, SpatialAction::Back).unwrap());
+    assert!(!finder::active(&state));
+    assert_eq!(at(&state), (CouchRow::Bar, 1));
+    assert_eq!(state.domains.player.state.playback_attempt, attempt);
+}
+
+#[tokio::test]
 async fn catch_up_on_the_couch_is_local_and_uses_the_displayed_episode() {
     let (mut state, _, episodes) = story_details().await;
     let mut watch = UserWatchState::new();

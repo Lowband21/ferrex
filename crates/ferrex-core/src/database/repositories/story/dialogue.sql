@@ -25,18 +25,31 @@ WITH eligible AS (
               IN (lower($10), lower($11))) DESC,
              language_code, source
 ), recent AS (
-    SELECT e.ord, e.source, e.extracted_at, e.segment, e.cue_index, e.bytes
+    SELECT e.ord, e.source, e.extracted_at, e.language_code, e.segment, e.cue_index, e.bytes
     FROM eligible e JOIN chosen c USING (file, source)
     ORDER BY e.ord DESC, e.cue_index DESC
     LIMIT $7
 ), bounded AS (
-    SELECT ord, source, extracted_at, segment,
+    SELECT ord, source, extracted_at, language_code, segment,
            sum(bytes) OVER (ORDER BY ord DESC, cue_index DESC) AS used
     FROM recent
 )
 -- Join the text payload only after bounding both cue count and bytes.
 SELECT ord AS "ord!", source AS "source!", extracted_at AS "extracted_at!",
-       g.start_ms AS "start_ms!", g.end_ms AS "end_ms!", g.cue_text AS "cue_text!"
+       g.start_ms AS "start_ms!", g.end_ms AS "end_ms!", g.cue_text AS "cue_text!",
+       coalesce(bounded.language_code, 'und')::text AS "language!",
+       -- Only the manual single-file replay needs this fact. A different
+       -- track may have a line in a gap on the requested one. That makes
+       -- only this moment unavailable.
+       CASE WHEN $12::boolean AND $6 <> '' THEN EXISTS (
+           SELECT FROM transcript_sources t
+           WHERE t.library_id = $4 AND t.media_file_id = ($1::uuid[])[1]
+             AND t.status = 'active' AND t.purged_at IS NULL AND t.invalidated_at IS NULL
+             AND t.extracted_at IS NOT NULL
+             AND extract(epoch FROM t.extracted_at) * 1000 >= ($9::bigint[])[1]
+             AND (lower(t.language_code) = lower($6)
+                  OR split_part(lower(t.language_code), '-', 1) IN (lower($10), lower($11)))
+       ) ELSE false END AS "has_language!"
 FROM bounded JOIN transcript_segments g ON g.id = bounded.segment
 WHERE used <= $8
 ORDER BY ord, g.start_ms, g.cue_index

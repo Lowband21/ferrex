@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod navigation;
+pub use navigation::*;
 mod context;
 pub use context::{StoryContext, StoryDialogue, StoryQuote};
 pub mod edit;
@@ -38,6 +40,9 @@ pub struct StorySource {
     /// Can describe a pause without compiling or allocating a replay.
     #[serde(default)]
     pub pause_context: bool,
+    /// Supports deliberate, single-file navigation without enrolling in history.
+    #[serde(default)]
+    pub tools: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +170,9 @@ pub enum StoryMiss {
     NoRecentLine,
     NoMatch,
     AudioUnavailable,
+    NoTextTrack,
+    DialogueDisabled,
+    SubtitleUnavailable,
     #[serde(other)]
     Unknown,
 }

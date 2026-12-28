@@ -379,6 +379,7 @@ pub(super) async fn supply_for(
             .map(|span| span.start_ms..span.end_ms)
             .collect::<Vec<_>>();
         let preferred = language.map(str::to_owned);
+        let require_language = played.evidence.one_shot();
         let allowed = settings.get(&subtitles::LANGUAGES);
         let redactor = redactor.clone();
         let settings = settings.clone();
@@ -398,6 +399,7 @@ pub(super) async fn supply_for(
                 &ranges,
                 preferred.as_deref(),
                 &allowed,
+                require_language,
                 || stop.is_cancelled(),
             )?;
             if let compiler::Dialogue::Lines(cues) = &mut result

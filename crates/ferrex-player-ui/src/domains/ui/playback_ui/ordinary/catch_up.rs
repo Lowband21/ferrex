@@ -31,7 +31,7 @@ impl std::fmt::Debug for CatchUp {
     }
 }
 
-fn local(state: &State) -> bool {
+pub(super) fn local(state: &State) -> bool {
     crate::remote::standalone_output(state)
         && !state.domains.player.state.companion_start_pending()
         && super::channels::playback_bridge::personal::retained_ticket(state)

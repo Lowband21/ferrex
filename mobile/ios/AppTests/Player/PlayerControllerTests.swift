@@ -16,6 +16,34 @@ final class PlayerControllerTests: XCTestCase {
     private typealias H = PlayerHarness
 
     @MainActor
+    func testRecoveredStartRemainsAnExplicitSoloStartOnRetryAndClearsOnClose() async throws {
+        let harness = PlayerHarness()
+        var request = H.request(start: .at(seconds: 55))
+        let target = DetailPlayable(target: request.target, subject: request.subject, title: request.title,
+                                    coordinates: .init(season: 1, episode: 3), progress: .absent)
+        let old = PlaceReturn(target: target, revision: "cut", positionMS: 611_000)
+        request.originalPlace = old
+        harness.controller.playInParty(request)
+        XCTAssertFalse(harness.controller.presented)
+        harness.owner.playError = PlaybackTransportError.staleAuthority
+        harness.controller.play(request)
+        try await playerEventually { harness.controller.status == .failed(.accessLapsed) }
+        harness.owner.playError = nil
+        harness.controller.retry()
+        try await playerEventually { harness.owner.plays.count == 2 }
+        XCTAssertEqual(harness.owner.plays.last?.startMS, 55_000)
+        XCTAssertEqual(harness.owner.plays.last?.startPaused, false)
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.originalPlace == old }
+        let generation = harness.controller.playbackGeneration
+        harness.controller.close()
+        let resumed = await harness.controller.restore(old, generation: generation)
+        XCTAssertFalse(resumed)
+        XCTAssertNil(harness.controller.originalPlace)
+        XCTAssertEqual(harness.owner.plays.count, 2)
+    }
+
+    @MainActor
     func testStoryShortcutStartsPausedReportsUnavailableAndDoesNotFollowTheNextStart() async throws {
         let harness = PlayerHarness()
         var request = H.request(start: .at(seconds: 754))

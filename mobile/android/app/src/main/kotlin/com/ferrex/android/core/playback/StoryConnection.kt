@@ -49,6 +49,7 @@ internal class StorySource(
     @SerialName("can_manage") val canManage: Boolean = false,
     @SerialName("file_revision") val fileRevision: String? = null,
     @SerialName("pause_context") val pauseContext: Boolean = false,
+    val tools: Boolean = false,
 )
 
 @Serializable
@@ -115,6 +116,16 @@ internal class StoryPreviewReply(
 
     /** Only these local messages are suitable for display. An older
      * server can return an empty result without explaining the reason. */
+    fun emptyExchange(): String = when (reason) {
+        "no_text_track" -> "Captioned replay needs text subtitles. Try a version of this video with a text subtitle track."
+        "dialogue_disabled" -> "Subtitle reading is off on this server. Use rewind or ask your server operator to enable it."
+        "subtitle_unavailable" -> "No captions match your selected language. Choose another subtitle language or use rewind."
+        "no_dialogue" -> "No timed dialogue is available for this part."
+        "no_recent_line" -> "Try again just after someone finishes speaking."
+        "audio_unavailable" -> "The replay couldn’t keep your audio language."
+        else -> "Couldn’t find a complete exchange at this point."
+    }
+
     fun emptyMessage(mode: StoryMode): String = when (reason) {
         "no_coverage" -> "Watch part of a video with Story on first, then try again."
         "no_dialogue" -> "No timed lines were found in the parts you’ve watched. Try Catch me up."
@@ -192,10 +203,12 @@ internal class StoryConnection(
     private fun request(path: String, method: String, body: String?): Call {
         verify(body == null || body.encodeToByteArray().size <= STORY_DOCUMENT_BYTES + MAX_JSON)
         val request = Request.Builder().url("$server$ROOT/$path")
-            .header("Accept", "application/json")
+            .header("Accept", if (path == "still") "image/jpeg" else "application/json")
+            .header("Cache-Control", "no-cache, no-store")
             .method(method, body?.toRequestBody(jsonType)).build()
         val timeout = when {
             path == "together" -> 4L
+            path == "exchange" -> 45L
             // Match the server budget for hashing both copies and comparing
             // picture and sound. Closing the editor still cancels the call.
             path == "edits/align" -> 4_200L
@@ -223,6 +236,7 @@ internal class StoryConnection(
                                 throw StoryCoverageRejected()
                             }
                             verify(it.code == 200 && current())
+                            if (path == "still") verify(it.header("Content-Type") == "image/jpeg")
                             it.bounded(limit)
                         }
                     } catch (problem: Exception) {
@@ -252,6 +266,51 @@ internal class StoryConnection(
             verify(it.file.equals(file, ignoreCase = true) && it.revision.isNotBlank() && it.revision.length <= 512)
             management = it.canManage
         }
+    }
+
+    suspend fun exchange(source: StorySource, from: Long, position: Long, language: String?, audioLanguage: String?): StoryPreviewReply {
+        verify(source.tools && source.file.equals(file, ignoreCase = true) &&
+            from >= 0 && position in 1..StoryPlace.MAX_POSITION && position - from in 1..30_000)
+        val body = StoryExchangeRequest(file, source.revision, from, position,
+            language.storyLanguage(), audioLanguage.storyLanguage())
+        val reply = json<StoryPreviewReply>("exchange", "POST", storyJson.encodeToString(body))
+        reply.reel?.let { reel ->
+            val moment = reel.moments.singleOrNull() ?: throw unavailable()
+            verify(reel.valid(0) && reel.clips == 1 && reel.next == null &&
+                moment.source in from until position && reel.duration <= position - moment.source)
+        }
+        return reply
+    }
+
+    suspend fun places(limit: Long?, language: String? = null): StoryPlaces {
+        verify(limit == null || limit in 1..StoryPlace.MAX_POSITION)
+        val body = StoryPlacesRequest(file, limit, language.storyLanguage())
+        return json<StoryPlaces>("places", "POST", storyJson.encodeToString(body), 64 * 1024L)
+            .also { verify(it.valid(file, limit)) }
+    }
+
+    suspend fun still(place: StoryPlace): ByteArray {
+        verify(place.valid() && place.file.equals(file, ignoreCase = true))
+        return receive("still", "POST", storyJson.encodeToString(place), STORY_READ_SIZE)
+            .also { verify(it.isNotEmpty() && current()) }
+    }
+
+    suspend fun anchor(): StoryPlace? = json<StoryAnchor>("anchor/$file").anchor?.also { verify(it.valid()) }
+
+    suspend fun markInput(source: StorySource, position: Long) {
+        verify(source.tools && source.enabled && source.file.equals(file, ignoreCase = true) &&
+            position in 0 until StoryPlace.MAX_POSITION)
+        val body = StoryAnchorRequest(file, source.revision, position)
+        val result = json<StoryAnchor>("anchor", "POST", storyJson.encodeToString(body)).anchor ?: throw unavailable()
+        verify(result.valid() && result.file.equals(file, ignoreCase = true) && result.at == position &&
+            (source.fileRevision == null || result.edition == source.fileRevision))
+    }
+
+    suspend fun recover(place: StoryPlace) {
+        verify(place.valid() && place.file.equals(file, ignoreCase = true))
+        val result = json<StoryPlace>("recover", "POST", storyJson.encodeToString(place))
+        verify(result.file.equals(file, ignoreCase = true) && result.edition == place.edition &&
+            result.at == place.at && current())
     }
 
     suspend fun setEnabled(enabled: Boolean) {

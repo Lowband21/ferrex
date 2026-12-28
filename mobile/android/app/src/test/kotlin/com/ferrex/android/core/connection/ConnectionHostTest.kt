@@ -105,7 +105,17 @@ class ConnectionHostTest {
         host = ConnectionTestHost(fake, signedIn = true).startReady()
         val access = checkNotNull(ContentAccessAuthority.state.value.snapshot)
         assertEquals(false, access.storySupported)
+        assertEquals(false, access.storyTools)
         assertEquals(access.cacheKey, access.copy(storySupported = true).cacheKey)
+        assertEquals(listOf("/api/v1/setup/status", "/api/v1/users/me", "/api/v1/users/me/content-access"), fake.paths())
+    }
+
+    @Test fun toolsRequireTheExplicitAccessHeaderWithoutAnExtraProbeOrCacheChange() {
+        val fake = fake().apply { storyTools = true }
+        host = ConnectionTestHost(fake, signedIn = true).startReady()
+        val access = checkNotNull(ContentAccessAuthority.state.value.snapshot)
+        assertEquals(true, access.storyTools)
+        assertEquals(access.cacheKey, access.copy(storyTools = false).cacheKey)
         assertEquals(listOf("/api/v1/setup/status", "/api/v1/users/me", "/api/v1/users/me/content-access"), fake.paths())
     }
 
@@ -115,6 +125,7 @@ class ConnectionHostTest {
         host.startReady()
         assertEquals(listOf("/api/v1/setup/status", "/api/v1/users/me", "/api/v1/users/me/content-access"), fake.paths())
         assertEquals(true, ContentAccessAuthority.state.value.snapshot?.storySupported)
+        assertEquals(false, ContentAccessAuthority.state.value.snapshot?.storyTools)
         val verify = fake.arrivals.last().headers
         assertEquals("2", verify["X-Ferrex-Content-Lease"])
         assertTrue(verify["X-Ferrex-Verification-Nonce"]!!.matches(Regex("[0-9a-f]{32}")))

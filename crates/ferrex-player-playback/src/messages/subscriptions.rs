@@ -256,7 +256,11 @@ fn handle_player_key_press(
                 && !modifiers.alt()
                 && !modifiers.logo() =>
         {
-            Some(PlayerMessage::Story(crate::story::Action::Open))
+            Some(PlayerMessage::Story(if modifiers.shift() {
+                crate::story::Action::Exchange
+            } else {
+                crate::story::Action::Open
+            }))
         }
         Key::Character(c) if c.as_str() == "f" || c.as_str() == "F" => {
             Some(PlayerMessage::ToggleFullscreen)
@@ -367,6 +371,10 @@ mod tests {
         assert!(matches!(
             press(Modifiers::default()),
             Some(PlayerMessage::Story(crate::story::Action::Open))
+        ));
+        assert!(matches!(
+            press(Modifiers::SHIFT),
+            Some(PlayerMessage::Story(crate::story::Action::Exchange))
         ));
         for modifiers in [Modifiers::CTRL, Modifiers::ALT, Modifiers::LOGO] {
             assert!(press(modifiers).is_none());

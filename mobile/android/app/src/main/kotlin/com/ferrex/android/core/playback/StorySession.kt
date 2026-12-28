@@ -74,6 +74,9 @@ internal class StorySession(
     private val playerNotice: (String) -> Unit = {},
 ) : Player.Listener {
     private val intervals = StoryIntervals()
+    private val exchangeRun = ExchangeRun()
+    private var marker: Job? = null
+    private var pendingMark: Long? = null
     private var source by mutableStateOf<StorySource?>(null)
     private var report: Job? = null
     private var sending: List<StoryInterval> = emptyList()
@@ -85,7 +88,9 @@ internal class StorySession(
     private var stopped = false
     private var nextFlush = 0L
     private var priorIntent = 0L
-    private class Pause(val at: Long, val intent: Long, var resume: Boolean, val room: StoryRoom?) {
+    private class Pause(
+        val at: Long, val intent: Long, var resume: Boolean, val room: StoryRoom?, val exchange: Boolean,
+    ) {
         var catchUpAfterConsent = false
     }
     private var pause by mutableStateOf<Pause?>(null)
@@ -104,6 +109,11 @@ internal class StorySession(
     var available by mutableStateOf(false)
         private set
     val open get() = pause != null
+    val exchanging get() = pause?.exchange == true
+    var retryableExchange by mutableStateOf(false)
+        private set
+    var exchangeAvailable by mutableStateOf(false)
+        private set
     val enabled get() = source?.enabled == true
     val sharing get() = pause?.room != null || shared()
     val sourceChanged get() = sourcePin.retired
@@ -149,6 +159,7 @@ internal class StorySession(
     var document by mutableStateOf<StoryDocument?>(null)
         private set
     val pausedAt get() = pause?.at ?: 0L
+    val canRewind get() = pausedAt > 0 && parent.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
     private val managing get() = canManage && enabled && !unverified && !confirming
     val canAppendReplay get() = managing && authoring && draft.start == null && cuts == null &&
         recent?.fresh(clock()) == true
@@ -200,7 +211,7 @@ internal class StorySession(
         }
         if (current != null && here(current)) return
         forgetMoment()
-        if (!pauseSupported || !available || busy || !eligible() || parent.playWhenReady ||
+        if (exchanging || !pauseSupported || !available || busy || !eligible() || parent.playWhenReady ||
             !open && (hiddenOnPause || suggestionShown) || reader != null || edits != null || authoring || confirming
         ) return
         if (!enabled && (!canManage || invitationShown || open)) return
@@ -362,6 +373,11 @@ internal class StorySession(
     private fun stillOpen(token: Pause) = frozen(token) && (document != null || eligible())
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_PLAYER_ERROR, Player.EVENT_TRACKS_CHANGED)) {
+            exchangeRun.clear()
+            if (exchanging) dismiss(false)
+        }
         if (checkingEntry && (player.playWhenReady || shared() || events.containsAny(
                 Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYER_ERROR))) {
             checkingEntry = false
@@ -421,11 +437,11 @@ internal class StorySession(
         sourcePin.entry = null
         if (source?.canManage != true && !enabled) {
             if (requested) entryUnavailable()
-            return
+            if (!initial.tools) return
         }
         nextFlush = clock() + 15_000
         priorIntent = mutation()
-        if (requested) {
+        if (requested && (canManage || enabled)) {
             available = true
             show()
             pause?.let(::beginCatchUp)
@@ -442,6 +458,9 @@ internal class StorySession(
             // while the transport is running. It cannot open a private reel.
             val record = ordinary && !open && enabled && !unverified && !sourceChanged
             val now = clock()
+            exchangeAvailable = ordinary && source?.tools == true && !sourceChanged && !sharing && !unverified
+            if (!exchangeAvailable || !rendered()) exchangeRun.clear()
+            else if (!open) exchangeRun.sample(parent.currentPosition, now, parent.playbackParameters.speed)
             if (sourceChanged || recent?.fresh(now) == false) recent = null
             if (record && rendered() && parent.isPlaying) {
                 intervals.observe(parent.currentPosition, now, parent.playbackParameters.speed)
@@ -498,8 +517,76 @@ internal class StorySession(
         }
     }
 
-    fun show() {
-        if (!available || open || !eligible() || source == null || sourceChanged) return
+    /** The caller is the local screen adapter, never a timer, service or
+     * receiver. A delivered setter alone is insufficient. Take a snapshot
+     * before the effect and require an observed change on that same screen. */
+    fun beforeScreenInput(control: PlaybackControl): (() -> Unit)? {
+        if (control !is PlaybackControl.Seek && control != PlaybackControl.SeekBack && control != PlaybackControl.SeekForward &&
+            control !is PlaybackControl.Volume && control !is PlaybackControl.Muted && control !is PlaybackControl.Tracks) return null
+        val selected = source?.takeIf { it.tools && it.enabled } ?: return null
+        if (!mayMark(selected) || !eligible() || !rendered() || !parent.isPlaying) return null
+        val before = parent.currentPosition
+        val changed: () -> Boolean = when (control) {
+            is PlaybackControl.Seek -> ({
+                kotlin.math.abs(parent.currentPosition - control.positionMs) <= 250 &&
+                    kotlin.math.abs(control.positionMs - before) > 250
+            })
+            PlaybackControl.SeekBack -> ({ parent.currentPosition < before - 250 })
+            PlaybackControl.SeekForward -> ({ parent.currentPosition > before + 250 })
+            is PlaybackControl.Volume, is PlaybackControl.Muted -> parent.volume.let { prior ->
+                { parent.volume != prior }
+            }
+            is PlaybackControl.Tracks -> parent.trackSelectionParameters.let { prior ->
+                { parent.trackSelectionParameters != prior }
+            }
+            else -> return null
+        }
+        return {
+            if (mayMark(selected) && parent.playWhenReady && changed()) {
+                // A forward seek does not establish familiarity with what
+                // was skipped. A backward one may move our anchor earlier.
+                val at = minOf(before, parent.currentPosition)
+                if (at in 0 until parent.duration) saveMark(selected, at)
+            }
+        }
+    }
+
+    private fun mayMark(selected: StorySource) = !stopped && !sharing && !open && !unverified && !sourceChanged &&
+        source === selected && connection.current() && admitted()
+
+    private fun saveMark(selected: StorySource, at: Long) {
+        pendingMark = at
+        if (marker?.isActive == true) return
+        marker = scope.launch {
+            // Coalesce bursts of taps and send in order. No queue survives
+            // the foreground visit, and an unavailable hint never stalls Play.
+            while (pendingMark != null) {
+                delay(400)
+                val position = pendingMark ?: break
+                pendingMark = null
+                if (!mayMark(selected)) break
+                try {
+                    connection.markInput(selected, position)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { /* Optional hint. */ }
+            }
+        }
+    }
+
+    private fun clearMark() {
+        marker?.cancel()
+        marker = null
+        pendingMark = null
+    }
+
+    fun show() = park(exchange = false)
+
+    private fun park(exchange: Boolean) {
+        if (open || !eligible() || source == null || sourceChanged) return
+        if (exchange) {
+            if (!exchangeAvailable || shared() || unverified || source?.tools != true) return
+        } else if (!available) return
         val room = if (shared()) pausedRoom() ?: return else null
         // Sample the actual final frame before pausing. This can finish a
         // trigger between polling ticks, but never fills in a seek gap.
@@ -510,13 +597,66 @@ internal class StorySession(
         val resume = room == null && parent.playWhenReady
         if (resume) parent.pause()
         if (!eligible() || parent.playWhenReady) return
-        pause = Pause(parent.currentPosition, mutation(), resume, room)
+        pause = Pause(parent.currentPosition, mutation(), resume, room, exchange)
+        if (exchange) {
+            forgetMoment()
+            return
+        }
         // An open menu supersedes any cue at this clock, including
         // a lookup which completes as the user closes the menu.
         moment?.dismissed = true
         if (!enabled) invitationShown = true
         authoring = managing && draft.start != null
         refreshMoment()
+    }
+
+    /** One private replay of what was just on this screen. No opt-in, no
+     * lookup in earlier episodes and no ability to append it to an edit. */
+    fun exchange() {
+        if (open || !exchangeAvailable) return
+        val selected = source ?: return
+        park(exchange = true)
+        if (!exchanging) return
+        retryExchange(selected)
+    }
+
+    fun retryExchange() {
+        val selected = source ?: return
+        if (exchanging && retryableExchange && !busy && reader == null && !unverified && !sourceChanged) retryExchange(selected)
+    }
+
+    private fun retryExchange(selected: StorySource) {
+        retryableExchange = false
+        val at = pause?.at ?: return
+        if (rendered()) exchangeRun.sample(at, clock(), parent.playbackParameters.speed) else exchangeRun.clear()
+        val from = exchangeRun.start(at)
+        if (from == null) {
+            message = "Play through a line without skipping, then try again."
+            return
+        }
+        run { token ->
+            val sound = selectedLanguage(C.TRACK_TYPE_AUDIO)
+            val reply = connection.exchange(selected, from, token.at,
+                selectedLanguage(C.TRACK_TYPE_TEXT) ?: sound, sound)
+            if (!holds(token) || sourceChanged || unverified || source !== selected) return@run
+            val reel = reply.reel
+            if (reel == null) message = reply.emptyExchange()
+            else {
+                val replay = connection.open(reel)
+                provisional = replay
+                reader = replay
+            }
+        }
+    }
+
+    /** This is the ordinary seek action. It is never automatic on a miss. */
+    fun rewindInstead() {
+        val token = pause ?: return
+        if (!token.exchange || busy || reader != null || !holds(token) || !canRewind) return
+        dismiss(false)
+        exchangeRun.clear()
+        parent.seekTo((token.at - 10_000).coerceAtLeast(0))
+        if (token.resume && admitted() && connection.current() && !shared()) parent.play()
     }
 
     fun changeQuery(text: String) {
@@ -534,6 +674,15 @@ internal class StorySession(
     fun attachDecoder(replay: StoryReader, player: Player) {
         if (reader !== replay || player === parent) return
         child = Child(replay, player)
+    }
+
+    /** Install the exchange decoder only once Media3 has actually selected
+     * its text track. A headset Play during preparation cannot outrun CC. */
+    fun startCaptioned(replay: StoryReader, player: Player): Boolean {
+        if (!exchanging || reader !== replay || player === parent ||
+            player.currentTracks.groups.none { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) return false
+        attachDecoder(replay, player)
+        return mediaControl(PlaybackControl.SetPlaying(true))
     }
 
     fun detachDecoder(replay: StoryReader) {
@@ -556,7 +705,7 @@ internal class StorySession(
     }
 
     fun seekScene(next: Boolean): Boolean {
-        if (playback != null) return false
+        if (playback != null || exchanging) return false
         val active = localDecoder() ?: return false
         val player = active.player
         if (player.playbackState != Player.STATE_READY) return false
@@ -567,6 +716,10 @@ internal class StorySession(
 
     fun mediaControl(control: PlaybackControl): Boolean {
         if (control !is PlaybackControl.SetPlaying) return false
+        if (exchanging && child == null) {
+            if (!control.playing) dismiss(false)
+            return true
+        }
         val player = localDecoder()?.player ?: return false
         if (control.playing) player.play() else player.pause()
         return true
@@ -579,7 +732,8 @@ internal class StorySession(
             KeyEvent.KEYCODE_MEDIA_PLAY -> if (pressed) mediaControl(PlaybackControl.SetPlaying(true))
             KeyEvent.KEYCODE_MEDIA_PAUSE -> if (pressed) mediaControl(PlaybackControl.SetPlaying(false))
             KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (pressed) {
-                localDecoder()?.player?.let { if (it.playWhenReady) it.pause() else it.play() }
+                if (exchanging && child == null) dismiss(false)
+                else localDecoder()?.player?.let { if (it.playWhenReady) it.pause() else it.play() }
             }
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (pressed) seekScene(false)
             KeyEvent.KEYCODE_MEDIA_NEXT -> if (pressed) seekScene(true)
@@ -678,6 +832,9 @@ internal class StorySession(
 
     /** Background, PiP or a lost screen never implies permission to resume. */
     fun interrupt() {
+        clearMark()
+        exchangeAvailable = false
+        exchangeRun.clear()
         available = false
         checkingEntry = false
         sourcePin.entry = null
@@ -720,8 +877,14 @@ internal class StorySession(
             } catch (problem: StoryDocumentProblem) {
                 if (holds(token)) message = problem.notice
             } catch (_: Exception) {
-                if (holds(token)) message = if (sharing) "The shared replay is unavailable."
-                    else "Story could not finish this request."
+                if (holds(token)) message = when {
+                    token.exchange -> {
+                        retryableExchange = true
+                        "Couldn’t load the exchange. Try again or use rewind."
+                    }
+                    sharing -> "The shared replay is unavailable."
+                    else -> "Story could not finish this request."
+                }
             } finally {
                 if (pause === token) {
                     busy = false
@@ -744,6 +907,7 @@ internal class StorySession(
             clearExtra()
             recent = null
             draft = StoryDraft()
+            clearMark()
             report?.cancel()
             sending = emptyList()
             intervals.clear()
@@ -1231,7 +1395,10 @@ internal class StorySession(
             else dismiss(false)
             return
         }
-        if (failed) message = "This replay is no longer available."
+        if (failed && exchanging) {
+            retryableExchange = true
+            message = "Couldn’t play the exchange with captions."
+        } else if (failed) message = "This replay is no longer available."
         else if (more == null) dismiss(true)
     }
 }

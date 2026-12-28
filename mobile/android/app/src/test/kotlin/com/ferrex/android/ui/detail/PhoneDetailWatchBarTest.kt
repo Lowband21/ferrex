@@ -36,6 +36,7 @@ class PhoneDetailWatchBarTest {
     private var saves = 0
     private var connections: (() -> Unit)? = null
     private var offerStory = false
+    private var places: StoryPlaceHost? = null
     private var fresh = false
     private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val played = mutableListOf<PlaybackRouteContract>()
@@ -102,6 +103,31 @@ class PhoneDetailWatchBarTest {
         }
     }
 
+    @Test(timeout = 120_000) fun findMyPlaceOnlyReadsOnTapAndAFailedReadLeavesResumeAlone() {
+        val page = sample.movie()
+        val movie = page.copy(detail = page.detail.copy(fileId = "10000000-0000-4000-8000-000000000001"))
+        visit(movie) { assertNull(says("phone-detail-find-place")) }
+        var reads = 0
+        places = StoryPlaceHost("visit", null, { reads++; null }, { true }, { route, _ -> played += route })
+        offerStory = true
+        visit(movie) {
+            assertEquals(0, reads)
+            assertStarts("Resume · 42:00", says("phone-detail-playback"))
+            assertStarts("Catch me up", says("phone-detail-catch-up"))
+            assertEquals("Find my place", says("phone-detail-find-place"))
+            assertFalse(cut("phone-detail-find-place"))
+            tap("phone-detail-find-place")
+            assertEquals("Try again", says("place:primary"))
+            assertTrue(visible("Preview unavailable"))
+            tap("place:cancel")
+            assertEquals(1, reads)
+            assertStarts("Resume · 42:00", says("phone-detail-playback"))
+            assertTrue(played.isEmpty())
+            assertTrue(catchUp.isEmpty())
+            assertTrue(marked.isEmpty())
+        }
+    }
+
     @Test(timeout = 120_000) fun catchUpIsSeparateFromPlayAndUsesTheDisplayedResumeContract() {
         offerStory = true
         var visits = 0
@@ -142,6 +168,7 @@ class PhoneDetailWatchBarTest {
                 onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
                 onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { played += it },
                 onCatchUp = if (offerStory) ({ catchUp += it }) else null,
+                placeHost = places,
                 onSave = if (result is DetailLoadResult.Episode) null else ({ saves++; Unit }), callerLabel = "library",
                 onConnections = connections,
             )

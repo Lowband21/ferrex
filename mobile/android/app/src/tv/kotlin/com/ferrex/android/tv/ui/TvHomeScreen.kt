@@ -978,11 +978,32 @@ internal fun TvHomeScreen(
         }
     }
 
-    fun soloStory() = ordinaryPlayback != null && playbackSession != null &&
+    fun soloStory() = indexAuthority.snapshot?.storySupported == true &&
+        ordinaryPlayback != null && playbackSession != null &&
         !playbackSession.host.remoteControlSelected && !playbackSession.host.sharedPlayback() &&
         watchParty?.active != true
 
-    fun launchPlayback(contract: PlaybackRouteContract, catchUp: Boolean = false) {
+    fun playReadiness() = PlaybackLaunchPolicy.readiness(
+        networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
+        networkActionMessage = detailConnectionUi.networkActionMessage,
+        ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
+        streamUrlFactoryReady = playbackStreamUrlFactory != null,
+        streamingHttpClientReady = streamingHttpClient != null,
+    )
+
+    val titleFrame = nav.view.top.id
+    val placeReturns = remember(scope, state.sessionKey, playbackSession, titleFrame) {
+        com.ferrex.android.ui.player.StoryReturnSlot()
+    }
+    val placeReturn = placeReturns.present(playbackSession, ordinaryPlayback, playIntent, ::currentPlayAuthority, ::playReadiness) {
+        nav.view.top.id == titleFrame && nav.playback != null &&
+            nav.installedLayer == nav.playback && soloStory() &&
+            connections?.visible != true && com.ferrex.android.core.contentaccess.ContentAccessAuthority.snapshot(scope)?.storyTools == true
+    }
+
+    fun launchPlayback(contract: PlaybackRouteContract, catchUp: Boolean = false, recovered: Boolean = false,
+        prior: com.ferrex.android.core.detail.StoryReturnPoint? = null) {
+        val localStory = catchUp || recovered
         val detailCaller = childScreen as? TvHomeChild.Detail
         if (detailCaller != null && detailCaller.route.libraryId == null &&
             com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(contract.sourceDetailRoute)?.libraryId != null) {
@@ -1003,19 +1024,13 @@ internal fun TvHomeScreen(
         playIntent.activate(
             route = contract,
             authority = currentPlayAuthority(),
-            readiness = PlaybackLaunchPolicy.readiness(
-                networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
-                networkActionMessage = detailConnectionUi.networkActionMessage,
-                ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
-                streamUrlFactoryReady = playbackStreamUrlFactory != null,
-                streamingHttpClientReady = streamingHttpClient != null,
-            ),
+            readiness = playReadiness(),
             current = pressed,
             launch = { resolved ->
                 playbackNotice = null
-                if (catchUp && (!soloStory() || playbackSession?.host?.storyConnection?.invoke(resolved) == null)) {
-                    playbackNotice = "Catch up with Story during solo playback on this device."
-                } else if (!catchUp && watchParty?.offerMedia(resolved) == true) {
+                if (localStory && (!soloStory() || playbackSession?.host?.storyConnection?.invoke(resolved) == null)) {
+                    playbackNotice = if (recovered) "Find your place during solo playback on this device." else "Catch up with Story during solo playback on this device."
+                } else if (!localStory && watchParty?.offerMedia(resolved) == true) {
                     // Installing the party output owns the eventual navigation.
                     Unit
                 } else if (ordinaryPlayback == null) {
@@ -1032,10 +1047,15 @@ internal fun TvHomeScreen(
                     }
                 } else {
                     val current = { pressedSurface() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
-                        (!catchUp || soloStory()) }
+                        (!localStory || soloStory()) }
                     if (!ordinaryPlayback.request(resolved,
                             startPaused = catchUp,
-                            installed = { if (catchUp && it == resolved) playbackSession?.host?.armStoryEntry(it) },
+                            installed = {
+                                if (catchUp && it == resolved) playbackSession?.host?.armStoryEntry(it)
+                                if (recovered && it == resolved && prior != null && playbackSession != null) {
+                                    placeReturns.install(playbackSession.launchId, it, prior)
+                                }
+                            },
                             caller = when (nav.destination) {
                                 com.ferrex.android.core.browse.PhoneShellDestination.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
                                 com.ferrex.android.core.browse.PhoneShellDestination.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
@@ -1074,6 +1094,7 @@ internal fun TvHomeScreen(
     }
     val showingPlayback = TvHomePlaybackHost(
             playbackContract = activePlaybackContract,
+            placeReturn = placeReturn,
             playbackSession = playbackSession,
             playbackTicketTransport = playbackTicketTransport,
             playbackStreamUrlFactory = playbackStreamUrlFactory,
@@ -1688,6 +1709,19 @@ internal fun TvHomeScreen(
             } },
             onPlaybackContract = { launchPlayback(it) },
             onCatchUp = if (soloStory()) ({ launchPlayback(it, catchUp = true) }) else null,
+            placeHost = if (soloStory() && indexAuthority.snapshot?.storyTools == true && detailConnectionUi.networkActionsEnabled) {
+                com.ferrex.android.ui.detail.StoryPlaceHost(
+                    identity = Triple(scope, state.sessionKey, watchDetailVisit),
+                    progress = playbackResumeProgressProvider,
+                    connection = { playbackSession?.host?.storyConnection?.invoke(it) },
+                    current = {
+                        nav.isCurrent(watchDetailVisit) && playbackSession?.activeRoute == null &&
+                            connections?.visible != true && soloStory() &&
+                            com.ferrex.android.core.contentaccess.ContentAccessAuthority.snapshot(scope)?.storyTools == true
+                    },
+                    play = { route, prior -> launchPlayback(route, recovered = true, prior = prior) },
+                )
+            } else null,
             onOpenDetail = { openDetail(it) },
             onOpenDiagnostics = onOpenDiagnostics,
         )

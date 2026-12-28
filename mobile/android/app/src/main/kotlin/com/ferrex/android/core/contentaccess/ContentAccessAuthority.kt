@@ -19,6 +19,7 @@ data class ContentAccessSnapshot(
     @SerialName("expires_at") val expiresAt: String,
     /** Server UI hint for this login. It never grants access or changes a cache key. */
     @Transient val storySupported: Boolean = true,
+    @Transient val storyTools: Boolean = false,
 ) {
     val cacheKey: String get() = "$serverId:$policyRevision:$corpusRevision:${permittedLibraryIds.sorted().joinToString(",")}"
 }

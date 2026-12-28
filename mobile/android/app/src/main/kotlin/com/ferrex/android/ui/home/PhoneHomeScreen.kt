@@ -971,8 +971,28 @@ internal fun PhoneHomeScreen(
         !playbackSession.host.remoteControlSelected && !playbackSession.host.sharedPlayback() &&
         connectedPlayback?.remote?.party?.active != true && companionRoot.playbackDestinationCurrent()
 
+    fun playReadiness() = PlaybackLaunchPolicy.readiness(
+        networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
+        networkActionMessage = detailConnectionUi.networkActionMessage,
+        ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
+        streamUrlFactoryReady = playbackStreamUrlFactory != null,
+        streamingHttpClientReady = streamingHttpClient != null,
+    )
+
+    val titleFrame = routes.navigation.view.top.id
+    val placeReturns = remember(scope, state.sessionKey, playbackSession, titleFrame) {
+        com.ferrex.android.ui.player.StoryReturnSlot()
+    }
+    val placeReturn = placeReturns.present(playbackSession, ordinaryPlayback, playIntent, ::currentPlayAuthority, ::playReadiness) {
+        routes.navigation.view.top.id == titleFrame && routes.navigation.playback != null &&
+            routes.navigation.installedLayer == routes.navigation.playback && shell?.isAdmitted() != false && soloStory() &&
+            connections?.visible != true && com.ferrex.android.core.contentaccess.ContentAccessAuthority.snapshot(scope)?.storyTools == true
+    }
+
     fun launchPlayback(contract: PlaybackRouteContract,
-        entered: com.ferrex.android.navigation.PhoneDetailPlayEntry? = null, catchUp: Boolean = false) {
+        entered: com.ferrex.android.navigation.PhoneDetailPlayEntry? = null, catchUp: Boolean = false, recovered: Boolean = false,
+        prior: com.ferrex.android.core.detail.StoryReturnPoint? = null) {
+        val localStory = catchUp || recovered
         if (entered != null && !entered.current(routes)) return
         // The surface where Play was pressed, captured at the press (S6, D15): a progress read
         // reports Back to Rust once it is no longer current, and the launch keeps it as caller.
@@ -983,22 +1003,16 @@ internal fun PhoneHomeScreen(
         playIntent.activate(
             route = contract,
             authority = currentPlayAuthority(),
-            readiness = PlaybackLaunchPolicy.readiness(
-                networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
-                networkActionMessage = detailConnectionUi.networkActionMessage,
-                ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
-                streamUrlFactoryReady = playbackStreamUrlFactory != null,
-                streamingHttpClientReady = streamingHttpClient != null,
-            ),
+            readiness = playReadiness(),
             current = pressed,
             launch = { route ->
                 playbackNotice = null
                 playbackNoticeVisit = null
                 if (!companionRoot.playbackDestinationCurrent()) {
                     showPlaybackFailure("Playback destination changed")
-                } else if (catchUp && (!soloStory() || playbackSession?.host?.storyConnection?.invoke(route) == null)) {
-                    showPlaybackFailure("Catch up with Story during solo playback on this device.")
-                } else if (!catchUp && connectedPlayback?.remote?.party?.offerMedia(route) == true) {
+                } else if (localStory && (!soloStory() || playbackSession?.host?.storyConnection?.invoke(route) == null)) {
+                    showPlaybackFailure(if (recovered) "Find your place during solo playback on this device." else "Catch up with Story during solo playback on this device.")
+                } else if (!localStory && connectedPlayback?.remote?.party?.offerMedia(route) == true) {
                     // The caller stays in the browser until the server starts the scene.
                     Unit
                 } else if (ordinaryPlayback == null) {
@@ -1007,10 +1021,15 @@ internal fun PhoneHomeScreen(
                     fun authorized() = companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
                     val current = { connections?.visible != true && routes.isCurrent(pressedCaller) &&
-                        entered?.current(routes) != false && authorized() && (!catchUp || soloStory()) }
+                        entered?.current(routes) != false && authorized() && (!localStory || soloStory()) }
                     if (!ordinaryPlayback.request(route,
                             startPaused = catchUp,
-                            installed = { if (catchUp && it == route) playbackSession?.host?.armStoryEntry(it) },
+                            installed = {
+                                if (catchUp && it == route) playbackSession?.host?.armStoryEntry(it)
+                                if (recovered && it == route && prior != null && playbackSession != null) {
+                                    placeReturns.install(playbackSession.launchId, it, prior)
+                                }
+                            },
                             caller = when (routes.selectedDestination) {
                                 PhoneShellDestination.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
                                 PhoneShellDestination.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
@@ -1549,6 +1568,7 @@ internal fun PhoneHomeScreen(
         ) {
             PlayerScreen(
                 session = playbackSession,
+                placeReturn = placeReturn,
                 onBack = { handleExplicitBack() },
                 onChangeServer = {
                     routes.stopPlayback()
@@ -1634,6 +1654,19 @@ internal fun PhoneHomeScreen(
                 } },
                 onPlaybackContract = { launchPlayback(it) },
                 onCatchUp = if (soloStory()) ({ launchPlayback(it, catchUp = true) }) else null,
+                placeHost = if (soloStory() && indexAuthority.snapshot?.storyTools == true && detailConnectionUi.networkActionsEnabled) {
+                    com.ferrex.android.ui.detail.StoryPlaceHost(
+                        identity = Triple(scope, state.sessionKey, watchDetailVisit),
+                        progress = playbackResumeProgressProvider,
+                        connection = { playbackSession?.host?.storyConnection?.invoke(it) },
+                        current = {
+                            routes.isCurrent(watchDetailVisit) && shell?.isAdmitted() != false && routes.activePlaybackContract == null &&
+                                connections?.visible != true && soloStory() &&
+                                com.ferrex.android.core.contentaccess.ContentAccessAuthority.snapshot(scope)?.storyTools == true
+                        },
+                        play = { route, prior -> launchPlayback(route, recovered = true, prior = prior) },
+                    )
+                } else null,
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { routes.openDetail(it) },

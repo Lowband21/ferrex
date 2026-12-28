@@ -1,6 +1,49 @@
 import Foundation
 import FerrexFoundation
 
+/// A volatile clock for the current file. A pause freezes the last complete
+/// run for the button. A seek or a resumed decoder starts a new run. This
+/// clock is never uploaded as coverage, including when history is off.
+struct StoryExchangeClock {
+    private var start: UInt64?
+    private var last: StoryEvidence.Point?
+    private var interrupted = false
+    private(set) var activePosition: UInt64?
+
+    mutating func observe(_ observation: NativeMediaSession.Observation?) {
+        activePosition = nil
+        guard let value = observation, value.playing, (0.5...2).contains(value.rate),
+              value.durationUS.map({ value.positionUS <= $0 }) ?? true else {
+            interrupted = true
+            return
+        }
+        sample(.init(positionUS: value.positionUS, clockUS: value.observedAtContinuousUS, rate: value.rate))
+        if value.durationUS.map({ value.positionUS < $0 }) ?? true { activePosition = position }
+    }
+
+    mutating func sample(_ point: StoryEvidence.Point) {
+        let previous = last
+        if let previous, !interrupted, point.positionUS == previous.positionUS, point.rate == previous.rate,
+           point.clockUS >= previous.clockUS, point.clockUS - previous.clockUS < 500_000 { return }
+        if interrupted || previous.map({ point.follows($0) }) != true {
+            start = point.positionUS / 1_000 + (point.positionUS.isMultiple(of: 1_000) ? 0 : 1)
+        }
+        interrupted = false
+        last = point
+    }
+
+    var position: UInt64? { last.map { $0.positionUS / 1_000 } }
+    var ready: Bool { position.flatMap { window(at: $0) } != nil }
+
+    func window(at held: UInt64) -> Range<UInt64>? {
+        // Pausing can publish one final, stationary sample. Never extend
+        // the end of the window beyond the last moving sample.
+        guard let start, let position, held >= position, held - position <= 750,
+              position >= start + 1_000 else { return nil }
+        return max(start, position - min(position, 30_000))..<position
+    }
+}
+
 /// Two actual decoder positions bound each interval. Never infer the prefix
 /// of a resumed item or count the destination of a seek as time played.
 struct StoryEvidence {

@@ -11,6 +11,12 @@ pub mod v1 {
         pub const SETTINGS: &str = v1_path!("/story/settings");
         pub const COVERAGE: &str = v1_path!("/story/coverage");
         pub const CONTEXT: &str = v1_path!("/story/context");
+        pub const EXCHANGE: &str = v1_path!("/story/exchange");
+        pub const PLACES: &str = v1_path!("/story/places");
+        pub const STILL: &str = v1_path!("/story/still");
+        pub const RECOVER: &str = v1_path!("/story/recover");
+        pub const ANCHOR: &str = v1_path!("/story/anchor");
+        pub const READ_ANCHOR: &str = v1_path!("/story/anchor/{file_id}");
         pub const PREVIEW: &str = v1_path!("/story/preview");
         pub const THREADS: &str = v1_path!("/story/threads");
         pub const REEL: &str = v1_path!("/story/reels/{id}");

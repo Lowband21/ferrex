@@ -866,9 +866,18 @@ internal class PlaybackSessionHost(
         fun ready() = currentSource() && accepts(session.id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
             (!session.terminalReported || session.context is ChannelExecutionContext || session.dependencies.preparationSource == null)
         return FencedPlaybackPlayer(actual, ::ready, canPause = { ready() || currentSource() && reconnects(session) },
-            dispatch = { control -> dispatchControl(control, stillCurrent = {
-            currentSource() && (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump || accepts(session.id))
-        }) }, replay = { if (currentSource()) requestReplay(session.id, actual) else false },
+            dispatch = { control ->
+                val screen = storyScreen
+                var onApplied: (() -> Unit)? = null
+                dispatchControl(control, stillCurrent = {
+                    currentSource() && (control == PlaybackControl.Previous || control == PlaybackControl.Next ||
+                        control is PlaybackControl.QueueJump || accepts(session.id))
+                }, beforeEffect = {
+                    if (screen === storyScreen) onApplied = screen?.beforeScreenInput(control)
+                }, completed = { result ->
+                    if (result == PlaybackControlResult.Applied && currentSource() && screen === storyScreen) onApplied?.invoke()
+                })
+            }, replay = { if (currentSource()) requestReplay(session.id, actual) else false },
             channelControls = ::screenChannelControls,
             queueEnabled = { screenChannelControls()?.allows(it) ?: (queueBinding?.canSubmit(it) == true) },
             queueCurrent = { currentSource() && queueStartCurrent(session) })

@@ -5,7 +5,7 @@ section! {
 
     STORY: bool = "experimental.story" {
         "Story (Experimental)",
-        "Offers pause reminders, recaps and saved edits. Each viewer chooses whether Story remembers what they watch. Switching it off here blocks access and recording without deleting their data.",
+        "Offers captioned replay and Find my place. Viewers can opt into personal history for reminders, recovery points and saved edits. Turning this off blocks access and recording without deleting their data.",
         Kind::Switch,
         Fallback::Switch(false),
         applies: Applies::AtOnce,

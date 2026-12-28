@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import FerrexPresentationCore
 import FerrexPresentationFfi
@@ -214,6 +215,71 @@ final class DetailPageModel {
               let target = shown.targets[subject] else { return false }
         let available = await services.playback.storyAvailable(for: target.subject.file.id)
         return available && !Task.isCancelled && catchUp?.shown == shown
+    }
+
+    /// One capability read for both controls, including a series the
+    /// current viewer has never played here.
+    var storyActions: DetailShownActions? {
+        guard freshness == .fresh, watch.availability == .ready, !watch.pending,
+              item.kind == .movie || item.kind == .episode || item.kind == .series,
+              let primary = actions.layout.primary, case .play(let subject, _, false) = primary.effect,
+              let target = actions.targets[subject], DetailKey.canonical(target.subject.file.id) != nil else { return nil }
+        if case .recorded(let row) = target.progress, row.pendingMutation { return nil }
+        if primary.kind == .resume {
+            guard case .recorded(let row) = target.progress, (1_000...604_800_000).contains(row.positionMs)
+            else { return nil }
+        }
+        return actions
+    }
+
+    func detailStory(in shown: DetailShownActions) async -> DetailStoryAccess? {
+        guard storyActions == shown, let primary = shown.layout.primary,
+              case .play(let subject, _, false) = primary.effect, let target = shown.targets[subject] else { return nil }
+        let access = await services.playback.detailStory(for: target.subject.file.id)
+        guard !Task.isCancelled, storyActions == shown else { return nil }
+        return access
+    }
+
+    var placeBlocker: String? {
+        if let reason = actions.layout.primary?.disabledReason ?? launchBlocked { return reason }
+        if services.playback.catchUpBlocker != nil { return "Close the current player or leave the party to find your place." }
+        return nil
+    }
+
+    func findMyPlace(in shown: DetailShownActions, access: PlaceAccess) -> PlaceFinder? {
+        guard placeBlocker == nil, storyActions == shown, let record,
+              let primary = shown.layout.primary, primary.isEnabled, case .play(let subject, _, false) = primary.effect,
+              let target = shown.targets[subject], access.source.tools == true,
+              UUID(uuidString: target.subject.file.id) == access.source.file_id,
+              (try? access.connection.requireCurrent()) != nil else { return nil }
+        // A later episode can be marked watched while the next action
+        // still points at the pilot. The badge alone can't establish a
+        // ceiling for the episode tour.
+        let returning = primary.kind == .resume || catchUp != nil
+        guard let search = PlaceSearch(record: record, primary: primary, target: target, returning: returning)
+        else { return nil }
+        let visit = token
+        guard services.navigator.caller == visit else { return nil }
+        return PlaceFinder(search: search, shown: shown, access: access) { [weak self] in
+            guard let self else { return false }
+            return self.services.navigator.caller == visit && self.storyActions == shown &&
+                self.canLaunch && self.placeBlocker == nil
+        }
+    }
+
+    @discardableResult
+    func playFromPlace(_ finder: PlaceFinder) -> Bool {
+        let shown = finder.shown
+        guard let selection = finder.confirmed, finder.current, storyActions == shown, let primary = shown.layout.primary,
+              primary.isEnabled, page.activate(primary.kind, shownAt: shown.revision).contains(primary.effect) else {
+            return false
+        }
+        let chosen = finder.search.entries[selection.entry].target
+        let start: StartRequest = selection.position == 0 ? .fromBeginning : .at(seconds: Double(selection.position) / 1_000)
+        services.playback.play(DetailPlayRequest(target: chosen.target, subject: chosen.subject, start: start,
+                                                mpv: false, caller: token, title: chosen.title,
+                                                originalPlace: finder.originalPlace))
+        return true
     }
 
     func openStory(in shown: DetailShownActions) async {

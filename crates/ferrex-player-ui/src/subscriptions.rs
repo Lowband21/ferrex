@@ -21,7 +21,10 @@ pub fn subscription_with_controller(
     ))]
     profiling::scope!("Application::Subscription::Total");
 
+    let finding =
+        crate::domains::ui::playback_ui::ordinary::finder::active(state);
     let subscriptions = vec![
+        crate::domains::ui::playback_ui::ordinary::finder::subscription(state),
         crate::domains::ui::catalog::subscription(state),
         crate::domains::player::story::subscription(state),
         crate::remote::subscription(state),
@@ -44,7 +47,7 @@ pub fn subscription_with_controller(
         // Search domain subscriptions
         crate::domains::search::messages::subscriptions::subscription(state),
         // UI domain subscriptions
-        crate::domains::ui::messages::subscriptions::subscription(state),
+        crate::domains::ui::messages::subscriptions::subscription_with_keyboard(state,!finding),
         controller_active.then(|| crate::domains::ui::shell_ui::tenfoot::controller_binding(state)).flatten()
             .map(|binding| {
                 crate::common::gamepad_transport::subscription()
@@ -63,7 +66,7 @@ pub fn subscription_with_controller(
             })
             .unwrap_or_else(Subscription::none),
         // Global focus traversal
-        if (state.domains.ui.state.collection_save.visible
+        if finding || (state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(
                 state,
             ))
