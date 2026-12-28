@@ -1,0 +1,38 @@
+---
+import onLight from '../../../design/assets/brand/ferrex.svg?url';
+import onDark from '../../../design/assets/brand/ferrex-dark.svg?url';
+
+const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a class="site-title sl-flex" href={siteTitleHref} aria-label={siteTitle} translate="no">
+  <img class="light:sl-hidden print:hidden" src={onDark} alt="" width="141" height="36" />
+  <img class="dark:sl-hidden print:block" src={onLight} alt="" width="141" height="36" />
+  <span>Docs</span>
+</a>
+
+<style>
+  .site-title {
+    align-items: center;
+    min-width: 0;
+    gap: 0.75rem;
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+  }
+
+  img {
+    min-width: 0;
+    width: auto;
+    height: min(2.25rem, var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
+    object-fit: contain;
+  }
+
+  span {
+    border-inline-start: 1px solid var(--sl-color-gray-5);
+    padding-inline-start: 0.75rem;
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.375;
+    letter-spacing: -0.025em;
+  }
+</style>

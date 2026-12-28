@@ -17,9 +17,8 @@ export default defineConfig({
       title: 'Ferrex Docs',
       description:
         'Install a Ferrex server, connect your players and watch your own films and series.',
-      logo: {
-        src: './src/assets/ferrex-logo.svg',
-        alt: 'Ferrex',
+      components: {
+        SiteTitle: './src/components/SiteTitle.astro',
       },
       favicon: '/favicon.svg',
       social: [
@@ -50,7 +49,7 @@ export default defineConfig({
           tag: 'meta',
           attrs: {
             name: 'theme-color',
-            content: '#111827',
+            content: '#0a171e',
           },
         },
       ],

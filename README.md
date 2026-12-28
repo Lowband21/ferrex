@@ -1,4 +1,4 @@
-<h1>
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/assets/brand/ferrex-dark.svg">
     <img src="design/assets/brand/ferrex.svg" alt="Ferrex" width="282">

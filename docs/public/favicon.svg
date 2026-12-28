@@ -1,11 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="frame" x1="10" y1="12" x2="54" y2="52" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#fb923c" />
-      <stop offset="1" stop-color="#0ea5e9" />
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="#111827" />
-  <rect x="11" y="15" width="42" height="34" rx="9" fill="none" stroke="url(#frame)" stroke-width="5" />
-  <path d="M28 23.5c0-1.7 1.9-2.8 3.4-1.9l15.1 8.9c1.5.9 1.5 3.1 0 4L31.4 43.4c-1.5.9-3.4-.2-3.4-1.9v-18Z" fill="#fff7ed" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#0A171E">
+  <title>Ferrex</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      svg { fill: #F2F2EB; }
+      .play { fill: #DB915F; }
+    }
+  </style>
+  <path d="M2 3.3C2 1.8 3.36 1 5.65 1H15.5L14.6 2.5Q14 3.5 12.5 3.5H7.3Q5 3.5 5 5.1Z
+    M2 15V9L5.33 7H11.5L10.6 8.5Q10 9.5 8.5 9.5H6Q5 9.5 5 10.5V12.5Q5 15 2.5 15Z"/>
+  <path class="play" fill="#B65F32" d="M2 4.45L4.83 6.15L2 7.85Z"/>
 </svg>
