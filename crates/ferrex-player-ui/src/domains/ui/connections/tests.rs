@@ -606,6 +606,55 @@ fn cinema() -> ConnectionResponse {
     page
 }
 
+fn scoped_cinema() -> ConnectionResponse {
+    let mut page = cinema();
+    let block = |scope: &str, label: &str, value: &str| ConnectionEvidence {
+        scope: scope.into(),
+        facts: vec![ConnectionFact {
+            label: label.into(),
+            value: value.into(),
+        }],
+    };
+    let (credits, subjects) = page.groups.split_at_mut(1);
+    credits[0].shared = vec![block(
+        "Shared by Dune and both matches",
+        "Director",
+        "Denis Villeneuve",
+    )];
+    credits[0].items[0].reasons = vec!["Denis Villeneuve · Director".into()];
+    credits[0].items[1].evidence =
+        vec![block("Also with Dune", "Composer", "Hans Zimmer")];
+    subjects[0].shared =
+        vec![block("Shared with Dune", "Subject", "Alien world")];
+    subjects[0].items[0].evidence =
+        vec![block("Also with Dune", "Cast", "Oscar Isaac")];
+    page
+}
+
+#[test]
+fn the_selected_connection_and_each_titles_own_evidence_stay_separate() {
+    for tv in [false, true] {
+        let reply = scoped_cinema();
+        let page = Page::new(reply.clone(), tv);
+        let legacy = Page::new(cinema(), tv);
+        assert_eq!(page.choices.len(), legacy.choices.len());
+        for (section, group) in page.sections.iter().zip(&reply.groups) {
+            assert_eq!(section.shared, group.shared);
+            for (card, source) in section.cards.iter().zip(&group.items) {
+                assert_eq!(card.evidence, source.evidence);
+                assert!(card.reasons.is_empty());
+            }
+        }
+        assert_eq!(page.sections[0].shared[0].facts[0].label, "Director");
+        assert!(page.sections[0].cards[0].evidence.is_empty());
+        assert_eq!(
+            page.sections[0].cards[1].evidence[0].facts[0].label,
+            "Composer"
+        );
+        assert_eq!(page.sections[1].shared[0].facts[0].label, "Subject");
+    }
+}
+
 #[test]
 fn only_known_credits_and_exact_destinations_get_shorter_captions() {
     let mut response = cinema();
@@ -1358,7 +1407,10 @@ fn draw_frame(
     let mut rgba = vec![];
     // The native poster atlas uploads a limited number of textures per
     // redraw. A whole shelf needs more than a single result pair.
-    let frames = if name.ends_with("-home") || name.ends_with("-collection") {
+    let frames = if name == "desktop"
+        || name.ends_with("-home")
+        || name.ends_with("-collection")
+    {
         9
     } else {
         3
@@ -1424,6 +1476,28 @@ fn draw_frame(
             .unwrap();
         }
     }
+    let heading = match name {
+        "desktop" | "couch" | "couch-team" | "couch-all" | "couch-hd"
+        | "desktop-section-0" | "couch-section-0" => {
+            Some("Shared by Dune and both matches")
+        }
+        "desktop-section-1" | "couch-section-1" => Some("Shared with Dune"),
+        _ => None,
+    };
+    if let Some(label) = heading {
+        let mut selector = iced_test::Selector::find(label);
+        ui.operate(renderer, &mut operation::black_box(&mut selector));
+        let operation::Outcome::Some(Some(target)) = selector.finish() else {
+            panic!("missing heading {name}/{label}");
+        };
+        let rect = target
+            .visible_bounds()
+            .unwrap_or_else(|| panic!("offscreen heading {name}/{label}"));
+        assert!(
+            (rect.height - target.bounds().height).abs() < 0.1,
+            "clipped heading {name}/{label} {rect:?}"
+        );
+    }
     for &index in visible {
         let mut selector = iced_test::Selector::find(control_id(index));
         ui.operate(renderer, &mut operation::black_box(&mut selector));
@@ -1475,6 +1549,7 @@ async fn connections_native_layout() {
         ("desktop", InterfaceMode::Desktop, Size::new(1440., 900.)),
         ("couch", InterfaceMode::TenFoot, Size::new(1280., 720.)),
         ("couch-hd", InterfaceMode::TenFoot, Size::new(1920., 1080.)),
+        ("couch-team", InterfaceMode::TenFoot, Size::new(1280., 720.)),
         ("narrow", InterfaceMode::Desktop, Size::new(390., 720.)),
         ("couch-path", InterfaceMode::TenFoot, Size::new(1280., 720.)),
         ("couch-pair", InterfaceMode::TenFoot, Size::new(1280., 720.)),
@@ -1488,10 +1563,32 @@ async fn connections_native_layout() {
         let response = match name {
             "couch-path" => trace(),
             "couch-pair" => for_two(),
+            "couch-team" => {
+                let mut page = scoped_cinema();
+                let group = &mut page.groups[0];
+                group.detail =
+                    "Recurring team · 3 titles in your library".into();
+                group.shared[0].facts.push(ConnectionFact {
+                    label: "Editor".into(),
+                    value: "Joe Walker".into(),
+                });
+                group.items[1].evidence[0].facts.push(ConnectionFact {
+                    label: "Cast".into(),
+                    value: "Dave Bautista".into(),
+                });
+                page
+            }
             "desktop-shelf" => shelf_pattern(Some(true)),
-            _ => cinema(),
+            _ => scoped_cinema(),
         };
+        let expanded = (name == "couch-team").then(|| {
+            let mut matches = response.clone();
+            matches.groups.truncate(1);
+            matches.detail = "All matches".into();
+            route(matches.groups[0].actions[0].request.clone(), matches)
+        });
         let mut routes = vec![route(request(), response)];
+        routes.extend(expanded);
         if name == "desktop" {
             let mut again = cinema();
             let start = again.groups[0].items.remove(0);
@@ -1509,10 +1606,12 @@ async fn connections_native_layout() {
         seed_art(&state);
         shelf(&mut state);
         let loaded = output(update(&mut state, Message::Start).task).await;
-        drop(update(&mut state, loaded));
+        let effect = update(&mut state, loaded).task;
+        let mut cache = Cache::default();
+        apply_reveal(&mut state, &mut renderer, &mut cache, effect).await;
         let p = panel(&state);
         let mut visible = vec![p.trail.focus];
-        if name == "couch" || name == "couch-hd" {
+        if matches!(name, "couch" | "couch-hd" | "couch-team") {
             visible.push(p.page.sections[1].selector.unwrap());
             for card in &p.page.sections[0].cards {
                 visible.extend(card.turn);
@@ -1521,14 +1620,69 @@ async fn connections_native_layout() {
         } else if path {
             visible.extend(p.page.sections[0].cards[2].front.clone());
         }
-        let mut cache = draw_frame(
+        cache = draw_frame(
             &mut renderer,
             review_frame(&state),
             size,
-            Cache::default(),
+            cache,
             name,
             &visible,
         );
+        if name == "couch-team" {
+            // Open all matches from below the fold. Resolve before another
+            // draw so the new page inherits the previous scrollable.
+            let p = panel(&state);
+            let all =
+                Message::Press(p.nonce, p.page.sections[0].controls.start);
+            let scroll = iced::widget::operation::scroll_to(
+                Id::from(SCROLL),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: 0.,
+                    y: size.height,
+                },
+            );
+            apply_reveal(&mut state, &mut renderer, &mut cache, scroll).await;
+            let loaded = output(update(&mut state, all).task).await;
+            let effect = update(&mut state, loaded).task;
+            apply_reveal(&mut state, &mut renderer, &mut cache, effect).await;
+            let p = panel(&state);
+            assert_eq!(p.page.detail, "All matches");
+            cache = draw_frame(
+                &mut renderer,
+                review_frame(&state),
+                size,
+                cache,
+                "couch-all",
+                &[p.trail.focus, p.page.sections[0].cards[0].front.start],
+            );
+        }
+        if matches!(name, "desktop" | "couch") {
+            for index in [1, 0] {
+                let p = panel(&state);
+                let press = Message::Press(
+                    p.nonce,
+                    p.page.sections[index].selector.unwrap(),
+                );
+                let effect = update(&mut state, press).task;
+                apply_reveal(&mut state, &mut renderer, &mut cache, effect)
+                    .await;
+                let p = panel(&state);
+                assert_eq!(p.trail.section, index);
+                let selected = &p.page.sections[index].shared[0].facts[0];
+                assert_eq!(
+                    selected.label,
+                    if index == 1 { "Subject" } else { "Director" }
+                );
+                cache = draw_frame(
+                    &mut renderer,
+                    review_frame(&state),
+                    size,
+                    cache,
+                    &format!("{name}-section-{index}"),
+                    &[p.trail.focus],
+                );
+            }
+        }
         if !path && name != "desktop-shelf" {
             let p = panel(&state);
             let press = Message::Press(

@@ -131,8 +131,8 @@ enum Layout {
 impl Layout {
     fn width(self, state: &State, link: &ConnectionLink, s: f32) -> f32 {
         let episode = matches!(link.media_id, MediaID::Episode(_));
-        let tall = state.window_size.height / s >= 620.;
-        let roomy = tall && state.window_size.width / s >= 930.;
+        let height = state.window_size.height / s;
+        let roomy = height >= 620. && state.window_size.width / s >= 930.;
         match (self, episode) {
             (Self::Feature, true) => {
                 if roomy {
@@ -149,13 +149,9 @@ impl Layout {
                 }
             }
             (Self::Pair, true) => 184.,
-            (Self::Pair, false) => {
-                if tall {
-                    188.
-                } else {
-                    124.
-                }
-            }
+            // Leave space for two shared roles, the additional facts
+            // below each film and the first row of remote controls.
+            (Self::Pair, false) => ((height - 430.) / 1.5).clamp(90., 188.),
             (_, true) => 108.,
             (Self::Step, false) => 72.,
             (Self::Row, false) => 86.,
@@ -324,6 +320,121 @@ fn evidence(value: &str, ink: Color, s: f32) -> Element<'_, UiMessage> {
     .into()
 }
 
+/// Labels and names occupy different columns. An unknown role still
+/// shows in full, and punctuation in a person's name is never markup.
+pub(super) fn facts<'a>(
+    facts: &'a [ConnectionFact],
+    s: f32,
+    primary: bool,
+    index: bool,
+) -> Element<'a, UiMessage> {
+    let mut lines = column![].width(Length::Fill).spacing(3. * s);
+    for fact in facts {
+        let label = body(&fact.label, if primary { 16. } else { 14. } * s)
+            .width(if primary {
+                Length::Fixed(126. * s)
+            } else {
+                Length::FillPortion(2)
+            });
+        let value =
+            label_text(&fact.value, if primary { 24. } else { 15. } * s).width(
+                if primary {
+                    Length::Fill
+                } else {
+                    Length::FillPortion(3)
+                },
+            );
+        let (label, value) = if index {
+            // The navigation button owns the ink, including focused contrast.
+            (label, value)
+        } else {
+            (
+                label.color(if primary { live() } else { MUTED }),
+                value.color(INK),
+            )
+        };
+        lines = lines.push(
+            row![label, value]
+                .width(Length::Fill)
+                .align_y(Alignment::Center)
+                .spacing(10. * s),
+        );
+    }
+    if !primary && !index {
+        // Keep labels close to their values on a full-width poster back.
+        lines = lines.max_width(420. * s);
+    }
+    lines.into()
+}
+
+fn reasons<'a>(p: &'a Panel, item: &'a Card, s: f32) -> Element<'a, UiMessage> {
+    let mut caption = column![].width(Length::Fill).spacing(5. * s);
+    if !item.evidence.is_empty() {
+        for block in &item.evidence {
+            if !block.scope.is_empty() {
+                caption = caption
+                    .push(label_text(&block.scope, 15. * s).color(live()));
+            }
+            caption = caption.push(facts(&block.facts, s, false, false));
+        }
+        return caption.into();
+    }
+    // Old servers supply flat clues. Only split a comparison when the
+    // complete action confirms the boundary of the starting title.
+    for reason in &item.reasons {
+        if let Some(source) = p.page.evidence_source(item, reason) {
+            let parts: Vec<text::Span<'_, ()>> = vec![
+                iced::widget::span(source).color(live()).font(bold()),
+                iced::widget::span(&reason[source.len()..]).color(INK),
+            ];
+            caption = caption.push(
+                iced::widget::rich_text(parts)
+                    .font(Kit::font(Weight::Normal))
+                    .size(15. * s),
+            );
+        } else {
+            caption = caption.push(evidence(reason, INK, s));
+        }
+    }
+    caption.into()
+}
+
+/// Join the common credit to the centres of both covers. A chapter
+/// with one column instead carries the colour down the side of its rows.
+fn fork<'a>(s: f32) -> Element<'a, UiMessage> {
+    let stroke = Kit::new(s).px(2.);
+    let branch = column![
+        rule(stroke, 7. * s, live()),
+        rule(Length::Fill, stroke, live()),
+        row![
+            rule(stroke, 9. * s, live()),
+            Space::new().width(Length::Fill),
+            rule(stroke, 9. * s, live())
+        ]
+    ]
+    .width(Length::FillPortion(2))
+    .align_x(Alignment::Center);
+    row![
+        Space::new().width(Length::FillPortion(1)),
+        branch,
+        Space::new().width(Length::FillPortion(1))
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
+// The caption and controls are laid out in different rows so two films
+// with different amounts of evidence still have level buttons. Give
+// both rows the same centre and gutter, even in a very wide window.
+fn pair_column<'a>(
+    content: impl Into<Element<'a, UiMessage>>,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    container(container(content).width(Length::Fill).max_width(220. * s))
+        .center_x(Length::Fill)
+        .into()
+}
+
 fn film<'a>(
     state: &State,
     p: &'a Panel,
@@ -342,20 +453,8 @@ fn film<'a>(
     if !item.subtitle.is_empty() {
         caption = caption.push(body(&item.subtitle, 14. * s).color(MUTED));
     }
-    for reason in &item.reasons {
-        if let Some(source) = p.page.evidence_source(item, reason) {
-            let parts: Vec<text::Span<'_, ()>> = vec![
-                iced::widget::span(source).color(live()).font(bold()),
-                iced::widget::span(&reason[source.len()..]).color(INK),
-            ];
-            caption = caption.push(
-                iced::widget::rich_text(parts)
-                    .font(Kit::font(Weight::Normal))
-                    .size(15. * s),
-            );
-        } else {
-            caption = caption.push(evidence(reason, INK, s));
-        }
+    if !item.evidence.is_empty() || !item.reasons.is_empty() {
+        caption = caption.push(reasons(p, item, s));
     }
     let visual = match &item.art {
         Some(link) => poster(state, p, item, link, layout, s),
@@ -390,7 +489,7 @@ fn film<'a>(
             .into()
     };
     let mut tile = column![copy].width(Length::Fill);
-    if !item.front.is_empty() {
+    if layout != Layout::Pair && !item.front.is_empty() {
         tile = tile.push(
             container(buttons(state, p, item.front.clone(), s))
                 .padding([6. * s, 9. * s]),
@@ -399,9 +498,7 @@ fn film<'a>(
     if layout == Layout::Pair {
         // Keep the caption and action under their own poster. The turn
         // still pivots over the centre of the line drawn below this tile.
-        return container(container(tile).max_width(220. * s))
-            .center_x(Length::Fill)
-            .into();
+        return pair_column(tile, s);
     }
     tile.into()
 }
@@ -425,8 +522,8 @@ fn credit_step<'a>(
         let ink = if item.art.is_none() { live() } else { MUTED };
         words = words.push(body(&item.subtitle, 15. * s).color(ink));
     }
-    for reason in &item.reasons {
-        words = words.push(evidence(reason, INK, s));
+    if !item.evidence.is_empty() || !item.reasons.is_empty() {
+        words = words.push(reasons(p, item, s));
     }
     let image = if let Some(link) = &item.art {
         poster(state, p, item, link, Layout::Step, s)
@@ -504,10 +601,16 @@ fn reverse<'a>(
         .width(Length::Fill)
         .spacing(7. * s)
         .padding(iced::Padding::new(16. * s).bottom(0.));
-    if p.page.title != section.title {
-        panel = panel.push(body(&p.page.title, 15. * s).color(MUTED));
+    if let Some(selected) = section.shared.first() {
+        panel = panel
+            .push(label_text(&selected.scope, 15. * s).color(live()))
+            .push(facts(&selected.facts, s, false, false));
+    } else {
+        if p.page.title != section.title {
+            panel = panel.push(body(&p.page.title, 15. * s).color(MUTED));
+        }
+        panel = panel.push(evidence(&section.title, live(), s));
     }
-    panel = panel.push(evidence(&section.title, live(), s));
     if !item.names_destination {
         panel = panel.push(label_text(&item.title, 21. * s).color(INK));
     }
@@ -543,6 +646,7 @@ pub(super) fn chapter<'a>(
     };
     let credit = section.credit_heading();
     let (lead, title) = credit.unwrap_or((kind(section.kind), &section.title));
+    let shared = section.shared.first();
     let mut heading = row![].spacing(10. * s).align_y(Alignment::Center);
     if p.page.sections.len() > 1 {
         heading = heading.push(
@@ -552,21 +656,43 @@ pub(super) fn chapter<'a>(
                 .color(word::DIM),
         );
     }
-    heading = heading
-        .push(rule(26. * s, 2. * s, live()))
-        .push(label_text(lead, 13. * s).color(word::DIM));
+    heading = heading.push(rule(26. * s, 2. * s, live()));
     let path = section.kind == ConnectionKind::Path;
     let single_path = path && wide && p.page.sections.len() == 1;
     let mut group = column![].width(Length::Fill).spacing(8. * s);
-    if !single_path {
-        group = group.push(heading);
+    if let Some(selected) = shared {
+        group = group
+            .push(heading.push(label_text(&selected.scope, 17. * s).color(INK)))
+            .push(facts(&selected.facts, s, true, false));
+        for more in &section.shared[1..] {
+            group = group
+                .push(label_text(&more.scope, 15. * s).color(live()))
+                .push(facts(&more.facts, s, false, false));
+        }
+    } else {
+        if !single_path {
+            group = group
+                .push(heading.push(label_text(lead, 13. * s).color(word::DIM)));
+        }
+        if section.title != p.page.title || p.page.sections.len() > 1 {
+            group = group.push(
+                label_text(title, if wide { 26. } else { 22. } * s).color(INK),
+            );
+        }
     }
-    if section.title != p.page.title || p.page.sections.len() > 1 {
-        group = group.push(
-            label_text(title, if wide { 26. } else { 22. } * s).color(INK),
-        );
-    }
-    if !single_path && credit.is_none() && !section.detail.is_empty() {
+    if !single_path
+        && credit.is_none()
+        && !section.detail.is_empty()
+        && (shared.is_none()
+            || !matches!(
+                section.detail.as_str(),
+                "Shared credit"
+                    | "Shared subject"
+                    | "Other titles with this connection"
+                    | "Shared genre and other details"
+                    | "A theme suggested by keywords or the synopsis"
+            ))
+    {
         group = group.push(body(&section.detail, 15. * s).color(MUTED));
     }
     for (line, chunk) in section.cards.chunks(cols).enumerate() {
@@ -581,6 +707,17 @@ pub(super) fn chapter<'a>(
             ));
             continue;
         }
+        if line > 0
+            && let Some(selected) = shared
+        {
+            // A later row may be reached with the heading off screen.
+            group = group
+                .push(label_text(&selected.scope, 15. * s).color(live()))
+                .push(facts(&selected.facts, s, false, false));
+        }
+        if shared.is_some() && chunk.len() == 2 {
+            group = group.push(fork(s));
+        }
         let mut tiles = row![].width(Length::Fill).spacing(22. * s);
         for item in chunk {
             tiles = tiles.push(film(state, p, item, layout, s));
@@ -589,6 +726,20 @@ pub(super) fn chapter<'a>(
             tiles = tiles.push(Space::new().width(Length::Fill));
         }
         let mut line = column![tiles];
+        if pair {
+            // Align the controls even when only one film has more credits.
+            let mut actions = row![].width(Length::Fill).spacing(22. * s);
+            for item in chunk {
+                let controls =
+                    container(buttons(state, p, item.front.clone(), s))
+                        .padding([6. * s, 10. * s]);
+                actions = actions.push(pair_column(controls, s));
+            }
+            if chunk.len() == 1 {
+                actions = actions.push(Space::new().width(Length::Fill));
+            }
+            line = line.push(actions);
+        }
         if let Some((column, item)) = chunk
             .iter()
             .enumerate()
@@ -602,7 +753,15 @@ pub(super) fn chapter<'a>(
             line =
                 line.push(reverse(state, p, section, item, column, width, s));
         }
-        group = group.push(line);
+        if shared.is_some() && !pair {
+            let line = line.padding(iced::Padding::default().left(8. * s));
+            group = group.push(stack![
+                line,
+                rule(Kit::new(s).px(2.), Length::Fill, live())
+            ]);
+        } else {
+            group = group.push(line);
+        }
     }
     if !section.controls.is_empty() {
         if !section.cards.is_empty() {

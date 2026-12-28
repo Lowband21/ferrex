@@ -115,8 +115,14 @@ fn action<'a>(
         contents = contents.push(icon_text_with_size(icon, 16. * s));
     }
     let width = if fill { Length::Fill } else { Length::Shrink };
-    contents =
-        contents.push(body(label, 15. * s).font(role.font()).width(width));
+    if let Command::Section(index) = command
+        && let Some(primary) = p.page.sections[*index].shared.first()
+    {
+        contents = contents.push(cards::facts(&primary.facts, s, false, true));
+    } else {
+        contents =
+            contents.push(body(label, 15. * s).font(role.font()).width(width));
+    }
     if selected {
         let sign = icon_text_with_size(Icon::ChevronRight, 16. * s);
         contents = contents.push(sign.color(live()));

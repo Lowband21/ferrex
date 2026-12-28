@@ -21,6 +21,7 @@ pub(super) struct Card {
     pub title: String,
     pub subtitle: String,
     pub reasons: Vec<String>,
+    pub evidence: Vec<ConnectionEvidence>,
     pub art: Option<ConnectionLink>,
     /// Buttons alongside the cover. The cover has its own target when it turns.
     pub front: Range<usize>,
@@ -36,6 +37,7 @@ pub(super) struct Section {
     pub detail: String,
     pub selector: Option<usize>,
     pub cards: Vec<Card>,
+    pub shared: Vec<ConnectionEvidence>,
     pub controls: Range<usize>,
 }
 
@@ -272,7 +274,16 @@ impl Page {
                 cards.push(Card {
                     title: item.title,
                     subtitle: item.subtitle,
-                    reasons: item.reasons,
+                    // Full flat captions remain on the wire for older players.
+                    // All of a film's jobs can be accounted for in the heading.
+                    reasons: if group.shared.is_empty()
+                        && item.evidence.is_empty()
+                    {
+                        item.reasons
+                    } else {
+                        Vec::new()
+                    },
+                    evidence: item.evidence,
                     art: item.open,
                     front: start..turn.unwrap_or(middle),
                     turn,
@@ -295,6 +306,7 @@ impl Page {
                 kind: group.kind,
                 title: group.title,
                 detail: group.detail,
+                shared: group.shared,
                 cards,
                 selector,
                 controls: start..page.choices.len(),

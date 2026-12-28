@@ -653,6 +653,13 @@ fn close_panel(state: &mut State, panel: &Panel) -> DomainUpdateResult {
     idle()
 }
 
+fn scroll_to_start(region: &'static str) -> Task<DomainMessage> {
+    iced::widget::operation::scroll_to(
+        Id::from(region),
+        iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
+    )
+}
+
 pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     if matches!(
         event,
@@ -840,9 +847,8 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             let back = std::mem::take(&mut p.returning);
             // Start a wide film page on the first match, using its cover when it turns.
             // A return, refresh after following, or search preserves its own focus.
-            if !back
-                && !saving
-                && p.trail.focus == 2
+            let fresh = !back && !saving && p.trail.focus == 2;
+            if fresh
                 && p.page.related()
                 && view::wide(state, &p)
                 && let Some(first) = nav.first_card()
@@ -861,6 +867,16 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 && !state.interface_mode.is_tenfoot()
             {
                 task = iced::widget::operation::focus(Id::new(FIELD));
+            }
+            // A fast response can reuse the previous picker’s scroll state
+            // without an intervening loading frame. Show the new heading
+            // before measuring the first control. Back keeps its place.
+            if fresh && !p.trail.history.is_empty() {
+                task = Task::batch([
+                    scroll_to_start(SCROLL),
+                    scroll_to_start(INDEX_SCROLL),
+                ])
+                .chain(task);
             }
             if !saving && !p.page.sections.is_empty() {
                 task = Task::batch([
@@ -927,10 +943,7 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 p.trail.focus = first;
             }
             task = Task::batch([
-                iced::widget::operation::scroll_to(
-                    Id::from(SCROLL),
-                    iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
-                ),
+                scroll_to_start(SCROLL).chain(p.reveal(state)),
                 p.animate(state, Motion::Travel { back }),
             ]);
         }
