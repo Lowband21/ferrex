@@ -27,6 +27,8 @@ pub mod scan;
 pub mod story;
 /// Streaming and synchronized playback handlers.
 pub mod stream;
+/// The trailers of films and series.
+pub mod trailers;
 /// User, role, setup, and authentication handlers.
 pub mod users;
 

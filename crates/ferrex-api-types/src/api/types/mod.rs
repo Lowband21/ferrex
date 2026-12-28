@@ -29,6 +29,7 @@ pub mod setup;
 pub mod sharing;
 pub mod story;
 pub mod system_collections;
+pub mod trailers;
 pub mod users_admin;
 
 pub use admin::{

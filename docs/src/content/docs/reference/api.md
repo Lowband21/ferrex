@@ -22,6 +22,7 @@ All HTTP paths below start at `/api/v1`. This is a guide to common operations. F
 | `POST /search` | Search for titles or people |
 | `POST /media/query` | Browse media with filters |
 | `GET /watch/continue` | Find items to resume |
+| `GET /media/{id}/trailers` | List the trailers of a movie or series. Each `id` plays like any other file |
 | `POST /discovery/connections` | [Trace credits or compare titles](#explore-connections) in the viewer's libraries |
 | `POST /discovery/interests` | Follow or unfollow a topic for the signed-in account |
 | `GET /discovery/pipeline-capabilities` | Check whether [draft generation](/developer/semantic-discovery/) is available |

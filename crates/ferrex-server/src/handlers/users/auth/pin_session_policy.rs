@@ -43,6 +43,7 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::watch::SERIES_NEXT
                 | v1::media::item::PROGRESS
                 | v1::media::item::IS_COMPLETED
+                | v1::media::item::TRAILERS
                 | v1::images::IID_ITEM
                 | v1::images::BLOB_ITEM
                 | v1::images::EVENTS
@@ -138,6 +139,11 @@ mod scan_recovery_tests {
             assert!(!permits(&Method::POST, path));
         }
         assert!(!permits(&Method::PUT, v1::catalog::MEMBERSHIP));
+    }
+
+    #[test]
+    fn pin_viewing_hears_of_trailers() {
+        assert!(permits(&Method::GET, v1::media::item::TRAILERS));
     }
 
     #[test]
