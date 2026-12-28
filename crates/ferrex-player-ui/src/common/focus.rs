@@ -588,7 +588,8 @@ where
     }
 
     /// Moves like [`Self::move_focus`], but stops at what lies in the way
-    /// there. Pages whose cards stand in even columns do not use it, so that
+    /// there, and goes left or right to what stands beside it, if there is
+    /// anything. Pages whose cards stand in even columns do not use it, so that
     /// Down leads from "Play" straight to "Play" on the card below.
     pub fn move_focus_stopping(
         &mut self,
@@ -596,11 +597,40 @@ where
     ) -> Option<&Id> {
         let before = self.focused.clone();
         self.move_focus(direction);
-        let stop = before.and_then(|from| self.first_passed(&from, direction));
+        let stop = before.and_then(|from| match direction {
+            SpatialDirection::Up | SpatialDirection::Down => {
+                self.first_passed(&from, direction)
+            }
+            SpatialDirection::Left | SpatialDirection::Right => {
+                self.beside(&from, direction)
+            }
+        });
         if stop.is_some() {
             self.focused = stop;
         }
         self.focused.as_ref()
+    }
+
+    /// Where something is that can take the focus.
+    fn place(&self, id: &Id) -> Option<FocusRect> {
+        let mut all = self.focusables.iter();
+        all.find(|one| one.enabled && one.id == *id)
+            .map(|one| one.rect)
+    }
+
+    /// The next one in the row of `from`. The middle of a wide entry is far
+    /// from its end, so something in another row can be nearer to it.
+    fn beside(&self, from: &Id, direction: SpatialDirection) -> Option<Id> {
+        let from = self.place(from)?;
+        self.focusables
+            .iter()
+            .filter(|one| one.enabled && in_a_row(from, one.rect))
+            .filter_map(|one| {
+                directional_score(from, one.rect, direction)
+                    .map(|score| (one, score))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(one, _)| one.id.clone())
     }
 
     /// The first of what the focus went past, coming from `from`.
@@ -609,12 +639,8 @@ where
         from: &Id,
         direction: SpatialDirection,
     ) -> Option<Id> {
-        let place = |id: &Id| {
-            let mut all = self.focusables.iter();
-            all.find(|one| one.enabled && one.id == *id)
-                .map(|one| one.rect)
-        };
-        let (from, to) = (place(from)?, place(self.focused.as_ref()?)?);
+        let from = self.place(from)?;
+        let to = self.place(self.focused.as_ref()?)?;
         let passed = self
             .focusables
             .iter()
@@ -630,10 +656,7 @@ where
         // first and then the best one in it.
         passed
             .into_iter()
-            .filter(|one| {
-                one.rect.y + SLACK < row.y + row.height
-                    && row.y + SLACK < one.rect.y + one.rect.height
-            })
+            .filter(|one| in_a_row(row, one.rect))
             .filter_map(|one| {
                 directional_score(from, one.rect, direction)
                     .map(|score| (one, score))
@@ -645,6 +668,12 @@ where
 
 /// What touches may overlap by a fraction, once it is laid out.
 const SLACK: f32 = 1.0;
+
+/// Whether two of them stand side by side, at least in part.
+fn in_a_row(one: FocusRect, other: FocusRect) -> bool {
+    one.y + SLACK < other.y + other.height
+        && other.y + SLACK < one.y + one.height
+}
 
 /// Whether `other` lies between the two, right below or above `from` or on the
 /// line between their middles. What is wide has its middle far off to the
@@ -1213,6 +1242,28 @@ mod spatial_tests {
         assert!(state.focus("above"));
         walk(&mut state, SpatialDirection::Down, &["below"]);
         walk(&mut state, SpatialDirection::Up, &["above"]);
+    }
+
+    #[test]
+    fn spatial_left_right_stay_in_the_row_of_a_long_entry() {
+        let mut state = SpatialFocusState::default();
+        state.set_focusables(vec![
+            wide("entry", 0.0, 0.0, 600.0),
+            wide("delete", 616.0, 0.0, 120.0),
+            wide("previous", 0.0, 70.0, 165.0),
+            // Its middle is right below that of the entry, and a little beside.
+            wide("next", 255.0, 70.0, 100.0),
+            wide("alone", 300.0, 140.0, 80.0),
+        ]);
+
+        assert!(state.focus("entry"));
+        walk(&mut state, SpatialDirection::Right, &["delete"]);
+        walk(&mut state, SpatialDirection::Left, &["entry"]);
+        assert!(state.focus("next"));
+        walk(&mut state, SpatialDirection::Left, &["previous"]);
+        // Where nothing stands beside it, the nearest one still counts.
+        assert!(state.focus("alone"));
+        walk(&mut state, SpatialDirection::Left, &["next"]);
     }
 
     #[test]
