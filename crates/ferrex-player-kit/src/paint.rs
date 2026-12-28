@@ -171,7 +171,7 @@ impl Paint {
     pub fn well() -> Self {
         Self {
             sunk: true,
-            ..Self::fill(tone::WELL)
+            ..Self::fill(tone::well())
         }
     }
 
@@ -269,7 +269,7 @@ impl Paint {
 
 /// The tone behind marked text, dark enough for that text with any accent.
 pub(crate) fn selection(kit: &Kit) -> Color {
-    mix(tone::WELL, kit.mark(), 0.34)
+    mix(tone::well(), kit.mark(), 0.34)
 }
 
 /// A square of one color on whole pixels.
@@ -363,7 +363,7 @@ pub(crate) fn ring_round(
     let width = kit.px(2.0);
     outline_round(renderer, bounds, width, kit.mark(), corner);
     let (bounds, corner) = (bounds.shrink(width), (corner - width).max(0.0));
-    outline_round(renderer, bounds, 1.0, tone::CANVAS, corner);
+    outline_round(renderer, bounds, 1.0, tone::canvas(), corner);
 }
 
 /// The shadow that falls into a well, strongest below its upper edge.
@@ -480,7 +480,7 @@ fn shade(
         let covered = 1.0 / (1.0 + (1.702 * distance).exp());
         // Fade out completely at the end instead of stopping short.
         let amount = strength * covered * (1.0 - share.powi(6));
-        let color = veil(tone::PANEL, Color::BLACK, amount);
+        let color = veil(tone::panel(), Color::BLACK, amount);
         fade = fade.add_stop(share, color);
     }
     renderer.fill_quad(
@@ -513,7 +513,7 @@ pub(crate) fn float(renderer: &mut Renderer, bounds: Rectangle, height: f32) {
                 snap: true,
                 ..renderer::Quad::default()
             },
-            tone::CANVAS,
+            tone::canvas(),
         );
     }
 }

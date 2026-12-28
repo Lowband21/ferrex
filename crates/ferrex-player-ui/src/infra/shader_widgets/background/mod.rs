@@ -11,7 +11,7 @@ pub use crate::domains::ui::messages::UiMessage;
 pub use types::ContentOffsetPx;
 
 use crate::{
-    domains::ui::{theme::MediaServerTheme, types::BackdropAspectMode},
+    domains::ui::types::BackdropAspectMode,
     infra::shader_widgets::background::transitions::generate_random_gradient_center,
 };
 
@@ -21,6 +21,7 @@ use ferrex_core::player_prelude::{
     TheaterPlateGrade, TheaterPlateSourceContext, TheaterPlateViewport,
 };
 
+use ferrex_player_kit::tone;
 use iced::{
     Color, Element, Length, Rectangle, Vector,
     advanced::{graphics::Viewport, image::Id as ImageId},
@@ -1905,8 +1906,8 @@ pub struct BackgroundShader {
 impl BackgroundShader {
     /// Create a new background shader with default settings
     pub fn new() -> Self {
-        let primary = MediaServerTheme::SOFT_GREY_DARK;
-        let secondary = MediaServerTheme::SOFT_GREY_LIGHT;
+        let primary = tone::canvas();
+        let secondary = tone::panel();
 
         Self {
             effect: BackgroundEffect::Gradient,
@@ -2053,9 +2054,8 @@ impl BackgroundShader {
             self.secondary_color = secondary;
         } else {
             // Fallback to default theme colors
-            use crate::domains::ui::theme::MediaServerTheme;
             use crate::infra::theme::{accent, with_alpha};
-            self.primary_color = MediaServerTheme::BLACK;
+            self.primary_color = Color::BLACK;
             self.secondary_color = with_alpha(accent(), 0.2);
         }
         self

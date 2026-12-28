@@ -138,12 +138,12 @@ fn notice<'a>(kit: &Kit, notice: &'a Notice) -> Element<'a, Do> {
         .push(label(kit, notice.text.as_str()).ink(Ink::Soft))
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
-    surface(Paint::fill(tone::RAISED), line)
+    surface(Paint::fill(tone::raised()), line)
         .padding(kit.pad(0.0, space::EDGE))
         .width(Length::Fill)
         .height(kit.px(height::CONTROL))
         .align_y(Alignment::Center)
-        .edge(Side::Bottom, tone::SEAM)
+        .edge(Side::Bottom, tone::seam())
         .into()
 }
 
@@ -158,12 +158,12 @@ fn strip<'a>(
         .push(close)
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
-    surface(Paint::fill(tone::WARM), line)
+    surface(Paint::fill(tone::warm()), line)
         .padding(kit.pad(0.0, space::EDGE))
         .width(Length::Fill)
         .at_least(kit.px(height::BAR))
         .align_y(Alignment::Center)
-        .edge(Side::Bottom, tone::WARM_SEAM)
+        .edge(Side::Bottom, tone::warm_seam())
         .into()
 }
 

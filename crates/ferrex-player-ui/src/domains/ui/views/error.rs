@@ -2,7 +2,7 @@ use crate::{
     common::ui_utils::icon_text,
     domains::ui::{messages::UiMessage, shell_ui::UiShellMessage, theme},
 };
-use ferrex_player_kit::{Kit, action, attention, failed};
+use ferrex_player_kit::{Kit, action, attention, failed, word};
 use iced::{
     Element, Length,
     widget::{Space, button, column, container, row, text},
@@ -31,17 +31,11 @@ pub fn view_video_error(error_message: &str) -> Element<'_, UiMessage> {
     // Error message
     content = content.push(
         column![
-            text("Video Error")
-                .size(24)
-                .color(theme::MediaServerTheme::ERROR),
+            text("Video Error").size(24).color(word::danger()),
             Space::new().height(20),
-            container(
-                text(error_message)
-                    .size(16)
-                    .color(theme::MediaServerTheme::ERROR)
-            )
-            .width(Length::Fixed(600.0))
-            .align_x(iced::alignment::Horizontal::Center),
+            container(text(error_message).size(16).color(word::danger()))
+                .width(Length::Fixed(600.0))
+                .align_x(iced::alignment::Horizontal::Center),
             Space::new().height(40),
             button("Back")
                 .on_press(UiShellMessage::NavigateBack.into())

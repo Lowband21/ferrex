@@ -63,13 +63,13 @@ impl<'a> Context<'a> {
             root,
             bounds: root.domains.ui.state.window_size,
             palette: Palette {
-                background: tokens.background(tone::CANVAS),
-                panel: tokens.surface(tone::PANEL),
-                raised: tokens.surface_hover(tone::SELECTED),
-                ink: tokens.primary(word::TEXT),
-                muted: tokens.secondary(word::SOFT),
+                background: tokens.background(tone::canvas()),
+                panel: tokens.surface(tone::panel()),
+                raised: tokens.surface_hover(tone::selected()),
+                ink: tokens.primary(word::text()),
+                muted: tokens.secondary(word::soft()),
                 accent: theme::design_accent(),
-                line: tokens.border(tone::SEAM_STRONG),
+                line: tokens.border(tone::seam_strong()),
             },
         }
     }

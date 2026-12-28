@@ -28,7 +28,7 @@ pub fn ruled<'a, Message: 'a>(
         measured: false,
         padding: None,
         selected: false,
-        line: Some(tone::SEAM),
+        line: Some(tone::seam()),
         progress: None,
         track: false,
         on_press: None,
@@ -154,7 +154,7 @@ impl<'a, Message: Clone + 'static> From<Ruled<'a, Message>>
         let progress = row.progress.map(|share| {
             let mark = Mark::new(Side::Bottom, kit.px(2.0), kit.mark());
             let mark = if row.track {
-                mark.track(tone::HOVER)
+                mark.track(tone::hover())
             } else {
                 mark
             };
@@ -162,11 +162,11 @@ impl<'a, Message: Clone + 'static> From<Ruled<'a, Message>>
         });
         let paint = move |status: Status| Paint {
             fill: if status.pressed {
-                Some(tone::PRESSED)
+                Some(tone::pressed())
             } else if selected {
-                Some(tone::SELECTED)
+                Some(tone::selected())
             } else if status.hovered {
-                Some(tone::HOVER)
+                Some(tone::hover())
             } else {
                 None
             },

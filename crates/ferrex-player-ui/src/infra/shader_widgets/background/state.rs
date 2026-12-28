@@ -18,6 +18,7 @@ use crate::{
         },
     },
 };
+use ferrex_player_kit::tone;
 use std::time::Instant;
 
 /// Computed backdrop dimensions - single source of truth for positioning
@@ -61,9 +62,8 @@ pub struct BackgroundShaderState {
 
 impl Default for BackgroundShaderState {
     fn default() -> Self {
-        use crate::domains::ui::theme::MediaServerTheme;
-        let primary = MediaServerTheme::LIBRARY_BG_PRIMARY;
-        let secondary = MediaServerTheme::LIBRARY_BG_SECONDARY;
+        let primary = tone::canvas();
+        let secondary = tone::panel();
         let initial_center = generate_random_gradient_center();
         Self {
             browse_content_start: None,
@@ -318,11 +318,8 @@ impl BackgroundShaderState {
 
     /// Reset colors to library view defaults with smooth transition
     pub fn reset_to_library_colors(&mut self) {
-        use crate::domains::ui::theme::MediaServerTheme;
-        self.color_transitions.transition_to(
-            MediaServerTheme::LIBRARY_BG_PRIMARY,
-            MediaServerTheme::LIBRARY_BG_SECONDARY,
-        );
+        self.color_transitions
+            .transition_to(tone::canvas(), tone::panel());
     }
 
     /// Reset colors to specific view defaults

@@ -1,44 +1,113 @@
-//! Tones, type, sizes and the user's accent, carried in one small value.
+//! Tones, type, sizes and the colors in use, carried in one small value.
 //!
 //! Sizes are written in units at 100% text scale, as in the drawings, and turn
 //! into whole logical pixels through [`Kit::px`]. One-pixel lines stay one
 //! pixel at every scale.
 
 use crate::color::{mix, step};
-use iced::{Color, Font, Padding, color, font::Weight};
+use ferrex_design::palette::{Palette, Rgb};
+use iced::{Color, Font, Padding, font::Weight};
+use std::sync::{PoisonError, RwLock};
+
+/// The colors that everything is drawn with.
+static IN_USE: RwLock<InUse> = RwLock::new(InUse {
+    palette: Palette::DRAWN,
+    lines: Lines::DRAWN,
+});
+
+/// A palette, and what follows from it for every [`Kit`].
+#[derive(Debug, Clone, Copy)]
+struct InUse {
+    palette: Palette,
+    lines: Lines,
+}
+
+/// Draws everything with these colors from now on.
+///
+/// Any thread may call it. The next frame shows them.
+pub fn use_palette(palette: Palette) {
+    let lines = Lines::of(&palette);
+    let mut now = IN_USE.write().unwrap_or_else(PoisonError::into_inner);
+    *now = InUse { palette, lines };
+}
+
+/// The colors in use, see [`use_palette`].
+pub fn palette() -> Palette {
+    now(|now| now.palette)
+}
+
+fn now<T>(pick: impl FnOnce(&InUse) -> T) -> T {
+    pick(&IN_USE.read().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn of(pick: impl FnOnce(&Palette) -> Rgb) -> Color {
+    shown(now(|now| pick(&now.palette)))
+}
+
+const fn shown(Rgb([r, g, b]): Rgb) -> Color {
+    Color::from_rgb8(r, g, b)
+}
 
 /// Surface tones, darkest first. The deeper a surface lies, the darker it is.
 pub mod tone {
-    use super::{Color, color};
+    use super::{Color, of};
 
     /// Cut into a surface: inputs, tracks, empty artwork, the gap of a seam.
-    pub const WELL: Color = color!(0x070d12);
+    pub fn well() -> Color {
+        of(|palette| palette.well)
+    }
     /// Behind everything.
-    pub const CANVAS: Color = color!(0x0a1117);
+    pub fn canvas() -> Color {
+        of(|palette| palette.canvas)
+    }
     /// The frame around the work: header, rail, footer, tabs.
-    pub const TRACK: Color = color!(0x0d171e);
+    pub fn track() -> Color {
+        of(|palette| palette.track)
+    }
     /// Where content sits.
-    pub const PANEL: Color = color!(0x111c25);
+    pub fn panel() -> Color {
+        of(|palette| palette.panel)
+    }
     /// Above the panels: inspector, dialog, the bar for unapplied changes.
-    pub const RAISED: Color = color!(0x172731);
+    pub fn raised() -> Color {
+        of(|palette| palette.raised)
+    }
     /// Under the pointer.
-    pub const HOVER: Color = color!(0x1b2d36);
-    /// Chosen, together with a line in the accent.
-    pub const SELECTED: Color = color!(0x20353d);
+    pub fn hover() -> Color {
+        of(|palette| palette.hover)
+    }
+    /// Chosen, together with a line in the first color.
+    pub fn selected() -> Color {
+        of(|palette| palette.selected)
+    }
     /// Held down, and the chosen one of joined segments.
-    pub const PRESSED: Color = color!(0x2b4852);
+    pub fn pressed() -> Color {
+        of(|palette| palette.pressed)
+    }
     /// A line inside a surface.
-    pub const SEAM: Color = color!(0x22323b);
+    pub fn seam() -> Color {
+        of(|palette| palette.seam)
+    }
     /// A line around a control or between parts of the frame.
-    pub const SEAM_STRONG: Color = color!(0x33434c);
+    pub fn seam_strong() -> Color {
+        of(|palette| palette.seam_strong)
+    }
     /// A surface that asks for attention.
-    pub const WARM: Color = color!(0x1d1c1a);
-    /// An action on a [`WARM`] surface.
-    pub const WARM_RAISED: Color = color!(0x24211d);
-    /// A line on a [`WARM`] surface.
-    pub const WARM_SEAM: Color = color!(0x3a3027);
+    pub fn warm() -> Color {
+        of(|palette| palette.warm)
+    }
+    /// An action on a [`warm`] surface.
+    pub fn warm_raised() -> Color {
+        of(|palette| palette.warm_raised)
+    }
+    /// A line on a [`warm`] surface.
+    pub fn warm_seam() -> Color {
+        of(|palette| palette.warm_seam)
+    }
     /// The outline of an action that stops or deletes.
-    pub const DANGER_SEAM: Color = color!(0x5c3434);
+    pub fn danger_seam() -> Color {
+        of(|palette| palette.danger_seam)
+    }
 }
 
 /// Heights in units.
@@ -125,9 +194,9 @@ pub enum Ink {
     Soft,
     /// Help, units and everything that may be overlooked.
     Dim,
-    /// Live data, links and what is set here: the user's accent.
+    /// Live data, links and what is set here: the first color.
     Live,
-    /// The leading action, and a change that waits for it: copper.
+    /// The leading action, and a change that waits for it: the second color.
     Lead,
     /// Needs attention: amber.
     Attention,
@@ -135,15 +204,15 @@ pub enum Ink {
     Danger,
     /// Works.
     Good,
-    /// On a copper fill.
+    /// On a fill in the second color.
     OnLead,
 }
 
-/// How far a block of data steps back from the accent. One hue, so a chart
+/// How far a block of data steps back from the first color. One hue, so a chart
 /// with parts sets them apart by gaps, order and names as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shade {
-    /// The accent itself, for what is happening now.
+    /// The color itself, for what is happening now.
     Full,
     /// A first step back.
     Strong,
@@ -166,53 +235,97 @@ impl Shade {
     ];
 }
 
-/// The colors of words and signs, for styles that need a constant.
+/// The colors of words and signs, for styles without a [`Kit`].
 ///
 /// [`Ink`] says what each is for. Inside a component take [`Kit::ink`], which
-/// also knows the user's accent and what lies on a selected surface.
+/// also knows what lies on a selected surface.
 pub mod word {
-    use super::{Color, color};
+    use super::{Color, of};
 
     /// Names and values.
-    pub const TEXT: Color = color!(0xf2f2eb);
+    pub fn text() -> Color {
+        of(|palette| palette.text)
+    }
     /// Sentences, and names that are not chosen.
-    pub const SOFT: Color = color!(0xb3c0c2);
+    pub fn soft() -> Color {
+        of(|palette| palette.soft)
+    }
     /// Help, units and everything that may be overlooked.
-    pub const DIM: Color = color!(0x7e9197);
-    /// The leading action: copper.
-    pub const LEAD: Color = color!(0xb77a53);
-    /// On a copper fill.
-    pub const ON_LEAD: Color = super::tone::CANVAS;
+    pub fn dim() -> Color {
+        of(|palette| palette.dim)
+    }
+    /// The same where it needs more light: on a selected surface, and for long
+    /// help that has to be read.
+    pub fn dim_lit() -> Color {
+        of(|palette| palette.dim_lit)
+    }
+    /// The leading action.
+    pub fn lead() -> Color {
+        of(|palette| palette.second)
+    }
+    /// On a fill in [`lead`].
+    pub fn on_lead() -> Color {
+        super::tone::canvas()
+    }
     /// Needs attention: amber.
-    pub const ATTENTION: Color = color!(0xffb067);
+    pub fn attention() -> Color {
+        of(|palette| palette.attention)
+    }
     /// Stops or deletes: red.
-    pub const DANGER: Color = color!(0xff7a70);
+    pub fn danger() -> Color {
+        of(|palette| palette.danger)
+    }
     /// Works.
-    pub const GOOD: Color = color!(0x7fc79a);
+    pub fn good() -> Color {
+        of(|palette| palette.good)
+    }
 }
 
-/// [`word::DIM`] loses its contrast on a selected surface. This one keeps
-/// 4.5:1.
-const DIM_LIT: Color = color!(0x90a4aa);
+/// The colors that people choose, where they are lines and words. A dark one
+/// gets lighter, so that a selection, the keyboard's place and live values can
+/// be seen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lines {
+    mark: Color,
+    live: Color,
+    amount: Color,
+}
+
+impl Lines {
+    const DRAWN: Self = Self {
+        mark: shown(Palette::DRAWN.first),
+        live: shown(Palette::DRAWN.first),
+        amount: shown(Palette::DRAWN.third),
+    };
+
+    fn of(palette: &Palette) -> Self {
+        let [first, third] = [palette.first, palette.third].map(shown);
+        let [pressed, selected] =
+            [palette.pressed, palette.selected].map(shown);
+        Self {
+            mark: lifted(first, pressed, 3.0),
+            live: lifted(first, selected, 4.5),
+            amount: lifted(third, pressed, 3.0),
+        }
+    }
+}
 
 /// Everything a square component needs to know to draw itself: the text scale
-/// and the user's accent.
+/// and the colors that people choose.
 ///
 /// It is small and [`Copy`]. Build one per view, or keep one in the state and
-/// rebuild it when the scale or the accent changes.
+/// rebuild it when the scale or the colors change.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Kit {
     scale: f32,
-    accent: Color,
-    mark: Color,
-    live: Color,
+    lines: Lines,
     lit: bool,
     still: bool,
 }
 
 impl Kit {
-    /// A kit at the given text scale with the user's saved accent, see
-    /// [`set_accent`](crate::accent::set_accent).
+    /// A kit at the given text scale with the colors in use, see
+    /// [`use_palette`].
     pub fn new(scale: f32) -> Self {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale.clamp(0.5, 3.0)
@@ -221,25 +334,17 @@ impl Kit {
         };
         Self {
             scale,
-            accent: Color::BLACK,
-            mark: Color::BLACK,
-            live: Color::BLACK,
+            lines: now(|now| now.lines),
             lit: false,
             still: false,
         }
-        .with_accent(crate::accent::accent())
     }
 
-    /// The same kit with another accent.
-    ///
-    /// A dark accent is lifted where it draws a line or a word, so that a
-    /// selection, the keyboard's place and live values stay visible.
+    /// The same kit with the lines of another palette.
     #[must_use]
-    pub fn with_accent(self, accent: Color) -> Self {
+    pub fn with_lines_of(self, palette: &Palette) -> Self {
         Self {
-            accent,
-            mark: lifted(accent, tone::PRESSED, 3.0),
-            live: lifted(accent, tone::SELECTED, 4.5),
+            lines: Lines::of(palette),
             ..self
         }
     }
@@ -287,41 +392,41 @@ impl Kit {
     /// The color of a meaning.
     pub fn ink(&self, ink: Ink) -> Color {
         match ink {
-            Ink::Text => word::TEXT,
-            Ink::Soft => word::SOFT,
-            Ink::Dim if self.lit => DIM_LIT,
-            Ink::Dim => word::DIM,
-            Ink::Live => self.live,
-            // Copper is a fill. As a word on a selected surface it needs light.
-            Ink::Lead if self.lit => mix(word::LEAD, Color::WHITE, 0.18),
-            Ink::Lead => word::LEAD,
-            Ink::Attention => word::ATTENTION,
-            Ink::Danger => word::DANGER,
-            Ink::Good => word::GOOD,
-            Ink::OnLead => word::ON_LEAD,
+            Ink::Text => word::text(),
+            Ink::Soft => word::soft(),
+            Ink::Dim if self.lit => word::dim_lit(),
+            Ink::Dim => word::dim(),
+            Ink::Live => self.lines.live,
+            // It is a fill. As a word on a selected surface it needs light.
+            Ink::Lead if self.lit => mix(word::lead(), Color::WHITE, 0.18),
+            Ink::Lead => word::lead(),
+            Ink::Attention => word::attention(),
+            Ink::Danger => word::danger(),
+            Ink::Good => word::good(),
+            Ink::OnLead => word::on_lead(),
         }
     }
 
-    /// The line that marks a selection, the keyboard's place or progress.
+    /// The line that marks a selection or the keyboard's place.
     pub fn mark(&self) -> Color {
-        self.mark
+        self.lines.mark
     }
 
-    /// The accent as the user chose it, for fills.
-    pub fn accent(&self) -> Color {
-        self.accent
+    /// What fills a slider, a switch or the way that something has come.
+    pub fn amount(&self) -> Color {
+        self.lines.amount
     }
 
-    /// A step of the accent for a block of data.
+    /// A step of the first color for a block of data.
     pub fn shade(&self, shade: Shade) -> Color {
         let (light, strength) = match shade {
-            Shade::Full => return self.mark,
+            Shade::Full => return self.lines.mark,
             Shade::Strong => (0.77, 1.0),
             Shade::Quiet => (0.65, 0.82),
             Shade::Deep => (0.6, 0.85),
             Shade::Faint => (0.51, 0.65),
         };
-        step(self.mark, light, strength)
+        step(self.lines.mark, light, strength)
     }
 
     /// The typeface at a weight.
@@ -348,22 +453,41 @@ fn lifted(color: Color, surface: Color, ratio: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_design::palette::{Colors, Pairing, Seed};
 
     #[test]
-    fn lines_and_words_stay_visible_with_any_accent() {
-        for accent in [
-            Color::BLACK,
-            color!(0x85c6c8),
-            color!(0x960c14),
-            color!(0x1b3a6b),
-            Color::WHITE,
-        ] {
-            let kit = Kit::new(1.0).with_accent(accent);
-            for surface in [tone::PANEL, tone::RAISED, tone::SELECTED] {
-                assert!(kit.mark().relative_contrast(surface) >= 3.0);
-                assert!(kit.ink(Ink::Live).relative_contrast(surface) >= 4.5);
+    fn lines_and_words_stay_visible_with_any_seed() {
+        for hue in [0.0, 45.0, 110.0, 165.0, 225.0, 290.0] {
+            for (strength, light) in
+                [(0.0, 0.0), (90.0, 20.0), (50.0, 78.0), (0.0, 100.0)]
+            {
+                let palette = Palette::from(Colors {
+                    seed: Seed {
+                        hue,
+                        strength,
+                        light,
+                    },
+                    pairing: Pairing::Three,
+                    ..Colors::default()
+                });
+                let kit = Kit::new(1.0).with_lines_of(&palette);
+                let [panel, raised, selected, pressed] = [
+                    palette.panel,
+                    palette.raised,
+                    palette.selected,
+                    palette.pressed,
+                ]
+                .map(shown);
+                for surface in [panel, raised, selected] {
+                    let live = kit.ink(Ink::Live);
+                    assert!(live.relative_contrast(surface) >= 4.5);
+                }
+                for line in [kit.mark(), kit.amount()] {
+                    for surface in [panel, raised, selected, pressed] {
+                        assert!(line.relative_contrast(surface) >= 3.0);
+                    }
+                }
             }
-            assert!(kit.mark().relative_contrast(tone::PRESSED) >= 3.0);
         }
     }
 
@@ -380,7 +504,7 @@ mod tests {
             Ink::Good,
         ];
         for ink in words {
-            for surface in [tone::WELL, tone::TRACK, tone::PANEL] {
+            for surface in [tone::well(), tone::track(), tone::panel()] {
                 assert!(
                     kit.ink(ink).relative_contrast(surface) >= 4.5,
                     "{ink:?} on {surface}"
@@ -388,7 +512,7 @@ mod tests {
             }
             let lit = kit.lit(true).ink(ink);
             assert!(
-                lit.relative_contrast(tone::SELECTED) >= 4.5,
+                lit.relative_contrast(tone::selected()) >= 4.5,
                 "{ink:?} on a selected surface"
             );
         }

@@ -4,11 +4,8 @@ use super::{
     collections::Cards,
     library_surface::{self, SurfaceGeometry, ViewMode},
 };
-use crate::{
-    domains::ui::theme::MediaServerTheme,
-    infra::design_tokens::surfaces::SurfaceTokens, state::State,
-};
-use ferrex_player_kit::{Kit, picture, space, tone};
+use crate::{infra::design_tokens::surfaces::SurfaceTokens, state::State};
+use ferrex_player_kit::{Kit, picture, space, tone, word};
 use iced::{
     Color, Element, Length, Point, Size,
     widget::{canvas, column, container, text},
@@ -57,7 +54,7 @@ pub(crate) fn page_view<'a, M: 'a>(
     let tokens = SurfaceTokens::from_sizes(sizes);
     let status = text(label)
         .size(sizes.font.body)
-        .color(tokens.secondary(MediaServerTheme::TEXT_SECONDARY));
+        .color(tokens.secondary(word::soft()));
     // The channels live inside a scrollable column. Give them a finite
     // screenful even when their parent offers infinite vertical space.
     let drawing = if matches!(page, Page::Channels) {
@@ -126,8 +123,8 @@ impl Preview {
             poster_top: layout.v_animation_padding.min(
                 (layout.row_height - layout.poster_height - caption).max(0.),
             ),
-            fill: tokens.surface_hover(MediaServerTheme::CARD_HOVER),
-            ink: tokens.border(MediaServerTheme::BORDER_COLOR),
+            fill: tokens.surface_hover(tone::hover()),
+            ink: tokens.border(tone::seam_strong()),
             rails: matches!(page, Page::Home).then(|| {
                 use crate::domains::ui::home_rows::view::layout_card_geometry;
                 (
@@ -220,7 +217,7 @@ impl<M> canvas::Program<M> for Preview {
                 for i in 0..rows * cards.columns {
                     let x = (i % cards.columns) as f32 * across;
                     let y = (i / cards.columns) as f32 * down;
-                    block(x, y, size.width, size.height, 0., tone::PANEL);
+                    block(x, y, size.width, size.height, 0., tone::panel());
                     let (x, y) = (x + inset, y + inset);
                     let round = picture::corner(cover);
                     block(x, y, cover.width, cover.height, round, self.fill);
@@ -378,7 +375,9 @@ impl<M> canvas::Program<M> for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::messages::DomainMessage;
+    use crate::{
+        common::messages::DomainMessage, domains::ui::theme::MediaServerTheme,
+    };
     use iced::{
         advanced::{Renderer as _, renderer},
         mouse,
@@ -459,7 +458,7 @@ mod tests {
                         Size::new(w, h),
                         1.,
                     ),
-                    MediaServerTheme::BACKGROUND,
+                    tone::canvas(),
                 );
                 assert_eq!(pixels.len(), (w * h * 4) as usize);
                 assert!(

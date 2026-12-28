@@ -3673,6 +3673,7 @@ dependencies = [
 name = "ferrex-player-kit"
 version = "0.1.2-alpha"
 dependencies = [
+ "ferrex-design",
  "iced",
  "iced_test",
  "image",

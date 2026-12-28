@@ -98,9 +98,9 @@ fn form<'a>(
         .spacing(kit.px(space::SMALL))
         // An address needs no field across the whole page.
         .max_width(kit.px(640.0));
-    surface(Paint::fill(tone::CANVAS), content)
+    surface(Paint::fill(tone::canvas()), content)
         .width(Length::Fill)
         .padding(kit.pad(18.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }

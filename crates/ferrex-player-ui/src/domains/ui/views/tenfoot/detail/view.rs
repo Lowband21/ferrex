@@ -541,7 +541,7 @@ fn bar<'a>(
                     .align_bottom(Length::Fill),
             );
         }
-        let fill = if play { word::LEAD } else { CONTROL };
+        let fill = if play { word::lead() } else { CONTROL };
         let ring = draw.ring(draw.focused(focus));
         controls = controls.push(
             container(
@@ -583,7 +583,7 @@ fn control_tint(control: &Control, primary: bool) -> Color {
     if !control.enabled() {
         MUTED.scale_alpha(0.6)
     } else if primary {
-        word::ON_LEAD
+        word::on_lead()
     } else {
         PRIMARY
     }

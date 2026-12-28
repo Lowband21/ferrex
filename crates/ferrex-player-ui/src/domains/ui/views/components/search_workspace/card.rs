@@ -110,12 +110,12 @@ impl<'a> Card<'a> {
                 .into()
         };
         let corner = library_surface::view::corner(state);
-        let paint = Paint::fill(tone::CANVAS).text(kit.ink(Ink::Text));
+        let paint = Paint::fill(tone::canvas()).text(kit.ink(Ink::Text));
         let card = surface(paint.round(corner), content)
             .width(Length::Fill)
             .height(shape.height)
             .padding(1.0)
-            .outline(tone::SEAM_STRONG);
+            .outline(tone::seam_strong());
         let card = framed(kit, self.is_selected(state), corner, card);
         // An artwork does not keep a press from what lies below the page.
         opaque(self.explained(state, kit, card))
@@ -702,14 +702,14 @@ fn episode<'a>(
         .spacing(kit.px(10.0))
         .align_y(Alignment::Center);
     let tone = if selected {
-        tone::SELECTED
+        tone::selected()
     } else {
-        tone::PANEL
+        tone::panel()
     };
     let line = surface(Paint::fill(tone).text(kit.ink(Ink::Text)), line)
         .width(Length::Fill)
         .padding(kit.px(space::SMALL))
-        .outline(tone::SEAM_STRONG);
+        .outline(tone::seam_strong());
     framed(kit, selected, 0.0, line)
 }
 
@@ -778,11 +778,14 @@ fn sharp<'a>(
 ) -> Element<'a, Message> {
     let Some(media) = &result.media_ref else {
         let sign = icon(kit, Icon::Film).size(24.0).ink(Ink::Dim);
-        return surface(Paint::fill(tone::SELECTED).round(corner(size)), sign)
-            .width(size.width)
-            .height(size.height)
-            .center()
-            .into();
+        return surface(
+            Paint::fill(tone::selected()).round(corner(size)),
+            sign,
+        )
+        .width(size.width)
+        .height(size.height)
+        .center()
+        .into();
     };
     let (id, iid, asked) = picture(media, wide);
     let place = if wide { "backdrop" } else { "poster" };
@@ -793,7 +796,7 @@ fn sharp<'a>(
         .request_size(asked)
         .display_size(size.width, size.height)
         .placeholder(Icon::Film)
-        .theme_color(tone::SELECTED)
+        .theme_color(tone::selected())
         .priority(Priority::Visible)
         .tight_bounds()
         .no_animation()
@@ -850,11 +853,11 @@ fn backdrop<'a>(
     let Some(handle) = handle else {
         // It says that there is a place for a picture, and nothing more.
         let fill = if state.interface_mode.is_tenfoot() {
-            Background::Color(tone::CANVAS)
+            Background::Color(tone::canvas())
         } else {
             gradient::Linear::new(Radians::PI)
-                .add_stop(0.0, tone::SELECTED)
-                .add_stop(0.85, tone::CANVAS)
+                .add_stop(0.0, tone::selected())
+                .add_stop(0.85, tone::canvas())
                 .into()
         };
         return container(Space::new())
@@ -882,7 +885,7 @@ fn backdrop<'a>(
         // As soft as on the wide cards of a library.
         blur_radius: side * (52.0 / 313.76),
         corner,
-        fallback: tone::CANVAS,
+        fallback: tone::canvas(),
     })
     .width(Length::Fill)
     .height(Length::Fill)

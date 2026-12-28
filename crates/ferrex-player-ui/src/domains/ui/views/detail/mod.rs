@@ -30,7 +30,7 @@ pub fn desktop_detail_scrollable_id() -> iced::widget::Id {
 /// The ground of a title page on the desktop. It lies behind the view and not
 /// behind the page, so that it does not end where a short page does.
 pub(crate) fn ground(_: &iced::Theme) -> iced::widget::container::Style {
-    let ground = ferrex_player_kit::tone::PANEL.scale_alpha(0.42);
+    let ground = ferrex_player_kit::tone::panel().scale_alpha(0.42);
     iced::widget::container::Style::default().background(ground)
 }
 

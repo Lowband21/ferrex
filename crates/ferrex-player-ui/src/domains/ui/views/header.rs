@@ -15,7 +15,7 @@ use crate::{
     state::State,
 };
 
-use ferrex_player_kit::tone;
+use ferrex_player_kit::{tone, word};
 use iced::{
     Element, Length,
     widget::{Space, Stack, button, container, row, text, tooltip},
@@ -61,7 +61,7 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     };
     container(content)
         .style(|_| container::Style {
-            background: Some(tone::TRACK.into()),
+            background: Some(tone::track().into()),
             ..Default::default()
         })
         .padding([0., inset])
@@ -227,7 +227,7 @@ fn context_header(
             container(
                 text("Settings")
                     .size(sizes.font.subtitle)
-                    .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                    .color(word::text()),
             )
             .center_x(Length::Fill),
         );
@@ -362,10 +362,7 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         };
         let mut glyph = icon_text_with_size(icon, icon_size);
         if target == HeaderTarget::BackToTop {
-            glyph = glyph.color(
-                theme::MediaServerTheme::TEXT_PRIMARY
-                    .scale_alpha(shortcut.opacity),
-            );
+            glyph = glyph.color(word::text().scale_alpha(shortcut.opacity));
             if !shortcut.available() {
                 // No button, tooltip or remote stop during fade-out.
                 controls = controls.push(
@@ -493,7 +490,7 @@ fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
                     icon_text_with_size(Icon::FileScan, 16.0),
                     text(format!(" {count}"))
                         .size(state.domains.ui.state.size_provider.font.caption)
-                        .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                        .color(word::text()),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -515,19 +512,19 @@ pub(super) fn cell_style(
     move |_, status| button::Style {
         background: Some(iced::Background::Color(
             if status == button::Status::Pressed {
-                tone::PRESSED
+                tone::pressed()
             } else if selected || focused {
-                tone::SELECTED
+                tone::selected()
             } else if status == button::Status::Hovered {
-                tone::HOVER
+                tone::hover()
             } else {
-                tone::TRACK
+                tone::track()
             },
         )),
         text_color: if status == button::Status::Disabled {
-            theme::MediaServerTheme::TEXT_SECONDARY
+            word::soft()
         } else {
-            theme::MediaServerTheme::TEXT_PRIMARY
+            word::text()
         },
         border: iced::Border::default(),
         ..Default::default()
@@ -541,16 +538,16 @@ pub(super) fn layout_style(
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
         let answers = match status {
-            button::Status::Hovered => Some(tone::HOVER),
-            button::Status::Pressed => Some(tone::PRESSED),
+            button::Status::Hovered => Some(tone::hover()),
+            button::Status::Pressed => Some(tone::pressed()),
             _ => None,
         };
         button::Style {
             background: answers.filter(|_| !selected).map(Into::into),
             text_color: if selected || answers.is_some() {
-                theme::MediaServerTheme::TEXT_PRIMARY
+                word::text()
             } else {
-                theme::MediaServerTheme::TEXT_SECONDARY
+                word::soft()
             },
             border: iced::Border::default(),
             ..Default::default()
@@ -579,7 +576,7 @@ pub(super) fn segment_frame<'a>(
             .width(1)
             .height(Length::Fill)
             .style(|_| container::Style {
-                background: Some(tone::SEAM_STRONG.into()),
+                background: Some(tone::seam_strong().into()),
                 ..Default::default()
             })
     ]
@@ -703,7 +700,7 @@ fn row_baseline<'a>(
                 .width(Length::Fill)
                 .height(1)
                 .style(|_| container::Style {
-                    background: Some(tone::SEAM_STRONG.into()),
+                    background: Some(tone::seam_strong().into()),
                     ..Default::default()
                 })
         ])

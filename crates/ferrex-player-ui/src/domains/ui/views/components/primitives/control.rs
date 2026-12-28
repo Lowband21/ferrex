@@ -115,7 +115,7 @@ impl ControlStyle {
         }
         // The accent does not stand out from copper.
         let ring = if lead {
-            word::TEXT
+            word::text()
         } else {
             focus_on_slate(accent())
         };
@@ -154,9 +154,9 @@ impl ControlStyle {
                 background: (strength > 0.0)
                     .then(|| under_words(focus).scale_alpha(strength).into()),
                 text_color: if disabled {
-                    surfaces.secondary(word::SOFT).scale_alpha(0.45)
+                    surfaces.secondary(word::soft()).scale_alpha(0.45)
                 } else {
-                    surfaces.primary(word::TEXT)
+                    surfaces.primary(word::text())
                 },
                 border: Border {
                     color: if focused { focus } else { Color::TRANSPARENT },
@@ -170,40 +170,40 @@ impl ControlStyle {
         let lead = matches!(role, ControlRole::Primary);
         let selected = state.selected && !lead;
         let plane = surfaces.surface(if selected {
-            tone::SELECTED
+            tone::selected()
         } else {
-            tone::RAISED
+            tone::raised()
         });
         let fill = match status {
-            button::Status::Disabled if lead => mix(plane, word::LEAD, 0.2),
+            button::Status::Disabled if lead => mix(plane, word::lead(), 0.2),
             button::Status::Hovered if lead => {
-                mix(word::LEAD, word::TEXT, 0.12)
+                mix(word::lead(), word::text(), 0.12)
             }
             button::Status::Pressed if lead => {
-                mix(word::LEAD, word::ON_LEAD, 0.08)
+                mix(word::lead(), word::on_lead(), 0.08)
             }
-            button::Status::Active if lead => word::LEAD,
+            button::Status::Active if lead => word::lead(),
             button::Status::Hovered => {
-                surfaces.surface_hover(mix(plane, word::TEXT, 0.08))
+                surfaces.surface_hover(mix(plane, word::text(), 0.08))
             }
-            button::Status::Pressed => mix(plane, word::ON_LEAD, 0.45),
+            button::Status::Pressed => mix(plane, word::on_lead(), 0.45),
             button::Status::Active | button::Status::Disabled => plane,
         };
         let (line, width) = if focused {
-            (if lead { word::ON_LEAD } else { focus }, 3.0)
+            (if lead { word::on_lead() } else { focus }, 3.0)
         } else if disabled || (!lead && !hot && !selected) {
-            (surfaces.border(tone::SEAM_STRONG), 1.0)
+            (surfaces.border(tone::seam_strong()), 1.0)
         } else {
             (if lead { fill } else { focus }, 1.0)
         };
         button::Style {
             background: Some(fill.into()),
             text_color: if disabled {
-                surfaces.secondary(word::SOFT)
+                surfaces.secondary(word::soft())
             } else if lead {
-                word::ON_LEAD
+                word::on_lead()
             } else {
-                surfaces.primary(word::TEXT)
+                surfaces.primary(word::text())
             },
             border: Border {
                 color: line,
@@ -253,11 +253,11 @@ mod tests {
                             controls.button(role, state)(&Theme::Dark, status);
                         let fill = match style.background {
                             Some(Background::Color(fill)) => mix(
-                                tone::PANEL,
+                                tone::panel(),
                                 Color { a: 1.0, ..fill },
                                 fill.a,
                             ),
-                            _ => tone::PANEL,
+                            _ => tone::panel(),
                         };
                         looks.push((
                             format!("{name} {role:?} {status:?} {selected}"),
@@ -284,7 +284,7 @@ mod tests {
             let ring = style.border.color;
             assert!(style.border.width >= 2.0, "{look}");
             // It lies between the control and what is around it.
-            let beside = [fill, tone::PANEL]
+            let beside = [fill, tone::panel()]
                 .map(|tone| ring.relative_contrast(tone))
                 .into_iter()
                 .fold(0.0, f32::max);
@@ -319,9 +319,9 @@ mod tests {
             Color::from_rgb8(0, 0, 255),
             Color::from_rgb8(255, 240, 0),
         ] {
-            for plane in [tone::PANEL, tone::RAISED, tone::SELECTED] {
+            for plane in [tone::panel(), tone::raised(), tone::selected()] {
                 let [words, first] = [accent, DEFAULT_ACCENT].map(|accent| {
-                    word::TEXT.relative_contrast(ground(plane, accent, 0.27))
+                    word::text().relative_contrast(ground(plane, accent, 0.27))
                 });
                 assert!(words >= first, "{accent:?} {plane:?}");
                 let chosen = ground(plane, accent, 0.18);
@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn copper_leads_and_never_marks_a_choice() {
         let sizes = SizeProvider::default();
-        let copper = Some(Background::Color(word::LEAD));
+        let copper = Some(Background::Color(word::lead()));
         for controls in
             [ControlStyle::desktop(&sizes), ControlStyle::couch(&sizes)]
         {

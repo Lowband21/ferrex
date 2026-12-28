@@ -331,10 +331,10 @@ fn paint(
     if role == Role::Lead {
         let copper = kit.ink(Ink::Lead);
         let (fill, text) = if disabled {
-            (mix(tone::PANEL, copper, 0.22), kit.ink(Ink::Dim))
+            (mix(tone::panel(), copper, 0.22), kit.ink(Ink::Dim))
         } else if status.pressed {
             // Darker, and its word would be hard to read.
-            (mix(copper, tone::CANVAS, 0.08), kit.ink(Ink::OnLead))
+            (mix(copper, tone::canvas(), 0.08), kit.ink(Ink::OnLead))
         } else if status.hovered {
             (mix(copper, Color::WHITE, 0.14), kit.ink(Ink::OnLead))
         } else {
@@ -346,8 +346,8 @@ fn paint(
     let rest = match (setting, role) {
         (Setting::Alone, Role::Quiet) | (_, Role::Bare) => None,
         _ if flat => None,
-        (Setting::WarmBar, _) => Some(tone::WARM_RAISED),
-        _ => Some(tone::TRACK),
+        (Setting::WarmBar, _) => Some(tone::warm_raised()),
+        _ => Some(tone::track()),
     };
     let warm = setting == Setting::WarmBar;
     let fill = if disabled {
@@ -355,23 +355,23 @@ fn paint(
     } else if status.pressed {
         Some(if role == Role::Danger {
             // The usual tone is too light below red words.
-            mix(tone::TRACK, kit.ink(Ink::Danger), 0.2)
+            mix(tone::track(), kit.ink(Ink::Danger), 0.2)
         } else if warm {
-            mix(tone::WARM_RAISED, kit.ink(Ink::Attention), 0.22)
+            mix(tone::warm_raised(), kit.ink(Ink::Attention), 0.22)
         } else {
-            tone::PRESSED
+            tone::pressed()
         })
     } else if status.hovered {
         Some(if warm {
-            mix(tone::WARM_RAISED, kit.ink(Ink::Attention), 0.12)
+            mix(tone::warm_raised(), kit.ink(Ink::Attention), 0.12)
         } else {
-            tone::HOVER
+            tone::hover()
         })
     } else {
         rest
     };
     let text = match role {
-        _ if disabled => mix(tone::PANEL, kit.ink(Ink::Dim), 0.7),
+        _ if disabled => mix(tone::panel(), kit.ink(Ink::Dim), 0.7),
         Role::Danger => kit.ink(Ink::Danger),
         Role::Quiet => kit.ink(Ink::Soft),
         _ if flat => kit.ink(Ink::Soft),
@@ -379,10 +379,10 @@ fn paint(
     };
     let edges = match (setting, role) {
         (Setting::Alone, Role::Danger) if !disabled => {
-            Edges::all(tone::DANGER_SEAM)
+            Edges::all(tone::danger_seam())
         }
         (Setting::Alone, Role::Plain | Role::Danger) => {
-            Edges::all(tone::SEAM_STRONG)
+            Edges::all(tone::seam_strong())
         }
         _ => Edges::NONE,
     };
@@ -408,7 +408,7 @@ pub fn actions<'a, Message: Clone + 'static>(
     group: impl IntoIterator<Item = Action<'a, Message>>,
 ) -> Joined<'a, Message> {
     joined(group.into_iter().map(|one| one.view(Setting::Grouped)))
-        .line(tone::SEAM_STRONG)
+        .line(tone::seam_strong())
         .around()
         .height(kit.px(height::CONTROL))
 }
@@ -426,12 +426,12 @@ pub fn footer<'a, Message: Clone + 'static>(
         kit: *kit,
         children: group.collect(),
         rule: share,
-        cells: Some((0, tone::SEAM)),
+        cells: Some((0, tone::seam())),
     };
     surface(Paint::none(), actions)
         .width(Length::Fill)
         .padding(Padding::ZERO.top(1.0))
-        .edge(Side::Top, tone::SEAM_STRONG)
+        .edge(Side::Top, tone::seam_strong())
 }
 
 /// The most room in units that the actions along the bottom fill. Stretched
@@ -539,8 +539,8 @@ mod tests {
         for role in roles {
             for setting in settings {
                 let below = match setting {
-                    Setting::WarmBar => tone::WARM,
-                    _ => tone::PANEL,
+                    Setting::WarmBar => tone::warm(),
+                    _ => tone::panel(),
                 };
                 for (hovered, pressed) in
                     [(false, false), (true, false), (true, true)]

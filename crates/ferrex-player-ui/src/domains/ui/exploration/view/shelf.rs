@@ -27,10 +27,10 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             .id("exploration-context-scroll")
             .height(Length::Shrink);
         let titles = container(titles).max_height(kit.px(100.0));
-        surface(Paint::fill(tone::PANEL), titles)
+        surface(Paint::fill(tone::panel()), titles)
             .width(Length::Fill)
             .padding(Padding::ZERO.top(1.0))
-            .edge(Side::Top, tone::SEAM_STRONG)
+            .edge(Side::Top, tone::seam_strong())
     });
     Some(column![Column::new().push(aside), decides].into())
 }
@@ -48,10 +48,10 @@ pub fn shelf_bounded(
     let content = scroll(kit, content)
         .id("exploration-context-scroll")
         .height(Length::Shrink);
-    let content = surface(Paint::fill(tone::PANEL), content)
+    let content = surface(Paint::fill(tone::panel()), content)
         .width(Length::Fill)
         .padding(Padding::ZERO.top(1.0))
-        .edge(Side::Top, tone::SEAM_STRONG);
+        .edge(Side::Top, tone::seam_strong());
     Some(container(content).max_height(height).into())
 }
 

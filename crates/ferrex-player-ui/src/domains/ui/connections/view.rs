@@ -30,9 +30,6 @@ mod controls;
 mod person;
 use controls::{buttons, control};
 
-const INK: Color = word::TEXT;
-const MUTED: Color = word::SOFT;
-
 /// What shows a connection takes the accent that somebody chose.
 fn live() -> Color {
     Kit::new(1.).ink(Ink::Live)
@@ -72,9 +69,13 @@ fn rule<'a>(
 /// The ground of initials, of the number of a step and of the back of a poster.
 fn plate(selected: bool) -> container::Style {
     container::Style {
-        background: Some(tone::RAISED.into()),
+        background: Some(tone::raised().into()),
         border: Border {
-            color: if selected { live() } else { tone::SEAM_STRONG },
+            color: if selected {
+                live()
+            } else {
+                tone::seam_strong()
+            },
             width: 1.,
             ..Default::default()
         },
@@ -125,13 +126,13 @@ fn keyboard<'a>(
     s: f32,
 ) -> Element<'a, UiMessage> {
     let typed = text(format!("{}▏", p.query))
-        .color(INK)
+        .color(word::text())
         .size(20. * s)
         .shaping(text::Shaping::Advanced);
     let typed = surface(Paint::well(), typed)
         .padding([8. * s, 12. * s])
         .width(Length::Fill)
-        .outline(tone::SEAM_STRONG);
+        .outline(tone::seam_strong());
     let mut grid = column![typed].spacing(8. * s);
     for r in 0..4 {
         let mut keys = row![].spacing(5. * s);
@@ -153,7 +154,7 @@ fn keyboard<'a>(
     }
     grid.push(
         text("Press Back to keep typing in the search field.")
-            .color(word::DIM)
+            .color(word::dim())
             .size(14. * s),
     )
     .padding([20. * s, 0.])
@@ -171,21 +172,23 @@ fn origin<'a>(
     let related = page.related();
     let mut title = column![].width(Length::Fill).spacing(7. * s);
     if related {
-        title =
-            title.push(label_text("What to watch after", 16. * s).color(MUTED));
+        title = title.push(
+            label_text("What to watch after", 16. * s).color(word::soft()),
+        );
     }
     title = title.push(
-        label_text(&page.title, if wide { 35. } else { 28. } * s).color(INK),
+        label_text(&page.title, if wide { 35. } else { 28. } * s)
+            .color(word::text()),
     );
     if let Some(profile) = &page.profile {
         title = title.push(
             text(profile::summary(profile))
                 .size(16. * s)
                 .shaping(text::Shaping::Advanced)
-                .color(MUTED),
+                .color(word::soft()),
         );
     } else if !related && !page.detail.is_empty() {
-        title = title.push(body(&page.detail, 16. * s).color(MUTED));
+        title = title.push(body(&page.detail, 16. * s).color(word::soft()));
     }
     let mut header = row![].spacing(14. * s).align_y(Alignment::Center);
     if let Some(person) = &page.profile {
@@ -233,7 +236,7 @@ fn origin<'a>(
     let group = |words: iced::widget::Text<'a>| {
         column![
             Space::new().height(12. * s),
-            rule(Length::Fill, 1., tone::SEAM),
+            rule(Length::Fill, 1., tone::seam()),
             container(words).padding([12. * s, edge])
         ]
     };
@@ -242,7 +245,7 @@ fn origin<'a>(
             text(format!("CONNECTIONS   /   {:02}", page.sections.len()))
                 .font(bold())
                 .size(13. * s)
-                .color(word::DIM),
+                .color(word::dim()),
         ));
         for section in &page.sections {
             if let Some(i) = section.selector {
@@ -254,7 +257,7 @@ fn origin<'a>(
         && section.kind == ConnectionKind::Path
         && !section.detail.is_empty()
     {
-        let detail = self::body(&section.detail, 15. * s).color(MUTED);
+        let detail = self::body(&section.detail, 15. * s).color(word::soft());
         index = index.push(group(detail));
     }
     index
@@ -274,8 +277,8 @@ fn results<'a>(state: &State, p: &'a Panel, s: f32) -> Element<'a, UiMessage> {
     if !p.page.coverage.is_empty() {
         body = body.push(
             column![
-                rule(Length::Fill, 1., tone::SEAM),
-                self::body(&p.page.coverage, 14. * s).color(word::DIM)
+                rule(Length::Fill, 1., tone::seam()),
+                self::body(&p.page.coverage, 14. * s).color(word::dim())
             ]
             .spacing(9. * s),
         );
@@ -299,7 +302,7 @@ fn results<'a>(state: &State, p: &'a Panel, s: f32) -> Element<'a, UiMessage> {
                 .height(Length::Fill)
                 .width(Length::FillPortion(34))
                 .style(Scrollable::style()),
-            rule(1., Length::Fill, tone::SEAM),
+            rule(1., Length::Fill, tone::seam()),
             scrollable(body)
                 .id(Id::from(SCROLL))
                 .height(Length::Fill)
@@ -357,8 +360,8 @@ fn stage<'a>(
             .style(|_| container::Style {
                 background: Some(
                     iced::gradient::Linear::new(iced::Radians(2.42))
-                        .add_stop(0., tone::HOVER)
-                        .add_stop(0.75, tone::CANVAS)
+                        .add_stop(0., tone::hover())
+                        .add_stop(0.75, tone::canvas())
                         .into()
                 ),
                 ..Default::default()
@@ -393,10 +396,10 @@ fn stage<'a>(
             container::Style {
                 background: Some(
                     iced::gradient::Linear::new(iced::Radians::PI)
-                        .add_stop(0., tone::CANVAS.scale_alpha(0.84))
-                        .add_stop(0.23, tone::CANVAS.scale_alpha(veil))
-                        .add_stop(0.66, tone::CANVAS.scale_alpha(0.94))
-                        .add_stop(1., tone::CANVAS)
+                        .add_stop(0., tone::canvas().scale_alpha(0.84))
+                        .add_stop(0.23, tone::canvas().scale_alpha(veil))
+                        .add_stop(0.66, tone::canvas().scale_alpha(0.94))
+                        .add_stop(1., tone::canvas())
                         .into(),
                 ),
                 ..Default::default()
@@ -407,13 +410,16 @@ fn stage<'a>(
 
 /// The bar on top of the page goes over the whole window.
 fn bar<'a>(content: Row<'a, UiMessage>, s: f32) -> Element<'a, UiMessage> {
-    surface(Paint::fill(tone::TRACK), content.align_y(Alignment::Center))
-        .width(Length::Fill)
-        .height(Kit::new(s).px(height::HEADER))
-        .align_y(Alignment::Center)
-        .padding(iced::Padding::default().bottom(1.))
-        .edge(Side::Bottom, tone::SEAM_STRONG)
-        .into()
+    surface(
+        Paint::fill(tone::track()),
+        content.align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Kit::new(s).px(height::HEADER))
+    .align_y(Alignment::Center)
+    .padding(iced::Padding::default().bottom(1.))
+    .edge(Side::Bottom, tone::seam_strong())
+    .into()
 }
 
 fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
@@ -430,7 +436,7 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
             let sign = icon_text_with_size(Icon::Waypoints, 20. * s);
             name = name.push(sign.color(live()));
         }
-        container(name.push(label_text(words, 17. * s).color(INK)))
+        container(name.push(label_text(words, 17. * s).color(word::text())))
             .width(Length::Fill)
             .padding([0., 14. * s])
     };
@@ -438,7 +444,7 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
         let title = row![name("Find a title or person")];
         (bar(title, s), keyboard(state, p, key, s))
     } else {
-        let seam = || rule(1., Length::Fill, tone::SEAM);
+        let seam = || rule(1., Length::Fill, tone::seam());
         let title = row![
             controls::cell(state, p, 0, s),
             seam(),
@@ -477,7 +483,7 @@ pub(crate) fn detail_art(
         .padding(0)
         .on_press(Message::Start.into())
         .style(|_, _| button::Style {
-            text_color: INK,
+            text_color: word::text(),
             ..Default::default()
         })
         .into()

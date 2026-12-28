@@ -234,14 +234,14 @@ fn layout_style(
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
         let ground = match status {
-            _ if selected => Some(tone::PRESSED),
-            button::Status::Pressed => Some(tone::PRESSED),
-            button::Status::Hovered => Some(tone::HOVER),
+            _ if selected => Some(tone::pressed()),
+            button::Status::Pressed => Some(tone::pressed()),
+            button::Status::Hovered => Some(tone::hover()),
             _ => None,
         };
         button::Style {
             background: ground.map(Into::into),
-            text_color: if selected { word::TEXT } else { word::SOFT },
+            text_color: if selected { word::text() } else { word::soft() },
             border: iced::Border::default(),
             ..Default::default()
         }

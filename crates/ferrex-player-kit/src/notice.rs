@@ -74,7 +74,7 @@ impl<'a, Message> Attention<'a, Message> {
 
 impl<'a, Message: Clone + 'static> Attention<'a, Message> {
     /// The same as a tile. The panel around it brings the warm tone, see
-    /// [`tone::WARM`].
+    /// [`tone::warm`].
     pub fn tile(self) -> Element<'a, Message> {
         let kit = self.kit;
         let detail = (!self.detail.is_empty())
@@ -168,11 +168,11 @@ impl<'a, Message: Clone + 'static> From<Attention<'a, Message>>
             None => line,
         };
         let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(Ink::Attention));
-        surface(Paint::fill(tone::WARM).mark(Some(mark)), line)
+        surface(Paint::fill(tone::warm()).mark(Some(mark)), line)
             .measured(&kit)
             .width(Length::Fill)
             .padding(Padding::ZERO.top(1.0))
-            .edge(Side::Top, tone::WARM_SEAM)
+            .edge(Side::Top, tone::warm_seam())
             .into()
     }
 }
@@ -230,10 +230,10 @@ impl<'a, Message: Clone + 'static> From<Done<'a, Message>>
             .align_y(Alignment::Center);
         let action = done.action.into_iter().collect();
         let line = ends(words, ending(action, Setting::Bar));
-        surface(Paint::fill(tone::RAISED), line.keep(kit.px(120.0)))
+        surface(Paint::fill(tone::raised()), line.keep(kit.px(120.0)))
             .width(Length::Fill)
             .padding(Padding::ZERO.bottom(1.0))
-            .edge(Side::Bottom, tone::SEAM)
+            .edge(Side::Bottom, tone::seam())
             .into()
     }
 }
@@ -323,7 +323,7 @@ impl<'a, Message: Clone + 'static> From<Toast<'a, Message>>
         let around = kit.pad(10.0, 14.0);
         let words: Element<'a, Message> = match toast.on_press {
             Some(message) => press(&kit, words, |status| Paint {
-                fill: status.hovered.then_some(tone::HOVER),
+                fill: status.hovered.then_some(tone::hover()),
                 ..Paint::default()
             })
             .named(name)
@@ -348,10 +348,10 @@ impl<'a, Message: Clone + 'static> From<Toast<'a, Message>>
         });
         let line = Row::new().push(words).push(close);
         let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(ink));
-        let paint = Paint::fill(tone::RAISED).mark(Some(mark));
+        let paint = Paint::fill(tone::raised()).mark(Some(mark));
         surface(paint, line)
             .width(kit.px(360.0))
-            .outline(tone::SEAM_STRONG)
+            .outline(tone::seam_strong())
             .padding(1.0)
             .floats(kit.px(12.0))
             .into()
@@ -550,7 +550,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Working {
                 (1.0 - phase * 1.6).max(0.0)
             };
             let color =
-                crate::color::mix(tone::SEAM_STRONG, self.kit.mark(), light);
+                crate::color::mix(tone::seam_strong(), self.kit.mark(), light);
             let block = Rectangle {
                 x: (bounds.x + at * step).round(),
                 y: (bounds.y + (bounds.height - side) / 2.0).round(),

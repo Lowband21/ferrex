@@ -166,7 +166,7 @@ fn watching<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         let tiles = tiles.map(|one| tile(desk, kit, one));
         let more = (all > shown).then(|| more(kit, all - shown));
         joined(tiles.chain(more))
-            .line(tone::WELL)
+            .line(tone::well())
             .even()
             .height(Length::Fill)
             .into()
@@ -187,7 +187,7 @@ fn beginning<'a>(
         let side = kit.px(32.0);
         let (paint, sign): (_, Element<'a, Message>) = if step.done {
             let sign = icon(kit, Icon::Check).ink(Ink::Good);
-            (Paint::fill(tone::WELL), sign.into())
+            (Paint::fill(tone::well()), sign.into())
         } else {
             let ink = if leads { Ink::OnLead } else { Ink::Dim };
             let sign = label(kit, (at + 1).to_string()).strong().ink(ink);
@@ -218,7 +218,7 @@ fn beginning<'a>(
         surface(Paint::none(), line)
             .padding(kit.pad(space::EDGE, space::EDGE))
             .width(Length::Fill)
-            .edge(Side::Bottom, tone::SEAM)
+            .edge(Side::Bottom, tone::seam())
             .into()
     });
     panel(column![head, scroll(kit, Column::with_children(steps))]).into()
@@ -228,9 +228,9 @@ fn more<'a>(kit: &Kit, count: usize) -> Element<'a, Message> {
     let words = label(kit, format!("{count} more")).size(Type::Heading);
     press(kit, words, |status| {
         Paint::fill(if status.hovered {
-            tone::HOVER
+            tone::hover()
         } else {
-            tone::PANEL
+            tone::panel()
         })
     })
     .id("overview:more")
@@ -320,12 +320,12 @@ fn needed<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         if i == 0 {
             tile.into()
         } else {
-            tile.edge(Side::Top, tone::WARM_SEAM).into()
+            tile.edge(Side::Top, tone::warm_seam()).into()
         }
     });
     let entries = scroll(kit, Column::with_children(entries));
     let all = column![bar(kit, health.title()).attention(), entries];
-    surface(Paint::fill(tone::WARM), all).fill().into()
+    surface(Paint::fill(tone::warm()), all).fill().into()
 }
 
 fn tile_of<'a>(

@@ -82,14 +82,14 @@ pub(crate) fn band<'a>(
     s: f32,
     inset: f32,
 ) -> Element<'a, UiMessage> {
-    let seam = || line(Length::Fill, s.max(1.), word::SOFT.scale_alpha(0.34));
+    let seam = || line(Length::Fill, s.max(1.), word::soft().scale_alpha(0.34));
     let inner = container(body)
         .width(Length::Fill)
         .padding([14. * s, inset])
         .style(|_| {
             let gradient = iced::gradient::Linear::new(iced::Radians::PI / 2.)
-                .add_stop(0., tone::RAISED)
-                .add_stop(1., tone::CANVAS.scale_alpha(0.71));
+                .add_stop(0., tone::raised())
+                .add_stop(1., tone::canvas().scale_alpha(0.71));
             container::Style {
                 background: Some(iced::Background::Gradient(gradient.into())),
                 ..Default::default()
@@ -118,14 +118,14 @@ pub(crate) fn rail(
         width
     };
     let lead = label(credit.lead, 15. * s, Weight::Semibold, art::signal());
-    let name = label(&credit.title, 23. * s, Weight::Semibold, word::TEXT);
+    let name = label(&credit.title, 23. * s, Weight::Semibold, word::text());
     let mut evidence = column![].width(heading).spacing(4. * s);
     if !credit.team.is_empty() {
         evidence = evidence.push(lead);
         for fact in &credit.team {
             evidence = evidence.push(column![
-                label(&fact.label, 14. * s, Weight::Medium, word::SOFT),
-                label(&fact.value, 18. * s, Weight::Semibold, word::TEXT)
+                label(&fact.label, 14. * s, Weight::Medium, word::soft()),
+                label(&fact.value, 18. * s, Weight::Semibold, word::text())
             ]);
         }
     } else if credit.person().is_some() && width >= 560. * s {
@@ -139,12 +139,16 @@ pub(crate) fn rail(
         evidence = evidence.push(lead).push(name);
     }
     if let Some(summary) = credit.summary() {
-        evidence =
-            evidence.push(label(summary, 15. * s, Weight::Normal, word::SOFT));
+        evidence = evidence.push(label(
+            summary,
+            15. * s,
+            Weight::Normal,
+            word::soft(),
+        ));
     }
     if let Some(status) = credit.status() {
         evidence =
-            evidence.push(label(status, 14. * s, Weight::Normal, word::SOFT));
+            evidence.push(label(status, 14. * s, Weight::Normal, word::soft()));
     }
     let heading: Element<'static, UiMessage> = if credit.person().is_some() {
         let mut actions = Strip::new()
@@ -174,7 +178,7 @@ pub(crate) fn rail(
                 credit.action_label(i),
                 14. * s,
                 Weight::Medium,
-                word::SOFT,
+                word::soft(),
             ))
             .style(button::text)
             .padding([10. * s, 4. * s])
@@ -216,7 +220,7 @@ pub(crate) fn rail(
         column![
             heading,
             film_cell(credit, 0, unit(0), available, s),
-            line(Length::Fill, 1., word::SOFT.scale_alpha(0.23)),
+            line(Length::Fill, 1., word::soft().scale_alpha(0.23)),
             film_cell(credit, 1, unit(1), available, s)
         ]
         .spacing(12. * s)
@@ -262,7 +266,7 @@ pub(crate) fn rail(
                 strip = strip.push(line(
                     s,
                     poster * 1.35,
-                    word::SOFT.scale_alpha(0.32),
+                    word::soft().scale_alpha(0.32),
                 ));
             }
             strip = strip.push(film_cell(credit, index, unit, size, s));
@@ -341,13 +345,17 @@ fn film_cell(
         &film.title,
         if beside { 21. * s } else { 16. * s },
         Weight::Semibold,
-        word::TEXT
+        word::text()
     )]
     .spacing(4. * s)
     .width(Length::Fill);
     if !film.timing.is_empty() {
-        copy =
-            copy.push(label(&film.timing, 14. * s, Weight::Normal, word::SOFT));
+        copy = copy.push(label(
+            &film.timing,
+            14. * s,
+            Weight::Normal,
+            word::soft(),
+        ));
     }
     if let Some(job) = &film.job {
         copy = copy.push(label(job, 14. * s, Weight::Medium, art::signal()));

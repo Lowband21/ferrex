@@ -18,13 +18,13 @@ fn unavailable_card(
     label: &'static str,
     retry: Option<crate::domains::ui::library_ui::LibraryUiMessage>,
 ) -> Element<'static, UiMessage> {
-    use crate::domains::ui::theme::{self, MediaServerTheme};
+    use crate::domains::ui::theme;
     use iced::widget::{column, container, text};
     let sizes = &state.domains.ui.state.size_provider;
     let mut body = column![
         text(label)
             .size(sizes.font.small)
-            .color(MediaServerTheme::TEXT_SECONDARY)
+            .color(ferrex_player_kit::word::soft())
             .center()
     ]
     .align_x(iced::Alignment::Center)

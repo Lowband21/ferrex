@@ -123,7 +123,7 @@ fn filters<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         .measured(kit)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM)
+        .edge(Side::Bottom, tone::seam())
         .into()
 }
 
@@ -206,5 +206,5 @@ fn whole<'a>(
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);
     let all = column![head, scroll(kit, words)];
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }

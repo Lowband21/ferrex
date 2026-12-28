@@ -75,7 +75,7 @@ fn explained<'a>(
         surface(Paint::none(), label(kit, words).strong())
             .padding(kit.pad(space::GAP, space::EDGE))
             .width(Length::Fill)
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
     };
     let rights = one.rights(all);
     // An older server does not tell.
@@ -132,7 +132,7 @@ fn explained<'a>(
         .push(bar(kit, one.name.as_str()))
         .push(scroll(kit, content))
         .push(actions.map(|all| footer(kit, all)));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 /// What somebody may do: what was decided for them alone, and the rest once
@@ -382,7 +382,7 @@ fn form<'a>(
         .push(scroll(kit, content))
         .push(wrong)
         .push(footer(kit, actions));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 /// A name with a switch at its end.

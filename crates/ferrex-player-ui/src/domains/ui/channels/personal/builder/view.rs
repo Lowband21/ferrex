@@ -116,10 +116,10 @@ fn options<'a>(
             .on_press(action(intent));
         choices = choices.push(if index == 0 { line.first() } else { line });
     }
-    surface(Paint::fill(tone::PANEL), choices)
+    surface(Paint::fill(tone::panel()), choices)
         .width(Length::Fill)
         .padding(1.0)
-        .outline(tone::SEAM_STRONG)
+        .outline(tone::seam_strong())
         .into()
 }
 
@@ -284,10 +284,10 @@ fn schedule<'a>(
             column![facts(&kit, turns), facts(&kit, rules)]
         }
     };
-    surface(Paint::fill(tone::PANEL), details.spacing(c.scale(8.)))
+    surface(Paint::fill(tone::panel()), details.spacing(c.scale(8.)))
         .width(Length::Fill)
         .padding(c.scale(16.))
-        .outline(tone::SEAM_STRONG)
+        .outline(tone::seam_strong())
         .into()
 }
 
@@ -489,10 +489,10 @@ fn source<'a>(
             );
         }
         body = body.push(
-            surface(Paint::fill(tone::PANEL), card.push(foot))
+            surface(Paint::fill(tone::panel()), card.push(foot))
                 .padding(kit.px(space::EDGE))
                 .width(Length::Fill)
-                .outline(tone::SEAM_STRONG),
+                .outline(tone::seam_strong()),
         );
     }
     body

@@ -1997,13 +1997,13 @@ mod tests {
             if controller {
                 // It fills the row and has dark words on it.
                 assert!(
-                    mark.relative_contrast(tone::CANVAS) >= 4.5,
+                    mark.relative_contrast(tone::canvas()) >= 4.5,
                     "{accent:?}"
                 );
             } else {
                 // It is a line around the row, which has this tone.
                 assert!(
-                    mark.relative_contrast(tone::SELECTED) >= 3.0,
+                    mark.relative_contrast(tone::selected()) >= 3.0,
                     "{accent:?}"
                 );
             }

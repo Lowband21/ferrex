@@ -132,7 +132,8 @@ pub fn library_filter_panel(state: &State) -> Element<'_, UiMessage> {
         footer(kit, steps),
     )
     .header(bar(kit, "Filters").action(close));
-    let frame = Paint::fill(tone::RAISED).edges(Edges::all(tone::SEAM_STRONG));
+    let frame =
+        Paint::fill(tone::raised()).edges(Edges::all(tone::seam_strong()));
     // Some of the library stays in view below it.
     let most =
         (state.window_size.height - super::header::actual_height(state)) * 0.8;

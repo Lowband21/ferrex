@@ -232,13 +232,13 @@ fn card<'a>(
     // The keyboard comes back to this card from the page of the collection.
     press(kit, row![cover, words], |status| {
         let fill = if status.pressed {
-            tone::PRESSED
+            tone::pressed()
         } else if status.hovered {
-            tone::HOVER
+            tone::hover()
         } else {
-            tone::PANEL
+            tone::panel()
         };
-        Paint::fill(fill).edges(Edges::all(tone::SEAM))
+        Paint::fill(fill).edges(Edges::all(tone::seam()))
     })
     .padding(cards.inset)
     .width(cards.size.width)

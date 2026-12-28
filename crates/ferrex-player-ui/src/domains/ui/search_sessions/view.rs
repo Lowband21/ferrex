@@ -308,10 +308,10 @@ fn problem<'a>(
 pub(crate) fn sheet<'a>(
     content: impl Into<Element<'a, DomainMessage>>,
 ) -> Element<'a, DomainMessage> {
-    surface(Paint::fill(tone::PANEL), content)
+    surface(Paint::fill(tone::panel()), content)
         .width(Length::Fill)
         .padding(1.0)
-        .outline(tone::SEAM_STRONG)
+        .outline(tone::seam_strong())
         .into()
 }
 
@@ -499,7 +499,7 @@ fn turn<'a>(
     surface(Paint::none(), ends(words, steps))
         .width(Length::Fill)
         .padding(kit.pad(space::SMALL, space::EDGE))
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 
@@ -569,7 +569,7 @@ fn past<'a>(
     if first {
         line.into()
     } else {
-        line.edge(Side::Top, tone::SEAM).into()
+        line.edge(Side::Top, tone::seam()).into()
     }
 }
 

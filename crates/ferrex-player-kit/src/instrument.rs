@@ -154,8 +154,8 @@ impl Pointed {
         let bounds = Rectangle::new(Point::new(x, y), size);
         renderer.with_layer(bounds.expand(kit.px(24.0)), |renderer| {
             paint::float(renderer, bounds, kit.px(6.0));
-            quad(renderer, bounds, tone::RAISED);
-            paint::outline(renderer, bounds, 1.0, tone::SEAM_STRONG);
+            quad(renderer, bounds, tone::raised());
+            paint::outline(renderer, bounds, 1.0, tone::seam_strong());
             let at = bounds.position() + Vector::new(padding.left, padding.top);
             self.words.draw(renderer, at, kit.ink(Ink::Text), bounds);
         });
@@ -227,7 +227,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Trace<'_> {
         shape.area(
             &points,
             bounds.y + bounds.height,
-            veil(tone::PANEL, color, 0.16),
+            veil(tone::panel(), color, 0.16),
         );
         shape.line(&points, 1.6 * kit.scale().sqrt(), color);
         shape.draw(renderer, clip);
@@ -248,7 +248,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Trace<'_> {
                 Point::new(point.x - side / 2.0, point.y - side / 2.0),
                 Size::new(side, side),
             );
-            quad(renderer, dot.expand(1.0), tone::PANEL);
+            quad(renderer, dot.expand(1.0), tone::panel());
             quad(renderer, dot, color);
             pointed.draw(renderer, kit, *point, *viewport);
         });
@@ -288,7 +288,7 @@ pub fn lane<'a, Message: 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::Center)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 
@@ -645,7 +645,7 @@ impl Capacity<'_> {
 /// the legend finds the same one.
 fn part_color(kit: &Kit, parts: &[Part<'_>], index: usize) -> Color {
     if parts[index].free {
-        return tone::TRACK;
+        return tone::track();
     }
     let used = parts[..index].iter().filter(|part| !part.free).count();
     let last = Shade::PARTS.len() - 1;
@@ -767,7 +767,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Capacity<'_> {
             // Dark words on a light block and the other way around.
             let dark = color.relative_luminance() > 0.2;
             let (first, second) = if dark {
-                (tone::CANVAS, tone::CANVAS)
+                (tone::canvas(), tone::canvas())
             } else {
                 (kit.ink(Ink::Text), kit.ink(Ink::Soft))
             };
@@ -809,7 +809,7 @@ pub fn legend<'a, Message: 'a>(
                 .width(side)
                 .height(side);
         let square = if part.free {
-            square.outline(tone::SEAM_STRONG)
+            square.outline(tone::seam_strong())
         } else {
             square
         };

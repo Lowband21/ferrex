@@ -72,12 +72,12 @@ pub fn inline_review(
             (one, other) => return Column::new().push(one).push(other).into(),
         };
         if room.width >= kit.px(1100.0) {
-            joined([meaning, change]).line(tone::SEAM).even().into()
+            joined([meaning, change]).line(tone::seam()).even().into()
         } else {
             let change = surface(Paint::none(), change)
                 .width(Length::Fill)
                 .padding([1.0, 0.0])
-                .edge(Side::Top, tone::SEAM);
+                .edge(Side::Top, tone::seam());
             column![meaning, change].into()
         }
     });

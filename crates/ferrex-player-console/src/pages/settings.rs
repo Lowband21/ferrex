@@ -294,7 +294,7 @@ fn explanation<'a>(
         surface(Paint::none(), content)
             .padding(kit.pad(14.0, space::EDGE))
             .width(Length::Fill)
-            .edge(Side::Bottom, tone::SEAM)
+            .edge(Side::Bottom, tone::seam())
     };
     let mut words = Column::new()
         .push(prose(kit, one.help.as_str(), Type::Small, Ink::Soft))
@@ -334,9 +334,9 @@ fn explanation<'a>(
             .align_y(Alignment::Center);
         let paint = if layer.counts {
             let line = Line::new(Side::Left, kit.px(3.0), kit.mark());
-            Paint::fill(tone::SELECTED).mark(Some(line))
+            Paint::fill(tone::selected()).mark(Some(line))
         } else {
-            Paint::none().edge(Side::Bottom, tone::SEAM)
+            Paint::none().edge(Side::Bottom, tone::seam())
         };
         surface(paint, line)
             .padding(kit.pad(0.0, space::EDGE))
@@ -367,7 +367,7 @@ fn explanation<'a>(
         .push(head)
         .push(scroll(kit, content))
         .push(back);
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 /// Who changed it before, with a way back.

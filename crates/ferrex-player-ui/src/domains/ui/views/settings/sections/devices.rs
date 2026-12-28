@@ -315,7 +315,7 @@ pub(in super::super) fn details<'a>(
         .push(bar(kit, name(one)))
         .push(scroll(kit, content))
         .push(footer(kit, steps));
-    Some(surface(Paint::fill(tone::RAISED), all).fill().into())
+    Some(surface(Paint::fill(tone::raised()), all).fill().into())
 }
 
 /// What has to be answered before a device or a sign-in loses its access.

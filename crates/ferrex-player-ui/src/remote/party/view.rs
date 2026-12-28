@@ -7,7 +7,7 @@ use crate::common::ui_utils::icon_text_with_size as icon;
 use crate::{
     domains::ui::{
         shell_ui::remote_scope,
-        theme::{self, Button, MediaServerTheme as Palette},
+        theme::{self, Button},
         views::components::primitives::{
             ControlRole, ControlState, ControlStyle, PinnedPanel,
             form_scrollbar,
@@ -16,6 +16,7 @@ use crate::{
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
+use ferrex_player_kit::{tone, word};
 use iced::{
     Alignment, Element, Length,
     widget::{
@@ -276,7 +277,7 @@ impl<'s> Style<'s> {
             } else {
                 sizes.spacing.lg
             },
-            secondary: colors.secondary(Palette::TEXT_SECONDARY),
+            secondary: colors.secondary(word::soft()),
             accent: colors.focus(theme::design_accent()),
             sizes,
         }
@@ -292,7 +293,7 @@ impl<'s> Style<'s> {
         let edge = if active {
             self.accent.scale_alpha(0.32)
         } else {
-            self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
+            self.colors.border(tone::seam_strong()).scale_alpha(0.4)
         };
         let radius = self.colors.card_radius(0.0);
         container(content.into())
@@ -611,7 +612,7 @@ fn in_room<'a>(
                 .to_owned(),
             style.sizes.font.title_lg,
             2,
-            style.colors.primary(Palette::TEXT_PRIMARY),
+            style.colors.primary(word::text()),
             Treatment::Heading
         ),
         style.detail(state_of(state, room)),

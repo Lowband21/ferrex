@@ -345,7 +345,7 @@ fn steps<'a>(
         let name = label(kit, step.label());
         let (paint, name) = if index == at {
             let line = Mark::new(Side::Left, kit.px(3.0), kit.mark());
-            let paint = Paint::fill(tone::SELECTED).mark(Some(line));
+            let paint = Paint::fill(tone::selected()).mark(Some(line));
             (paint, name.strong())
         } else if index < at {
             (Paint::none(), name.ink(Ink::Soft))

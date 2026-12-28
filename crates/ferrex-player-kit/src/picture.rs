@@ -282,7 +282,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_, Message> {
         };
         renderer.with_layer(visible, |renderer| draw(0, renderer));
         renderer.with_layer(visible, |renderer| {
-            let dark = self.onto.unwrap_or(tone::WELL);
+            let dark = self.onto.unwrap_or(tone::well());
             // A picture is brighter than any surface, and the veil has to
             // look right on it.
             let picture = Color::from_rgb8(110, 110, 110);
@@ -303,7 +303,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_, Message> {
             if let Some(share) = self.progress {
                 let line = self.kit.px(4.0);
                 let mark = Mark::new(Side::Bottom, line, self.kit.mark())
-                    .track(tone::HOVER)
+                    .track(tone::hover())
                     .share(share);
                 Paint::none().progress(Some(mark)).draw(renderer, bounds);
             }

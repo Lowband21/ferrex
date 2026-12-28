@@ -298,7 +298,7 @@ where
                     .push(close.unwrap_or_else(nothing))
                     .push(content);
                 let content =
-                    surface(Paint::fill(tone::RAISED), content).fill();
+                    surface(Paint::fill(tone::raised()), content).fill();
                 let split = split(&kit, seam, panes, main, content)
                     .second()
                     .raised()
@@ -348,7 +348,7 @@ where
             None => work,
             Some((foot, content)) => {
                 let content = surface(
-                    Paint::fill(tone::CANVAS).edge(Side::Top, tone::SEAM),
+                    Paint::fill(tone::canvas()).edge(Side::Top, tone::seam()),
                     content,
                 )
                 .fill()
@@ -363,7 +363,7 @@ where
             }
         };
         let page = Column::new().push(header).push(work);
-        surface(Paint::fill(tone::CANVAS), page).fill().into()
+        surface(Paint::fill(tone::canvas()), page).fill().into()
     }
 }
 
@@ -393,11 +393,11 @@ fn sheet_bar<'a, Message: Clone + 'static>(
         action(kit, "Close").icon(Icon::X).on_press(on_close);
     let line =
         ends(lead, ending(vec![close], Setting::Bar)).height(Length::Fill);
-    surface(Paint::fill(tone::TRACK), line)
+    surface(Paint::fill(tone::track()), line)
         .width(Length::Fill)
         .height(kit.px(height::CONTROL))
         .padding(Padding::ZERO.bottom(1.0))
-        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .edge(Side::Bottom, tone::seam_strong())
         .into()
 }
 
@@ -510,7 +510,7 @@ impl<'a, Message: Clone + 'static> Rail<'a, Message> {
         for (index, (name, group)) in self.groups.into_iter().enumerate() {
             if signs {
                 if index > 0 {
-                    let line = surface(Paint::none(), rule(tone::SEAM))
+                    let line = surface(Paint::none(), rule(tone::seam()))
                         .padding(kit.pad(9.0, 14.0));
                     sections = sections.push(line);
                 }
@@ -535,7 +535,7 @@ impl<'a, Message: Clone + 'static> Rail<'a, Message> {
             .padding(kit.pad(10.0, 0.0));
         // The marked section reaches to the edge, so the bar lies beside it.
         let sections = scroll(&kit, content).beside();
-        surface(Paint::fill(tone::TRACK), sections).fill().into()
+        surface(Paint::fill(tone::track()), sections).fill().into()
     }
 }
 
@@ -594,11 +594,11 @@ impl<'a, Message: Clone + 'static> Section<'a, Message> {
             .unwrap_or_else(|| Id::from(format!("section:{}", self.name)));
         let control = press(&kit, content, move |status| {
             let fill = if status.pressed {
-                Some(tone::PRESSED)
+                Some(tone::pressed())
             } else if selected {
-                Some(tone::SELECTED)
+                Some(tone::selected())
             } else if status.hovered {
-                Some(tone::HOVER)
+                Some(tone::hover())
             } else {
                 None
             };

@@ -90,10 +90,10 @@ pub(crate) fn couch_entry<'a, M: Clone + 'a>(
     current: bool,
 ) -> button::Button<'a, M> {
     let surfaces = SurfaceTokens::from_sizes(sizes);
-    let soft = surfaces.secondary(word::SOFT);
+    let soft = surfaces.secondary(word::soft());
     // One that leads nowhere still has something to say.
     let ink = match message {
-        Some(_) => surfaces.primary(word::TEXT),
+        Some(_) => surfaces.primary(word::text()),
         None => soft,
     };
     let title = text(title)

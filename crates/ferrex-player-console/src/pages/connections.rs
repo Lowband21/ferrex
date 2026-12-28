@@ -53,7 +53,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
             .measured(kit)
             .padding(kit.px(space::EDGE))
             .width(Length::Fill)
-            .edge(Side::Top, tone::SEAM);
+            .edge(Side::Top, tone::seam());
         scroll(kit, content.push(head).extend(rows).push(note)).into()
     };
     let details = match (&desk.connection, &desk.subject) {
@@ -101,7 +101,7 @@ fn title<'a>(kit: &Kit, words: &'a str) -> Element<'a, Message> {
     surface(Paint::none(), label(kit, words).strong())
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 
@@ -163,7 +163,7 @@ fn explained<'a>(
         .push(bar(kit, name.as_str()))
         .push(scroll(kit, content))
         .push(actions.map(|all| footer(kit, all)));
-    Some(surface(Paint::fill(tone::RAISED), all).fill().into())
+    Some(surface(Paint::fill(tone::raised()), all).fill().into())
 }
 
 /// A folder of a program, what it is here, and what helps if that is nothing.
@@ -202,7 +202,7 @@ fn kept_back<'a>(kit: &Kit, hidden: usize) -> Option<Element<'a, Message>> {
     let line = surface(Paint::none(), words)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     Some(line.into())
 }
 
@@ -234,7 +234,7 @@ fn form<'a>(
             scroll(kit, padded(content)),
             footer(kit, [done]),
         ];
-        return surface(Paint::fill(tone::RAISED), all).fill().into();
+        return surface(Paint::fill(tone::raised()), all).fill().into();
     }
 
     let mut first = Column::new();
@@ -311,7 +311,7 @@ fn form<'a>(
         .push(scroll(kit, content))
         .push(answer)
         .push(footer(kit, buttons(kit, draft)));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 fn buttons<'a>(kit: &Kit, draft: &Draft) -> Vec<Action<'a, Message>> {
@@ -343,7 +343,7 @@ fn told<'a>(kit: &Kit, words: String) -> Element<'a, Message> {
     surface(Paint::none(), line)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 
@@ -434,6 +434,6 @@ fn mapped<'a>(
     surface(Paint::none(), content)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }

@@ -532,10 +532,10 @@ macro_rules! media_card {
                 column![
                     text(truncated_title)
                         .size(title_size)
-                        .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                        .color(ferrex_player_kit::word::text()),
                     text(truncated_subtitle)
                         .size(subtitle_size)
-                        .color(theme::MediaServerTheme::TEXT_SECONDARY)
+                        .color(ferrex_player_kit::word::soft())
                 ]
                 .spacing(2)
             )

@@ -127,13 +127,13 @@ impl<'a, Message: Clone + 'static> Cell<'a, Message> {
         let (bare, selected) = (self.bare, self.selected);
         let paint = move |hovered: bool, pressed: bool| {
             let fill = if pressed {
-                tone::PRESSED
+                tone::pressed()
             } else if selected {
-                tone::SELECTED
+                tone::selected()
             } else if hovered {
-                tone::HOVER
+                tone::hover()
             } else {
-                tone::TRACK
+                tone::track()
             };
             let answers = !selected && (hovered || pressed);
             let ink = if bare && !selected && !answers {
@@ -210,20 +210,20 @@ pub fn header<'a, Message: Clone + 'static>(
     trail: impl IntoIterator<Item = Cell<'a, Message>>,
 ) -> Element<'a, Message> {
     let lead = joined(lead.into_iter().map(Element::from))
-        .line(tone::SEAM_STRONG)
+        .line(tone::seam_strong())
         .after()
         .height(Length::Fill);
     let trail = joined(trail.into_iter().map(Element::from))
-        .line(tone::SEAM_STRONG)
+        .line(tone::seam_strong())
         .before()
         .height(Length::Fill);
     let middle: Element<'a, Message> = middle.into();
     let cells = row![lead, middle, trail].height(Length::Fill);
-    surface(Paint::fill(tone::TRACK), cells)
+    surface(Paint::fill(tone::track()), cells)
         .width(Length::Fill)
         .height(kit.px(height::HEADER))
         .padding(iced::Padding::ZERO.bottom(1.0))
-        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .edge(Side::Bottom, tone::seam_strong())
         .into()
 }
 
@@ -266,7 +266,7 @@ impl<'a, Message: Clone + 'static> From<Tabs<'a, Message>>
     fn from(tabs: Tabs<'a, Message>) -> Self {
         let kit = tabs.kit;
         let cells = joined(tabs.cells.into_iter().map(Element::from))
-            .line(tone::SEAM_STRONG)
+            .line(tone::seam_strong())
             .after()
             .height(Length::Fill);
         let cells = crate::focus::arrows(crate::focus::Walk::Across, cells);
@@ -280,12 +280,12 @@ impl<'a, Message: Clone + 'static> From<Tabs<'a, Message>>
             .gap(kit.px(space::GAP))
             .keep(kit.px(220.0))
             .height(Length::Fill);
-        surface(Paint::fill(tone::TRACK), line)
+        surface(Paint::fill(tone::track()), line)
             .width(Length::Fill)
             .height(kit.px(height::BAR) + 2.0)
             .padding([1.0, 0.0])
-            .edge(Side::Top, tone::SEAM_STRONG)
-            .edge(Side::Bottom, tone::SEAM_STRONG)
+            .edge(Side::Top, tone::seam_strong())
+            .edge(Side::Bottom, tone::seam_strong())
             .into()
     }
 }
@@ -399,9 +399,9 @@ pub(crate) fn ending<'a, Message: Clone + 'static>(
     setting: Setting,
 ) -> Joined<'a, Message> {
     let line = match setting {
-        Setting::WarmBar => tone::WARM_SEAM,
-        Setting::Head => tone::SEAM_STRONG,
-        _ => tone::SEAM,
+        Setting::WarmBar => tone::warm_seam(),
+        Setting::Head => tone::seam_strong(),
+        _ => tone::seam(),
     };
     joined(actions.into_iter().map(|one| one.view(setting)))
         .line(line)
@@ -415,12 +415,12 @@ impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
     fn from(bar: Bar<'a, Message>) -> Self {
         let kit = bar.kit;
         let (seam, setting) = match (bar.warm, bar.tall) {
-            (true, _) => (tone::WARM_SEAM, Setting::WarmBar),
-            (_, true) => (tone::SEAM_STRONG, Setting::Head),
-            _ => (tone::SEAM, Setting::Bar),
+            (true, _) => (tone::warm_seam(), Setting::WarmBar),
+            (_, true) => (tone::seam_strong(), Setting::Head),
+            _ => (tone::seam(), Setting::Bar),
         };
         let (high, size, paint) = if bar.tall {
-            (height::HEADER, Type::Heading, Paint::fill(tone::TRACK))
+            (height::HEADER, Type::Heading, Paint::fill(tone::track()))
         } else {
             (height::BAR, Type::Body, Paint::none())
         };
@@ -517,7 +517,7 @@ pub fn foot<'a, Message: Clone + 'static>(
     let line = ends(lead, trail)
         .gap(kit.px(space::GAP))
         .height(Length::Fill);
-    surface(Paint::fill(tone::TRACK), line)
+    surface(Paint::fill(tone::track()), line)
         .width(Length::Fill)
         .height(kit.px(height::FOOT))
         .into()

@@ -219,7 +219,7 @@ fn disk<'a>(kit: &Kit, all: &'a Libraries, at: usize) -> Element<'a, Message> {
         .measured(kit)
         .padding(kit.pad(space::EDGE, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM)
+        .edge(Side::Bottom, tone::seam())
         .into()
 }
 
@@ -227,7 +227,7 @@ fn title<'a>(kit: &Kit, words: &'a str) -> Element<'a, Message> {
     surface(Paint::none(), label(kit, words).strong())
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 
@@ -265,7 +265,7 @@ fn explained<'a>(
     let facts = surface(Paint::none(), known(kit, one.facts()))
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     let folders = one.folders.iter().map(|folder| place_of(kit, all, folder));
     let scans = one.ended.iter().map(|scan| {
         let bad = scan.how == How::Failed || scan.problems > 0;
@@ -303,7 +303,7 @@ fn explained<'a>(
         .push(bar(kit, one.name.as_str()))
         .push(scroll(kit, content))
         .push(actions.map(|all| footer(kit, all)));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 fn sign_of(scan: &Ended) -> Icon {
@@ -481,7 +481,7 @@ fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
         .push(scroll(kit, content))
         .push(wrong)
         .push(footer(kit, actions));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 /// The folders of the server, to go into them and take one.

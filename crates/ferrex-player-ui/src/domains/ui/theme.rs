@@ -82,9 +82,8 @@ pub fn resolved_modal_style(
 ) -> impl Fn(&Theme) -> container::Style + Copy {
     move |theme| {
         let mut style = Container::Modal.style()(theme);
-        style.text_color = Some(surfaces.primary(
-            style.text_color.unwrap_or(MediaServerTheme::TEXT_PRIMARY),
-        ));
+        style.text_color =
+            Some(surfaces.primary(style.text_color.unwrap_or(word::text())));
         if let Some(Background::Color(color)) = style.background {
             style.background = Some(Background::Color(surfaces.surface(color)));
         }
@@ -108,46 +107,20 @@ pub fn resolved_modal_backdrop(
     }
 }
 
-/// Approved dark teal foundation with an independently configurable accent.
+/// What Iced draws by itself, in the colors of the palette in use. The dark
+/// teal one was approved first and is what everybody starts with.
 #[derive(Debug, Clone, Copy)]
 pub struct MediaServerTheme;
 
 impl MediaServerTheme {
-    pub const BLACK: Color = Color::BLACK;
-    pub const ACCENT: Color = crate::infra::theme::DEFAULT_ACCENT;
-
-    // Surfaces. The names are those of this app, the tones those of the kit.
-    pub const BACKGROUND: Color = tone::CANVAS;
-    pub const BACKGROUND_DARK: Color = tone::PANEL;
-    pub const CARD_HOVER: Color = tone::HOVER;
-    pub const BORDER_COLOR: Color = tone::SEAM_STRONG;
-    pub const SOFT_GREY_DARK: Color = tone::CANVAS;
-    pub const SOFT_GREY_LIGHT: Color = tone::PANEL;
-    pub const SOFT_GREY_MEDIUM: Color = tone::HOVER;
-
-    pub const TEXT_PRIMARY: Color = word::TEXT;
-    pub const TEXT_SECONDARY: Color = word::SOFT;
-    pub const TEXT_DIMMED: Color = word::DIM;
-    /// Between the two above: longer help that has to be read.
-    pub const TEXT_SUBDUED: Color = Color::from_rgb8(151, 169, 174);
-
-    pub const SUCCESS: Color = word::GOOD;
-    pub const WARNING: Color = word::ATTENTION;
-    pub const ERROR: Color = word::DANGER;
-    pub const INFO: Color = Color::from_rgb(0.2, 0.6, 1.0);
-
-    // Default colors of the background, by the kind of view.
-    pub const LIBRARY_BG_PRIMARY: Color = Self::SOFT_GREY_DARK;
-    pub const LIBRARY_BG_SECONDARY: Color = Self::SOFT_GREY_LIGHT;
-
     pub fn theme() -> Theme {
         let mut palette = theme::Palette::DARK;
         // Default to an opaque background to avoid app-wide transparency.
-        palette.background = Self::BACKGROUND;
-        palette.text = Self::TEXT_PRIMARY;
+        palette.background = tone::canvas();
+        palette.text = word::text();
         palette.primary = accent();
-        palette.success = Self::SUCCESS;
-        palette.danger = Self::ERROR;
+        palette.success = word::good();
+        palette.danger = word::danger();
 
         built(palette)
     }
@@ -169,9 +142,9 @@ impl MediaServerTheme {
         palette.background = if use_transparent_bg {
             Color::TRANSPARENT
         } else {
-            Self::BACKGROUND
+            tone::canvas()
         };
-        palette.text = Self::TEXT_PRIMARY;
+        palette.text = word::text();
         palette.primary = if state
             .design_preview
             .as_ref()
@@ -181,8 +154,8 @@ impl MediaServerTheme {
         } else {
             state.domains.settings.theme.effective_accent()
         };
-        palette.success = Self::SUCCESS;
-        palette.danger = Self::ERROR;
+        palette.success = word::good();
+        palette.danger = word::danger();
 
         built(palette)
     }
@@ -193,15 +166,15 @@ impl MediaServerTheme {
 fn built(palette: theme::Palette) -> Theme {
     Theme::custom_with_fn("Ferrex Dark", palette, |palette| {
         let mut all = theme::palette::Extended::generate(palette);
-        all.background.weak.color = tone::CANVAS;
-        all.background.strongest.color = mix(tone::CANVAS, word::DIM, 0.3);
+        all.background.weak.color = tone::canvas();
+        all.background.strongest.color = mix(tone::canvas(), word::dim(), 0.3);
         all
     })
 }
 
 /// Foreground for a filled action, including arbitrary saved user accents.
 pub fn accent_foreground(background: Color) -> Color {
-    iced::theme::palette::readable(background, MediaServerTheme::TEXT_PRIMARY)
+    iced::theme::palette::readable(background, word::text())
 }
 
 /// The accent for words, lines and marks on the panels of the app. A dark one
@@ -213,27 +186,29 @@ pub fn design_accent() -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::ui::windows::WindowKind;
+    use crate::{
+        domains::ui::windows::WindowKind, infra::theme::DEFAULT_ACCENT,
+    };
 
     #[test]
     fn selected_text_can_be_read_with_every_accent() {
         for accent in [
-            MediaServerTheme::ACCENT,
+            DEFAULT_ACCENT,
             Color::WHITE,
             Color::BLACK,
             Color::from_rgb8(0, 0, 255),
             Color::from_rgb8(255, 240, 0),
         ] {
             let selection = TextInput::selection(accent);
-            assert!(selection.relative_contrast(tone::WELL) >= 3.);
-            assert!(selection.relative_contrast(word::TEXT) >= 4.5);
+            assert!(selection.relative_contrast(tone::well()) >= 3.);
+            assert!(selection.relative_contrast(word::text()) >= 4.5);
         }
     }
 
     #[test]
     fn filled_action_text_has_contrast_for_light_and_dark_user_accents() {
         for background in [
-            MediaServerTheme::ACCENT,
+            DEFAULT_ACCENT,
             Color::WHITE,
             Color::from_rgb8(0, 40, 90),
             Color::from_rgb8(230, 180, 20),
@@ -283,7 +258,7 @@ mod tests {
             MediaServerTheme::theme_for_state(&state, Some(main))
                 .palette()
                 .background,
-            MediaServerTheme::BACKGROUND
+            tone::canvas()
         );
     }
 }
@@ -299,13 +274,13 @@ fn outline(line: Option<Color>) -> Border {
 
 /// The line around an input that the pointer is on.
 fn under_pointer() -> Color {
-    mix(tone::SEAM_STRONG, word::DIM, 0.5)
+    mix(tone::seam_strong(), word::dim(), 0.5)
 }
 
 /// A square surface.
 fn surface(fill: Color, line: Option<Color>) -> container::Style {
     container::Style {
-        text_color: Some(word::TEXT),
+        text_color: Some(word::text()),
         background: Some(fill.into()),
         border: outline(line),
         shadow: Shadow::default(),
@@ -340,16 +315,16 @@ impl Container {
     pub fn style(&self) -> fn(&Theme) -> container::Style {
         match self {
             Container::Default => |_| surface(Color::TRANSPARENT, None),
-            Container::Card => |_| surface(tone::PANEL, Some(tone::SEAM)),
-            Container::Header => |_| surface(tone::TRACK, None),
-            Container::HeaderAccent => |_| surface(tone::PANEL, None),
+            Container::Card => |_| surface(tone::panel(), Some(tone::seam())),
+            Container::Header => |_| surface(tone::track(), None),
+            Container::HeaderAccent => |_| surface(tone::panel(), None),
             Container::Raised => |_| container::Style {
                 shadow: falling(0.5, 8.0, 24.0),
-                ..surface(tone::RAISED, Some(tone::SEAM_STRONG))
+                ..surface(tone::raised(), Some(tone::seam_strong()))
             },
             Container::Modal => |_| container::Style {
                 shadow: falling(0.7, 12.0, 40.0),
-                ..surface(tone::RAISED, Some(tone::SEAM_STRONG))
+                ..surface(tone::raised(), Some(tone::seam_strong()))
             },
             Container::ModalOverlay => {
                 |_| surface(Color::BLACK.scale_alpha(0.7), None)
@@ -361,7 +336,7 @@ impl Container {
 /// A card that stands for a title, as round as a cover.
 pub fn cover(corner: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| {
-        let mut style = surface(tone::PANEL, Some(tone::SEAM));
+        let mut style = surface(tone::panel(), Some(tone::seam()));
         style.border.radius = corner.into();
         style
     }
@@ -409,15 +384,15 @@ fn pressable(
 /// How the tone of a button answers the pointer.
 fn answering(rest: Option<Color>, status: button::Status) -> Option<Color> {
     match status {
-        button::Status::Hovered => Some(tone::HOVER),
-        button::Status::Pressed => Some(tone::PRESSED),
+        button::Status::Hovered => Some(tone::hover()),
+        button::Status::Pressed => Some(tone::pressed()),
         button::Status::Active | button::Status::Disabled => rest,
     }
 }
 
 /// Words on something that cannot be pressed.
 fn faded() -> Color {
-    mix(tone::PANEL, word::DIM, 0.7)
+    mix(tone::panel(), word::dim(), 0.7)
 }
 
 impl Button {
@@ -425,16 +400,17 @@ impl Button {
         match self {
             Button::Primary => |_, status| {
                 let (fill, words) = match status {
-                    button::Status::Active => (word::LEAD, word::ON_LEAD),
+                    button::Status::Active => (word::lead(), word::on_lead()),
                     button::Status::Hovered => {
-                        (mix(word::LEAD, Color::WHITE, 0.14), word::ON_LEAD)
+                        (mix(word::lead(), Color::WHITE, 0.14), word::on_lead())
                     }
                     // Darker, and its word would be hard to read.
-                    button::Status::Pressed => {
-                        (mix(word::LEAD, tone::CANVAS, 0.08), word::ON_LEAD)
-                    }
+                    button::Status::Pressed => (
+                        mix(word::lead(), tone::canvas(), 0.08),
+                        word::on_lead(),
+                    ),
                     button::Status::Disabled => {
-                        (mix(tone::PANEL, word::LEAD, 0.22), word::DIM)
+                        (mix(tone::panel(), word::lead(), 0.22), word::dim())
                     }
                 };
                 pressable(Some(fill), words, None)
@@ -442,59 +418,65 @@ impl Button {
             Button::Secondary => |_, status| {
                 let words = match status {
                     button::Status::Disabled => faded(),
-                    _ => word::TEXT,
+                    _ => word::text(),
                 };
-                let fill = answering(Some(tone::TRACK), status);
-                pressable(fill, words, Some(tone::SEAM_STRONG))
+                let fill = answering(Some(tone::track()), status);
+                pressable(fill, words, Some(tone::seam_strong()))
             },
             Button::Chosen => |_, status| {
                 let fill = match status {
                     button::Status::Hovered => {
-                        mix(tone::PRESSED, Color::WHITE, 0.06)
+                        mix(tone::pressed(), Color::WHITE, 0.06)
                     }
-                    _ => tone::PRESSED,
+                    _ => tone::pressed(),
                 };
                 let line = match status {
-                    button::Status::Disabled => tone::SEAM_STRONG,
+                    button::Status::Disabled => tone::seam_strong(),
                     _ => focus_on_slate(accent()),
                 };
-                pressable(Some(fill), word::TEXT, Some(line))
+                pressable(Some(fill), word::text(), Some(line))
             },
             Button::Destructive | Button::Danger => |_, status| {
                 let (words, line) = match status {
-                    button::Status::Disabled => (faded(), tone::SEAM_STRONG),
-                    button::Status::Active => (word::DANGER, tone::DANGER_SEAM),
-                    _ => (word::DANGER, word::DANGER),
+                    button::Status::Disabled => (faded(), tone::seam_strong()),
+                    button::Status::Active => {
+                        (word::danger(), tone::danger_seam())
+                    }
+                    _ => (word::danger(), word::danger()),
                 };
                 let fill = match status {
                     // The usual tone is too light below red words.
                     button::Status::Pressed => {
-                        Some(mix(tone::TRACK, word::DANGER, 0.2))
+                        Some(mix(tone::track(), word::danger(), 0.2))
                     }
-                    _ => answering(Some(tone::TRACK), status),
+                    _ => answering(Some(tone::track()), status),
                 };
                 pressable(fill, words, Some(line))
             },
             Button::MediaCard => {
-                |_, _| pressable(Some(Color::TRANSPARENT), word::TEXT, None)
+                |_, _| pressable(Some(Color::TRANSPARENT), word::text(), None)
             }
             Button::Text => |_, status| {
                 let words = match status {
                     button::Status::Disabled => faded(),
-                    button::Status::Active => word::SOFT,
-                    _ => word::TEXT,
+                    button::Status::Active => word::soft(),
+                    _ => word::text(),
                 };
                 pressable(None, words, None)
             },
             Button::Icon => |_, status| {
                 let words = match status {
                     button::Status::Disabled => faded(),
-                    _ => word::TEXT,
+                    _ => word::text(),
                 };
                 pressable(answering(None, status), words, None)
             },
             Button::Disabled => |_, _| {
-                pressable(Some(tone::TRACK), faded(), Some(tone::SEAM_STRONG))
+                pressable(
+                    Some(tone::track()),
+                    faded(),
+                    Some(tone::seam_strong()),
+                )
             },
         }
     }
@@ -521,7 +503,7 @@ impl Scrollable {
                 scrollable::Status::Hovered { .. } => 0.45,
                 scrollable::Status::Active { .. } => 0.3,
             };
-            let handle = word::DIM.scale_alpha(strength);
+            let handle = word::dim().scale_alpha(strength);
             let rail = scrollable::Rail {
                 background: None,
                 border: Border::default(),
@@ -536,10 +518,10 @@ impl Scrollable {
                 horizontal_rail: rail,
                 gap: None,
                 auto_scroll: scrollable::AutoScroll {
-                    background: tone::RAISED.into(),
-                    border: outline(Some(tone::SEAM_STRONG)),
+                    background: tone::raised().into(),
+                    border: outline(Some(tone::seam_strong())),
                     shadow: Shadow::default(),
-                    icon: word::TEXT,
+                    icon: word::text(),
                 },
             }
         }
@@ -553,7 +535,7 @@ pub struct Progress;
 impl Progress {
     pub fn style() -> fn(&Theme) -> progress_bar::Style {
         |_| progress_bar::Style {
-            background: tone::SEAM_STRONG.into(),
+            background: tone::seam_strong().into(),
             bar: focus_on_slate(accent()).into(),
             border: Border::default(),
         }
@@ -568,15 +550,15 @@ impl PickList {
     pub fn style() -> fn(&Theme, pick_list::Status) -> pick_list::Style {
         |_, status| {
             let line = match status {
-                pick_list::Status::Active => tone::SEAM_STRONG,
+                pick_list::Status::Active => tone::seam_strong(),
                 pick_list::Status::Hovered => under_pointer(),
                 pick_list::Status::Opened { .. } => focus_on_slate(accent()),
             };
             pick_list::Style {
-                text_color: word::TEXT,
-                placeholder_color: word::DIM,
-                handle_color: word::SOFT,
-                background: tone::WELL.into(),
+                text_color: word::text(),
+                placeholder_color: word::dim(),
+                handle_color: word::soft(),
+                background: tone::well().into(),
                 border: outline(Some(line)),
             }
         }
@@ -585,11 +567,11 @@ impl PickList {
     /// The list itself, which floats above the page.
     pub fn menu() -> fn(&Theme) -> menu::Style {
         |_| menu::Style {
-            background: tone::RAISED.into(),
-            border: outline(Some(tone::SEAM_STRONG)),
-            text_color: word::TEXT,
-            selected_text_color: word::TEXT,
-            selected_background: tone::PRESSED.into(),
+            background: tone::raised().into(),
+            border: outline(Some(tone::seam_strong())),
+            text_color: word::text(),
+            selected_text_color: word::text(),
+            selected_background: tone::pressed().into(),
             shadow: falling(0.5, 8.0, 24.0),
         }
     }
@@ -620,9 +602,9 @@ impl Slider {
                         width: 10,
                         border_radius: 0.0.into(),
                     },
-                    background: if held { mark } else { word::TEXT }.into(),
+                    background: if held { mark } else { word::text() }.into(),
                     border_width: 2.,
-                    border_color: tone::PANEL,
+                    border_color: tone::panel(),
                 },
             }
         }
@@ -640,21 +622,21 @@ impl Checkbox {
             let (fill, line, words) = match status {
                 checkbox::Status::Active { is_checked: true }
                 | checkbox::Status::Hovered { is_checked: true } => {
-                    (mark, mark, word::TEXT)
+                    (mark, mark, word::text())
                 }
                 checkbox::Status::Active { .. } => {
-                    (tone::WELL, word::DIM, word::SOFT)
+                    (tone::well(), word::dim(), word::soft())
                 }
                 checkbox::Status::Hovered { .. } => {
-                    (tone::HOVER, word::SOFT, word::TEXT)
+                    (tone::hover(), word::soft(), word::text())
                 }
                 checkbox::Status::Disabled { is_checked } => {
                     let fill = if is_checked {
-                        mix(tone::PANEL, mark, 0.45)
+                        mix(tone::panel(), mark, 0.45)
                     } else {
-                        tone::PANEL
+                        tone::panel()
                     };
-                    (fill, tone::SEAM_STRONG, faded())
+                    (fill, tone::seam_strong(), faded())
                 }
             };
             checkbox::Style {
@@ -694,13 +676,13 @@ impl TextInput {
                     (focus_on_slate(accent()), 2.0)
                 }
                 text_input::Status::Active | text_input::Status::Disabled => {
-                    (tone::SEAM_STRONG, 1.0)
+                    (tone::seam_strong(), 1.0)
                 }
             };
             // An input is cut into the panel around it.
             let (fill, value) = match status {
-                text_input::Status::Disabled => (tone::TRACK, word::SOFT),
-                _ => (tone::WELL, word::TEXT),
+                text_input::Status::Disabled => (tone::track(), word::soft()),
+                _ => (tone::well(), word::text()),
             };
             text_input::Style {
                 background: fill.into(),
@@ -709,8 +691,8 @@ impl TextInput {
                     width,
                     ..Border::default()
                 },
-                icon: word::SOFT,
-                placeholder: word::DIM,
+                icon: word::soft(),
+                placeholder: word::dim(),
                 value,
                 selection: Self::selection(accent()),
             }

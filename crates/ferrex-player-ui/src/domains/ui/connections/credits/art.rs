@@ -101,11 +101,16 @@ pub(crate) fn poster(
                 );
             button::Style {
                 background: Some(
-                    if active { tone::SELECTED } else { tone::PANEL }.into(),
+                    if active {
+                        tone::selected()
+                    } else {
+                        tone::panel()
+                    }
+                    .into(),
                 ),
-                text_color: if active { ink } else { word::TEXT },
+                text_color: if active { ink } else { word::text() },
                 border: Border {
-                    color: if active { ink } else { tone::SEAM_STRONG },
+                    color: if active { ink } else { tone::seam_strong() },
                     width: if active { 1.5 } else { 0.5 },
                     ..Default::default()
                 },
@@ -130,7 +135,7 @@ pub(crate) fn poster(
         .align_x(Alignment::Center)
         .clip(true)
         .style(move |_| container::Style {
-            background: Some(tone::PANEL.into()),
+            background: Some(tone::panel().into()),
             border: iced::border::rounded(corners),
             ..Default::default()
         });

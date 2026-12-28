@@ -576,10 +576,10 @@ fn search<'a>(state: &'a State, kit: &Kit) -> View<'a> {
         .push(input)
         .push(go)
         .spacing(kit.px(space::SMALL));
-    surface(Paint::fill(tone::PANEL), row)
+    surface(Paint::fill(tone::panel()), row)
         .width(Length::Fill)
         .padding(kit.pad(space::GAP, space::EDGE))
-        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .edge(Side::Bottom, tone::seam_strong())
         .into()
 }
 

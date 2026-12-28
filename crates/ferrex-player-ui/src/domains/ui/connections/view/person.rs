@@ -55,8 +55,11 @@ fn fact<'a>(
         value.to_owned()
     };
     row![
-        body(key, 15. * s).width(88. * s).color(MUTED),
-        text(content).size(15. * s).color(INK).width(Length::Fill)
+        body(key, 15. * s).width(88. * s).color(word::soft()),
+        text(content)
+            .size(15. * s)
+            .color(word::text())
+            .width(Length::Fill)
     ]
     .spacing(10. * s)
     .into()
@@ -75,13 +78,13 @@ pub(super) fn sheet<'a>(
     }
     let header = row![
         portrait(p, person, s),
-        identity.push(label_text(&p.page.title, 25. * s).color(INK))
+        identity.push(label_text(&p.page.title, 25. * s).color(word::text()))
     ]
     .align_y(Alignment::Center)
     .spacing(16. * s);
     let mut info = column![header].width(Length::Fill).spacing(14. * s);
     if let Some(credit) = p.inline.as_ref().filter(|c| !c.role.is_empty()) {
-        info = info.push(body(&credit.role, 17. * s).color(INK));
+        info = info.push(body(&credit.role, 17. * s).color(word::text()));
     }
     if let Some(born) = &person.born {
         info = info.push(fact(
@@ -97,31 +100,30 @@ pub(super) fn sheet<'a>(
     if let Some(place) = &person.birthplace {
         info = info.push(fact("Birthplace", place, None, s));
     }
-    let seam = || rule(Length::Fill, 1., tone::SEAM_STRONG);
+    let seam = || rule(Length::Fill, 1., tone::seam_strong());
     info = info.push(seam());
     info = match &about.status {
         profile::Status::Reading => {
-            info.push(body("Loading profile…", 16. * s).color(MUTED))
+            info.push(body("Loading profile…", 16. * s).color(word::soft()))
         }
         profile::Status::Failed => info.push(
             body(
                 "Couldn’t load the profile. Open About again to retry.",
                 16. * s,
             )
-            .color(MUTED),
+            .color(word::soft()),
         ),
-        profile::Status::Ready(None) => {
-            info.push(body("No biography available.", 16. * s).color(MUTED))
-        }
+        profile::Status::Ready(None) => info
+            .push(body("No biography available.", 16. * s).color(word::soft())),
         profile::Status::Ready(Some(bio)) => info
-            .push(label_text("Biography", 17. * s).color(INK))
-            .push(body(bio, 16. * s).color(INK)),
+            .push(label_text("Biography", 17. * s).color(word::text()))
+            .push(body(bio, 16. * s).color(word::text())),
     };
     info = info.push(seam()).push(
         text(profile::count(person.title_count))
             .font(bold())
             .size(17. * s)
-            .color(INK),
+            .color(word::text()),
     );
     let titles = &about.titles;
     if !titles.is_empty() {
@@ -133,7 +135,7 @@ pub(super) fn sheet<'a>(
             text(list)
                 .shaping(text::Shaping::Advanced)
                 .size(16. * s)
-                .color(MUTED),
+                .color(word::soft()),
         );
     }
     let dismiss = Message::DismissProfile(about.id);
@@ -175,7 +177,7 @@ pub(super) fn sheet<'a>(
     .on_press(UiMessage::from(dismiss));
     let sheet = container(content).width(width).height(height).style(|_| {
         container::Style {
-            background: Some(tone::RAISED.into()),
+            background: Some(tone::raised().into()),
             ..Default::default()
         }
     });

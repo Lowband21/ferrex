@@ -148,5 +148,5 @@ fn details<'a>(
         .push(bar(kit, "Backup"))
         .push(scroll(kit, words))
         .push(actions.map(|all| footer(kit, all)));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }

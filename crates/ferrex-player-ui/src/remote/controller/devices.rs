@@ -7,7 +7,7 @@ use crate::{
     common::ui_utils::icon_text_with_size as icon,
     domains::ui::{
         shell_ui::remote_scope,
-        theme::{self, MediaServerTheme as Palette},
+        theme,
         views::{
             components::primitives::{
                 ControlRole, PinnedPanel, form_scrollbar,
@@ -19,7 +19,7 @@ use crate::{
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, dialog, dialog::Dialog, instrument::meter,
-    label, prose, space,
+    label, prose, space, tone, word,
 };
 use ferrex_remote_core::{devices::DeviceControls, party::PartyHealth};
 use iced::{
@@ -78,8 +78,8 @@ impl<'s> Layout<'s> {
             body,
             small: sizes.font.body_lg,
             heading: sizes.font.display,
-            text: colors.primary(Palette::TEXT_PRIMARY),
-            muted: colors.secondary(Palette::TEXT_SECONDARY),
+            text: colors.primary(word::text()),
+            muted: colors.secondary(word::soft()),
             focus: colors.focus(theme::design_accent()),
         }
     }
@@ -169,7 +169,7 @@ impl<'s> Layout<'s> {
         let edge = if active {
             self.focus.scale_alpha(0.32)
         } else {
-            self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
+            self.colors.border(tone::seam_strong()).scale_alpha(0.4)
         };
         let radius = self.colors.card_radius(0.0);
         container(content.into())
@@ -280,7 +280,7 @@ fn device_badge<'a>(ui: &Layout<'_>, device: &Device, ink: Ink) -> View<'a> {
     }
     let tint = ui.color(ink);
     let ground = surface::tint(
-        ui.colors.surface(Palette::BACKGROUND_DARK),
+        ui.colors.surface(tone::panel()),
         tint,
         if tint == ui.focus { 0.25 } else { 0.13 },
     );

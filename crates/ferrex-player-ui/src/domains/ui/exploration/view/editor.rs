@@ -76,7 +76,7 @@ pub fn inspector(
         let panel = form.panel(&kit, room.height);
         if couch {
             // It lies over the page there, without a seam beside it.
-            panel.padding(1.0).outline(tone::SEAM_STRONG).into()
+            panel.padding(1.0).outline(tone::seam_strong()).into()
         } else {
             panel.into()
         }
@@ -137,7 +137,7 @@ impl<'a> Form<'a> {
             lines,
             footer(kit, [self.leave, self.send]),
         ];
-        let paint = Paint::fill(tone::PANEL).text(kit.ink(Ink::Text));
+        let paint = Paint::fill(tone::panel()).text(kit.ink(Ink::Text));
         surface(paint, form).fill()
     }
 }
@@ -337,7 +337,7 @@ fn candidates<'a>(
     let rows = surface(Paint::none(), rows)
         .width(Length::Fill)
         .padding(1.0)
-        .outline(tone::SEAM);
+        .outline(tone::seam());
     column![
         head,
         if state.interface_mode.is_tenfoot() {

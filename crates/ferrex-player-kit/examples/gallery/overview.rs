@@ -152,7 +152,7 @@ fn watching(app: &Gallery) -> Element<'_, Message> {
     let tiles = Row::with_children(tiles).spacing(1.0).height(Length::Fill);
     panel(column![
         bar(kit, "Watching now").note("74 Mb/s going out"),
-        surface(Paint::fill(tone::WELL), tiles).fill(),
+        surface(Paint::fill(tone::well()), tiles).fill(),
     ])
     .into()
 }
@@ -178,9 +178,9 @@ fn needed(app: &Gallery) -> Element<'_, Message> {
             .tile();
     let backup = surface(Paint::none(), backup)
         .width(Length::Fill)
-        .edge(Side::Top, tone::WARM_SEAM);
+        .edge(Side::Top, tone::warm_seam());
     surface(
-        Paint::fill(tone::WARM),
+        Paint::fill(tone::warm()),
         column![
             bar(kit, "Two things need you").attention(),
             scroll(kit, column![folder, backup]),

@@ -457,9 +457,9 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
             paint::ring(renderer, bounds, kit);
         } else {
             let line = if state.hovered {
-                mix(tone::SEAM_STRONG, kit.ink(Ink::Dim), 0.5)
+                mix(tone::seam_strong(), kit.ink(Ink::Dim), 0.5)
             } else {
-                tone::SEAM_STRONG
+                tone::seam_strong()
             };
             outline(renderer, bounds, 1.0, line);
         }
@@ -696,8 +696,8 @@ impl<T: Clone, Message> Overlay<Message, Theme, Renderer>
         let list = layout.child(0);
         let bounds = list.bounds();
         paint::float(renderer, bounds, kit.px(12.0));
-        quad(renderer, bounds, tone::RAISED);
-        outline(renderer, bounds, 1.0, tone::SEAM_STRONG);
+        quad(renderer, bounds, tone::raised());
+        outline(renderer, bounds, 1.0, tone::seam_strong());
         let inside = bounds.shrink(1.0);
         renderer.with_layer(inside, |renderer| {
             let entries = list.children().enumerate();
@@ -713,8 +713,8 @@ impl<T: Clone, Message> Overlay<Message, Theme, Renderer>
                 let mark = Mark::new(Side::Left, kit.px(3.0), kit.mark());
                 Paint {
                     fill: match (lit, chosen) {
-                        (true, _) => Some(tone::PRESSED),
-                        (_, true) => Some(tone::SELECTED),
+                        (true, _) => Some(tone::pressed()),
+                        (_, true) => Some(tone::selected()),
                         _ => None,
                     },
                     mark: chosen.then_some(mark),
@@ -1051,7 +1051,7 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
         let state = tree.state.downcast_ref::<SegmentsState>();
         let kit = &self.kit;
         // The lines between the segments are what shows of this below them.
-        quad(renderer, bounds, tone::SEAM_STRONG);
+        quad(renderer, bounds, tone::seam_strong());
         for (index, ((label, tree), cell)) in self
             .labels
             .iter()
@@ -1063,10 +1063,10 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
             let hovered = state.hovered == Some(index);
             let pressed = state.pressed == Some(index) && hovered;
             let fill = match (chosen, pressed, hovered) {
-                (true, ..) => tone::PRESSED,
-                (_, true, _) => tone::SELECTED,
-                (_, _, true) => tone::HOVER,
-                _ => tone::WELL,
+                (true, ..) => tone::pressed(),
+                (_, true, _) => tone::selected(),
+                (_, _, true) => tone::hover(),
+                _ => tone::well(),
             };
             quad(renderer, cell.bounds(), fill);
             if chosen && !self.disabled {
@@ -1402,9 +1402,9 @@ impl<Message: 'static> Widget<Message, Theme, Renderer>
         };
         let mut color = mix(off, kit.mark(), share);
         if self.disabled {
-            color = mix(tone::PANEL, color, 0.45);
+            color = mix(tone::panel(), color, 0.45);
         }
-        quad(renderer, bounds, mix(tone::WELL, color, 0.3 * share));
+        quad(renderer, bounds, mix(tone::well(), color, 0.3 * share));
         let line = kit.px(2.0);
         outline(renderer, bounds, line, color);
         // The block takes a little less than half of the inside.
@@ -1477,17 +1477,17 @@ fn toggle_control<'a, Message: 'a>(
     let kit = *kit;
     press(&kit, content, move |status| {
         let fill = match (status.pressed, on, status.hovered) {
-            (true, ..) => tone::PRESSED,
-            (_, true, _) => tone::SELECTED,
-            (_, _, true) => tone::HOVER,
-            _ => tone::TRACK,
+            (true, ..) => tone::pressed(),
+            (_, true, _) => tone::selected(),
+            (_, _, true) => tone::hover(),
+            _ => tone::track(),
         };
-        let line = if on { kit.mark() } else { tone::SEAM_STRONG };
+        let line = if on { kit.mark() } else { tone::seam_strong() };
         let ink = kit.ink(if on { Ink::Text } else { Ink::Soft });
         // Whether it is on can still be seen when it cannot be pressed.
         let (line, ink) = if status.disabled {
-            let faint = mix(tone::PANEL, kit.ink(Ink::Dim), 0.7);
-            (mix(tone::PANEL, line, 0.45), faint)
+            let faint = mix(tone::panel(), kit.ink(Ink::Dim), 0.7);
+            (mix(tone::panel(), line, 0.45), faint)
         } else {
             (line, ink)
         };
@@ -1608,7 +1608,7 @@ impl<'a, Message: Clone + 'static> From<Chips<'a, Message>>
                 bottom: kit.px(1.0),
                 left,
             })
-            .outline(tone::SEAM_STRONG)
+            .outline(tone::seam_strong())
             .into()
         });
         let (size, line) = kit.type_size(Type::Small);

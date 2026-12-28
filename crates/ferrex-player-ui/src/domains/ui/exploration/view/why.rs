@@ -100,7 +100,7 @@ pub fn card<'a>(
     let estimate = estimate.map(|fit| {
         // An artwork may lie behind it.
         let paint =
-            Paint::fill(tone::CANVAS).edges(Edges::all(tone::SEAM_STRONG));
+            Paint::fill(tone::canvas()).edges(Edges::all(tone::seam_strong()));
         let words = label(&kit, estimated(fit)).size(Type::Small);
         surface(paint, words.ink(Ink::Live))
             .height(kit.px(height::CONTROL))
@@ -211,9 +211,9 @@ fn reasons<'a>(
     let line = if pinned {
         kit.mark()
     } else {
-        tone::SEAM_STRONG
+        tone::seam_strong()
     };
-    let paint = Paint::fill(tone::RAISED).text(kit.ink(Ink::Text));
+    let paint = Paint::fill(tone::raised()).text(kit.ink(Ink::Text));
     let panel = surface(paint, column![head, words])
         .width(Length::Fill)
         .padding(1.0)
@@ -337,6 +337,6 @@ fn section<'a>(
     surface(Paint::none(), words.spacing(kit.px(space::TINY)))
         .width(Length::Fill)
         .padding(Padding::ZERO.top(kit.px(space::GAP)))
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }

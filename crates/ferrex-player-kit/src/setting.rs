@@ -253,14 +253,14 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
         let (selected, first) = (setting.selected, setting.first);
         let paint = move |status: Status| Paint {
             fill: match (selected, status.hovered) {
-                (true, _) => Some(tone::SELECTED),
+                (true, _) => Some(tone::selected()),
                 (_, true) => Some(mix_hover()),
                 _ => None,
             },
             edges: if first {
                 Edges::NONE
             } else {
-                Edges::on(Side::Top, tone::SEAM)
+                Edges::on(Side::Top, tone::seam())
             },
             mark: selected
                 .then(|| Mark::new(Side::Left, kit.px(3.0), kit.mark())),
@@ -295,7 +295,7 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
 /// Settings are large. The usual tone under the pointer would flash across the
 /// whole page, so this one is half as strong.
 fn mix_hover() -> Color {
-    crate::color::mix(tone::PANEL, tone::HOVER, 0.5)
+    crate::color::mix(tone::panel(), tone::hover(), 0.5)
 }
 
 /// The parts of a setting in their places. The way back to the default goes
@@ -639,13 +639,13 @@ impl<'a, Message: Clone + 'static> From<Changes<'a, Message>>
             kit,
             children,
             rule: settle,
-            cells: Some((2, tone::SEAM)),
+            cells: Some((2, tone::seam())),
         };
         let edge = match changes.line {
             Ink::Lead => kit.ink(Ink::Lead),
-            _ => tone::SEAM_STRONG,
+            _ => tone::seam_strong(),
         };
-        surface(Paint::fill(tone::RAISED), line)
+        surface(Paint::fill(tone::raised()), line)
             .width(Length::Fill)
             .at_least(kit.px(height::CHANGES))
             .padding(Padding::ZERO.top(1.0))
@@ -755,7 +755,7 @@ pub fn code<'a, Message: Clone + 'static>(
         ))
         .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
         .color(kit.ink(Ink::Soft));
-    let block = surface(Paint::well().edges(Edges::all(tone::SEAM)), text)
+    let block = surface(Paint::well().edges(Edges::all(tone::seam())), text)
         .padding(kit.pad(10.0, 12.0))
         .width(Length::Fill);
     Column::new()

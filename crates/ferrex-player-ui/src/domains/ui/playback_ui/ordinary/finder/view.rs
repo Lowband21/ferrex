@@ -2,6 +2,7 @@
 //! the next still, so the button to stop a scan stays under the pointer.
 use super::*;
 use ferrex_core::api::types::story::StoryMarkKind;
+use ferrex_player_kit::{tone, word};
 use ferrex_player_playback::{theme, ui_support::icon_text_with_size};
 use iced::{
     Alignment, Color, ContentFit, Element, Font,
@@ -12,10 +13,6 @@ use iced::{
     },
 };
 use lucide_icons::Icon;
-const INK: Color = Color::from_rgb8(9, 14, 18);
-const SOFT: Color = Color::from_rgb8(29, 39, 47);
-const WHITE: Color = Color::from_rgb8(246, 249, 250);
-const DIM: Color = Color::from_rgb8(182, 196, 205);
 const BOLD: Font = Font {
     weight: font::Weight::Semibold,
     ..Font::DEFAULT
@@ -214,15 +211,18 @@ impl Picker {
                     button::Status::Hovered | button::Status::Pressed
                 );
                 let (background, text_color) = if !enabled {
-                    (SOFT, theme::OFF)
+                    (tone::raised(), theme::OFF)
                 } else if chosen {
-                    (if hover { WHITE } else { theme::accent() }, INK)
+                    (
+                        if hover { word::text() } else { theme::accent() },
+                        tone::canvas(),
+                    )
                 } else if hover {
-                    (WHITE, INK)
+                    (word::text(), tone::canvas())
                 } else if plain {
-                    (Color::TRANSPARENT, DIM)
+                    (Color::TRANSPARENT, word::soft())
                 } else {
-                    (SOFT, WHITE)
+                    (tone::raised(), word::text())
                 };
                 button::Style {
                     background: Some(background.into()),
@@ -311,7 +311,10 @@ impl Picker {
         let pad = if short { 12. * s } else { 26. * s };
         let mut header = row![
             icon_text_with_size(Icon::Film, s * 21.).color(theme::accent()),
-            text("Find my place").font(BOLD).size(s * 21.).color(WHITE),
+            text("Find my place")
+                .font(BOLD)
+                .size(s * 21.)
+                .color(word::text()),
             Space::new().width(Fill)
         ]
         .spacing(10. * s)
@@ -320,7 +323,7 @@ impl Picker {
             header = header.push(
                 text(format!("Resume  ·  {}", self.offer.origin.at(end)))
                     .size(15. * s)
-                    .color(DIM),
+                    .color(word::soft()),
             )
         }
         if self.actions().contains(&Action::More) && !self.menu {
@@ -354,9 +357,11 @@ impl Picker {
                 "Finding your place…"
             };
             screen = screen.push(
-                container(text(words).size(22. * s).font(BOLD).color(WHITE))
-                    .center(Fill)
-                    .style(|_| Color::from_rgba8(4, 9, 14, 0.78).into()),
+                container(
+                    text(words).size(22. * s).font(BOLD).color(word::text()),
+                )
+                .center(Fill)
+                .style(|_| tone::well().scale_alpha(0.78).into()),
             );
         }
         let stage = container(screen)
@@ -373,8 +378,8 @@ impl Picker {
             } else {
                 e.at(position)
             };
-            details =
-                details.push(text(label).size(21. * s).font(BOLD).color(WHITE));
+            details = details
+                .push(text(label).size(21. * s).font(BOLD).color(word::text()));
             if !short {
                 let source = if pic.near_input {
                     "Near your last input"
@@ -416,7 +421,7 @@ impl Picker {
                 };
                 details = details.push(Space::new().width(Fill)).push(
                     text(format!("{count} {} of {n}", i + 1))
-                        .color(DIM)
+                        .color(word::soft())
                         .size(15. * s),
                 )
             }
@@ -428,14 +433,14 @@ impl Picker {
                 .style(|_| theme::accent().into()),
             container(Space::new().height(3. * s))
                 .width(Length::FillPortion(1000 - marker))
-                .style(|_| SOFT.into())
+                .style(|_| tone::raised().into())
         ]
         .width(Fill);
         let note = text(self.guidance(couch, short)).size(17. * s).color(
             if self.failed.is_some() && !self.menu {
                 theme::DELETES
             } else {
-                DIM
+                word::soft()
             },
         );
         // Keep “This is new” under the pointer from the first picture
@@ -498,7 +503,7 @@ impl Picker {
         container(column![header, stage, rail, deck])
             .width(Fill)
             .height(Fill)
-            .style(|_| INK.into())
+            .style(|_| tone::canvas().into())
             .into()
     }
 }

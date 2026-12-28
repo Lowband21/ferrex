@@ -353,7 +353,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
                 .padding(kit.pad(0.0, 12.0))
                 .height(Length::Fill)
                 .align_y(Alignment::Center)
-                .edge(Side::Left, tone::SEAM_STRONG)
+                .edge(Side::Left, tone::seam_strong())
                 .into(),
             ),
             Kind::Secret { shown, on_reveal } => {
@@ -459,13 +459,13 @@ fn cell<'a, Message: Clone + 'static>(
     let kit = *kit;
     press(&kit, content, move |status| {
         let fill = match (status.pressed, status.hovered) {
-            (true, _) => Some(tone::PRESSED),
-            (_, true) => Some(tone::HOVER),
+            (true, _) => Some(tone::pressed()),
+            (_, true) => Some(tone::hover()),
             _ => None,
         };
         Paint {
             fill,
-            edges: Edges::on(Side::Left, tone::SEAM_STRONG),
+            edges: Edges::on(Side::Left, tone::seam_strong()),
             text: Some(kit.ink(Ink::Soft)),
             ..Paint::default()
         }
@@ -533,7 +533,7 @@ pub fn key_cap<'a, Message: 'a>(
         label(kit, keys).size(Type::Label).ink(Ink::Dim),
     )
     .padding(kit.pad(1.0, 6.0))
-    .outline(tone::SEAM_STRONG)
+    .outline(tone::seam_strong())
     .into()
 }
 
@@ -724,9 +724,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Well<'_, Message> {
             outline(renderer, bounds, 1.0, kit.ink(Ink::Attention));
         } else if !self.flat {
             let line = if state.hovered {
-                mix(tone::SEAM_STRONG, kit.ink(Ink::Dim), 0.5)
+                mix(tone::seam_strong(), kit.ink(Ink::Dim), 0.5)
             } else {
-                tone::SEAM_STRONG
+                tone::seam_strong()
             };
             outline(renderer, bounds, 1.0, line);
         }

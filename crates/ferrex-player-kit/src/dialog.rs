@@ -382,7 +382,7 @@ fn blocks<'a, Message: 'a>(
             .padding(around)
             .width(Length::Fill);
         body = body.push(if at > 0 {
-            block.edge(Side::Top, tone::SEAM)
+            block.edge(Side::Top, tone::seam())
         } else {
             block
         });
@@ -405,10 +405,10 @@ fn wrong<'a, Message: 'a>(
         .push(prose(kit, words, Type::Small, Ink::Text).width(Length::Fill))
         .spacing(kit.px(space::GAP));
     let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(Ink::Attention));
-    surface(Paint::fill(tone::WARM).mark(Some(mark)), line)
+    surface(Paint::fill(tone::warm()).mark(Some(mark)), line)
         .padding(kit.pad(10.0, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::WARM_SEAM)
+        .edge(Side::Top, tone::warm_seam())
         .into()
 }
 
@@ -738,23 +738,23 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         let kit = &self.kit;
         if self.veil {
             // The page stays recognizable behind the veil.
-            let veil = crate::color::veil(tone::PANEL, Color::BLACK, 0.55);
+            let veil = crate::color::veil(tone::panel(), Color::BLACK, 0.55);
             paint::quad(renderer, layout.bounds(), veil);
         }
         let frame = Self::frame(layout);
         paint::float(renderer, frame, kit.px(20.0));
-        Paint::fill(tone::RAISED)
-            .edges(Edges::all(tone::SEAM_STRONG))
+        Paint::fill(tone::raised())
+            .edges(Edges::all(tone::seam_strong()))
             .draw(renderer, frame);
         let aside = layout.child(BESIDE).bounds();
         if aside.width > 0.0 {
-            paint::quad(renderer, aside, tone::TRACK);
+            paint::quad(renderer, aside, tone::track());
             let line = Rectangle {
                 x: aside.x + aside.width,
                 width: 1.0,
                 ..aside
             };
-            paint::quad(renderer, line, tone::SEAM_STRONG);
+            paint::quad(renderer, line, tone::seam_strong());
         }
         let style = renderer::Style {
             text_color: kit.ink(Ink::Text),

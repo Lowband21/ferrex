@@ -1,5 +1,6 @@
 //! Windowed carousel with measured headings and retained horizontal navigation.
 
+use ferrex_player_kit::word;
 use iced::{
     Element, Length,
     widget::{Space, button, column, container, mouse_area, row, scrollable},
@@ -93,7 +94,7 @@ where
     let title_color = if is_active {
         theme::design_accent()
     } else {
-        theme::MediaServerTheme::TEXT_PRIMARY
+        word::text()
     };
 
     let viewport_right_reserved_px = viewport_right_reserved_px.max(0.0);

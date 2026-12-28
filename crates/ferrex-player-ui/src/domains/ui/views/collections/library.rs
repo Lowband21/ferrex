@@ -51,7 +51,7 @@ use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, attention, bar, empty, ends, failed, framed,
     height, icon, label, loading,
     paint::{Edges, Paint, Side},
-    press, prose, scroll, space, surface, tone,
+    press, prose, scroll, space, surface, tone, word,
 };
 use iced::{
     Alignment, Element, Length, Padding, Size,
@@ -479,11 +479,11 @@ impl<'a> Page<'a> {
             label(kit, words).size(Type::Small).ink(Ink::Soft).fill(),
             Row::new().push(load),
         );
-        surface(Paint::fill(tone::TRACK), line.gap(kit.px(space::GAP)))
+        surface(Paint::fill(tone::track()), line.gap(kit.px(space::GAP)))
             .measured(kit)
             .padding(kit.pad(space::SMALL, space::EDGE))
             .width(Length::Fill)
-            .edge(Side::Top, tone::SEAM_STRONG)
+            .edge(Side::Top, tone::seam_strong())
             .into()
     }
 
@@ -532,7 +532,7 @@ impl<'a> Page<'a> {
         });
         let facts = Column::with_children(facts).spacing(kit.px(space::GAP));
         let facts = container(facts).padding(kit.pad(16.0, space::EDGE));
-        let paint = Paint::fill(tone::PANEL).edges(Edges::all(tone::SEAM));
+        let paint = Paint::fill(tone::panel()).edges(Edges::all(tone::seam()));
         let panel = surface(
             paint,
             Column::new()
@@ -822,7 +822,7 @@ impl<'a> Page<'a> {
         let corner = layout.corner_radius;
         let paint = move |fill| {
             Paint::fill(fill)
-                .edges(Edges::all(tone::SEAM))
+                .edges(Edges::all(tone::seam()))
                 .round(corner)
         };
         let around = kit.px(space::SMALL);
@@ -839,9 +839,9 @@ impl<'a> Page<'a> {
             .into();
             let cover = press(kit, cover, move |status| {
                 paint(match (status.pressed, status.hovered) {
-                    (true, _) => tone::PRESSED,
-                    (_, true) => tone::HOVER,
-                    _ => tone::PANEL,
+                    (true, _) => tone::pressed(),
+                    (_, true) => tone::hover(),
+                    _ => tone::panel(),
                 })
             })
             .named(word)
@@ -854,7 +854,7 @@ impl<'a> Page<'a> {
             // The way back from the title looks for what is inside of this.
             container(cover).id(target).into()
         } else {
-            surface(paint(tone::PANEL), cover)
+            surface(paint(tone::panel()), cover)
                 .padding(around)
                 .width(width)
                 .height(height)
@@ -883,7 +883,7 @@ impl<'a> Page<'a> {
             member.title.clone(),
             15.0 * scale,
             2,
-            theme::MediaServerTheme::TEXT_PRIMARY,
+            word::text(),
         ))
         .width(self.state.domains.ui.state.scaled_layout.poster_width)
         .height(36.0 * scale)

@@ -38,12 +38,12 @@ impl Palette {
         let t =
             SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
         Self {
-            background: t.background(tone::CANVAS),
-            rail: t.surface(tone::PANEL),
-            surface: t.surface(tone::SELECTED),
-            line: t.border(tone::SEAM_STRONG),
-            text: t.primary(word::TEXT),
-            muted: t.secondary(word::SOFT),
+            background: t.background(tone::canvas()),
+            rail: t.surface(tone::panel()),
+            surface: t.surface(tone::selected()),
+            line: t.border(tone::seam_strong()),
+            text: t.primary(word::text()),
+            muted: t.secondary(word::soft()),
             accent: theme::design_accent(),
             radius: t.control_radius(0.0),
         }

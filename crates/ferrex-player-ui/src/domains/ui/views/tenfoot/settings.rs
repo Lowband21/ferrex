@@ -31,6 +31,7 @@ use crate::{
 };
 use ferrex_core::api::types::playback_defaults::SubtitleMode;
 use ferrex_core::player_prelude::UserScale;
+use ferrex_player_kit::word;
 use iced::{
     Element, Length, Task,
     widget::{Id, button, column, container, scrollable, text},
@@ -446,7 +447,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         content = content.push(
             text(error)
                 .size(sizes.scale_font(22.0))
-                .color(crate::domains::ui::theme::MediaServerTheme::ERROR),
+                .color(word::danger()),
         );
     }
     for action in actions {

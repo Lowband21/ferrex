@@ -88,7 +88,7 @@ pub fn surface<'a, Message: 'a>(
 pub fn panel<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Surface<'a, Message> {
-    surface(Paint::fill(tone::PANEL), content).fill()
+    surface(Paint::fill(tone::panel()), content).fill()
 }
 
 /// A line across, one pixel high.

@@ -290,8 +290,8 @@ impl<Message> Overlay<Message, Theme, Renderer> for Hint<'_> {
         // The overlay's own layer ends at its bounds, the shadow does not.
         renderer.with_layer(bounds.expand(height * 4.0), |renderer| {
             paint::float(renderer, bounds, height);
-            quad(renderer, bounds, tone::RAISED);
-            outline(renderer, bounds, 1.0, tone::SEAM_STRONG);
+            quad(renderer, bounds, tone::raised());
+            outline(renderer, bounds, 1.0, tone::seam_strong());
             let padding = self.padding();
             renderer.fill_paragraph(
                 self.text.raw(),

@@ -5,16 +5,20 @@
 //! from tones and shadows: what is cut into a surface is darker than it, what
 //! lies above is lighter. Color means something:
 //!
-//! - **Copper** marks the one leading action on a surface.
-//! - **The user's accent** marks what is selected, where the keyboard is, and
+//! - **The first color** marks what is selected, where the keyboard is, and
 //!   live data.
+//! - **The second** marks the one leading action on a surface.
+//! - **The third** says how much and how far: sliders, switches and progress.
 //! - **Amber** needs attention.
 //! - **Red** stops or deletes.
+//!
+//! People choose the first three, and all tones of the surfaces follow, see
+//! [`use_palette`].
 //!
 //! None of them stands alone: a selection also has a line and a lighter tone,
 //! a warning also has a sign and words.
 //!
-//! Components take a [`Kit`], which holds the text scale and the accent, and
+//! Components take a [`Kit`], which holds the text scale and these colors, and
 //! are generic over the message type. They know nothing about the app. Every
 //! control works by keyboard and shows where the keyboard is; [`focus`] has
 //! the operations for Tab.
@@ -100,7 +104,9 @@ pub use slider::slider;
 pub use surface::{panel, rule, surface};
 pub use table::table;
 pub use tip::tip;
-pub use tokens::{Ink, Kit, Shade, Type, height, space, tone, word};
+pub use tokens::{
+    Ink, Kit, Shade, Type, height, palette, space, tone, use_palette, word,
+};
 pub use workbench::{Room, rail, section, workbench};
 
 /// Names a component in debug output without the parts that cannot be shown.

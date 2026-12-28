@@ -396,7 +396,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Slider<'_, Message> {
         let block = self.block(bounds);
         let dim = |color: Color| {
             if self.disabled {
-                mix(tone::PANEL, color, 0.45)
+                mix(tone::panel(), color, 0.45)
             } else {
                 color
             }
@@ -437,12 +437,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Slider<'_, Message> {
             }
             // A frame shows the color that it stands on.
             let edge = kit.px(2.0);
-            outline(renderer, block.expand(1.0), 1.0, tone::CANVAS);
+            outline(renderer, block.expand(1.0), 1.0, tone::canvas());
             outline(renderer, block, edge, kit.ink(Ink::Text));
-            outline(renderer, block.shrink(edge), 1.0, tone::CANVAS);
+            outline(renderer, block.shrink(edge), 1.0, tone::canvas());
         } else {
             let line = rail(4.0);
-            quad(renderer, line, dim(tone::SEAM_STRONG));
+            quad(renderer, line, dim(tone::seam_strong()));
             let share = line.width * self.share(self.amount);
             let done = if self.mirrored {
                 Rectangle {
@@ -458,7 +458,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Slider<'_, Message> {
             };
             quad(renderer, done, dim(kit.mark()));
             // A gap keeps the block apart from the rail.
-            quad(renderer, block.expand([0.0, 2.0]), tone::PANEL);
+            quad(renderer, block.expand([0.0, 2.0]), tone::panel());
             let held = state.slide.is_some() || state.hovered;
             let color = if held && !self.disabled {
                 kit.mark()

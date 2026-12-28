@@ -198,7 +198,7 @@ fn view_content(
         let bg_shader = ui
             .background_shader_state
             .gradient()
-            .colors(tone::CANVAS, tone::PANEL);
+            .colors(tone::canvas(), tone::panel());
 
         let bg_shader_element: Element<ui::messages::UiMessage> =
             bg_shader.into();

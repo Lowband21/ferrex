@@ -118,21 +118,21 @@ fn part<'a>(
     let content = surface(Paint::none(), content)
         .width(Length::Fill)
         .padding(kit.pad(16.0, space::EDGE));
-    surface(Paint::fill(tone::PANEL), column![bar(kit, name), content])
+    surface(Paint::fill(tone::panel()), column![bar(kit, name), content])
         .width(Length::Fill)
         .into()
 }
 
 fn tones(kit: &Kit) -> Element<'_, Message> {
     let tones = [
-        ("Well", tone::WELL),
-        ("Canvas", tone::CANVAS),
-        ("Track", tone::TRACK),
-        ("Panel", tone::PANEL),
-        ("Raised", tone::RAISED),
-        ("Hover", tone::HOVER),
-        ("Selected", tone::SELECTED),
-        ("Pressed", tone::PRESSED),
+        ("Well", tone::well()),
+        ("Canvas", tone::canvas()),
+        ("Track", tone::track()),
+        ("Panel", tone::panel()),
+        ("Raised", tone::raised()),
+        ("Hover", tone::hover()),
+        ("Selected", tone::selected()),
+        ("Pressed", tone::pressed()),
     ];
     let square = |name: &'static str, color| {
         surface(
@@ -143,7 +143,7 @@ fn tones(kit: &Kit) -> Element<'_, Message> {
         .height(kit.px(48.0))
         .padding(kit.px(6.0))
         .align_y(Alignment::End)
-        .outline(tone::SEAM_STRONG)
+        .outline(tone::seam_strong())
         .into()
     };
     let tones = tones.into_iter().map(|(name, color)| square(name, color));
@@ -407,9 +407,12 @@ fn rows(kit: &Kit) -> Element<'_, Message> {
             .source(Source::Here),
         ruled(kit, sources).height(58.0),
     ];
-    surface(Paint::fill(tone::PANEL), column![bar(kit, "Rows"), content])
-        .width(Length::Fill)
-        .into()
+    surface(
+        Paint::fill(tone::panel()),
+        column![bar(kit, "Rows"), content],
+    )
+    .width(Length::Fill)
+    .into()
 }
 
 fn places(kit: &Kit) -> Element<'_, Message> {
@@ -484,7 +487,7 @@ fn states(kit: &Kit) -> Element<'_, Message> {
         surface(Paint::none(), content)
             .width(Length::Fill)
             .height(kit.px(190.0))
-            .edge(ferrex_player_kit::paint::Side::Top, tone::SEAM)
+            .edge(ferrex_player_kit::paint::Side::Top, tone::seam())
     };
     let nothing = Message::Nothing;
     panel(column![

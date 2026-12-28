@@ -57,7 +57,7 @@ pub fn view(app: &Gallery) -> Element<'_, Message> {
     let page = iced::widget::column![
         head,
         surface(
-            Paint::fill(tone::PANEL).edge(Side::Top, tone::SEAM_STRONG),
+            Paint::fill(tone::panel()).edge(Side::Top, tone::seam_strong()),
             panel(rows)
         )
         .fill()

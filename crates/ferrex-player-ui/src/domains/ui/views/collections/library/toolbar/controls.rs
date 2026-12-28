@@ -201,7 +201,7 @@ pub(super) fn bar<'a>(
                 .into()
         });
         let pair = joined(pair)
-            .line(tone::SEAM_STRONG)
+            .line(tone::seam_strong())
             .height(kit.px(height::CONTROL));
         bar.push(("collection-toolbar-mode-pair", pair.into()));
     } else if plan.mode {

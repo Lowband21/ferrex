@@ -104,7 +104,7 @@ fn steps<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
             cell(&kit, step, ended(state, at), beside, at == 0)
         });
         if beside {
-            joined(cells).line(tone::SEAM).even().into()
+            joined(cells).line(tone::seam()).even().into()
         } else {
             Column::with_children(cells).into()
         }
@@ -116,7 +116,7 @@ fn steps<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
     let notes = surface(Paint::none(), lines)
         .width(Length::Fill)
         .padding(kit.pad(10.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     let steps = column![cells.height(Length::Shrink), notes];
 
     let activity = state.domains.ui.state.exploration.activity(state);
@@ -179,7 +179,7 @@ fn cell<'a>(
     if beside || first {
         cell.into()
     } else {
-        cell.edge(Side::Top, tone::SEAM).into()
+        cell.edge(Side::Top, tone::seam()).into()
     }
 }
 

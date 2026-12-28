@@ -191,7 +191,7 @@ fn page(state: &State, detached: bool, room: Size) -> Element<'_, Message> {
     let paint = if is_page(state, detached) {
         Paint::none()
     } else {
-        Paint::fill(tone::CANVAS)
+        Paint::fill(tone::canvas())
     };
     container(surface(paint.text(kit.ink(Ink::Text)), content).fill())
         .id("search-desktop-panel")

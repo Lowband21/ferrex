@@ -128,10 +128,10 @@ fn form<'a>(
         .push(actions)
         .spacing(kit.px(space::GAP));
     let content = Column::new().push(first).push(others);
-    surface(Paint::fill(tone::CANVAS), content)
+    surface(Paint::fill(tone::canvas()), content)
         .width(Length::Fill)
         .padding(kit.pad(18.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 

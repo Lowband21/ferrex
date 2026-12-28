@@ -73,11 +73,11 @@ fn size<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 2] {
             .align_x(Alignment::Center);
         let cell = press(&kit, content, move |status| Paint {
             fill: if chosen {
-                Some(tone::SELECTED)
+                Some(tone::selected())
             } else if status.hovered {
-                Some(tone::HOVER)
+                Some(tone::hover())
             } else {
-                Some(tone::TRACK)
+                Some(tone::track())
             },
             mark: chosen
                 .then(|| Mark::new(Side::Bottom, kit.px(3.0), kit.mark())),
@@ -93,7 +93,7 @@ fn size<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 2] {
         .on_press(SettingsUiMessage::SetScalePreset(preset).into());
         tip(&kit, cell, preset.display_name()).into()
     });
-    let sizes = joined(cells).line(tone::SEAM_STRONG).around().even();
+    let sizes = joined(cells).line(tone::seam_strong()).around().even();
     let sizes = setting(kit, "Size", sizes)
         .help("Text, posters and controls grow alike.");
     let usual = (now - 1.0).abs() < 0.005;
@@ -176,11 +176,11 @@ fn accent<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 4] {
         press(kit, Row::new().push(sign), move |status| Paint {
             fill: Some(color),
             edges: Edges::all(if chosen || status.hovered {
-                word::TEXT
+                word::text()
             } else {
-                tone::SEAM_STRONG
+                tone::seam_strong()
             }),
-            text: Some(tone::CANVAS),
+            text: Some(tone::canvas()),
             ..Paint::default()
         })
         .width(kit.px(36.0))
@@ -345,7 +345,7 @@ fn picture<'a>(
         .width(kit.px(288.0))
         .height(kit.px(192.0))
         .padding(1.0)
-        .outline(tone::SEAM_STRONG);
+        .outline(tone::seam_strong());
     Column::new()
         .push(label(kit, name).size(Type::Small).ink(Ink::Dim))
         .push(picture)

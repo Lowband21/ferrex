@@ -91,7 +91,7 @@ pub fn considered(
     let pool = surface(Paint::none(), pool)
         .width(Length::Fill)
         .padding(Padding::ZERO.top(kit.px(space::EDGE)))
-        .edge(Side::Top, tone::SEAM_STRONG);
+        .edge(Side::Top, tone::seam_strong());
     Some(container(pool).id("discovery-considered-pool").into())
 }
 

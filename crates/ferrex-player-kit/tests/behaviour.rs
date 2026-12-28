@@ -3,6 +3,7 @@
 
 mod stage;
 
+use ferrex_design::palette::{Palette, Rgb};
 use ferrex_player_kit::field;
 use ferrex_player_kit::keyboard::{NativeAction, keyboard_action_with_id};
 use ferrex_player_kit::modal_scope::content_modal_scope;
@@ -2072,7 +2073,7 @@ fn a_chosen_card_keeps_the_keyboard_and_has_its_frame_above_it() {
     let view = |chosen: bool| -> Element<'static, Said> {
         let kit = kit();
         let name = field::text(&kit, "A").id("name").on_input(Said::Text);
-        let card = surface(Paint::fill(tone::RAISED), name).fill();
+        let card = surface(Paint::fill(tone::raised()), name).fill();
         framed(&kit, chosen, 0.0, card)
     };
     let mut stage = Stage::new(200.0, 80.0);
@@ -2184,8 +2185,12 @@ fn beside_strokes(
 fn a_bare_sign_on_a_white_picture_has_a_shadow_and_no_plate() {
     let mut stage = Stage::new(140.0, 140.0);
     for scale in [1.0, 1.1, 1.25, 1.5, 2.0] {
-        // Such a dark accent is only lightened as much as it needs.
-        let kit = Kit::new(scale).with_accent(Color::from_rgb8(150, 12, 20));
+        // Such a dark color is only lightened as much as it needs.
+        let dark = Palette {
+            first: Rgb([150, 12, 20]),
+            ..Palette::DRAWN
+        };
+        let kit = Kit::new(scale).with_lines_of(&dark);
         for icon in [
             Icon::Play,
             Icon::Ellipsis,

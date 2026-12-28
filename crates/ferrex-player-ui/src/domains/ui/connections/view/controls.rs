@@ -110,7 +110,7 @@ fn action<'a>(
             text(format!("{:02}", section + 1))
                 .font(role.font())
                 .size(13. * s)
-                .color(if selected { live() } else { word::DIM }),
+                .color(if selected { live() } else { word::dim() }),
         );
     } else if let Some(icon) = action_icon(command) {
         contents = contents.push(icon_text_with_size(icon, 16. * s));
@@ -148,7 +148,7 @@ fn action<'a>(
     let kit = Kit::new(s);
     let paint = if selected {
         let mark = Mark::new(Side::Left, kit.px(3.), kit.mark());
-        Paint::fill(tone::SELECTED).mark(Some(mark))
+        Paint::fill(tone::selected()).mark(Some(mark))
     } else {
         Paint::none()
     };

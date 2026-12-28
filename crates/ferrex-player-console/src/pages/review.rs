@@ -138,7 +138,7 @@ fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
     let choice = surface(Paint::none(), choice)
         .padding(kit.pad(space::SMALL, space::GAP))
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM);
+        .edge(Side::Bottom, tone::seam());
     Some(choice.into())
 }
 
@@ -179,9 +179,13 @@ fn tick<'a>(kit: &Kit, item: &Item, on: bool) -> Element<'a, Do> {
         .width(size)
         .height(size)
         .center();
-    let line = if on { kit.mark() } else { tone::SEAM_STRONG };
+    let line = if on { kit.mark() } else { tone::seam_strong() };
     press(kit, sign, move |status| {
-        let line = if status.hovered { tone::PRESSED } else { line };
+        let line = if status.hovered {
+            tone::pressed()
+        } else {
+            line
+        };
         Paint::well().edges(Edges::all(line))
     })
     .named(format!("Also {}", item.name))
@@ -284,7 +288,7 @@ fn compared<'a>(
         let columns =
             surface(Paint::none(), columns).width(widest.min(size.width));
         let columns = if widest < size.width {
-            columns.edge(Side::Right, tone::SEAM)
+            columns.edge(Side::Right, tone::seam())
         } else {
             columns
         };
@@ -298,10 +302,10 @@ fn compared<'a>(
             .push(narrow.then(|| asides(desk, kit, case)));
         scroll(kit, content).into()
     });
-    let table = surface(Paint::fill(tone::PANEL), table)
+    let table = surface(Paint::fill(tone::panel()), table)
         .fill()
-        .edge(Side::Top, tone::SEAM_STRONG);
-    surface(Paint::fill(tone::CANVAS), column![head, table])
+        .edge(Side::Top, tone::seam_strong());
+    surface(Paint::fill(tone::canvas()), column![head, table])
         .fill()
         .into()
 }
@@ -315,7 +319,7 @@ fn names<'a>(kit: &Kit, lines: &[Line]) -> Element<'a, Do> {
             .height(kit.px(42.0))
             .padding(kit.pad(0.0, space::EDGE))
             .align_y(Alignment::Center)
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
             .into()
     });
     Column::new()
@@ -383,7 +387,7 @@ fn candidate<'a>(
     });
     let all = Column::new().push(head).extend(lines).width(Length::Fill);
     press(kit, all, |status| Paint {
-        fill: status.hovered.then_some(tone::HOVER),
+        fill: status.hovered.then_some(tone::hover()),
         ..Paint::default()
     })
     .width(Length::Fill)
@@ -395,10 +399,10 @@ fn candidate<'a>(
 
 /// The background of a column, lighter if its title is chosen.
 fn column_paint(kit: &Kit, chosen: bool, edges: Edges) -> Paint {
-    let tint = mix(tone::PANEL, kit.mark(), 0.09);
+    let tint = mix(tone::panel(), kit.mark(), 0.09);
     Paint {
         fill: chosen.then_some(tint),
-        edges: edges.with(Side::Left, tone::SEAM),
+        edges: edges.with(Side::Left, tone::seam()),
         ..Paint::default()
     }
 }
@@ -451,7 +455,7 @@ fn said<'a>(
         .push(label(kit, words).size(Type::Small).ink(ink).fill())
         .spacing(kit.px(space::SMALL))
         .align_y(Alignment::Center);
-    let edges = Edges::on(Side::Top, tone::SEAM);
+    let edges = Edges::on(Side::Top, tone::seam());
     surface(column_paint(kit, chosen, edges), line)
         .width(Length::Fill)
         .height(kit.px(42.0))
@@ -488,7 +492,7 @@ fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
         .measured(kit)
         .width(Length::Fill)
         .padding(kit.pad(14.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }
 
@@ -556,10 +560,10 @@ fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
         ruled(kit, line).measured().height(62.0).into()
     });
     let rows = scroll(kit, Column::with_children(rows));
-    let rows = surface(Paint::fill(tone::PANEL), rows)
+    let rows = surface(Paint::fill(tone::panel()), rows)
         .fill()
-        .edge(Side::Top, tone::SEAM_STRONG);
-    surface(Paint::fill(tone::CANVAS), column![head, rows])
+        .edge(Side::Top, tone::seam_strong());
+    surface(Paint::fill(tone::canvas()), column![head, rows])
         .fill()
         .into()
 }
@@ -585,7 +589,7 @@ fn details<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
                 .width(Length::Fill)
                 .padding(kit.pad(14.0, space::EDGE));
             backdrop(kit, desk.picture(title.backdrop.as_deref()), words)
-                .onto(tone::RAISED)
+                .onto(tone::raised())
                 .height(kit.px(150.0))
                 .into()
         }
@@ -593,7 +597,7 @@ fn details<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
     };
     let content = scroll(kit, column![head, explained(desk, kit, case)]);
     let all = column![content, asides(desk, kit, case)];
-    Some(surface(Paint::fill(tone::RAISED), all).fill().into())
+    Some(surface(Paint::fill(tone::raised()), all).fill().into())
 }
 
 /// Everything there is to say about it, part by part.
@@ -644,7 +648,7 @@ fn asides<'a>(desk: &'a Window, kit: &Kit, case: &'a Case) -> Element<'a, Do> {
     let all = footer(kit, again.into_iter().chain([copy]));
     surface(Paint::none(), all)
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM_STRONG)
+        .edge(Side::Top, tone::seam_strong())
         .into()
 }
 
@@ -672,7 +676,7 @@ fn part<'a>(
             .push(actions(kit, [copy]))
             .spacing(kit.px(space::SMALL))
             .align_y(Alignment::Center);
-        surface(Paint::well().edges(Edges::all(tone::SEAM)), line)
+        surface(Paint::well().edges(Edges::all(tone::seam())), line)
             .width(Length::Fill)
             .padding(kit.pad(space::TINY, space::GAP))
     });
@@ -684,6 +688,6 @@ fn part<'a>(
     surface(Paint::none(), content)
         .width(Length::Fill)
         .padding(kit.pad(space::GAP, space::EDGE))
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }

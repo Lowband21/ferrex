@@ -85,7 +85,7 @@ fn monogram<'a>(item: &Card, s: f32) -> Element<'a, UiMessage> {
             .font(bold())
             .size(16. * s)
     };
-    container(content.color(MUTED))
+    container(content.color(word::soft()))
         .center(48. * s)
         .style(|_| plate(false))
         .into()
@@ -219,14 +219,14 @@ fn poster<'a>(
                             iced::gradient::Linear::new(iced::Radians::PI)
                                 .add_stop(
                                     0.,
-                                    tone::CANVAS.scale_alpha(if episode {
+                                    tone::canvas().scale_alpha(if episode {
                                         0.9
                                     } else {
                                         0.48
                                     })
                                 )
-                                .add_stop(0.7, tone::CANVAS.scale_alpha(0.98))
-                                .add_stop(1., tone::CANVAS)
+                                .add_stop(0.7, tone::canvas().scale_alpha(0.98))
+                                .add_stop(1., tone::canvas())
                                 .into()
                         ),
                         border: iced::border::rounded(corner),
@@ -248,7 +248,7 @@ fn poster<'a>(
                 .font(bold())
                 .size(26. * s)
                 .shaping(text::Shaping::Advanced)
-                .color(MUTED),
+                .color(word::soft()),
         )
         .center_x(panel_width)
         .center_y(height)
@@ -341,8 +341,8 @@ pub(super) fn facts<'a>(
             (label, value)
         } else {
             (
-                label.color(if primary { live() } else { MUTED }),
-                value.color(INK),
+                label.color(if primary { live() } else { word::soft() }),
+                value.color(word::text()),
             )
         };
         lines = lines.push(
@@ -377,7 +377,7 @@ fn reasons<'a>(p: &'a Panel, item: &'a Card, s: f32) -> Element<'a, UiMessage> {
         if let Some(source) = p.page.evidence_source(item, reason) {
             let parts: Vec<text::Span<'_, ()>> = vec![
                 iced::widget::span(source).color(live()).font(bold()),
-                iced::widget::span(&reason[source.len()..]).color(INK),
+                iced::widget::span(&reason[source.len()..]).color(word::text()),
             ];
             caption = caption.push(
                 iced::widget::rich_text(parts)
@@ -385,7 +385,7 @@ fn reasons<'a>(p: &'a Panel, item: &'a Card, s: f32) -> Element<'a, UiMessage> {
                     .size(15. * s),
             );
         } else {
-            caption = caption.push(evidence(reason, INK, s));
+            caption = caption.push(evidence(reason, word::text(), s));
         }
     }
     caption.into()
@@ -439,11 +439,13 @@ fn film<'a>(
         Layout::Pair => 21.,
         _ => 19.,
     };
-    let mut caption = column![label_text(&item.title, title * s).color(INK)]
-        .width(Length::Fill)
-        .spacing(if layout == Layout::Feature { 8. } else { 4. } * s);
+    let mut caption =
+        column![label_text(&item.title, title * s).color(word::text())]
+            .width(Length::Fill)
+            .spacing(if layout == Layout::Feature { 8. } else { 4. } * s);
     if !item.subtitle.is_empty() {
-        caption = caption.push(body(&item.subtitle, 14. * s).color(MUTED));
+        caption =
+            caption.push(body(&item.subtitle, 14. * s).color(word::soft()));
     }
     if !item.evidence.is_empty() || !item.reasons.is_empty() {
         caption = caption.push(reasons(p, item, s));
@@ -507,11 +509,16 @@ fn credit_step<'a>(
     s: f32,
 ) -> Element<'a, UiMessage> {
     let wide = wide(state, p);
-    let mut words = column![label_text(&item.title, 19. * s).color(INK)]
-        .width(Length::Fill)
-        .spacing(3. * s);
+    let mut words =
+        column![label_text(&item.title, 19. * s).color(word::text())]
+            .width(Length::Fill)
+            .spacing(3. * s);
     if !item.subtitle.is_empty() {
-        let ink = if item.art.is_none() { live() } else { MUTED };
+        let ink = if item.art.is_none() {
+            live()
+        } else {
+            word::soft()
+        };
         words = words.push(body(&item.subtitle, 15. * s).color(ink));
     }
     if !item.evidence.is_empty() || !item.reasons.is_empty() {
@@ -546,7 +553,7 @@ fn credit_step<'a>(
             text(format!("{:02}", index + 1))
                 .font(bold())
                 .size(14. * s)
-                .color(MUTED)
+                .color(word::soft())
         )
         .center(size)
         .style(|_| plate(false))
@@ -599,12 +606,14 @@ fn reverse<'a>(
             .push(facts(&selected.facts, s, false, false));
     } else {
         if p.page.title != section.title {
-            panel = panel.push(body(&p.page.title, 15. * s).color(MUTED));
+            panel =
+                panel.push(body(&p.page.title, 15. * s).color(word::soft()));
         }
         panel = panel.push(evidence(&section.title, live(), s));
     }
     if !item.names_destination {
-        panel = panel.push(label_text(&item.title, 21. * s).color(INK));
+        panel =
+            panel.push(label_text(&item.title, 21. * s).color(word::text()));
     }
     let actions = item.reverse.clone();
     panel = panel.push(controls::action_row(state, p, actions, s, 16. * s));
@@ -645,7 +654,7 @@ pub(super) fn chapter<'a>(
             text(format!("{:02}", index + 1))
                 .font(bold())
                 .size(14. * s)
-                .color(word::DIM),
+                .color(word::dim()),
         );
     }
     heading = heading.push(rule(26. * s, 2. * s, live()));
@@ -653,9 +662,12 @@ pub(super) fn chapter<'a>(
     let single_path = path && wide && p.page.sections.len() == 1;
     let mut group = column![].width(Length::Fill).spacing(8. * s);
     if let Some(selected) = shared {
-        group = group
-            .push(heading.push(label_text(&selected.scope, 17. * s).color(INK)))
-            .push(facts(&selected.facts, s, true, false));
+        group =
+            group
+                .push(heading.push(
+                    label_text(&selected.scope, 17. * s).color(word::text()),
+                ))
+                .push(facts(&selected.facts, s, true, false));
         for more in &section.shared[1..] {
             group = group
                 .push(label_text(&more.scope, 15. * s).color(live()))
@@ -669,13 +681,14 @@ pub(super) fn chapter<'a>(
                         .font(bold())
                         .size(13. * s)
                         .shaping(text::Shaping::Advanced)
-                        .color(word::DIM),
+                        .color(word::dim()),
                 ),
             );
         }
         if section.title != p.page.title || p.page.sections.len() > 1 {
             group = group.push(
-                label_text(title, if wide { 26. } else { 22. } * s).color(INK),
+                label_text(title, if wide { 26. } else { 22. } * s)
+                    .color(word::text()),
             );
         }
     }
@@ -692,7 +705,7 @@ pub(super) fn chapter<'a>(
                     | "A theme suggested by keywords or the synopsis"
             ))
     {
-        group = group.push(body(&section.detail, 15. * s).color(MUTED));
+        group = group.push(body(&section.detail, 15. * s).color(word::soft()));
     }
     for (line, chunk) in section.cards.chunks(cols).enumerate() {
         if path {
@@ -764,7 +777,7 @@ pub(super) fn chapter<'a>(
     }
     if !section.controls.is_empty() {
         if !section.cards.is_empty() {
-            group = group.push(rule(Length::Fill, 1., tone::SEAM));
+            group = group.push(rule(Length::Fill, 1., tone::seam()));
         }
         group = group.push(buttons(state, p, section.controls.clone(), s));
     }

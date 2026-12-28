@@ -51,7 +51,7 @@ impl<'a> Desk<'a> {
                 self.picture(height.into()),
                 surface(Paint::none(), self.sources(true))
                     .padding(Padding::ZERO.top(1.0))
-                    .edge(Side::Top, tone::SEAM_STRONG),
+                    .edge(Side::Top, tone::seam_strong()),
             ];
             scroll(kit, all).id("artwork-page").into()
         } else {
@@ -66,7 +66,7 @@ impl<'a> Desk<'a> {
             };
             let sources = surface(Paint::none(), sources)
                 .padding(Padding::ZERO.left(1.0))
-                .edge(Side::Left, tone::SEAM_STRONG)
+                .edge(Side::Left, tone::seam_strong())
                 .width(Length::FillPortion(2))
                 .height(Length::Fill);
             let picture = container(self.picture(Length::Fill))
@@ -225,9 +225,9 @@ impl<'a> Desk<'a> {
             } else {
                 "There is no picture yet"
             };
-            let paint = Paint::fill(tone::TRACK);
+            let paint = Paint::fill(tone::track());
             let words = prose(kit, words, Type::Small, Ink::Dim).center();
-            surface(paint.edges(Edges::all(tone::SEAM_STRONG)), words)
+            surface(paint.edges(Edges::all(tone::seam_strong())), words)
                 .padding(kit.px(space::SMALL))
                 .width(width)
                 .height(height)
@@ -301,7 +301,7 @@ impl<'a> Desk<'a> {
         surface(Paint::none(), lines)
             .padding(kit.pad(space::GAP, space::EDGE))
             .width(Length::Fill)
-            .edge(Side::Top, tone::SEAM_STRONG)
+            .edge(Side::Top, tone::seam_strong())
             .into()
     }
 
@@ -388,7 +388,7 @@ impl<'a> Desk<'a> {
         let search = surface(Paint::none(), search)
             .padding(kit.pad(space::GAP, LINE))
             .width(Length::Fill)
-            .edge(Side::Top, tone::SEAM);
+            .edge(Side::Top, tone::seam());
         column![ways, search, self.results(one_page)].into()
     }
 
@@ -517,13 +517,13 @@ impl<'a> Desk<'a> {
         });
         let card = press(kit, content, |status| {
             let fill = if status.pressed {
-                tone::PRESSED
+                tone::pressed()
             } else if status.hovered {
-                tone::HOVER
+                tone::hover()
             } else {
-                tone::RAISED
+                tone::raised()
             };
-            Paint::fill(fill).edges(Edges::all(tone::SEAM))
+            Paint::fill(fill).edges(Edges::all(tone::seam()))
         })
         .padding(inset)
         .width(width)

@@ -35,7 +35,7 @@ use ferrex_core::{
     },
     player_prelude::{ImageSize, MediaID, Priority},
 };
-use ferrex_player_kit::{Icon, action, attention, failed};
+use ferrex_player_kit::{Icon, action, attention, failed, word};
 use iced::{
     Element, Length,
     widget::{
@@ -239,11 +239,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                 .id(format!("home-row-retry:{}", section.row_key))
                 .on_press(retry.clone())
         });
-        let words = row![
-            text(label)
-                .size(sizes.font.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY)
-        ];
+        let words = row![text(label).size(sizes.font.body).color(word::soft())];
         status = status.push(
             words
                 .push(retry)
@@ -730,9 +726,7 @@ fn row_header<'a>(
         .filter(|_| runtime::row_info_open(state, &section.row_key))
         .map(|reason| {
             container(scrollable(
-                text(reason)
-                    .size(sizes.font.body)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                text(reason).size(sizes.font.body).color(word::soft()),
             ))
             .padding([sizes.scale(12.0), sizes.scale(8.0)])
             .height(sizes.scale(64.0))

@@ -137,7 +137,7 @@ fn stopped<'a>(
         surface(Paint::well(), lines.spacing(kit.px(6.0)))
             .width(Length::Fill)
             .padding(kit.px(space::GAP))
-            .outline(tone::WARM_SEAM)
+            .outline(tone::warm_seam())
     });
     let body = column![words, ways(state, kit)]
         .push(editor(state, kit))
@@ -149,7 +149,7 @@ fn stopped<'a>(
     let sign = container(sign).padding(Padding::ZERO.top(kit.px(3.0)));
     let line = row![sign, body].spacing(kit.px(14.0));
     let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(Ink::Attention));
-    let paint = Paint::fill(tone::WARM).mark(Some(mark));
+    let paint = Paint::fill(tone::warm()).mark(Some(mark));
     let card = surface(paint, line)
         .width(Length::Fill)
         .padding(Padding {
@@ -158,9 +158,9 @@ fn stopped<'a>(
             bottom: kit.px(16.0),
             left: kit.px(22.0),
         })
-        .edge(Side::Top, tone::WARM_SEAM)
-        .edge(Side::Right, tone::WARM_SEAM)
-        .edge(Side::Bottom, tone::WARM_SEAM);
+        .edge(Side::Top, tone::warm_seam())
+        .edge(Side::Right, tone::warm_seam())
+        .edge(Side::Bottom, tone::warm_seam());
     Some(card.into())
 }
 

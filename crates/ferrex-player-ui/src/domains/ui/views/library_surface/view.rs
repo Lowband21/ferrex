@@ -136,7 +136,7 @@ pub(crate) fn turnable_wide<'a>(
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| container::Style {
-                background: Some(tone::CANVAS.scale_alpha(0.8).into()),
+                background: Some(tone::canvas().scale_alpha(0.8).into()),
                 border: iced::border::rounded(corner),
                 ..Default::default()
             });
@@ -478,9 +478,9 @@ fn wide_card_content<'a>(
     use std::hash::{Hash, Hasher};
     let scale = state.domains.ui.state.size_provider.scale;
     let corner = corner(state);
-    let plane = tone::CANVAS;
-    let primary = word::TEXT;
-    let muted = word::SOFT;
+    let plane = tone::canvas();
+    let primary = word::text();
+    let muted = word::soft();
     let text_cache = super::card_text::cache(state);
     use super::card_text::Treatment;
     let card_text = |content, size, lines, color, treatment| {
@@ -521,7 +521,7 @@ fn wide_card_content<'a>(
     let fallback = if desktop {
         iced::Background::Gradient(
             iced::gradient::Linear::new(iced::Radians::PI)
-                .add_stop(0., tone::SELECTED)
+                .add_stop(0., tone::selected())
                 .add_stop(0.85, plane)
                 .into(),
         )
@@ -675,10 +675,10 @@ fn wide_card_content<'a>(
         .style(move |_| {
             if desktop {
                 container::Style {
-                    background: Some(tone::SELECTED.into()),
+                    background: Some(tone::selected().into()),
                     text_color: Some(muted),
                     border: iced::Border {
-                        color: tone::SEAM_STRONG,
+                        color: tone::seam_strong(),
                         width: 1.0,
                         radius: corner.into(),
                     },
@@ -709,7 +709,7 @@ fn wide_card_content<'a>(
             let mut style = theme::cover(corner)(theme);
             style.text_color = Some(primary);
             style.background = Some(plane.into());
-            style.border.color = tone::SEAM_STRONG;
+            style.border.color = tone::seam_strong();
             style
         })
         .into()

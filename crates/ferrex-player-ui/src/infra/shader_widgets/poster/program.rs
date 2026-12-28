@@ -684,7 +684,7 @@ mod tests {
         let grey = |light| Color::from_linear_rgba(light, light, light, 1.0);
         for (sign, shade) in [
             (Color::WHITE, value("SHADE")),
-            (word::LEAD, value("SHADE_POINTED")),
+            (word::lead(), value("SHADE_POINTED")),
             // The least light that the shader leaves an accent.
             (grey(0.28), value("SHADE_POINTED")),
         ] {

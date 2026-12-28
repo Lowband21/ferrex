@@ -1383,13 +1383,16 @@ mod tests {
         assert_eq!(metadata["viewport"]["width"], 720.0);
         state.design_preview = None;
         ferrex_player_ui::infra::design_preview::set_active(false);
-        use ferrex_player_ui::domains::ui::theme::{self, MediaServerTheme};
-        assert_eq!(theme::design_accent(), MediaServerTheme::ACCENT);
+        use ferrex_player_ui::{
+            domains::ui::theme::{self, MediaServerTheme},
+            infra::theme::DEFAULT_ACCENT,
+        };
+        assert_eq!(theme::design_accent(), DEFAULT_ACCENT);
         assert_eq!(
             MediaServerTheme::theme_for_state(&state, None)
                 .palette()
                 .primary,
-            MediaServerTheme::ACCENT
+            DEFAULT_ACCENT
         );
         ferrex_player_ui::infra::theme::reset_accent();
         ferrex_player_ui::infra::shader_widgets::poster::set_text_scale(1.0);

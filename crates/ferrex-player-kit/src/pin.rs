@@ -148,7 +148,7 @@ impl<'a, Message: Clone + 'static> From<Pin<'a, Message>>
             return cells;
         };
         let then = joined([then.view(Setting::Grouped)])
-            .line(tone::SEAM_STRONG)
+            .line(tone::seam_strong())
             .around()
             .height(kit.px(TALL));
         Element::new(Arranged {
@@ -533,7 +533,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
                     width: 1.0,
                     ..cell
                 };
-                quad(renderer, line, tone::SEAM_STRONG);
+                quad(renderer, line, tone::seam_strong());
             }
             if index < self.filled() && self.shown {
                 let text_color = kit.ink(Ink::Text);
@@ -573,9 +573,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
             return;
         }
         let line = if state.hovered {
-            mix(tone::SEAM_STRONG, kit.ink(Ink::Dim), 0.5)
+            mix(tone::seam_strong(), kit.ink(Ink::Dim), 0.5)
         } else {
-            tone::SEAM_STRONG
+            tone::seam_strong()
         };
         outline(renderer, bounds, 1.0, line);
     }

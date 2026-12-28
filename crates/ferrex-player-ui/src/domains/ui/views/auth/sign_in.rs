@@ -88,8 +88,8 @@ fn one<'a>(kit: &Kit, user: &'a UserListItemDto) -> Element<'a, DomainMessage> {
     let tile = Column::new().push(portrait(&kit, name, 104.0)).push(words);
     press(&kit, tile, move |status| {
         let fill = match (status.pressed, status.hovered) {
-            (true, _) => tone::PRESSED,
-            (_, true) => tone::HOVER,
+            (true, _) => tone::pressed(),
+            (_, true) => tone::hover(),
             _ => return Paint::none(),
         };
         let mark = Mark::new(Side::Bottom, kit.px(2.0), kit.mark());

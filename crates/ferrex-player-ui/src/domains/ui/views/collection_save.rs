@@ -24,7 +24,7 @@ use ferrex_core::api::types::collections::CollectionId;
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, action::Action, actions, dialog,
     dialog::Dialog, ends, field, item, label, menu, paint::Paint, paint::Side,
-    prose, space, surface, tone,
+    prose, space, surface, tone, word,
 };
 use ferrex_presentation::{
     Availability,
@@ -233,7 +233,7 @@ fn destinations<'a>(kit: &Kit, layer: &'a SaveLayer) -> Element<'a, UiMessage> {
     let turns = surface(Paint::none(), ends(at, turns))
         .width(Length::Fill)
         .padding(kit.pad(space::SMALL, space::EDGE))
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     Column::new().push(lines).push(turns).into()
 }
 
@@ -269,8 +269,8 @@ fn couch<'a>(
     let fonts = &sizes.font;
     let gap = sizes.spacing.sm;
     let pad = sizes.scale(10.0);
-    let secondary = surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY);
-    let primary = surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY);
+    let secondary = surfaces.secondary(word::soft());
+    let primary = surfaces.primary(word::text());
     let header = column![
         text("Save to collection").size(fonts.title).color(primary),
         text(layer.title.as_str())
@@ -359,7 +359,7 @@ fn couch<'a>(
             body = body.push(
                 text(error.en.as_str())
                     .size(fonts.caption)
-                    .color(theme::MediaServerTheme::ERROR),
+                    .color(word::danger()),
             );
         }
     }
@@ -367,7 +367,7 @@ fn couch<'a>(
     if let Some(note) = layer.notes.first() {
         body = body.push(text(note.en.as_str()).size(fonts.caption).color(
             if layer.phase == Some(SavePhase::Failed) {
-                theme::MediaServerTheme::ERROR
+                word::danger()
             } else {
                 secondary
             },
@@ -377,7 +377,7 @@ fn couch<'a>(
         body = body.push(
             text(stale_origin_copy())
                 .size(fonts.caption)
-                .color(theme::MediaServerTheme::ERROR),
+                .color(word::danger()),
         );
     }
 

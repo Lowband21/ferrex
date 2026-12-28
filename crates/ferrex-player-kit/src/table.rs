@@ -894,7 +894,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
         quad(
             renderer,
             strip(head.bounds(), Side::Bottom, 1.0),
-            tone::SEAM_STRONG,
+            tone::seam_strong(),
         );
         let Some(visible) = measure.body.intersection(viewport) else {
             return;
@@ -908,12 +908,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
                 let mark = Mark::new(Side::Left, kit.px(3.0), kit.mark());
                 Paint {
                     fill: match (selected, hovered) {
-                        (true, _) => Some(tone::SELECTED),
-                        (_, true) => Some(tone::HOVER),
+                        (true, _) => Some(tone::selected()),
+                        (_, true) => Some(tone::hover()),
                         _ => None,
                     },
                     mark: selected.then_some(mark),
-                    ..Paint::none().edge(Side::Bottom, tone::SEAM)
+                    ..Paint::none().edge(Side::Bottom, tone::seam())
                 }
                 .draw(renderer, bounds);
                 let style = renderer::Style {

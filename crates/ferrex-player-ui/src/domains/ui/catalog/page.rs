@@ -177,7 +177,7 @@ pub(crate) fn details<'a>(
         .push(bar(kit, folder.name.as_str()))
         .push(scroll(kit, content))
         .push(look.map(|look| footer(kit, [look])));
-    let all = surface(Paint::fill(tone::RAISED), all).fill();
+    let all = surface(Paint::fill(tone::raised()), all).fill();
     Some((all.into(), s.click(Action::Back)))
 }
 
@@ -221,7 +221,7 @@ fn one<'a>(
     surface(Paint::none(), line)
         .padding(kit.pad(10.0, 0.0))
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM)
+        .edge(Side::Bottom, tone::seam())
         .into()
 }
 
@@ -281,7 +281,8 @@ pub(crate) fn new_library<'a>(
         .push(bar(kit, here).action(up))
         .push(nothing)
         .push(Column::with_children(sources));
-    let frame = Paint::fill(tone::PANEL).edges(Edges::all(tone::SEAM_STRONG));
+    let frame =
+        Paint::fill(tone::panel()).edges(Edges::all(tone::seam_strong()));
     let list = surface(frame, list).padding(1.0).width(Length::Fill);
     let list = Column::new()
         .push(list)

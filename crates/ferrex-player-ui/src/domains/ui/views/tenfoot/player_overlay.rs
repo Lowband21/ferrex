@@ -22,17 +22,14 @@ use crate::{
     },
     domains::{
         player::{messages::PlayerMessage, state::PlayerDomainState},
-        ui::{
-            shell_ui::{UiShellMessage, tenfoot::Message as ShellInput},
-            theme::MediaServerTheme,
-        },
+        ui::shell_ui::{UiShellMessage, tenfoot::Message as ShellInput},
     },
     infra::constants::player::seeking::{
         SEEK_BACKWARD_COURSE, SEEK_FORWARD_COURSE,
     },
     state::State,
 };
-use ferrex_player_kit::tone;
+use ferrex_player_kit::{tone, word};
 use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
     film_panel::{film_details, film_note, quality_scale},
@@ -1524,7 +1521,7 @@ fn overlay(
                                 .color(accent()),
                             text("Back hides · OK selects")
                                 .size(15.0 * scale)
-                                .color(MediaServerTheme::TEXT_SECONDARY),
+                                .color(word::soft()),
                         ]
                         .spacing(2.0 * scale)
                     )
@@ -1774,9 +1771,9 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
                 text_color: if actionable { Color::WHITE } else { OFF },
                 background: Some(
                     if selected {
-                        tone::SELECTED
+                        tone::selected()
                     } else {
-                        tone::PANEL
+                        tone::panel()
                     }
                     .into(),
                 ),
@@ -1796,7 +1793,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     let menu = container(body)
         .padding(24.0 * scale)
         .width(width)
-        .style(|_| tone::CANVAS.into());
+        .style(|_| tone::canvas().into());
     // The modal consumes backdrop presses; its children keep the canonical
     // selection messages. Pointer input cannot activate transport underneath.
     mouse_area(
@@ -2059,11 +2056,7 @@ fn centered_status_view(
         .align_x(Alignment::Center);
     if !subtitle.is_empty() {
         content = content
-            .push(
-                text(subtitle)
-                    .size(26)
-                    .color(MediaServerTheme::TEXT_SECONDARY),
-            )
+            .push(text(subtitle).size(26).color(word::soft()))
             .spacing(16);
     }
     container(content)
@@ -2499,6 +2492,7 @@ fn overlay_button_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domains::ui::theme::MediaServerTheme;
     static PLAYER_RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]

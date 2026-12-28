@@ -52,7 +52,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         .measured(kit)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM);
+        .edge(Side::Bottom, tone::seam());
     let older = record.has_more().then(|| {
         let older = action(kit, "Show older ones")
             .busy(record.is_waiting())
@@ -142,7 +142,7 @@ fn explained<'a>(
         .push(head)
         .extend(values.into_iter().map(|value| difference(kit, value)));
     let all = column![bar(kit, "Change"), scroll(kit, content)];
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 /// A value before and after, one above the other.
@@ -168,6 +168,6 @@ fn difference<'a>(kit: &Kit, value: Difference) -> Element<'a, Message> {
     surface(Paint::none(), words)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
 }

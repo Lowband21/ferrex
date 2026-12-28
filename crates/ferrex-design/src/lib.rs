@@ -11,6 +11,7 @@ use std::{
 
 pub mod background;
 pub mod codegen;
+pub mod palette;
 pub mod publication;
 pub use publication::{CurrentDesign, PublishedDesign, publish};
 

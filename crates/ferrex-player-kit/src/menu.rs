@@ -165,9 +165,9 @@ impl<'a, Message: Clone + 'static> From<Item<'a, Message>>
         let selected = item.selected;
         let line = press(&kit, line, move |status| {
             let fill = match (status.pressed, status.hovered, selected) {
-                (true, ..) => Some(tone::PRESSED),
-                (_, true, _) => Some(tone::HOVER),
-                (_, _, true) => Some(tone::SELECTED),
+                (true, ..) => Some(tone::pressed()),
+                (_, true, _) => Some(tone::hover()),
+                (_, _, true) => Some(tone::selected()),
                 _ => None,
             };
             let mark = Mark::new(Side::Left, kit.px(3.0), kit.mark());
@@ -225,7 +225,7 @@ impl<'a, Message: Clone + 'static> Menu<'a, Message> {
     ) -> Self {
         let mut items = items.into_iter().map(Element::from).peekable();
         if items.peek().is_some() && !self.lines.is_empty() {
-            let line = surface(Paint::none(), rule(tone::SEAM))
+            let line = surface(Paint::none(), rule(tone::seam()))
                 .padding(self.kit.pad(4.0, 0.0));
             self.lines.push(line.into());
         }
@@ -291,7 +291,7 @@ impl<'a, Message: Clone + 'static> From<Menu<'a, Message>>
         };
         let content = iced::widget::container(content).max_height(kit.px(MOST));
         let paint =
-            Paint::fill(tone::RAISED).edges(Edges::all(tone::SEAM_STRONG));
+            Paint::fill(tone::raised()).edges(Edges::all(tone::seam_strong()));
         surface(paint, content)
             .width(kit.px(menu.width))
             .padding(1.0)

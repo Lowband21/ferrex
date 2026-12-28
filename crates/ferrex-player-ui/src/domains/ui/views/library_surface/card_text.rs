@@ -1,10 +1,9 @@
 //! Width-aware native captions. The retained Iced tree keeps the shaped
 //! paragraph when a poster changes texture, hover or watch progress.
 use crate::domains::ui::{
-    messages::UiMessage, theme::MediaServerTheme,
-    widgets::keyboard_action::media_card,
+    messages::UiMessage, widgets::keyboard_action::media_card,
 };
-use ferrex_player_kit::picture;
+use ferrex_player_kit::{picture, word};
 use iced::{
     Color, Element, Font, Length, Rectangle, Size,
     advanced::{
@@ -182,20 +181,8 @@ pub(crate) fn caption<'a, Message: 'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     column![
-        bounded_text(
-            cache,
-            title,
-            15. * scale,
-            2,
-            MediaServerTheme::TEXT_PRIMARY
-        ),
-        bounded_text(
-            cache,
-            metadata,
-            13. * scale,
-            1,
-            MediaServerTheme::TEXT_SECONDARY
-        ),
+        bounded_text(cache, title, 15. * scale, 2, word::text()),
+        bounded_text(cache, metadata, 13. * scale, 1, word::soft()),
     ]
     .spacing(2. * scale)
     .width(Length::Fill)

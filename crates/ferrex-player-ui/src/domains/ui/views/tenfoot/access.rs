@@ -31,6 +31,7 @@ use crate::{
 };
 use ferrex_player_api::auth::EnrollmentPurpose;
 use ferrex_player_auth::types::CodeKind;
+use ferrex_player_kit::{tone, word};
 use iced::{
     Element, Length, Size, Task,
     widget::{
@@ -1706,8 +1707,8 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style {
-            background: Some(theme::MediaServerTheme::BACKGROUND.into()),
-            text_color: Some(theme::MediaServerTheme::TEXT_PRIMARY),
+            background: Some(tone::canvas().into()),
+            text_color: Some(word::text()),
             ..Default::default()
         });
     // Stable wrapper preserves the input tree when the keyboard opens/closes.

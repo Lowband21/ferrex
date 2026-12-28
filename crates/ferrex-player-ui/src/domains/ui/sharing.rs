@@ -23,7 +23,7 @@ use ferrex_player_api::{
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, alone, dialog::Dialog, field, prose, ruled, segments,
-    space, switch,
+    space, switch, word,
 };
 use iced::{
     Alignment, Element, Length, Task,
@@ -793,7 +793,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
     let words = sizes.scale_font(22.);
     let notes = sizes.scale_font(18.);
     let idle = editor.pending.is_none();
-    let muted = theme::MediaServerTheme::TEXT_SECONDARY;
+    let muted = word::soft();
     let mut content = column![
         text("Visibility").size(sizes.scale_font(28.)),
         text(editor.title.as_str()).size(words),

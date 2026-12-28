@@ -1044,7 +1044,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Split<'_, Message> {
                     width: 1.0,
                     ..sheet
                 };
-                quad(renderer, edge, tone::SEAM_STRONG);
+                quad(renderer, edge, tone::seam_strong());
             });
         }
     }
@@ -1094,14 +1094,14 @@ impl<Message> Split<'_, Message> {
             if live {
                 quad(renderer, wide, mark);
             } else {
-                quad(renderer, line, tone::SEAM_STRONG);
+                quad(renderer, line, tone::seam_strong());
             }
             return;
         }
         let (fill, edge, grip) = if live {
-            (mix(tone::WELL, mark, 0.2), mark, mark)
+            (mix(tone::well(), mark, 0.2), mark, mark)
         } else {
-            (tone::WELL, tone::SEAM, self.kit.ink(Ink::Dim))
+            (tone::well(), tone::seam(), self.kit.ink(Ink::Dim))
         };
         let [near, far] = match self.lie {
             Lie::Across => [Side::Left, Side::Right],

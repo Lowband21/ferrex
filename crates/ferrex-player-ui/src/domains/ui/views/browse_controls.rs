@@ -18,7 +18,6 @@ use crate::{
         shell_ui::{
             Destination, Scope, UiShellMessage, destinations, update_shell_ui,
         },
-        theme::MediaServerTheme,
         types::ViewState,
         widgets::{
             keyboard_action::keyboard_action_with_id, sort_option::SortOption,
@@ -26,7 +25,7 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_kit::{focus, item, menu, popup};
+use ferrex_player_kit::{focus, item, menu, popup, word};
 use iced::{
     Element, Length, Task,
     advanced::widget::{operate, operation::scope},
@@ -365,10 +364,7 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
             if detail.is_empty() {
                 Element::from(Space::new())
             } else {
-                text(detail)
-                    .size(14.0 * scale)
-                    .color(MediaServerTheme::TEXT_SECONDARY)
-                    .into()
+                text(detail).size(14.0 * scale).color(word::soft()).into()
             },
         ]
         .spacing(6.0 * scale)
@@ -509,7 +505,7 @@ pub(super) fn count_label(
                 .font(iced::Font::with_name("Inter"))
                 .size(font_size)
                 .wrapping(iced::widget::text::Wrapping::None)
-                .color(MediaServerTheme::TEXT_SECONDARY),
+                .color(word::soft()),
         )
         .padding([0.0, 16.0 * scale])
         .center_y(Length::Fill)

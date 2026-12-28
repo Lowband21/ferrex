@@ -62,7 +62,7 @@ pub fn view(app: &Gallery) -> Element<'_, Message> {
                 .fill()
                 .padding(Padding::ZERO.top(kit.px(12.0))),
         ];
-        let top = surface(Paint::fill(tone::CANVAS), top).fill();
+        let top = surface(Paint::fill(tone::canvas()), top).fill();
         split(kit, TOP, &app.panes, top, lower)
             .down()
             .on_change(Message::Pane)
@@ -191,7 +191,7 @@ fn watching(app: &Gallery, wide: bool) -> Element<'_, Message> {
         .note("74 Mb/s going out · 1 of about 4 conversions in use")
         .action(action(kit, "History").on_press(Message::Nothing));
     surface(
-        Paint::fill(tone::PANEL).edge(Side::Top, tone::SEAM),
+        Paint::fill(tone::panel()).edge(Side::Top, tone::seam()),
         Column::new().push(head).extend(rows),
     )
     .width(Length::Fill)
@@ -215,7 +215,7 @@ fn stream(app: &Gallery) -> Element<'_, Message> {
         .width(Length::Fill)
         .padding(kit.pad(12.0, space::EDGE));
     let head = backdrop(kit, Some(app.art.spirited[1].clone()), title)
-        .onto(tone::RAISED)
+        .onto(tone::raised())
         .height(kit.px(162.0));
     let step = |name, rate, about, shape: Element<'static, Message>| {
         let names = ends(
@@ -251,7 +251,7 @@ fn stream(app: &Gallery) -> Element<'_, Message> {
         surface(Paint::none(), content)
             .width(Length::Fill)
             .padding(kit.pad(12.0, space::EDGE))
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
     };
     let why = part(note(
         kit,
@@ -283,14 +283,14 @@ fn stream(app: &Gallery) -> Element<'_, Message> {
     let connection = surface(Paint::none(), connection)
         .width(Length::Fill)
         .padding(kit.pad(12.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     let body = scroll(
         kit,
         column![
             head,
             surface(Paint::none(), path)
                 .width(Length::Fill)
-                .edge(Side::Top, tone::SEAM),
+                .edge(Side::Top, tone::seam()),
             why,
             connection
         ],

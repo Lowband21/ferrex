@@ -122,7 +122,7 @@ pub(super) fn brand<'a>(kit: &Kit) -> Element<'a, DomainMessage> {
 /// The mark of the app: a screen that is ready to play.
 pub(super) fn mark<'a>(kit: &Kit, side: f32) -> Element<'a, DomainMessage> {
     let sign = icon(kit, Icon::Play).size(side * 0.44).ink(Ink::Text);
-    let screen = surface(Paint::fill(tone::CANVAS), sign).fill().center();
+    let screen = surface(Paint::fill(tone::canvas()), sign).fill().center();
     surface(Paint::fill(kit.mark()), screen)
         .width(kit.px(side))
         .height(kit.px(side))
@@ -162,11 +162,11 @@ pub(super) fn portrait<'a>(
         .font(Kit::font(Weight::Semibold))
         .shaping(iced::advanced::text::Shaping::Advanced)
         .color(kit.ink(Ink::Text));
-    surface(Paint::fill(tone::PRESSED), letter)
+    surface(Paint::fill(tone::pressed()), letter)
         .width(Length::Fill)
         .height(kit.px(height))
         .center()
-        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .edge(Side::Bottom, tone::seam_strong())
         .into()
 }
 

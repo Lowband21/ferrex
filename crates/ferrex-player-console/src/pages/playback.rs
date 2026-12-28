@@ -128,7 +128,7 @@ fn covered<'a>(
         }
         _ => loading(kit, "Going through the library", "").into(),
     };
-    surface(Paint::fill(tone::RAISED), column![head, content])
+    surface(Paint::fill(tone::raised()), column![head, content])
         .fill()
         .into()
 }
@@ -157,7 +157,7 @@ fn shares<'a>(kit: &Kit, known: &'a PlaybackCoverage) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(kit.px(30.0))
             .align_y(Alignment::Center)
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
             .into()
     };
     let title = |text| label(kit, text).size(Type::Small).strong();

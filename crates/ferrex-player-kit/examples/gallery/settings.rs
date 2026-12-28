@@ -69,7 +69,7 @@ fn libraries(app: &Gallery) -> Element<'_, Message> {
     let sum = surface(Paint::none(), sum)
         .width(Length::Fill)
         .padding(kit.pad(14.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     let head = bar(kit, "Libraries").action(
         action(kit, "Add")
             .icon(Icon::Plus)
@@ -78,7 +78,7 @@ fn libraries(app: &Gallery) -> Element<'_, Message> {
     );
     let entries = Column::with_children(entries).push(sum);
     surface(
-        Paint::fill(tone::PANEL),
+        Paint::fill(tone::panel()),
         column![
             head,
             scroll(
@@ -129,8 +129,8 @@ fn page(app: &Gallery, changed: bool) -> Element<'_, Message> {
         }),
     );
     let rows = scroll(kit, rows(app, changed)).id("settings");
-    let rows = surface(Paint::fill(tone::PANEL), rows).fill();
-    surface(Paint::fill(tone::CANVAS), column![head, tabs, rows])
+    let rows = surface(Paint::fill(tone::panel()), rows).fill();
+    surface(Paint::fill(tone::canvas()), column![head, tabs, rows])
         .fill()
         .into()
 }
@@ -275,7 +275,7 @@ fn explained(app: &Gallery, changed: bool) -> Element<'_, Message> {
         surface(Paint::none(), content)
             .width(Length::Fill)
             .padding(kit.pad(14.0, space::EDGE))
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
     };
     let every = if app.every.is_empty() {
         "2"

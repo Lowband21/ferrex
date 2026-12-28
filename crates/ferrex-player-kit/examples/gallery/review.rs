@@ -50,12 +50,12 @@ pub fn view(app: &Gallery) -> Element<'_, Message> {
     let search = surface(Paint::none(), search)
         .width(Length::Fill)
         .padding(kit.pad(14.0, space::EDGE))
-        .edge(Side::Top, tone::SEAM);
+        .edge(Side::Top, tone::seam());
     let body = scroll(kit, column![compared(app), search]);
-    let body = surface(Paint::fill(tone::PANEL), body)
+    let body = surface(Paint::fill(tone::panel()), body)
         .fill()
-        .edge(Side::Top, tone::SEAM_STRONG);
-    let page = surface(Paint::fill(tone::CANVAS), column![head, body]).fill();
+        .edge(Side::Top, tone::seam_strong());
+    let page = surface(Paint::fill(tone::canvas()), column![head, body]).fill();
     app.bench(above(page, Some(choose.into())))
         .list(LIST, doubts(app))
         .inspector(INSPECTOR, chosen(app), Message::Nothing)
@@ -111,12 +111,12 @@ fn doubts(app: &Gallery) -> Element<'_, Message> {
     });
     let head = bar(kit, "Review").note("19 files in 4 libraries");
     let kinds = surface(
-        Paint::fill(tone::PANEL),
+        Paint::fill(tone::panel()),
         column![head, scroll(kit, Column::with_children(kinds))],
     )
     .fill();
     let files = surface(
-        Paint::fill(tone::PANEL),
+        Paint::fill(tone::panel()),
         scroll(kit, Column::with_children(files)),
     )
     .fill();
@@ -150,7 +150,7 @@ fn compared(app: &Gallery) -> Element<'_, Message> {
         .height(height)
         .padding(kit.pad(0.0, space::EDGE))
         .align_y(Alignment::Center)
-        .edge(Side::Top, tone::SEAM)
+        .edge(Side::Top, tone::seam())
         .into()
     });
     let names = Column::new()
@@ -199,11 +199,11 @@ fn compared(app: &Gallery) -> Element<'_, Message> {
     let columns = columns.into_iter().enumerate().map(|(index, column)| {
         let (poster, words, [name, first, second], fits) = column;
         let chosen = index == app.candidate + 1;
-        let tint = mix(tone::PANEL, kit.mark(), 0.09);
+        let tint = mix(tone::panel(), kit.mark(), 0.09);
         let kit = &kit.lit(chosen);
         let paint = |edges: Edges| Paint {
             fill: chosen.then_some(tint),
-            edges: edges.with(Side::Left, tone::SEAM),
+            edges: edges.with(Side::Left, tone::seam()),
             ..Paint::default()
         };
         let size = Size::new(kit.px(118.0), kit.px(176.0));
@@ -259,7 +259,7 @@ fn compared(app: &Gallery) -> Element<'_, Message> {
                 .push(words)
                 .spacing(kit.px(8.0))
                 .align_y(Alignment::Center);
-            surface(paint(Edges::on(Side::Top, tone::SEAM)), cell)
+            surface(paint(Edges::on(Side::Top, tone::seam())), cell)
                 .width(Length::Fill)
                 .height(height)
                 .padding(kit.pad(0.0, 16.0))
@@ -272,7 +272,7 @@ fn compared(app: &Gallery) -> Element<'_, Message> {
             return column.into();
         };
         press(kit, column, |status| Paint {
-            fill: status.hovered.then_some(tone::HOVER),
+            fill: status.hovered.then_some(tone::hover()),
             ..Paint::default()
         })
         .width(Length::Fill)
@@ -300,16 +300,16 @@ fn chosen(app: &Gallery) -> Element<'_, Message> {
         .width(Length::Fill)
         .padding(kit.pad(14.0, space::EDGE));
     let head = backdrop(kit, Some(app.art.fall[1].clone()), title)
-        .onto(tone::RAISED)
+        .onto(tone::raised())
         .height(kit.px(150.0));
     let part = |kit: &Kit, name, words| {
         surface(Paint::none(), note(kit, name, words))
             .width(Length::Fill)
             .padding(kit.pad(12.0, space::EDGE))
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
     };
     let folder = surface(
-        Paint::well().edges(Edges::all(tone::SEAM)),
+        Paint::well().edges(Edges::all(tone::seam())),
         prose(kit, "The Fall (2006)", Type::Fine, Ink::Soft)
             .font(iced::Font::MONOSPACE),
     )
@@ -329,7 +329,7 @@ fn chosen(app: &Gallery) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .padding(kit.pad(12.0, space::EDGE))
-    .edge(Side::Top, tone::SEAM);
+    .edge(Side::Top, tone::seam());
     let body = scroll(
         kit,
         column![

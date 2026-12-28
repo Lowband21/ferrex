@@ -32,7 +32,7 @@ use super::{
 };
 use ferrex_core::player_prelude::Priority;
 use ferrex_model::ImageSize;
-use ferrex_player_kit::{on_picture, picture, tone};
+use ferrex_player_kit::{on_picture, picture, tone, word};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Shadow, Size, Theme,
     Vector, alignment,
@@ -211,8 +211,8 @@ pub fn detail_foreground_surface_tokens(
         .clamp(0.0, 1.0);
     let accent = tone_accent_color(tone);
     let text = match tone {
-        DetailTone::Muted => theme::MediaServerTheme::TEXT_SECONDARY,
-        _ => theme::MediaServerTheme::TEXT_PRIMARY,
+        DetailTone::Muted => word::soft(),
+        _ => word::text(),
     };
 
     let (
@@ -313,17 +313,17 @@ pub fn detail_foreground_surface_tokens(
             DetailForegroundSurface::StageField => Color::TRANSPARENT,
             DetailForegroundSurface::ProjectionShelf
             | DetailForegroundSurface::FactRibbon => {
-                tone::PANEL.scale_alpha(0.96)
+                tone::panel().scale_alpha(0.96)
             }
             DetailForegroundSurface::ControlShelf => Color::TRANSPARENT,
             DetailForegroundSurface::MetadataRibbon => {
-                tone::SELECTED.scale_alpha(0.65)
+                tone::selected().scale_alpha(0.65)
             }
             DetailForegroundSurface::NoticeSlab => Color {
                 a: 0.96,
                 ..background
             },
-            _ => tone::RAISED.scale_alpha(0.96),
+            _ => tone::raised().scale_alpha(0.96),
         };
     }
 
@@ -570,10 +570,10 @@ pub fn view_detail_stage_with_registered_rails(
                 // Let the title keep the backdrop's colour. As it gives way
                 // to other covers, lower the light behind the smaller type.
                 let shade = iced::gradient::Linear::new(iced::Radians::PI)
-                    .add_stop(0., tone::CANVAS.scale_alpha(0.72))
-                    .add_stop(0.24, tone::CANVAS.scale_alpha(0.78))
-                    .add_stop(0.57, tone::CANVAS.scale_alpha(0.94))
-                    .add_stop(1., tone::CANVAS.scale_alpha(0.97));
+                    .add_stop(0., tone::canvas().scale_alpha(0.72))
+                    .add_stop(0.24, tone::canvas().scale_alpha(0.78))
+                    .add_stop(0.57, tone::canvas().scale_alpha(0.94))
+                    .add_stop(1., tone::canvas().scale_alpha(0.97));
                 field.background = Some(Background::Gradient(shade.into()));
             }
             field
@@ -1027,7 +1027,7 @@ fn view_projection_shelf_with_height(
         content = content.push(
             text(title.to_string())
                 .size(sizes.font.subtitle)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                .color(word::text()),
         );
     }
     content = content.push(body);
@@ -1302,7 +1302,7 @@ pub fn view_notice_slab(
         .push(
             text(notice.message.clone())
                 .size(sizes.font.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(word::soft()),
         );
 
     let tokens = detail_foreground_surface_tokens(
@@ -1448,7 +1448,7 @@ fn synopsis(
         .wrapping(Wrapping::WordOrGlyph)
         .size(sizes.font.body)
         .width(width)
-        .color(theme::MediaServerTheme::TEXT_PRIMARY)
+        .color(word::text())
         .into()
 }
 
@@ -1662,7 +1662,7 @@ fn view_stage_surface_shell_with_height(
         .push(
             text(title.to_string())
                 .size(sizes.font.subtitle)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                .color(word::text()),
         )
         .push(body);
 
@@ -1711,22 +1711,20 @@ fn view_empty_stage_message(
         .align_x(Alignment::Center);
 
     if let Some(icon) = icon {
-        content = content.push(
-            icon_text_with_size(icon, sizes.icon.xl)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
+        content = content
+            .push(icon_text_with_size(icon, sizes.icon.xl).color(word::soft()));
     }
 
     content = content
         .push(
             text(title.to_string())
                 .size(sizes.font.title)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                .color(word::text()),
         )
         .push(
             text(message.to_string())
                 .size(sizes.font.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(word::soft()),
         );
 
     container(content)
@@ -1764,13 +1762,11 @@ fn surface_intensity(
 
 fn tone_accent_color(tone: DetailTone) -> Color {
     match tone {
-        DetailTone::Neutral | DetailTone::Muted => {
-            theme::MediaServerTheme::BORDER_COLOR
-        }
+        DetailTone::Neutral | DetailTone::Muted => tone::seam_strong(),
         DetailTone::Accent => theme::design_accent(),
-        DetailTone::Success => theme::MediaServerTheme::SUCCESS,
-        DetailTone::Warning => theme::MediaServerTheme::WARNING,
-        DetailTone::Danger => theme::MediaServerTheme::ERROR,
+        DetailTone::Success => word::good(),
+        DetailTone::Warning => word::attention(),
+        DetailTone::Danger => word::danger(),
     }
 }
 
@@ -1900,7 +1896,7 @@ pub fn view_metadata_pills(
                 .size(sizes.font.small)
                 .line_height(1.18)
                 .wrapping(Wrapping::None)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(word::soft()),
         );
     }
 
@@ -2475,22 +2471,20 @@ pub fn view_empty_state(
         .align_x(Alignment::Center);
 
     if let Some(icon) = empty.icon {
-        content = content.push(
-            icon_text_with_size(icon, sizes.icon.xl)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
+        content = content
+            .push(icon_text_with_size(icon, sizes.icon.xl).color(word::soft()));
     }
 
     content = content
         .push(
             text(empty.title.clone())
                 .size(sizes.font.title)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                .color(word::text()),
         )
         .push(
             text(empty.message.clone())
                 .size(sizes.font.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(word::soft()),
         );
 
     container(content)
@@ -2988,7 +2982,7 @@ fn view_technical_item(
         .push(
             text(item.label.clone())
                 .size(sizes.font.small)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(word::soft()),
         )
         .push(
             text(item.value.clone())
@@ -3583,17 +3577,15 @@ fn view_artwork(
             apply_artwork_render_options(image, options)
                 .artwork(options.desktop)
         }
-        DetailArtwork::None { label } => container(
-            text(label.clone())
-                .size(14)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        )
-        .width(width)
-        .height(height)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .style(detail_panel_style(DetailTone::Muted))
-        .into(),
+        DetailArtwork::None { label } => {
+            container(text(label.clone()).size(14).color(word::soft()))
+                .width(width)
+                .height(height)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center)
+                .style(detail_panel_style(DetailTone::Muted))
+                .into()
+        }
     }
 }
 
@@ -3851,8 +3843,8 @@ fn rail_edge_fade_style(
         container::Style {
             background: Some(Background::Gradient(
                 iced::gradient::Linear::new(inwards)
-                    .add_stop(0.0, tone::RAISED)
-                    .add_stop(1.0, tone::RAISED.scale_alpha(0.0))
+                    .add_stop(0.0, tone::raised())
+                    .add_stop(1.0, tone::raised().scale_alpha(0.0))
                     .into(),
             )),
             ..Default::default()
@@ -3997,25 +3989,25 @@ fn horizontal_alignment(
 
 fn detail_text_color(intent: DetailColorIntent) -> Color {
     match intent {
-        DetailColorIntent::Primary => theme::MediaServerTheme::TEXT_PRIMARY,
-        DetailColorIntent::Secondary => theme::MediaServerTheme::TEXT_SECONDARY,
-        DetailColorIntent::Subdued => theme::MediaServerTheme::TEXT_SUBDUED,
-        DetailColorIntent::Dimmed => theme::MediaServerTheme::TEXT_DIMMED,
+        DetailColorIntent::Primary => word::text(),
+        DetailColorIntent::Secondary => word::soft(),
+        DetailColorIntent::Subdued => word::dim_lit(),
+        DetailColorIntent::Dimmed => word::dim(),
         DetailColorIntent::Accent => theme::design_accent(),
-        DetailColorIntent::Success => theme::MediaServerTheme::SUCCESS,
-        DetailColorIntent::Warning => theme::MediaServerTheme::WARNING,
-        DetailColorIntent::Error => theme::MediaServerTheme::ERROR,
+        DetailColorIntent::Success => word::good(),
+        DetailColorIntent::Warning => word::attention(),
+        DetailColorIntent::Error => word::danger(),
     }
 }
 
 fn tone_text_color(tone: DetailTone) -> Color {
     match tone {
-        DetailTone::Neutral => theme::MediaServerTheme::TEXT_PRIMARY,
+        DetailTone::Neutral => word::text(),
         DetailTone::Accent => theme::design_accent(),
-        DetailTone::Success => theme::MediaServerTheme::SUCCESS,
-        DetailTone::Warning => theme::MediaServerTheme::WARNING,
-        DetailTone::Danger => theme::MediaServerTheme::ERROR,
-        DetailTone::Muted => theme::MediaServerTheme::TEXT_SECONDARY,
+        DetailTone::Success => word::good(),
+        DetailTone::Warning => word::attention(),
+        DetailTone::Danger => word::danger(),
+        DetailTone::Muted => word::soft(),
     }
 }
 
@@ -4025,15 +4017,15 @@ fn detail_panel_style(
     move |_| {
         let border_color = match tone {
             DetailTone::Accent => theme::design_accent(),
-            DetailTone::Success => theme::MediaServerTheme::SUCCESS,
-            DetailTone::Warning => theme::MediaServerTheme::WARNING,
-            DetailTone::Danger => theme::MediaServerTheme::ERROR,
+            DetailTone::Success => word::good(),
+            DetailTone::Warning => word::attention(),
+            DetailTone::Danger => word::danger(),
             DetailTone::Muted | DetailTone::Neutral => {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.14)
             }
         };
         container::Style {
-            text_color: Some(theme::MediaServerTheme::TEXT_PRIMARY),
+            text_color: Some(word::text()),
             background: Some(Background::Color(Color::from_rgba(
                 0.015, 0.014, 0.02, 0.58,
             ))),
@@ -4060,7 +4052,7 @@ fn detail_rail_card_button_style(
             0.06
         };
         button::Style {
-            text_color: theme::MediaServerTheme::TEXT_PRIMARY,
+            text_color: word::text(),
             background: hovered.then_some(Background::Color(Color::from_rgba(
                 1.0, 1.0, 1.0, opacity,
             ))),
@@ -4124,7 +4116,7 @@ fn detail_action_style(
             )
         {
             paint.border.color = if role == DetailActionRole::Destructive {
-                theme::MediaServerTheme::ERROR
+                word::danger()
             } else {
                 theme::design_accent()
             };

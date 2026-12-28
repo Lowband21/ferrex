@@ -140,7 +140,7 @@ fn explained<'a>(
         surface(Paint::none(), path)
             .width(Length::Fill)
             .padding(kit.pad(space::SMALL, 0.0))
-            .edge(Side::Top, tone::SEAM)
+            .edge(Side::Top, tone::seam())
             .into()
     });
     let more = (one.more() > 0).then(|| {
@@ -177,5 +177,5 @@ fn explained<'a>(
         .push(bar(kit, one.title.as_str()))
         .push(scroll(kit, content))
         .push(actions.map(|all| footer(kit, all)));
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }

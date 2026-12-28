@@ -4,7 +4,6 @@ use crate::{
     common::messages::DomainMessage,
     domains::ui::{
         shell_ui::remote_scope,
-        theme::MediaServerTheme as Palette,
         views::components::primitives::{
             ControlRole, ControlState, ControlStyle,
         },
@@ -119,12 +118,12 @@ pub(super) fn group<'a>(
         .push(remark)
         .spacing(kit.px(space::WIDE))
         .align_y(Alignment::Center);
-    surface(Paint::fill(tone::TRACK), words)
+    surface(Paint::fill(tone::track()), words)
         .width(Length::Fill)
         .height(kit.px(32.0))
         .padding(kit.pad(0.0, space::EDGE))
         .align_y(Alignment::Center)
-        .edge(Side::Top, tone::SEAM_STRONG)
+        .edge(Side::Top, tone::seam_strong())
         .into()
 }
 
@@ -197,11 +196,11 @@ pub(super) fn card_color(
     focus: Color,
     active: bool,
 ) -> Color {
-    let plane = colors.surface(Palette::BACKGROUND_DARK);
+    let plane = colors.surface(tone::panel());
     if active {
         tint(plane, focus, 0.12)
     } else {
-        tint(plane, colors.primary(Palette::TEXT_PRIMARY), 0.035)
+        tint(plane, colors.primary(word::text()), 0.035)
     }
 }
 
@@ -213,7 +212,7 @@ pub(super) fn control<'a>(
     focus: Color,
 ) -> (iced::widget::Button<'a, DomainMessage>, Color) {
     let ring = if matches!(role, ControlRole::Primary) {
-        word::ON_LEAD
+        word::on_lead()
     } else {
         focus
     };

@@ -165,7 +165,7 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
                     ),
                     ..Default::default()
                 },
-                ferrex_player_kit::tone::SEAM_STRONG,
+                ferrex_player_kit::tone::seam_strong(),
             );
         }
     }

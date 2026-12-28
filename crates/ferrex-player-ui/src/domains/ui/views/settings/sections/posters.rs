@@ -128,8 +128,8 @@ fn quality<'a>(
 fn shelf<'a>(kit: &Kit, gap: f32) -> Element<'a, UiMessage> {
     let poster = Size::new(kit.px(44.0), kit.px(66.0));
     let gap = kit.px(gap / 2.0);
-    let paint = Paint::fill(tone::RAISED)
-        .edges(Edges::all(tone::SEAM_STRONG))
+    let paint = Paint::fill(tone::raised())
+        .edges(Edges::all(tone::seam_strong()))
         .round(picture::corner(poster));
     let posters = responsive(move |room| {
         let count = ((room.width + gap) / (poster.width + gap)).floor();
@@ -141,7 +141,7 @@ fn shelf<'a>(kit: &Kit, gap: f32) -> Element<'a, UiMessage> {
         });
         Row::with_children(posters).spacing(gap).into()
     });
-    surface(Paint::fill(tone::CANVAS), posters)
+    surface(Paint::fill(tone::canvas()), posters)
         .width(Length::Fill)
         .height(kit.px(82.0))
         .padding(kit.px(space::SMALL))
@@ -153,7 +153,7 @@ fn scroll_bar<'a>(kit: &Kit, length: f32) -> Element<'a, UiMessage> {
     let bar = surface(Paint::fill(kit.ink(Ink::Dim)), Space::new())
         .width(kit.px(6.0))
         .height(length);
-    surface(Paint::fill(tone::CANVAS), bar)
+    surface(Paint::fill(tone::canvas()), bar)
         .width(kit.px(10.0))
         .height(kit.px(12.0) + 120.0)
         .align_x(Alignment::Center)

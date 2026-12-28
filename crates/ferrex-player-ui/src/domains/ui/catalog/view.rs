@@ -1,8 +1,8 @@
 //! Desktop controls for a single checked visit. Only in-memory cover handles
 //! enter Iced and no item fields are written to the shell's saved routes.
 use super::*;
-use crate::domains::ui::theme::{Button, MediaServerTheme, cover};
-use ferrex_player_kit::{Icon, action, picture};
+use crate::domains::ui::theme::{Button, cover};
+use ferrex_player_kit::{Icon, action, picture, word};
 use iced::{
     ContentFit, Element, Length, Size,
     widget::{Space, button, column, container, row, scrollable, text},
@@ -40,9 +40,7 @@ fn kind(code: &str) -> &str {
     }
 }
 fn caption<'a>(value: impl Into<String>) -> iced::widget::Text<'a> {
-    text(value.into())
-        .size(15)
-        .color(MediaServerTheme::TEXT_SECONDARY)
+    text(value.into()).size(15).color(word::soft())
 }
 
 impl Surface {

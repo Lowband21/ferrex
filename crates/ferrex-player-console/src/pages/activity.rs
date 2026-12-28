@@ -112,7 +112,7 @@ fn details<'a>(
     let head: Element<'a, Message> = match desk.still(one) {
         Some(picture) => backdrop(kit, Some(picture), title)
             .height(kit.px(150.0))
-            .onto(tone::RAISED)
+            .onto(tone::raised())
             .into(),
         None => title.into(),
     };
@@ -144,7 +144,7 @@ fn details<'a>(
     let stop = stop.map(|stop| footer(kit, [stop]));
     let content = scroll(kit, column![head, words]);
     let all = Column::new().push(content).push(stop);
-    surface(Paint::fill(tone::RAISED), all).fill().into()
+    surface(Paint::fill(tone::raised()), all).fill().into()
 }
 
 fn history<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
@@ -172,7 +172,7 @@ fn history<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         .measured(kit)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM);
+        .edge(Side::Bottom, tone::seam());
     let all = viewing.viewings();
     let list: Element<'a, Message> = if !all.is_empty() {
         let clock = *desk.console.clock();
@@ -322,7 +322,7 @@ fn days<'a>(
             .then(|| Space::new().height(2.0));
         let empty = converted.is_none() && original.is_none();
         let nothing = empty.then(|| {
-            surface(Paint::fill(tone::SEAM), Space::new())
+            surface(Paint::fill(tone::seam()), Space::new())
                 .width(Length::Fill)
                 .height(1.0)
         });
@@ -343,7 +343,7 @@ fn days<'a>(
     let columns = arrows(Walk::Across, columns).one_stop();
     let columns = surface(Paint::none(), columns)
         .width(Length::Fill)
-        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .edge(Side::Bottom, tone::seam_strong())
         .padding(iced::Padding::ZERO.bottom(1.0));
     let axis = Row::new()
         .push(label(kit, first).size(Type::Fine).ink(Ink::Dim).fill())
@@ -390,7 +390,7 @@ fn week<'a>(kit: &Kit, all: &Statistics) -> Element<'a, Message> {
             } else {
                 0.0
             };
-            let color = mix(tone::WELL, kit.mark(), light);
+            let color = mix(tone::well(), kit.mark(), light);
             let square = surface(Paint::fill(color), Space::new())
                 .width(Length::Fill)
                 .height(side);

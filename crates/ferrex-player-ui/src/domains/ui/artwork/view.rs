@@ -4,7 +4,7 @@ use crate::domains::ui::{
     widgets::keyboard_action::keyboard_action_with_id,
 };
 use ferrex_model::{ImageRequest, ImageSize};
-use ferrex_player_kit::{Icon, picture};
+use ferrex_player_kit::{Icon, picture, word};
 use iced::{
     ContentFit, Element, Rectangle, Size,
     border::Radius,
@@ -91,9 +91,7 @@ pub fn entry<'a>(
     match note {
         Some(note) => column![
             entry,
-            text(note)
-                .size(sizes.font.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY)
+            text(note).size(sizes.font.caption).color(word::soft())
         ]
         .spacing(4.0)
         .into(),
@@ -253,7 +251,7 @@ pub(super) fn artwork_image<'a>(
         text(lucide_icons::Icon::Image.unicode())
             .font(iced::Font::with_name("lucide"))
             .size((width * 0.3).clamp(16.0, 32.0))
-            .color(theme::MediaServerTheme::TEXT_SECONDARY)
+            .color(word::soft())
             .into()
     } else {
         text(if size.is_none() {
@@ -262,7 +260,7 @@ pub(super) fn artwork_image<'a>(
             "Loading artwork…"
         })
         .size(13)
-        .color(theme::MediaServerTheme::TEXT_SECONDARY)
+        .color(word::soft())
         .into()
     };
     container(placeholder)
