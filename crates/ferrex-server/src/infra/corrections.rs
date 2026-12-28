@@ -2,18 +2,23 @@
 //!
 //! A film gets its title at once, and so does a series that has another one.
 //! A series that nobody knew so far comes into the library with a scan of its
-//! folder. Everything can be taken back. What cannot be carried out leaves
-//! nothing behind, and whatever was decided before still counts then.
+//! folder. A file that turns out to be a trailer leaves its film. Everything can
+//! be taken back. What cannot be carried out leaves nothing behind, and whatever
+//! was decided before still counts then.
 
-use crate::infra::{app_state::AppState, orchestration::ScanOrchestrator};
-use chrono::Utc;
+use crate::infra::{
+    app_state::AppState, matches::FAILURES, orchestration::ScanOrchestrator,
+};
+use chrono::{DateTime, Utc};
 use ferrex_core::{
     database::{
         repositories::{
+            match_decisions::MatchDecisions,
             match_verdicts::{
                 ChosenTitle, KeptVerdict, MatchVerdicts, Place, Verdict,
             },
             media_problems::MediaProblems,
+            trailers::Trailers,
         },
         repository_ports::{
             intelligence::IntelligenceRepository, library::LibraryRepository,
@@ -21,7 +26,10 @@ use ferrex_core::{
     },
     domain::scan::{
         actors::provider::{
-            TmdbMetadataActor, choice::Catalog, evidence::Subject,
+            TmdbMetadataActor,
+            choice::{Catalog, film_of_trailer},
+            decision::Decision,
+            evidence::Subject,
         },
         orchestration::{
             context::SeriesRootPath,
@@ -31,6 +39,7 @@ use ferrex_core::{
             series::DefaultSeriesResolver,
             work_planning::{find_unplanned, plan_another_look},
         },
+        trailers::{FoundTrailer, LONGEST, is_trailer_of},
     },
     error::MediaError,
     infra::media::providers::ProviderError,
@@ -41,9 +50,10 @@ use std::{
     collections::HashSet,
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 use thiserror::Error;
 use tokio::{
@@ -51,7 +61,7 @@ use tokio::{
     sync::{Mutex, MutexGuard},
     time::sleep,
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 /// A scan can store the same title at the same time. Then it takes another
@@ -74,6 +84,10 @@ pub enum Refusal {
     NoTitle,
     #[error("Only a film or the folder of a series can get a title")]
     NotATitle,
+    #[error("Only a file among films can be a trailer")]
+    NoTrailer,
+    #[error("It is a trailer, so nobody has to ignore it")]
+    IsTrailer,
     #[error("TMDB has no such title")]
     UnknownTitle,
     #[error("TMDB does not answer")]
@@ -120,6 +134,8 @@ impl Turn {
 
 pub struct Corrections {
     verdicts: MatchVerdicts,
+    decisions: MatchDecisions,
+    trailers: Trailers,
     problems: MediaProblems,
     libraries: Arc<dyn LibraryRepository>,
     intelligence: Arc<dyn IntelligenceRepository>,
@@ -138,9 +154,12 @@ impl Corrections {
     pub fn of(state: &AppState) -> Self {
         let unit_of_work = state.unit_of_work();
         let scans = state.scan_control().orchestrator();
+        let pool = state.postgres().pool().clone();
         Self {
-            verdicts: MatchVerdicts::new(state.postgres().pool().clone()),
-            problems: MediaProblems::new(state.postgres().pool().clone()),
+            verdicts: MatchVerdicts::new(pool.clone()),
+            decisions: MatchDecisions::new(pool.clone()),
+            trailers: Trailers::new(pool.clone()),
+            problems: MediaProblems::new(pool),
             libraries: unit_of_work.libraries.clone(),
             intelligence: unit_of_work.intelligence.clone(),
             titles: scans.actors().titles(),
@@ -205,7 +224,7 @@ impl Corrections {
         // A title can be below the wish to ignore the file.
         while let Some(said) = self.verdicts.about(&place).await? {
             let chosen = said.title.as_ref().map(|(_, title)| title.tmdb_id);
-            if chosen == Some(tmdb_id) && said.verdict != Verdict::Ignore {
+            if chosen == Some(tmdb_id) && is_about_title(&said) {
                 return Ok(());
             }
             if said.verdict == Verdict::Choose && said.was.is_none() {
@@ -222,7 +241,14 @@ impl Corrections {
                 break;
             }
             // Nothing of the wrong title may be left.
-            self.take_back(&said).await?;
+            let unknown = self.forget(&said).await?;
+            // By its name a trailer can stay one until the title is noted, so
+            // no scan may come first.
+            if said.verdict != Verdict::Trailer {
+                for place in &unknown {
+                    self.look_at(place).await;
+                }
+            }
             gone.push(said);
         }
         let place = &place;
@@ -260,8 +286,12 @@ impl Corrections {
     /// does not give it the title at once, it gets it later.
     async fn say_again(&self, said: &KeptVerdict) -> Result<(), MediaError> {
         let place = said.place();
+        if said.verdict == Verdict::Trailer {
+            let film = said.title.as_ref().map(|(_, title)| title);
+            return self.call_trailer(&place, film, said.by).await;
+        }
         match &said.title {
-            Some((subject, title)) if said.verdict != Verdict::Ignore => {
+            Some((subject, title)) if is_about_title(said) => {
                 self.note(&place, *subject, said.verdict, title, said.by)
                     .await?;
                 self.store_if_behind(&place).await?;
@@ -301,6 +331,10 @@ impl Corrections {
 
     /// Nobody hears of it again, unless the file changes.
     pub async fn ignore(&self, turn: &Turn, by: Uuid) -> Result<(), Refusal> {
+        let said = self.verdicts.about(&turn.place).await?;
+        if said.is_some_and(|said| said.verdict == Verdict::Trailer) {
+            return Err(Refusal::IsTrailer);
+        }
         Ok(self.pass_over(&turn.place, Some(by)).await?)
     }
 
@@ -312,19 +346,191 @@ impl Corrections {
         // Whatever is known about the same file on another disk stays.
         let said = self.verdicts.about(place).await?;
         let path = said.map_or_else(|| place.path.clone(), |said| said.path);
-        let file = fs::metadata(&path).await.ok();
-        let stamp = file.filter(|file| file.is_file()).and_then(|file| {
-            let modified = file.modified().ok()?;
-            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-            Some(FileStamp {
-                size: file.len(),
-                modified: since.as_millis() as i64,
-            })
-        });
+        let stamp = stamp_of(&path).await.ok();
         self.verdicts
             .ignore(place.library_id, &path, stamp, by)
             .await?;
         Ok(())
+    }
+
+    /// Keeps a film file as a trailer of the film that it was taken for, and
+    /// returns that one. Without it, the file belongs to the only film in its
+    /// folder, if there is one.
+    pub async fn trailer(
+        &self,
+        turn: &Turn,
+        by: Uuid,
+    ) -> Result<Option<ChosenTitle>, Refusal> {
+        let place = &turn.place;
+        let said = self.verdicts.about(place).await?;
+        if said
+            .as_ref()
+            .is_none_or(|said| said.verdict != Verdict::Trailer)
+        {
+            if place.subject != Some(Subject::Film) {
+                return Err(Refusal::NoTrailer);
+            }
+            // Whoever says what a file is does not ignore it any more.
+            let ignored = said.filter(|said| said.verdict == Verdict::Ignore);
+            if let Some(ignored) = &ignored {
+                self.take_back(ignored).await?;
+            }
+            if let Err(why) = self.call_trailer(place, None, Some(by)).await {
+                if let Some(ignored) = &ignored
+                    && let Err(error) = self.say_again(ignored).await
+                {
+                    let path = &place.path;
+                    warn!(path, %error, "nobody ignores it any more");
+                }
+                return Err(why.into());
+            }
+        }
+        let said = self.verdicts.about(place).await?;
+        let title = said.and_then(|said| said.title);
+        Ok(title.map(|(_, title)| title))
+    }
+
+    /// Notes that somebody calls a file a trailer, and keeps it as one. If the
+    /// library does not know its film, that is `film`.
+    async fn call_trailer(
+        &self,
+        place: &Place,
+        film: Option<&ChosenTitle>,
+        by: Option<Uuid>,
+    ) -> Result<(), MediaError> {
+        let Place {
+            library_id, path, ..
+        } = place;
+        self.verdicts
+            .call_trailer(*library_id, path, film, by)
+            .await?;
+        let Some(said) = self.verdicts.about(place).await? else {
+            return Ok(());
+        };
+        let film = said.title.as_ref().map(|(_, title)| title.tmdb_id);
+        let kept = self.keep_trailer(place, film).await;
+        if kept.is_err() {
+            self.verdicts.forget(&said, &[]).await?;
+        }
+        kept
+    }
+
+    /// The film loses a file, and plays another one if it has any. The scan
+    /// that follows finds out whether its folder has one film alone, which the
+    /// trailer belongs to then.
+    async fn keep_trailer(
+        &self,
+        place: &Place,
+        film: Option<u64>,
+    ) -> Result<(), MediaError> {
+        let library = place.library_id;
+        let (folder, _) = place.path.rsplit_once('/').unwrap_or_default();
+        let trailer = FoundTrailer {
+            path: place.path.clone(),
+            stamp: stamp_of(&place.path).await?,
+            beside: None,
+            film,
+        };
+        let were = self.trailers.add(library, folder, &[trailer]).await?;
+        for media in were {
+            let model = &self.intelligence;
+            let done = model.refresh_media_read_model(library, media, None);
+            if let Err(error) = done.await {
+                // It is a trailer nevertheless.
+                let path = &place.path;
+                warn!(path, %error, "searches still know it as a film");
+            }
+        }
+        self.look_at(place).await;
+        Ok(())
+    }
+
+    /// The number of the film that a short file is a trailer of, if it is one.
+    async fn trailer_of(
+        &self,
+        file: &Decision,
+    ) -> Result<Option<u64>, MediaError> {
+        let path = Path::new(&file.path);
+        let Some(minutes) = file.said.minutes else {
+            return Ok(None);
+        };
+        if let Some(film) = file.choice() {
+            let original = film.original_title.as_deref().unwrap_or_default();
+            let names = [film.title.as_str(), original];
+            let is_one = is_trailer_of(path, minutes, names, film.minutes);
+            return Ok(is_one.then_some(film.tmdb_id));
+        }
+        if file.chosen.is_some() {
+            return Ok(None);
+        }
+        // Nobody found a title, as its name says that it is not the film.
+        let film = film_of_trailer(&*self.catalog, path).await?;
+        Ok(film.and_then(|film| {
+            let title = film.title;
+            let names = [title.name.as_str(), title.original_name.as_str()];
+            let is_one = is_trailer_of(path, minutes, names, film.minutes);
+            is_one.then_some(title.tmdb_id)
+        }))
+    }
+
+    /// Keeps files as trailers that are called so and are much too short for
+    /// the film that they are about. Other extras stay with their film, but it
+    /// plays the whole film if the library has that. What is in `others` is no
+    /// trailer or could not become one, and is left alone until there is a new
+    /// decision about it. Says how much there was to do.
+    pub async fn sort_out_trailers(
+        &self,
+        others: &mut HashSet<(Uuid, DateTime<Utc>)>,
+    ) -> Result<u64, MediaError> {
+        let (mut done, mut failures) = (0, 0);
+        for kept in self.decisions.short_films(LONGEST).await? {
+            let (id, decision) = (kept.id, &kept.decision);
+            let path = &decision.path;
+            let this = (id, kept.decided_at);
+            if others.contains(&this) {
+                continue;
+            }
+            let film = match self.trailer_of(decision).await {
+                Ok(Some(film)) => film,
+                Ok(None) => {
+                    // The catalog is not asked again and again.
+                    if decision.chosen.is_none() {
+                        others.insert(this);
+                        failures = 0;
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    debug!(path, %error, "no film for a trailer yet");
+                    failures += 1;
+                    if failures == FAILURES {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            };
+            let place = Place {
+                id,
+                library_id: decision.library_id,
+                path: path.clone(),
+                subject: Some(Subject::Film),
+            };
+            let turn = self.turn(place).await?;
+            if self.decisions.get(id).await?.as_ref() != Some(&kept) {
+                continue;
+            }
+            match self.keep_trailer(turn.place(), Some(film)).await {
+                Ok(()) => {
+                    info!(path, "a film turned out to be a trailer");
+                    done += 1;
+                }
+                Err(error) => {
+                    warn!(path, %error, "a trailer is still among the films");
+                    others.insert(this);
+                }
+            }
+        }
+        Ok(done + self.decisions.play_whole_films().await?)
     }
 
     /// Takes back the last thing that somebody decided about it.
@@ -437,15 +643,20 @@ impl Corrections {
     }
 
     async fn take_back(&self, said: &KeptVerdict) -> Result<(), Refusal> {
-        let all = self.verdicts.counts_for(said).await?;
-        if said.verdict != Verdict::Ignore {
-            self.give_back(said, &all).await?;
-        }
-        // Without a memory of what was there, somebody has to find it out.
-        for place in self.verdicts.forget(said, &all).await? {
+        for place in self.forget(said).await? {
             self.look_at(&place).await;
         }
         Ok(())
+    }
+
+    /// Forgets a decision and what came of it. Without a memory of what was
+    /// there, a scan has to find out what these are.
+    async fn forget(&self, said: &KeptVerdict) -> Result<Vec<Place>, Refusal> {
+        let all = self.verdicts.counts_for(said).await?;
+        if is_about_title(said) {
+            self.give_back(said, &all).await?;
+        }
+        Ok(self.verdicts.forget(said, &all).await?)
     }
 
     /// These get back the title that they had before a decision. If that does
@@ -586,4 +797,24 @@ impl Corrections {
             }
         }
     }
+}
+
+/// Whether somebody said which title it is.
+fn is_about_title(said: &KeptVerdict) -> bool {
+    matches!(said.verdict, Verdict::Choose | Verdict::Confirm)
+}
+
+/// How a file is now.
+async fn stamp_of(path: &str) -> Result<FileStamp, MediaError> {
+    let file = fs::metadata(path).await?;
+    if !file.is_file() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory).into());
+    }
+    // Scans know nothing older either.
+    let since = file.modified()?.duration_since(UNIX_EPOCH);
+    let since = since.unwrap_or_default();
+    Ok(FileStamp {
+        size: file.len(),
+        modified: since.as_millis() as i64,
+    })
 }

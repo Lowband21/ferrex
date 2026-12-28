@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ferrex.match_decisions (\n            library_id, subject, path, file_id, media_id, said, candidates,\n            chosen, how, grade, reasons, decided_at, waits_since, measured,\n            compared\n        )\n        SELECT library_id, subject, $2::text, (\n                   SELECT file.id\n                   FROM ferrex.media_files file\n                   WHERE file.library_id = old.library_id\n                     AND file.file_path = $2 AND old.subject = 'film'\n               ),\n               media_id, said, candidates, chosen, how, grade, reasons,\n               decided_at, waits_since, measured, compared\n        FROM jsonb_populate_record(NULL::ferrex.match_decisions, $1) old\n        -- Nobody has to decide what film a trailer is.\n        WHERE NOT EXISTS (\n            SELECT\n            FROM ferrex.trailers kept\n            JOIN ferrex.media_files file ON file.id = kept.file_id\n            WHERE file.file_path = $2\n        )\n        ON CONFLICT (id) DO UPDATE\n        SET file_id = EXCLUDED.file_id, media_id = EXCLUDED.media_id,\n            said = EXCLUDED.said, candidates = EXCLUDED.candidates,\n            chosen = EXCLUDED.chosen, how = EXCLUDED.how,\n            grade = EXCLUDED.grade, reasons = EXCLUDED.reasons,\n            decided_at = EXCLUDED.decided_at,\n            waits_since = EXCLUDED.waits_since,\n            measured = EXCLUDED.measured, compared = EXCLUDED.compared\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1efcce1628842d8c98b18ecb9cbc7ceb3dce5b406881f67ee9968001c8c94279"
+}

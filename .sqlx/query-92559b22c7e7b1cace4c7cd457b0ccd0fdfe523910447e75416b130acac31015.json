@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.match_verdicts known\n        SET verdict = COALESCE(known.before->'said'->>'verdict', 'choose'),\n            decided_by = (\n                SELECT person.id\n                FROM ferrex.users person\n                WHERE person.id = (known.before->'said'->>'by')::uuid\n            ),\n            decided_at = COALESCE(\n                (known.before->'said'->>'at')::timestamptz, known.decided_at\n            ),\n            file_size = NULL, file_modified = NULL,\n            -- After a lost database there was no way back before either.\n            before = NULLIF(known.before - ARRAY['problems','said'], '{}')\n        WHERE known.id = ANY($1)\n          AND CASE WHEN jsonb_typeof(known.before->'said') = 'object'\n              THEN known.verdict IN ('ignore','trailer')\n              -- After a lost database, somebody must have chosen the title of\n              -- an ignored file. That of a trailer can be from the library.\n              ELSE known.verdict = 'ignore' AND known.tmdb_id IS NOT NULL END\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "92559b22c7e7b1cace4c7cd457b0ccd0fdfe523910447e75416b130acac31015"
+}

@@ -318,7 +318,10 @@ async fn set_media(
 }
 
 /// Forgets files, so that the next scan finds them as if they were new.
-async fn remove_files(tx: &mut Tx<'_>, files: &[Uuid]) -> Result<()> {
+pub(super) async fn remove_files(
+    tx: &mut Tx<'_>,
+    files: &[Uuid],
+) -> Result<()> {
     sqlx::query!("DELETE FROM ferrex.media_files WHERE id = ANY($1)", files)
         .execute(&mut **tx)
         .await?;

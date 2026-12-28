@@ -19,6 +19,7 @@ pub mod catalog;
 pub mod fs_watch;
 pub mod orchestration;
 pub mod scanner;
+pub mod trailers;
 
 // Re-export key surfaces so downstream code can write `crate::scan::*`.
 pub use fs_watch::*;

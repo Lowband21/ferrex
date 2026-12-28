@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::database::repositories::{match_verdicts::Was, retitled};
 use crate::database::repository_ports::media_references::{
-    ANOTHER_LIBRARY_HAS_IT, FoundSeries,
+    ANOTHER_LIBRARY_HAS_IT, FoundSeries, IS_A_TRAILER,
 };
 use crate::database::repository_ports::tmdb_metadata_batch_bulk::load_movie_details_for_batch;
 use crate::database::repository_ports::tmdb_metadata_bulk::{
@@ -3132,6 +3132,17 @@ async fn store_media_file(
     let actual_id = actual.id;
     if !comes && actual.library_id != media_file.library_id.to_uuid() {
         return Err(MediaError::Conflict(ANOTHER_LIBRARY_HAS_IT.into()));
+    }
+    let is_trailer = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT FROM ferrex.trailers WHERE file_id = $1
+           ) AS "is_trailer!""#,
+        actual_id,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if is_trailer {
+        return Err(MediaError::Conflict(IS_A_TRAILER.into()));
     }
 
     sqlx::query!(

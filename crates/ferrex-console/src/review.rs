@@ -86,6 +86,9 @@ pub struct Item {
     /// The title that fits best, if one fits well enough to take it without
     /// a closer look, such as `The Fall (2006)`.
     pub best: Option<String>,
+    /// Whether it is so short that it can be a trailer.
+    #[serde(default)]
+    pub is_short: bool,
 }
 
 /// Everything about one of them.
@@ -213,6 +216,8 @@ pub enum Verdict {
     Confirm,
     /// Nobody needs to hear of it again.
     Ignore,
+    /// It is no film, but the trailer of one.
+    Trailer,
     /// What was decided about it no longer counts.
     Undo,
     /// It was moved, renamed or repaired, so it is worth another look.
@@ -321,8 +326,8 @@ impl Group {
             ),
             Self::Decided | Self::Unknown => (
                 "Nobody has decided anything yet",
-                "What you choose, confirm or ignore appears here, and can \
-                 be taken back.",
+                "What you decide about files appears here, and can be taken \
+                 back.",
             ),
         }
     }
@@ -479,6 +484,15 @@ impl Case {
             ),
         ]
     }
+
+    /// What it means to keep the file as a trailer: a heading and a sentence.
+    pub fn as_trailer(&self) -> Option<(&'static str, &'static str)> {
+        self.can.contains(&Verdict::Trailer).then_some((
+            "If you keep it as a trailer",
+            "It is no film any more, and plays from the page of its film \
+             instead.",
+        ))
+    }
 }
 
 impl Effect {
@@ -544,6 +558,7 @@ impl Verdict {
             Self::ChooseBest => "Use the best fits",
             Self::Confirm => "It is right",
             Self::Ignore => "Ignore",
+            Self::Trailer => "Keep as trailer",
             Self::Undo => "Take back",
             Self::LookAgain => "Look again",
         })
@@ -562,6 +577,8 @@ impl Verdict {
             }
             Self::Confirm => format!("{all}: confirmed"),
             Self::Ignore => format!("{all}: ignored"),
+            Self::Trailer if more == 0 => format!("{all}: kept as a trailer"),
+            Self::Trailer => format!("{all}: kept as trailers"),
             Self::Undo => format!("{all}: taken back"),
             Self::LookAgain | Self::Unknown => format!("{all}: looking again"),
         }
@@ -668,11 +685,13 @@ impl ReviewDesk {
             Group::Unmatched | Group::Doubtful => {
                 let best = self.picked().all(|item| item.best.is_some());
                 let right = self.group == Group::Doubtful;
+                let short = self.picked().all(|item| item.is_short);
                 [
                     Some(Verdict::LookAgain),
                     Some(Verdict::Ignore),
                     right.then_some(Verdict::Confirm),
                     best.then_some(Verdict::ChooseBest),
+                    short.then_some(Verdict::Trailer),
                 ]
                 .into_iter()
                 .flatten()
@@ -692,31 +711,48 @@ impl ReviewDesk {
         let Some(case) = self.case() else {
             // To ignore them is a way out, and not where this leads.
             let leads = |one: &Verdict| {
-                let best = [Verdict::ChooseBest, Verdict::Confirm];
+                let best =
+                    [Verdict::ChooseBest, Verdict::Confirm, Verdict::Trailer];
                 best.contains(one) || *one == Verdict::Undo
             };
             let most = can.pop().filter(leads)?;
             return Some((most.word()?.to_owned(), most));
         };
-        let title = self.chosen()?;
-        if case.now != Some(title.tmdb) {
+        if let Some(title) = self.chosen()
+            && case.now != Some(title.tmdb)
+        {
             let tmdb = title.tmdb;
             let words = format!("Use {}", title.name());
             return Some((words, Verdict::Choose { tmdb }));
         }
-        let right = can.into_iter().find(|one| *one == Verdict::Confirm)?;
-        Some((right.word()?.to_owned(), right))
+        // Whatever is so short is hardly the title that it has.
+        let is_right = self.is_as_it_is();
+        let mut can = can.into_iter().rev();
+        let first = can.find(|one| match one {
+            Verdict::Trailer => true,
+            Verdict::Confirm => is_right,
+            _ => false,
+        })?;
+        Some((first.word()?.to_owned(), first))
+    }
+
+    /// Whether the title that is chosen is the one that it has.
+    fn is_as_it_is(&self) -> bool {
+        let now = self.case().and_then(|case| case.now);
+        self.chosen().is_some_and(|title| Some(title.tmdb) == now)
     }
 
     /// What the buttons before it do, with the word on each.
     pub fn others(&self) -> Vec<(&'static str, Verdict)> {
         let lead = self.lead().map(|(_, lead)| lead);
         let can = self.can().into_iter();
-        // About a title that was not chosen, nobody can say that it is right.
         let can = can.filter(|one| Some(one) != lead.as_ref());
         let one = self.case().is_some();
-        let can = can.filter(|can| {
-            !(one && (can.is_aside() || *can == Verdict::Confirm))
+        // About a title that was not chosen, nobody can say that it is right.
+        let is_right = !one || self.is_as_it_is();
+        let can = can.filter(|can| match can {
+            Verdict::Confirm => is_right,
+            can => !(one && can.is_aside()),
         });
         can.filter_map(|can| Some((can.word()?, can))).collect()
     }
@@ -1222,6 +1258,7 @@ mod tests {
             library: Uuid::nil(),
             poster: None,
             best: None,
+            is_short: false,
         }
     }
 
@@ -1517,6 +1554,49 @@ mod tests {
             .iter()
             .map(|one| one.id.as_str());
         assert_eq!(left.collect::<Vec<_>>(), ["b", "c"]);
+    }
+
+    #[test]
+    fn what_is_too_short_for_a_film_is_kept_as_a_trailer_first() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Doubtful).remove(0);
+        let short = |id| Item {
+            is_short: true,
+            ..item(id, id)
+        };
+        let all = vec![short("a"), short("b"), item("c", "c")];
+        let (asked, _) = answer(&mut desk, &list, Heard::List(review(all)));
+        let mut promo = case("a");
+        promo.now = Some(14_784);
+        promo.can = vec![Verdict::Ignore, Verdict::Confirm, Verdict::Trailer];
+        assert!(promo.as_trailer().is_some());
+        answer(&mut desk, &asked[0], Heard::Case(Box::new(promo)));
+        let keep = ("Keep as trailer".to_owned(), Verdict::Trailer);
+        assert_eq!(desk.lead(), Some(keep.clone()));
+        let words = |desk: &ReviewDesk| {
+            let others = desk.others().into_iter().map(|(word, _)| word);
+            others.collect::<Vec<_>>()
+        };
+        assert_eq!(words(&desk), ["Ignore", "It is right"]);
+        // It can also be another film.
+        desk.choose(9);
+        assert_eq!(desk.lead().unwrap().0, "Use The Fall (2019)");
+        assert_eq!(words(&desk), ["Ignore", "Keep as trailer"]);
+
+        desk.also("b".into());
+        assert_eq!(desk.lead(), Some(keep));
+        assert_eq!(words(&desk), ["Look again", "Ignore", "It is right"]);
+        let sent = desk.decide(Verdict::Trailer).remove(0);
+        let body = r#"{"ids":["a","b"],"verdict":{"do":"trailer"}}"#;
+        assert_eq!(sent.body.as_deref(), Some(body));
+        desk.also("c".into());
+        assert!(!desk.can().contains(&Verdict::Trailer));
+        let done = Decided {
+            done: vec!["a".into(), "b".into()],
+            refused: vec![],
+        };
+        let (_, told) = answer(&mut desk, &sent, Heard::Decided(done));
+        assert_eq!(told.unwrap().text, "a and one more: kept as trailers");
     }
 
     #[test]

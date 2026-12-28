@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT file.file_path, file.file_size, file.fingerprint_mtime_ms,\n                   kept.beside, kept.tmdb_id\n            FROM ferrex.trailers kept\n            JOIN ferrex.media_files file ON file.id = kept.file_id\n            WHERE kept.library_id = $1 AND kept.seen_in = $2\n              AND file.is_available AND file.missing_since IS NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_size",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "fingerprint_mtime_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "beside",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "acac8f04e5155e95ddbe030ab56fd50f80777a0321f42e2817fa5dfaa4ff603d"
+}

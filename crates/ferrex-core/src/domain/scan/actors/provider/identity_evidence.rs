@@ -320,6 +320,12 @@ fn is_of_year(folder: &Reading, file: &Reading) -> bool {
     year.is_ok_and(|year| (1900..2100).contains(&year)) && rest.count() > 2
 }
 
+/// Whether a folder has a name that only one film can have.
+pub(in crate::domain::scan) fn is_of_one_film(folder: &str) -> bool {
+    TITLE_AND_YEAR.is_match(&without_ids(folder))
+        || name_of_many(folder).is_none() && means_one_film(folder)
+}
+
 /// Whether a folder has the name of one film, though not only that.
 fn means_one_film(folder: &str) -> bool {
     let folder = without_ids(folder);
@@ -332,7 +338,10 @@ fn means_one_film(folder: &str) -> bool {
 }
 
 /// How the name of a film can be read, the likeliest way first.
-fn readings(name: &str, from: Source) -> Vec<Reading> {
+pub(in crate::domain::scan) fn readings(
+    name: &str,
+    from: Source,
+) -> Vec<Reading> {
     let name = without_ids(name);
     let mut all = Vec::new();
     let mut add = |title: &str, year| {

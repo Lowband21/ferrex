@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.media_files file\n             USING ferrex.trailers kept\n             WHERE kept.file_id = file.id AND file.library_id = $1\n               AND file.file_path = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dbd6e883d52e45ad39228b40a46494ef06096da59af1d6fd578af14608eec726"
+}

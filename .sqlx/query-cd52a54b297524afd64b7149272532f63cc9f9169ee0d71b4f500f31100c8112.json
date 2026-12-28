@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.match_verdicts\n         WHERE id = ANY($1) AND verdict = 'ignore'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd52a54b297524afd64b7149272532f63cc9f9169ee0d71b4f500f31100c8112"
+}

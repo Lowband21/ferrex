@@ -253,6 +253,40 @@ async fn take_one_away(
     Ok(())
 }
 
+/// Takes files out of the library that are no episodes after all.
+pub(crate) async fn take_files_away(
+    tx: &mut Tx<'_>,
+    library: Uuid,
+    paths: &[String],
+) -> Result<()> {
+    let files = sqlx::query_scalar!(
+        "SELECT id FROM ferrex.media_files
+         WHERE library_id = $1 AND file_path = ANY($2)
+         ORDER BY id FOR UPDATE",
+        library,
+        paths,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    lock_catalog(tx).await?;
+    let series = sqlx::query_scalar!(
+        r#"
+        SELECT DISTINCT episode.series_id
+        FROM ferrex.episode_references episode
+        LEFT JOIN ferrex.episode_file_memberships member
+          ON member.episode_id = episode.id
+        WHERE episode.file_id = ANY($1) OR member.file_id = ANY($1)
+        "#,
+        &files,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for series in series {
+        leave(tx, series, &files).await?;
+    }
+    remove_files(tx, &files).await
+}
+
 /// Locks the files of a folder. The catalog comes after them, as for films.
 async fn lock_files(tx: &mut Tx<'_>, library: Uuid, below: &str) -> Result<()> {
     sqlx::query!(

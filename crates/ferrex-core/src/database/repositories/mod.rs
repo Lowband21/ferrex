@@ -39,6 +39,7 @@ pub mod setup_claims;
 pub mod sharing;
 pub mod story;
 pub mod sync_sessions;
+pub mod trailers;
 pub mod transaction_retry;
 pub mod transcripts;
 pub mod users;

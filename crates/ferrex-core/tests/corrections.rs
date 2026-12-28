@@ -14,11 +14,12 @@ use ferrex_core::{
             media::PostgresMediaRepository,
             media_problems::MediaProblems,
             media_references::PostgresMediaReferencesRepository,
+            trailers::Trailers,
         },
         repository_ports::{
             library::LibraryRepository,
             media_references::{
-                ANOTHER_LIBRARY_HAS_IT, FoundSeason, FoundSeries,
+                ANOTHER_LIBRARY_HAS_IT, FoundSeason, FoundSeries, IS_A_TRAILER,
                 MediaReferencesRepository,
             },
         },
@@ -34,6 +35,7 @@ use ferrex_core::{
             missing::MissingMediaRepository,
             problem::{FileStamp, Ignored, IgnoredFile, MediaProblemLog},
         },
+        trailers::FoundTrailer,
     },
     error::{MediaError, Result},
     traits::prelude::MediaIDLike,
@@ -54,7 +56,7 @@ use ferrex_core::{
 use ferrex_model::MediaID;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::{path::Path, time::Duration};
+use std::{path::Path, slice, time::Duration};
 use uuid::Uuid;
 
 #[path = "fixtures/lock_order.rs"]
@@ -1348,6 +1350,208 @@ async fn an_ignored_choice_counts_again_as_it_was(pool: PgPool) {
     ignore_and_undo().await;
     assert_eq!(row().await, before);
     assert_eq!(shelf.take_back(FILE).await, [FILE], "a scan finds it out");
+}
+
+const PROMO: &str = "/films/The Fall/Promo.mkv";
+
+/// What a scan says about a trailer.
+fn trailer(path: &str) -> FoundTrailer {
+    let folder = Path::new(path).parent().unwrap();
+    FoundTrailer {
+        path: path.into(),
+        stamp: FileStamp {
+            size: 1,
+            modified: 5,
+        },
+        beside: Some(folder.to_str().unwrap().into()),
+        film: None,
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_lets_its_trailer_go_and_plays_its_other_file(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let trailers = Trailers::new(shelf.pool.clone());
+    let film = shelf.store(FILE, RIGHT).await.unwrap();
+    // The last file that a scan stores is the one that plays.
+    assert_eq!(shelf.store(PROMO, RIGHT).await.unwrap(), film);
+    let plays = async || -> String {
+        sqlx::query_scalar("SELECT file_path FROM movie_references film JOIN media_files file ON file.id=film.file_id")
+            .fetch_one(&shelf.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(plays().await, PROMO);
+    shelf.doubt(Subject::Film, PROMO, RIGHT).await;
+    assert_eq!(shelf.waiting().await, [PROMO]);
+
+    let found = [trailer(PROMO)];
+    let folder = "/films/The Fall";
+    let were = trailers.keep(shelf.library, folder, &found).await.unwrap();
+    assert_eq!(were, [MediaID::Movie(MovieID(film))]);
+    assert_eq!(plays().await, FILE);
+    let only = [format!("{RIGHT} {FILE}")];
+    assert_eq!(shelf.catalog().await, only);
+    assert!(shelf.waiting().await.is_empty());
+    let were = trailers.keep(shelf.library, folder, &found).await.unwrap();
+    assert!(were.is_empty());
+
+    // Whatever had begun before makes no film of it any more.
+    let late = shelf.store(PROMO, RIGHT).await.unwrap_err();
+    assert!(
+        matches!(&late, MediaError::Conflict(why) if why == IS_A_TRAILER),
+        "{late}"
+    );
+    shelf.doubt(Subject::Film, PROMO, RIGHT).await;
+    assert!(shelf.waiting().await.is_empty());
+    assert_eq!(shelf.catalog().await, only);
+
+    // It is gone when a scan does not find it any more.
+    let were = trailers.keep(shelf.library, folder, &[]).await.unwrap();
+    assert!(were.is_empty());
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM media_files")
+        .fetch_one(&shelf.pool)
+        .await
+        .unwrap();
+    assert_eq!(files, 1);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_episode_that_was_a_trailer_leaves_its_series(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let trailers = Trailers::new(shelf.pool.clone());
+    shelf.store_series(FOLDER, UK, &[(1, 1), (1, 2)]).await;
+    let catalog = shelf.catalog().await;
+    let [first, second] = catalog.as_slice() else {
+        panic!("{catalog:?}")
+    };
+    let (_, path) = second.split_once(" /").unwrap();
+    let path = format!("/{path}");
+    let folder = Path::new(&path).parent().unwrap().to_str().unwrap();
+    let found = [trailer(&path)];
+    let were = trailers.keep(shelf.library, folder, &found).await.unwrap();
+    assert!(matches!(were[..], [MediaID::Episode(_)]), "{were:?}");
+    assert_eq!(shelf.catalog().await, slice::from_ref(first));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_trailer_can_be_a_film_again(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    let trailers = Trailers::new(shelf.pool.clone());
+    shelf.store(FILE, RIGHT).await.unwrap();
+    shelf.doubt(Subject::Film, PROMO, RIGHT).await;
+    shelf.choose(Subject::Film, PROMO, RIGHT).await;
+    shelf.store(PROMO, RIGHT).await.unwrap();
+    let row = async || -> Value {
+        sqlx::query_scalar("SELECT to_jsonb(said) FROM match_verdicts said")
+            .fetch_one(&shelf.pool)
+            .await
+            .unwrap()
+    };
+    let before = row().await;
+
+    let ben = Some(shelf.ben);
+    let call = shelf.verdicts.call_trailer(shelf.library, PROMO, None, ben);
+    call.await.unwrap();
+    let folder = "/films/The Fall";
+    let mut found = trailer(PROMO);
+    found.film = Some(RIGHT);
+    let found = [found];
+    trailers.add(shelf.library, folder, &found).await.unwrap();
+    assert_eq!(shelf.catalog().await, [format!("{RIGHT} {FILE}")]);
+    let (said, all) = shelf.said(Subject::Film, PROMO).await;
+    let title = said.title.as_ref().map(|(_, title)| title.tmdb_id);
+    assert_eq!((said.verdict, title), (Verdict::Trailer, Some(RIGHT)));
+    // The next scan hears of it, however the file looks then.
+    let known = trailers.known(shelf.library, folder).await.unwrap();
+    let other = FileStamp {
+        size: 2,
+        modified: 6,
+    };
+    let known = &known.trailers[PROMO];
+    assert!(known.is(other) && known.film == Some(RIGHT), "{known:?}");
+    // Nobody brings its title back, as for a film that somebody chose.
+    let ago = "UPDATE match_verdicts SET decided_at='2020-01-01'";
+    shelf.run(ago, &[]).await;
+    let there = place(&shelf, Subject::Film, PROMO);
+    assert!(!shelf.verdicts.is_behind(&there).await.unwrap());
+    assert!(shelf.verdicts.behind().await.unwrap().is_empty());
+
+    // What somebody chose before counts again, and a scan looks for the file.
+    let again = shelf.verdicts.forget(&said, &all).await.unwrap();
+    let again: Vec<_> = again.into_iter().map(|place| place.path).collect();
+    assert_eq!(again, [PROMO]);
+    assert_eq!(row().await, before);
+    let known = trailers.known(shelf.library, folder).await.unwrap();
+    assert!(known.trailers.is_empty());
+    assert!(known.films.contains(PROMO));
+    shelf.store(PROMO, RIGHT).await.unwrap();
+    assert_eq!(shelf.catalog().await.len(), 2);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_trailer_keeps_its_film_when_a_new_title_does_not_work_out(
+    pool: PgPool,
+) {
+    let shelf = Shelf::films(pool).await;
+    let trailers = Trailers::new(shelf.pool.clone());
+    let ben = Some(shelf.ben);
+    let call = async |path, film: Option<&ChosenTitle>| {
+        let verdicts = &shelf.verdicts;
+        let done = verdicts.call_trailer(shelf.library, path, film, ben);
+        done.await.unwrap();
+        shelf.said(Subject::Film, path).await
+    };
+    shelf.store(PROMO, RIGHT).await.unwrap();
+    let (said, all) = call(PROMO, None).await;
+    let film = said.title.as_ref().map(|(_, film)| film).unwrap();
+    assert_eq!(film.tmdb_id, RIGHT);
+    let found = [trailer(PROMO)];
+    let folder = "/films/The Fall";
+    trailers.add(shelf.library, folder, &found).await.unwrap();
+    // The file is gone until a scan finds it.
+    shelf.verdicts.forget(&said, &all).await.unwrap();
+    let (again, _) = call(PROMO, Some(film)).await;
+    assert_eq!((&again.title, again.was), (&said.title, None));
+
+    // What no film fitted can still become one.
+    let unknown = "/films/Clip.mkv";
+    let (said, _) = call(unknown, None).await;
+    assert_eq!(said.title, None);
+    let there = shelf.verdicts.place(said.id).await.unwrap().unwrap();
+    assert_eq!(there.subject, Some(Subject::Film));
+    assert_eq!(there, said.place());
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_trailer_by_its_length_is_one_as_long_as_the_file_is_the_same(
+    pool: PgPool,
+) {
+    let shelf = Shelf::films(pool).await;
+    let trailers = Trailers::new(shelf.pool.clone());
+    // Any other film may be directly in the folder of a library.
+    let path = "/films/The Fall Trailer.mkv";
+    let mut found = trailer(path);
+    (found.beside, found.film) = (None, Some(RIGHT));
+    let found = [found];
+    trailers
+        .add(shelf.library, "/films/", &found)
+        .await
+        .unwrap();
+    let known = trailers.known(shelf.library, "/films").await.unwrap();
+    let is = |size, modified| {
+        let known = &known.trailers[path];
+        known.is(FileStamp { size, modified })
+    };
+    assert!(is(1, 5) && !is(2, 5) && !is(1, 6));
+    let elsewhere = trailers.known(shelf.library, "/films/The Fall").await;
+    assert!(elsewhere.unwrap().trailers.is_empty());
+    // Another library has the file by now, and keeps it.
+    let other = shelf.other("movies", "/more").await;
+    let were = trailers.add(other.library, "/films", &found).await.unwrap();
+    assert!(were.is_empty());
+    let known = trailers.known(other.library, "/films").await.unwrap();
+    assert!(known.trailers.is_empty());
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

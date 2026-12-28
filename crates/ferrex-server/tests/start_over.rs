@@ -560,7 +560,7 @@ async fn an_id_in_use_is_not_given_away(pool: PgPool) -> Result<()> {
 }
 
 /// What a scan fills, with a row for each. Some come with the row of another.
-const FOUND: [(&str, &str); 22] = [
+const FOUND: [(&str, &str); 23] = [
     (
         "folder_inventory",
         "(library_id, folder_path, folder_type) VALUES ($1, '/f', 'root')",
@@ -620,6 +620,10 @@ const FOUND: [(&str, &str); 22] = [
     (
         "media_files",
         "(library_id, id, media_id, media_type, file_path, filename, file_size) VALUES ($1, $1, $1, 'movie', '/f/a', 'a', 1)",
+    ),
+    (
+        "trailers",
+        "(library_id, file_id, seen_in) VALUES ($1, $1, '/f')",
     ),
     (
         "movie_references",

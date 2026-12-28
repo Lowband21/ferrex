@@ -169,6 +169,10 @@ impl Viewings {
             LEFT JOIN episode_references e ON e.id = mf.media_id
             LEFT JOIN series s ON s.id = e.series_id
             WHERE mf.id = $2
+              -- Nobody has watched a film after its trailer.
+              AND NOT EXISTS (
+                  SELECT FROM ferrex.trailers kept WHERE kept.file_id = mf.id
+              )
             "#,
             user_id,
             media_file_id,

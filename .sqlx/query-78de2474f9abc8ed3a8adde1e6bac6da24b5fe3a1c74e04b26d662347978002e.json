@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT episode.series_id\n        FROM ferrex.episode_references episode\n        LEFT JOIN ferrex.episode_file_memberships member\n          ON member.episode_id = episode.id\n        WHERE episode.file_id = ANY($1) OR member.file_id = ANY($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "series_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "78de2474f9abc8ed3a8adde1e6bac6da24b5fe3a1c74e04b26d662347978002e"
+}

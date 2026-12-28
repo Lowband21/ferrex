@@ -267,6 +267,7 @@ fn item(
         library: waiting.library_id.to_uuid(),
         poster,
         best: decision.and_then(words::best_name),
+        is_short: decision.is_some_and(words::may_be_trailer),
     }
 }
 
@@ -291,6 +292,12 @@ fn decided_item(
         match_verdicts::Verdict::Choose => format!("{title}, chosen{by}"),
         match_verdicts::Verdict::Confirm => format!("{title}, confirmed{by}"),
         match_verdicts::Verdict::Ignore => format!("{ignored}{by}"),
+        match_verdicts::Verdict::Trailer if title.is_empty() => {
+            format!("Kept as a trailer{by}")
+        }
+        match_verdicts::Verdict::Trailer => {
+            format!("Trailer of {title}, kept{by}")
+        }
     };
     let poster =
         decision.and_then(|decision| posters.get(&decision.media_id?).cloned());
@@ -302,6 +309,7 @@ fn decided_item(
         library: said.library_id.to_uuid(),
         poster,
         best: None,
+        is_short: false,
     }
 }
 
@@ -350,6 +358,9 @@ pub async fn case(
                 can.push(Verdict::Confirm);
             }
             let item = item(waiting, decision.as_ref(), &posters);
+            if item.is_short {
+                can.push(Verdict::Trailer);
+            }
             let is_about_title = matches!(
                 waiting.section,
                 Section::Unmatched | Section::Doubtful
@@ -385,6 +396,7 @@ pub async fn case(
 
     let now = desk.verdicts.title_now(&place).await?;
     let now = now.map(|title| title.tmdb_id);
+    let now = now.or_else(|| film_of_trailer(verdict.as_ref()?));
     let said = decision.as_ref().map(|decision| decision.said.clone());
     let said = said.unwrap_or_default();
     let mut candidates: Vec<_> = decision
@@ -503,6 +515,12 @@ fn candidate(one: &Candidate, said: &Said) -> wire::Candidate {
     }
 }
 
+/// The number of the film whose trailer a file is, if somebody said so.
+fn film_of_trailer(said: &KeptVerdict) -> Option<u64> {
+    let title = said.title.as_ref().map(|(_, title)| title.tmdb_id);
+    title.filter(|_| said.verdict == match_verdicts::Verdict::Trailer)
+}
+
 /// Titles that somebody could have in mind for it.
 pub async fn search(
     state: &AppState,
@@ -541,6 +559,11 @@ pub async fn effect(
     let Some(subject) = place.subject else {
         return Ok(None);
     };
+    let said = desk.verdicts.about(&place).await?;
+    if said.as_ref().and_then(film_of_trailer) == Some(tmdb_id) {
+        // It stays the trailer of that film.
+        return Ok(None);
+    }
     let decision = desk.decisions.get(place.id).await?;
     let known = decision.map(|kept| kept.decision.candidates);
     let known = known.unwrap_or_default();
@@ -644,10 +667,17 @@ impl Desk {
         let library = library.await?;
         let before = self.state(place).await?;
         let mut along = match verdict {
-            Verdict::Ignore | Verdict::LookAgain | Verdict::Unknown => {
+            Verdict::Ignore
+            | Verdict::Trailer
+            | Verdict::LookAgain
+            | Verdict::Unknown => Vec::new(),
+            Verdict::Undo
+                if ["ignored", "trailer"]
+                    .iter()
+                    .any(|state| before["state"] == *state) =>
+            {
                 Vec::new()
             }
-            Verdict::Undo if before["state"] == "ignored" => Vec::new(),
             _ => self.reviews.along(place).await?,
         };
         let done = self.carry_out(corrections, &turn, user.id, verdict);
@@ -685,6 +715,7 @@ impl Desk {
         };
         let state = match verdict {
             Some(match_verdicts::Verdict::Ignore) => "ignored",
+            Some(match_verdicts::Verdict::Trailer) => "trailer",
             Some(_) => "chosen",
             None => {
                 let waits = self.reviews.waits(place.id).await?;
@@ -754,16 +785,28 @@ impl Desk {
                 corrections.ignore(turn, by).await?;
                 ("library.ignore_file", format!("Ignored {name}"))
             }
+            Verdict::Trailer => {
+                let film = corrections.trailer(turn, by).await?;
+                let film = film.map(|film| format!(" of {}", titled(&film)));
+                let of = film.unwrap_or_default();
+                let what = format!("Kept {name} as a trailer{of}");
+                ("library.keep_trailer_file", what)
+            }
             Verdict::Undo => {
                 let said = corrections.undo(turn).await?;
-                let title = said.title.filter(|_| {
-                    said.verdict != match_verdicts::Verdict::Ignore
-                });
-                let what = match title {
-                    Some((_, title)) => {
-                        format!("Took back {} for {name}", titled(&title))
+                let title = said.title.map(|(_, title)| titled(&title));
+                let title = title.unwrap_or_default();
+                let what = match said.verdict {
+                    match_verdicts::Verdict::Ignore => {
+                        format!("Stopped ignoring {name}")
                     }
-                    None => format!("Stopped ignoring {name}"),
+                    match_verdicts::Verdict::Trailer => {
+                        format!("{name} is no trailer any more")
+                    }
+                    match_verdicts::Verdict::Choose
+                    | match_verdicts::Verdict::Confirm => {
+                        format!("Took back {title} for {name}")
+                    }
                 };
                 ("library.undo_title", what)
             }

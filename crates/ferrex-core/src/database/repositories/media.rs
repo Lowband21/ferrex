@@ -9,6 +9,7 @@ use ferrex_model::{MediaID, MovieID};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::database::repositories::trailers::Trailers;
 use crate::database::repositories::transaction_retry::{
     TransactionIsolation, retry_transaction,
 };
@@ -26,6 +27,7 @@ use crate::domain::scan::orchestration::missing::{
     MissingMediaFile, MissingMediaRepository,
 };
 use crate::domain::scan::orchestration::scan_cursor::list_again;
+use crate::domain::scan::trailers::{FoundTrailer, KnownTrailers};
 use crate::error::{MediaError, Result};
 use crate::types::files::{MediaFile, MediaFileMetadata};
 use crate::types::ids::LibraryId;
@@ -1172,6 +1174,9 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             FROM media_files mf
             WHERE mf.library_id = $1
               AND mf.file_path LIKE $2
+              AND NOT EXISTS (
+                  SELECT FROM ferrex.trailers kept WHERE kept.file_id = mf.id
+              )
             "#,
             library_id.as_uuid(),
             child_prefix
@@ -1272,6 +1277,11 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                   SELECT
                   FROM media_files taken
                   WHERE taken.file_path = $2 AND taken.library_id <> $1
+              )
+              AND NOT EXISTS (
+                  SELECT
+                  FROM ferrex.trailers kept
+                  WHERE kept.file_id = media_files.id
               )
             ORDER BY updated_at DESC
             LIMIT 8
@@ -1588,6 +1598,25 @@ impl FolderDeltaRepository for PostgresMediaRepository {
         )
         .delete_by_path_prefixes_impl(library_id, prefixes)
         .await
+    }
+
+    async fn known_trailers(
+        &self,
+        library_id: LibraryId,
+        folder_path_norm: &str,
+    ) -> Result<KnownTrailers> {
+        let trailers = Trailers::new(self.pool().clone());
+        trailers.known(library_id, folder_path_norm).await
+    }
+
+    async fn keep_trailers(
+        &self,
+        library_id: LibraryId,
+        folder_path_norm: &str,
+        found: &[FoundTrailer],
+    ) -> Result<Vec<MediaID>> {
+        let trailers = Trailers::new(self.pool().clone());
+        trailers.keep(library_id, folder_path_norm, found).await
     }
 }
 
@@ -1926,11 +1955,20 @@ async fn miss_some(
 }
 
 /// These files have left. A title that is in another file as well goes by that
-/// one from now on, so it only leaves with its last file.
+/// one from now on, so it only leaves with its last file. Nothing remembers a
+/// trailer.
 async fn go_by_other_files(
     connection: &mut PgConnection,
     left: &[Uuid],
 ) -> Result<()> {
+    sqlx::query!(
+        "DELETE FROM media_files file
+         USING ferrex.trailers kept
+         WHERE kept.file_id = file.id AND file.id = ANY($1)",
+        left,
+    )
+    .execute(&mut *connection)
+    .await?;
     sqlx::query!(
         r#"
         WITH films AS (

@@ -52,7 +52,10 @@ const ASK: Duration = Duration::from_millis(350);
 /// So many titles are compared before new ones are looked for.
 const COMPARE: i64 = 20;
 /// The catalog is probably out of reach then.
-const FAILURES: u32 = 3;
+pub(super) const FAILURES: u32 = 3;
+/// Between two looks for trailers among the films without any news. The catalog
+/// did not answer about some of them at first.
+const TRAILERS: Duration = Duration::from_secs(60 * 60);
 
 /// Goes on until the server stops.
 pub async fn watch(state: AppState, stop: CancellationToken) {
@@ -71,11 +74,24 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         if let Err(error) = verdicts.note_titles().await {
             warn!(%error, "ignored files can lose their titles");
         }
-        let mut failed = HashSet::new();
+        let (mut failed, mut no_trailers) = (HashSet::new(), HashSet::new());
+        // What the last server learned about lengths did not tell it that.
+        let (mut may_be_trailers, mut looked) = (true, Instant::now());
         loop {
             let stored = corrections.catch_up(&mut failed).await;
             let graded = grader.round(provider.is_configured()).await;
-            let done = stored.and_then(|stored| Ok(stored + graded?));
+            may_be_trailers |=
+                !matches!(graded, Ok(0)) || looked.elapsed() > TRAILERS;
+            let sorted = if may_be_trailers {
+                looked = Instant::now();
+                corrections.sort_out_trailers(&mut no_trailers).await
+            } else {
+                Ok(0)
+            };
+            may_be_trailers = sorted.is_err();
+            let done = stored
+                .and_then(|stored| Ok(stored + graded?))
+                .and_then(|done| Ok(done + sorted?));
             sleep(match done {
                 Ok(0) => PAUSE,
                 Ok(_) => Duration::from_secs(1),

@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::domain::scan::actors::messages::MediaFileDiscovered;
 use crate::domain::scan::orchestration::job::MediaFingerprint;
+use crate::domain::scan::trailers::{FoundTrailer, KnownTrailers};
 use crate::error::Result;
 use crate::types::ids::LibraryId;
 
@@ -165,6 +166,28 @@ pub trait FolderDeltaRepository: Send + Sync {
         library_id: LibraryId,
         prefixes: Vec<String>,
     ) -> Result<u64>;
+
+    /// What is known about trailers and films in a folder, whatever their names
+    /// say.
+    async fn known_trailers(
+        &self,
+        _library_id: LibraryId,
+        _folder_path_norm: &str,
+    ) -> Result<KnownTrailers> {
+        Ok(KnownTrailers::default())
+    }
+
+    /// Keeps the trailers that a scan of this folder found, and forgets those
+    /// that are gone. Returns the films and episodes that any of these files
+    /// was until now.
+    async fn keep_trailers(
+        &self,
+        _library_id: LibraryId,
+        _folder_path_norm: &str,
+        _found: &[FoundTrailer],
+    ) -> Result<Vec<MediaID>> {
+        Ok(Vec::new())
+    }
 }
 
 /// No-op implementation used by focused dispatcher tests that do not exercise

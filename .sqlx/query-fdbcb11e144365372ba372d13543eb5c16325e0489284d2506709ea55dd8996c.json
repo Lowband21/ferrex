@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT mf.id, mf.media_id, mf.media_type::text AS \"media_type!\", mf.file_path,\n                   mf.file_size, mf.is_available, mf.fingerprint_device_id,\n                   mf.fingerprint_inode, mf.fingerprint_size, mf.fingerprint_mtime_ms,\n                   mf.fingerprint_weak_hash,\n                   mf.missing_since IS NOT NULL AS \"is_missing!\",\n                   (SELECT mr.id FROM movie_references mr\n                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id\n                    LIMIT 1) AS \"current_file_of_movie?\"\n            FROM media_files mf\n            WHERE mf.library_id = $1\n              AND mf.file_path LIKE $2\n            ",
+  "query": "\n            SELECT mf.id, mf.media_id, mf.media_type::text AS \"media_type!\", mf.file_path,\n                   mf.file_size, mf.is_available, mf.fingerprint_device_id,\n                   mf.fingerprint_inode, mf.fingerprint_size, mf.fingerprint_mtime_ms,\n                   mf.fingerprint_weak_hash,\n                   mf.missing_since IS NOT NULL AS \"is_missing!\",\n                   (SELECT mr.id FROM movie_references mr\n                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id\n                    LIMIT 1) AS \"current_file_of_movie?\"\n            FROM media_files mf\n            WHERE mf.library_id = $1\n              AND mf.file_path LIKE $2\n              AND NOT EXISTS (\n                  SELECT FROM ferrex.trailers kept WHERE kept.file_id = mf.id\n              )\n            ",
   "describe": {
     "columns": [
       {
@@ -91,5 +91,5 @@
       null
     ]
   },
-  "hash": "f0463db56c31d3cb7955187bd7543053f1ebdbf87c184df169d7e519d2cc1080"
+  "hash": "fdbcb11e144365372ba372d13543eb5c16325e0489284d2506709ea55dd8996c"
 }

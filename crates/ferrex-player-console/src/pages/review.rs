@@ -529,6 +529,7 @@ fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
         let poster = desk.picture(item.poster.as_deref());
         let best = match &item.best {
             Some(best) => format!("Fits best: {best}"),
+            None if item.is_short => "Short enough for a trailer".into(),
             None => "Nothing fits well".into(),
         };
         let words = column![
@@ -612,6 +613,9 @@ fn explained<'a>(
         let name = "So it matches by itself next time";
         part(kit, name, words, Some(folder))
     });
+    let trailer = case.as_trailer();
+    let trailer =
+        trailer.map(|(name, words)| part(kit, name, words.into(), None));
     let place = part(
         kit,
         "Where it is",
@@ -620,6 +624,7 @@ fn explained<'a>(
     );
     Column::new()
         .push(stopped)
+        .push(trailer)
         .push(changes)
         .push(next)
         .push(place)

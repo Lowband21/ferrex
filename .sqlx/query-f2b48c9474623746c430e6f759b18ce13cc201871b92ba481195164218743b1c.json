@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH whole AS (\n                SELECT DISTINCT ON (film.id) film.id, file.id AS file_id\n                FROM ferrex.movie_references film\n                JOIN ferrex.movie_metadata about ON about.movie_id = film.id\n                JOIN ferrex.media_inspections short\n                  ON short.media_file_id = film.file_id\n                JOIN ferrex.media_files file\n                  ON file.media_id = film.id AND file.id <> film.file_id\n                 AND file.is_available AND file.missing_since IS NULL\n                JOIN ferrex.media_inspections seen\n                  ON seen.media_file_id = file.id\n                WHERE (short.facts->>'duration')::float8 * 3\n                      < about.runtime * 60\n                  AND (seen.facts->>'duration')::float8 * 2\n                      > about.runtime * 60\n                ORDER BY film.id, file.discovered_at DESC, file.id\n            )\n            UPDATE ferrex.movie_references film\n            SET file_id = whole.file_id\n            FROM whole\n            WHERE film.id = whole.id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f2b48c9474623746c430e6f759b18ce13cc201871b92ba481195164218743b1c"
+}

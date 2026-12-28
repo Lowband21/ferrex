@@ -710,6 +710,7 @@ impl StaticFolderScanActor {
                 .iter()
                 .map(|event| PathBuf::from(&event.path_norm))
                 .collect(),
+            trailers: Vec::new(),
             ancillary_files: Vec::new(),
             excluded_paths: Vec::new(),
             generated_listing_hash: compute_listing_hash(&[]),

@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT decision.id AS \"id!\", decision.library_id, decision.subject,\n                   decision.path, decision.media_id, decision.said,\n                   decision.candidates, decision.chosen, decision.how,\n                   decision.grade, decision.reasons, decision.decided_at,\n                   decision.measured, decision.compared\n            FROM ferrex.match_decisions decision\n            WHERE decision.subject = 'film' AND decision.measured\n              AND (decision.said->>'minutes')::bigint <= $1\n              AND (\n                  decision.media_id IS NULL\n                  OR EXISTS (\n                      SELECT\n                      FROM ferrex.media_files file\n                      WHERE file.id = decision.file_id\n                        AND file.is_available AND file.missing_since IS NULL\n                  )\n              )\n            ORDER BY decision.path\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "said",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "candidates",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "chosen",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "how",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "grade",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "reasons",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 11,
+        "name": "decided_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "measured",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
+        "name": "compared",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "aa764a82d55ea28052c0a6a6dbfaf33bac2fee020553bfc5f8d5d404bbea5e5f"
+}

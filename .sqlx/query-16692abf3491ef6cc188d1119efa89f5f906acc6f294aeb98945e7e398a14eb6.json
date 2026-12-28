@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.scan_cursors SET listing_hash = ''\n                     WHERE library_id = $1\n                       AND folder_path_norm IN ($2::text, $2::text || '/')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "16692abf3491ef6cc188d1119efa89f5f906acc6f294aeb98945e7e398a14eb6"
+}

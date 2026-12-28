@@ -788,6 +788,7 @@ pub fn review() -> Review {
         library: Uuid::from_u128(library),
         poster: None,
         best: None,
+        is_short: false,
     };
     let counted = |(group, count)| review::Counted { group, count };
     let groups = [

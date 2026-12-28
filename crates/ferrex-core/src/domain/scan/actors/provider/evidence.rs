@@ -96,7 +96,7 @@ pub struct Reading {
 
 impl Reading {
     /// Whether another name can mean the same film.
-    pub(super) fn agrees_with(&self, other: &Self) -> bool {
+    pub(in crate::domain::scan) fn agrees_with(&self, other: &Self) -> bool {
         Name::new(&self.title).sounds_like(&Name::new(&other.title))
             && year_fit(self.year, other.year) != Fit::Different
     }
@@ -404,7 +404,7 @@ const SMALL_WORDS: [&str; 14] = [
 
 /// A name as it is compared, however it is written.
 #[derive(Clone, Debug)]
-pub(super) struct Name {
+pub(in crate::domain::scan) struct Name {
     /// Without case and punctuation.
     pub plain: String,
     /// Without accents, and with the letters that some keyboards lack spelled
@@ -494,7 +494,7 @@ const PARTS: [&str; 15] = [
 ];
 
 /// Words for what comes with a film.
-const EXTRAS: [&str; 14] = [
+const EXTRAS: [&str; 16] = [
     "bonus",
     "clip",
     "deleted",
@@ -507,6 +507,8 @@ const EXTRAS: [&str; 14] = [
     "making",
     "sample",
     "scenes",
+    "teaser",
+    "teasers",
     "trailer",
     "trailers",
 ];

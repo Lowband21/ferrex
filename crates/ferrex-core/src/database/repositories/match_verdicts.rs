@@ -40,6 +40,8 @@ pub enum Verdict {
     Confirm,
     /// Nobody needs to hear of it again.
     Ignore,
+    /// It is a trailer, and none of the films.
+    Trailer,
 }
 
 /// A title at TMDB, and what people call it.
@@ -68,11 +70,16 @@ pub struct KeptVerdict {
 impl KeptVerdict {
     /// What it is about.
     pub fn place(&self) -> Place {
+        let subject = match self.verdict {
+            // Only a file among films can be one, also if no film fitted it.
+            Verdict::Trailer => Some(Subject::Film),
+            _ => self.title.as_ref().map(|(subject, _)| *subject),
+        };
         Place {
             id: self.id,
             library_id: self.library_id,
             path: self.path.clone(),
-            subject: self.title.as_ref().map(|(subject, _)| *subject),
+            subject,
         }
     }
 
@@ -111,8 +118,9 @@ pub struct Place {
     pub subject: Option<Subject>,
 }
 
-/// What it takes to go back. Who chose a title that somebody ignores is kept
-/// beside this as `said`, and only the database reads that.
+/// What it takes to go back. If somebody ignores a file or calls it a trailer,
+/// whatever was said about it before is kept beside this as `said`, and only
+/// the database reads that.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Before {
     /// The film or the series that it was in the library.
@@ -151,6 +159,12 @@ impl Before {
             Some(other) => other.title.map(|title| title.tmdb_id),
             None => was,
         }
+    }
+
+    /// Whether nobody knew the file, as if it was new. That is how a trailer
+    /// is before somebody says which film it is.
+    fn says_nothing(&self) -> bool {
+        self.title.is_none() && self.decision.is_none()
     }
 
     /// Whether somebody had chosen the title already, so that nobody had to
@@ -411,13 +425,29 @@ impl MatchVerdicts {
     }
 
     /// Whether something still has another title than the one that somebody
-    /// chose for it, or that it gets back.
+    /// chose for it, or that it gets back. A trailer never has one.
     pub async fn is_behind(&self, place: &Place) -> Result<bool> {
         let Some(chosen) = self.chosen(place).await? else {
             return Ok(false);
         };
-        let now = self.title_now(place).await?;
-        Ok(now.is_none_or(|now| now.tmdb_id != chosen))
+        if let Some(now) = self.title_now(place).await? {
+            return Ok(now.tmdb_id != chosen);
+        }
+        let is_trailer = sqlx::query_scalar!(
+            r#"
+            SELECT EXISTS (
+                SELECT
+                FROM ferrex.media_files file
+                JOIN ferrex.trailers kept ON kept.file_id = file.id
+                WHERE file.library_id = $1 AND file.file_path = $2
+            ) AS "is_trailer!"
+            "#,
+            place.library_id.to_uuid(),
+            place.path,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(!is_trailer)
     }
 
     /// Notes that nobody wants to hear of a file or a folder, unless the file
@@ -497,6 +527,69 @@ impl MatchVerdicts {
         .execute(&mut *tx)
         .await?;
         note_titles(&mut tx, Some((library, path))).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Notes that a film file is a trailer, whatever its name says. It belongs
+    /// to the film that somebody had chosen for it, or else to the one that it
+    /// was taken for. If the library does not know that, it is `film`.
+    pub async fn call_trailer(
+        &self,
+        library_id: LibraryId,
+        path: &str,
+        film: Option<&ChosenTitle>,
+        by: Option<Uuid>,
+    ) -> Result<()> {
+        let library = library_id.to_uuid();
+        let path = path.to_owned();
+        let mut tx = self.pool.begin().await?;
+        hold_files(&mut tx, library, from_ref(&path)).await?;
+        let before = known_of(&mut tx, library, Subject::Film, &path).await?;
+        sqlx::query!(
+            r#"
+            INSERT INTO ferrex.match_verdicts AS known (
+                library_id, place, path, verdict, subject, tmdb_id, title,
+                year, was, before, decided_by
+            )
+            SELECT $1, ferrex.place_in($1, $2), $2, 'trailer',
+                   CASE WHEN COALESCE(film.tmdb_id, $6) IS NOT NULL
+                        THEN 'film' END,
+                   COALESCE(film.tmdb_id, $6), COALESCE(film.title, $7),
+                   CASE WHEN film.id IS NULL THEN $8
+                        ELSE extract(year FROM about.release_date)::integer
+                        END,
+                   film.tmdb_id, $4, $5
+            FROM (SELECT $3::uuid AS id) was
+            LEFT JOIN ferrex.movie_references film ON film.id = was.id
+            LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id
+            ON CONFLICT (library_id, place) DO UPDATE
+            SET path = EXCLUDED.path, verdict = 'trailer',
+                file_size = NULL, file_modified = NULL,
+                before = COALESCE(known.before, '{}') || jsonb_build_object(
+                    -- What somebody said about the title counts again later.
+                    'said', CASE WHEN known.verdict IN ('choose','confirm')
+                            THEN jsonb_build_object(
+                                'verdict', known.verdict,
+                                'by', known.decided_by,
+                                'at', known.decided_at
+                            )
+                            ELSE known.before->'said' END
+                ),
+                decided_by = EXCLUDED.decided_by, decided_at = now()
+            "#,
+            library,
+            path,
+            before.title.map(|was| was.id),
+            serde_json::to_value(&before)?,
+            by,
+            film.map(|film| number(film.tmdb_id)).transpose()?,
+            film.map(|film| film.name.as_str()),
+            film.and_then(|film| film.year).map(i32::from),
+        )
+        .execute(&mut *tx)
+        .await?;
+        look_again(&mut tx, library, from_ref(&path)).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -626,7 +719,7 @@ impl MatchVerdicts {
                 FROM ferrex.match_verdicts said
                 CROSS JOIN ferrex.paths_at(said.library_id, said.place)
                      AS one(path)
-                WHERE said.tmdb_id IS NOT NULL
+                WHERE said.tmdb_id IS NOT NULL AND said.verdict <> 'trailer'
                   AND NOT COALESCE(said.before ? 'goes_back', false)
                   -- Somebody may be doing it right now.
                   AND said.decided_at < now() - interval '1 minute'
@@ -679,7 +772,10 @@ impl MatchVerdicts {
                 FROM ferrex.match_decisions
                 WHERE id = $1
                 UNION ALL
-                SELECT library_id, path, subject, 2
+                -- A trailer that no film fitted can still become one.
+                SELECT library_id, path,
+                       CASE WHEN verdict = 'trailer' THEN 'film'
+                            ELSE subject END, 2
                 FROM ferrex.match_verdicts
                 WHERE id = $1
                 UNION ALL
@@ -722,6 +818,9 @@ impl MatchVerdicts {
         said: &KeptVerdict,
         places: &[Place],
     ) -> Result<Vec<Place>> {
+        if said.verdict == Verdict::Trailer {
+            return self.forget_trailer(said).await;
+        }
         let library = said.library_id.to_uuid();
         let mut tx = self.pool.begin().await?;
         let mut noticed = 0;
@@ -731,15 +830,16 @@ impl MatchVerdicts {
             noticed = self
                 .notice_again(&mut tx, problems.unwrap_or_default())
                 .await?;
-            if said.title.is_some() {
-                title_counts_again(&mut tx, &[said.id]).await?;
+            if counts_again(&mut tx, &[said.id]).await? > 0 {
                 tx.commit().await?;
                 return Ok(Vec::new());
             }
         }
         hold_files(&mut tx, library, &paths_of(places)).await?;
         let mut unknown = places.to_vec();
-        unknown.retain(|place| said.known(&place.path).is_none());
+        unknown.retain(|place| {
+            said.known(&place.path).is_none_or(Before::says_nothing)
+        });
         // Once its library has started over, nobody knows any more what was
         // wrong with an ignored file.
         if said.title.is_none() && said.was.is_none() && noticed == 0 {
@@ -782,6 +882,45 @@ impl MatchVerdicts {
         look_again(&mut tx, library, &paths_of(&unknown)).await?;
         tx.commit().await?;
         Ok(unknown)
+    }
+
+    /// The file leaves the library, and a scan finds it as if it was new. What
+    /// somebody had said about its title before counts again.
+    async fn forget_trailer(&self, said: &KeptVerdict) -> Result<Vec<Place>> {
+        let library = said.library_id.to_uuid();
+        let mut tx = self.pool.begin().await?;
+        let paths = sqlx::query_scalar!(
+            r#"
+            SELECT path AS "path!"
+            FROM ferrex.paths_at($1, ferrex.place_in($1, $2)) AS one(path)
+            "#,
+            library,
+            said.path,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        hold_files(&mut tx, library, &paths).await?;
+        sqlx::query!(
+            "DELETE FROM ferrex.media_files file
+             USING ferrex.trailers kept
+             WHERE kept.file_id = file.id AND file.library_id = $1
+               AND file.file_path = ANY($2)",
+            library,
+            &paths,
+        )
+        .execute(&mut *tx)
+        .await?;
+        counts_again(&mut tx, &[said.id]).await?;
+        sqlx::query!(
+            "DELETE FROM ferrex.match_verdicts
+             WHERE id = $1 AND verdict = 'trailer'",
+            said.id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        look_again(&mut tx, library, &paths).await?;
+        tx.commit().await?;
+        Ok(vec![said.place()])
     }
 
     async fn notice_again(
@@ -827,6 +966,8 @@ pub(super) async fn chosen_on(
         FROM (SELECT ferrex.place_in($1, $2) AS place) here
         JOIN ferrex.match_verdicts said ON said.library_id = $1
         WHERE said.tmdb_id IS NOT NULL
+          -- What was chosen before still counts for the others.
+          AND (said.verdict <> 'trailer' OR said.place <> here.place)
           AND (
               said.place = here.place
               OR said.says = $3
@@ -1124,6 +1265,56 @@ pub(super) async fn ignored(
         .collect())
 }
 
+/// What somebody said about a file.
+pub(super) struct SaidOfFile {
+    pub path: String,
+    pub is_trailer: bool,
+    /// The number of the film at TMDB, if there is one.
+    pub film: Option<u64>,
+}
+
+/// What somebody said about the files directly in a folder. To ignore a file
+/// does not change what it is.
+pub(super) async fn directly_in(
+    pool: &PgPool,
+    library: Uuid,
+    folder: &str,
+) -> Result<Vec<SaidOfFile>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT $2 || '/' || regexp_replace(said.place, '^.*/', '') AS "path!",
+               said.tmdb_id,
+               COALESCE(
+                   CASE said.verdict WHEN 'ignore'
+                   THEN said.before->'said'->>'verdict' ELSE said.verdict END
+                       = 'trailer',
+                   false
+               ) AS "is_trailer!"
+        FROM (
+            -- The folder of a library is not inside of it.
+            SELECT CASE WHEN EXISTS (
+                SELECT
+                FROM ferrex.libraries known, unnest(known.paths) AS folder
+                WHERE known.id = $1 AND rtrim(folder, '/') = $2
+            ) THEN '' ELSE ferrex.place_in($1, $2) END AS place
+        ) here
+        JOIN ferrex.match_verdicts said ON said.library_id = $1
+        WHERE regexp_replace(said.place, '/?[^/]*$', '') = here.place
+          AND said.subject IS DISTINCT FROM 'series'
+        "#,
+        library,
+        folder,
+    )
+    .fetch_all(pool)
+    .await?;
+    let rows = rows.into_iter().map(|row| SaidOfFile {
+        path: row.path,
+        is_trailer: row.is_trailer,
+        film: row.tmdb_id.map(i64::unsigned_abs),
+    });
+    Ok(rows.collect())
+}
+
 /// These files have changed since somebody ignored them.
 pub(super) async fn notice_again(
     pool: &PgPool,
@@ -1146,10 +1337,10 @@ pub(super) async fn notice_again(
     )
     .fetch_all(&mut *tx)
     .await?;
-    title_counts_again(&mut tx, &ignored).await?;
+    counts_again(&mut tx, &ignored).await?;
     sqlx::query!(
         "DELETE FROM ferrex.match_verdicts
-         WHERE id = ANY($1) AND tmdb_id IS NULL",
+         WHERE id = ANY($1) AND verdict = 'ignore'",
         &ignored,
     )
     .execute(&mut *tx)
@@ -1158,14 +1349,14 @@ pub(super) async fn notice_again(
     Ok(())
 }
 
-/// Nobody ignores these any more. If somebody chose or confirmed the title
-/// before, that counts again as it was. Whoever that was can be gone, and
-/// after a lost database nobody knows it.
-async fn title_counts_again(
+/// Nobody ignores these any more, or calls them trailers. If somebody had said
+/// something else before, that counts again as it was. Whoever that was can be
+/// gone, and after a lost database nobody knows it. Says how many there were.
+async fn counts_again(
     connection: &mut PgConnection,
     ids: &[Uuid],
-) -> Result<()> {
-    sqlx::query!(
+) -> Result<u64> {
+    let counts = sqlx::query!(
         r#"
         UPDATE ferrex.match_verdicts known
         SET verdict = COALESCE(known.before->'said'->>'verdict', 'choose'),
@@ -1180,14 +1371,18 @@ async fn title_counts_again(
             file_size = NULL, file_modified = NULL,
             -- After a lost database there was no way back before either.
             before = NULLIF(known.before - ARRAY['problems','said'], '{}')
-        WHERE known.id = ANY($1) AND known.verdict = 'ignore'
-          AND known.tmdb_id IS NOT NULL
+        WHERE known.id = ANY($1)
+          AND CASE WHEN jsonb_typeof(known.before->'said') = 'object'
+              THEN known.verdict IN ('ignore','trailer')
+              -- After a lost database, somebody must have chosen the title of
+              -- an ignored file. That of a trailer can be from the library.
+              ELSE known.verdict = 'ignore' AND known.tmdb_id IS NOT NULL END
         "#,
         ids,
     )
     .execute(connection)
     .await?;
-    Ok(())
+    Ok(counts.rows_affected())
 }
 
 /// Lets nobody else store these files, or others of the same films, until the
@@ -1563,6 +1758,9 @@ pub(super) async fn others_of(
             FROM ferrex.media_files file
             WHERE file.library_id = $1 AND file.is_available
               AND starts_with(file.file_path, beside.folder)
+              AND NOT EXISTS (
+                  SELECT FROM ferrex.trailers kept WHERE kept.file_id = file.id
+              )
             UNION
             -- The library does not have those that nothing fitted.
             SELECT decision.path
@@ -1707,6 +1905,13 @@ async fn put_decision_back(
                media_id, said, candidates, chosen, how, grade, reasons,
                decided_at, waits_since, measured, compared
         FROM jsonb_populate_record(NULL::ferrex.match_decisions, $1) old
+        -- Nobody has to decide what film a trailer is.
+        WHERE NOT EXISTS (
+            SELECT
+            FROM ferrex.trailers kept
+            JOIN ferrex.media_files file ON file.id = kept.file_id
+            WHERE file.file_path = $2
+        )
         ON CONFLICT (id) DO UPDATE
         SET file_id = EXCLUDED.file_id, media_id = EXCLUDED.media_id,
             said = EXCLUDED.said, candidates = EXCLUDED.candidates,
@@ -1730,6 +1935,7 @@ impl Verdict {
             Self::Choose => "choose",
             Self::Confirm => "confirm",
             Self::Ignore => "ignore",
+            Self::Trailer => "trailer",
         }
     }
 }
@@ -1753,7 +1959,12 @@ impl TryFrom<VerdictRow> for KeptVerdict {
     type Error = MediaError;
 
     fn try_from(row: VerdictRow) -> Result<Self> {
-        let all = [Verdict::Choose, Verdict::Confirm, Verdict::Ignore];
+        let all = [
+            Verdict::Choose,
+            Verdict::Confirm,
+            Verdict::Ignore,
+            Verdict::Trailer,
+        ];
         let verdict = all.into_iter().find(|one| one.word() == row.verdict);
         Ok(Self {
             id: row.id,

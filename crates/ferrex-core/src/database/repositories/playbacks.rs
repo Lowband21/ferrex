@@ -212,7 +212,22 @@ impl Playbacks {
             r#"
             SELECT w.n AS "n!", u.display_name,
                    d.device_name AS "device_name?", d.platform,
-                   COALESCE(m.title, s.title, mf.filename) AS "title!",
+                   COALESCE(
+                       m.title, s.title,
+                       (
+                           SELECT COALESCE(
+                                      film.title,
+                                      regexp_replace(kept.beside, '^.*/', ''),
+                                      mf.filename
+                                  ) || ' · Trailer'
+                           FROM ferrex.trailers kept
+                           LEFT JOIN movie_references film
+                             ON film.library_id = kept.library_id
+                            AND film.tmdb_id = kept.tmdb_id
+                           WHERE kept.file_id = mf.id
+                       ),
+                       mf.filename
+                   ) AS "title!",
                    mf.library_id, mf.media_id AS "media?",
                    COALESCE(
                        mm.primary_backdrop_image_id,

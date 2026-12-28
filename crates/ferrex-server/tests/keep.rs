@@ -613,6 +613,47 @@ async fn an_ignored_title_comes_back_with_a_scan(pool: PgPool) -> Result<()> {
     Ok(())
 }
 
+/// Its name does not say what it is.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_trailer_is_one_again_after_a_scan(pool: PgPool) -> Result<()> {
+    let promo = "Rocky (1976) Promo.mkv";
+    let there = format!("Rocky (1976)/{promo}");
+    let films = ["Rocky (1976)/Rocky (1976).mkv", there.as_str()];
+    let scanned = Scanned::open(&pool, &[(Kind::Films, &films)]).await?;
+    scanned.rest().await?;
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM match_decisions WHERE path LIKE '%Promo.mkv'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let decision = Decision {
+        ids: vec![id.to_string()],
+        verdict: Verdict::Trailer,
+    };
+    let decided: Decided = scanned.post(DECIDE, json!(decision)).await?;
+    assert_eq!((decided.done.len(), decided.refused), (1, vec![]));
+    scanned.rest().await?;
+    let kept = TempDir::new()?;
+    Keeper::start(&pool, kept.path()).await.write().await?;
+
+    let scans = scanned.console.state.scan_control().orchestrator();
+    scans.shutdown().await?;
+    let pool = new_database(&pool).await?;
+    Keeper::start(&pool, kept.path()).await;
+    let scanned = scanned.again(&pool).await?;
+    scanned.scan().await?;
+    let trailers: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT file.filename, kept.tmdb_id FROM trailers kept
+         JOIN media_files file ON file.id = kept.file_id",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(trailers, [(promo.to_owned(), Some(1366))]);
+    assert_eq!(count(&pool, "movie_references").await?, 1);
+    assert_eq!(count(&pool, "media_files").await?, 2);
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn what_somebody_cleared_stays_cleared(pool: PgPool) -> Result<()> {
     let folder = TempDir::new()?;

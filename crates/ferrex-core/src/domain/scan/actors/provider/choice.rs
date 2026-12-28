@@ -1,7 +1,7 @@
 //! Finds the title that a film file or the folder of a series stands for, and
 //! rather none than a guess.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use super::{
 use crate::{
     domain::{
         media::tv_parser::TvParser,
-        scan::orchestration::series::clean_series_title,
+        scan::{orchestration::series::clean_series_title, trailers::as_film},
     },
     error::{MediaError, Result},
     infra::media::providers::ProviderError,
@@ -256,6 +256,29 @@ pub(super) async fn choose(
         looked_up,
         ..choice
     })
+}
+
+/// The film that a trailer is about, as its name says. A file with such a name
+/// has no title of its own, wherever it is.
+pub async fn film_of_trailer(
+    catalog: &dyn Catalog,
+    trailer: &Path,
+) -> Result<Option<About>> {
+    let Some(film) = as_film(trailer) else {
+        return Ok(None);
+    };
+    let said = Said::of_film_name(&film, false)?;
+    let choice = choose(catalog, Subject::Film, &said, None, None).await?;
+    let Ok((tmdb_id, _)) = choice.outcome else {
+        return Ok(None);
+    };
+    match catalog.about(Subject::Film, tmdb_id).await {
+        Ok(film) => Ok(Some(film)),
+        Err(ProviderError::NotFound) => Ok(None),
+        Err(error) => Err(MediaError::Internal(format!(
+            "TMDB lookup of a trailer's film failed: {error}"
+        ))),
+    }
 }
 
 /// What the numbers settle. Notes in `looked_up` where each of them leads to.
@@ -571,7 +594,6 @@ fn possible(ranked: &[RankedTitle<'_>]) -> Vec<Possible> {
 pub(super) mod tests {
     use super::{super::evidence::Told, *};
     use crate::domain::scan::actors::provider::evidence::Name;
-    use std::path::Path;
 
     /// A few titles that are easily taken for each other.
     #[derive(Default)]
@@ -1053,6 +1075,26 @@ pub(super) mod tests {
             let choice = choice.await.unwrap();
             assert_eq!(choice.outcome, Ok((expected, How::Id)), "{hint:?}");
             assert_eq!(choice.looked_up[0], (hint, leads_to));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_name_of_a_trailer_leads_to_its_film() {
+        let shelf = Shelf::prepared();
+        for (name, expected) in [
+            ("The.Fall.2019.Trailer.720p.mkv", Some(621191)),
+            ("Dune Official Teaser 2 (1984).mkv", Some(841)),
+            ("Rocky Trailer.mkv", Some(1366)),
+            // It can be about either of the two.
+            ("Dune Trailer.mkv", None),
+            ("Official Trailer 2.mkv", None),
+            // These are no trailers.
+            ("Dune (2021).mkv", None),
+            ("Dune (2021) Making Of.mkv", None),
+        ] {
+            let film = film_of_trailer(&shelf, Path::new(name)).await.unwrap();
+            let film = film.map(|film| film.title.tmdb_id);
+            assert_eq!(film, expected, "{name}");
         }
     }
 

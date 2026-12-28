@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT EXISTS (\n                SELECT\n                FROM ferrex.media_files file\n                JOIN ferrex.trailers kept ON kept.file_id = file.id\n                WHERE file.library_id = $1 AND file.file_path = $2\n            ) AS \"is_trailer!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_trailer!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5412cbb4f69fe4cc85626ea82a7be3c6f46f5d23ca0cd2ac8e0ca6a953c59c2a"
+}

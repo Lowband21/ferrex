@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT $2 || '/' || regexp_replace(said.place, '^.*/', '') AS \"path!\",\n               said.tmdb_id,\n               COALESCE(\n                   CASE said.verdict WHEN 'ignore'\n                   THEN said.before->'said'->>'verdict' ELSE said.verdict END\n                       = 'trailer',\n                   false\n               ) AS \"is_trailer!\"\n        FROM (\n            -- The folder of a library is not inside of it.\n            SELECT CASE WHEN EXISTS (\n                SELECT\n                FROM ferrex.libraries known, unnest(known.paths) AS folder\n                WHERE known.id = $1 AND rtrim(folder, '/') = $2\n            ) THEN '' ELSE ferrex.place_in($1, $2) END AS place\n        ) here\n        JOIN ferrex.match_verdicts said ON said.library_id = $1\n        WHERE regexp_replace(said.place, '/?[^/]*$', '') = here.place\n          AND said.subject IS DISTINCT FROM 'series'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "is_trailer!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "7ed8c263453b8adf4cfc5f763475ed21dc3d55478ab3d17cff903b715e1c9186"
+}

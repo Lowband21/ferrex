@@ -1,9 +1,12 @@
 //! Puts decisions about titles into words.
 
-use ferrex_console::health::number;
-use ferrex_core::domain::scan::actors::provider::{
-    decision::{Candidate, Decision, Reason},
-    evidence::{Fit, ProviderId, Said, Source, Subject, Told},
+use ferrex_console::{clock::many, health::number};
+use ferrex_core::domain::scan::{
+    actors::provider::{
+        decision::{Candidate, Decision, Reason},
+        evidence::{Fit, ProviderId, Said, Source, Subject, Told},
+    },
+    trailers::{LONGEST, is_likely_extra},
 };
 use ferrex_transcode::language;
 
@@ -46,6 +49,29 @@ fn earlier(decision: &Decision) -> Option<String> {
     Some(known.map_or_else(|| "another film".into(), title))
 }
 
+/// How long a film file is, and the film that it was taken for.
+fn lengths(decision: &Decision) -> Option<(u32, Option<u32>)> {
+    let is = decision.said.minutes;
+    let is = is.filter(|_| decision.subject == Subject::Film)?;
+    Some((is, decision.choice().and_then(minutes)))
+}
+
+/// Whether a file is so short that it can be a trailer. Nobody knows of some
+/// films how long they are.
+pub fn may_be_trailer(decision: &Decision) -> bool {
+    lengths(decision).is_some_and(|(is, film)| match film {
+        Some(film) => is_likely_extra(is, film),
+        None => is <= LONGEST,
+    })
+}
+
+/// Whether nothing but the length speaks against the title of such a file.
+fn is_much_too_short(decision: &Decision) -> bool {
+    lengths(decision)
+        .and_then(|(is, film)| Some(is_likely_extra(is, film?)))
+        .unwrap_or_default()
+}
+
 /// Why something waits, in a few words.
 pub fn why(decision: &Decision) -> String {
     let Some(reason) = decision.reasons.first() else {
@@ -75,6 +101,9 @@ pub fn why(decision: &Decision) -> String {
         }
         Reason::IdsConflict => "Its numbers disagree",
         Reason::TitleOnly => "Only the title fits",
+        Reason::LengthDiffers if is_much_too_short(decision) => {
+            "Looks like a trailer"
+        }
         Reason::LengthDiffers => "The length does not fit",
         Reason::SpokenDiffers => "The language does not fit",
         Reason::TitleAndLength | Reason::NearYear | Reason::OtherTitle => {
@@ -170,18 +199,24 @@ fn sentence(decision: &Decision, reason: Reason, program: &str) -> String {
             None => format!("The year of {listed} does not fit."),
         },
         Reason::LengthDiffers => {
-            let long = decision.said.minutes.zip(chosen.and_then(minutes));
-            let Some((is, should)) = long else {
+            let both = decision.said.minutes.zip(chosen.and_then(minutes));
+            let Some((is, should)) = both else {
                 return format!("The length of {listed} does not fit.");
             };
+            let extra = if is_much_too_short(decision) {
+                " It is probably a trailer or another extra."
+            } else {
+                ""
+            };
+            let is = long(is);
             match subject {
                 Subject::Film => format!(
-                    "The file is {is} minutes long, but {listed} takes \
-                     {should}."
+                    "The file is {is} long, but {listed} takes {should}.\
+                     {extra}"
                 ),
                 Subject::Series => format!(
-                    "An episode is {is} minutes long, but in {listed} it \
-                     takes {should}."
+                    "An episode is {is} long, but in {listed} it takes \
+                     {should}."
                 ),
             }
         }
@@ -204,7 +239,15 @@ fn sentence(decision: &Decision, reason: Reason, program: &str) -> String {
 }
 
 fn minutes(candidate: &Candidate) -> Option<u32> {
-    candidate.minutes
+    candidate.minutes.filter(|minutes| *minutes > 0)
+}
+
+/// `117 minutes`.
+fn long(minutes: u32) -> String {
+    match minutes {
+        0 => "less than a minute".into(),
+        some => many(some.into(), "minute", "minutes"),
+    }
 }
 
 /// What is spoken in a title, or else the language that it was made in.
@@ -480,6 +523,35 @@ mod tests {
             );
             assert_eq!(best(&doubt), None);
         }
+    }
+
+    #[test]
+    fn a_file_that_is_much_too_short_looks_like_a_trailer() {
+        let whole = film(14784, 2006, 117, Fit::Different);
+        let mut doubt = decision(&[Reason::LengthDiffers], vec![whole]);
+        doubt.chosen = Some(14784);
+        let extra = " It is probably a trailer or another extra.";
+        for (minutes, long, few, extra) in [
+            (0, "less than a minute", "Looks like a trailer", extra),
+            (1, "1 minute", "Looks like a trailer", extra),
+            (60, "60 minutes", "The length does not fit", ""),
+        ] {
+            doubt.said.minutes = Some(minutes);
+            assert_eq!(why(&doubt), few);
+            let sentence = format!(
+                "The file is {long} long, but The Fall (2006) takes 117.{extra}"
+            );
+            assert_eq!(story(&doubt, None), sentence);
+            assert_eq!(may_be_trailer(&doubt), minutes < 60);
+        }
+        // Nobody knows which film it belongs to, or how long that is.
+        doubt.chosen = None;
+        for (minutes, expected) in [(None, false), (Some(4), true)] {
+            doubt.said.minutes = minutes;
+            assert_eq!(may_be_trailer(&doubt), expected);
+        }
+        doubt.subject = Subject::Series;
+        assert!(!may_be_trailer(&doubt));
     }
 
     #[test]

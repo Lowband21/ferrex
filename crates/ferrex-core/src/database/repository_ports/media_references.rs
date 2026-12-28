@@ -15,6 +15,9 @@ use crate::{
 /// Why a store refuses a file that lies in a folder of another library.
 pub const ANOTHER_LIBRARY_HAS_IT: &str = "another library has this file";
 
+/// Why a store refuses a file that is no film and no episode after all.
+pub const IS_A_TRAILER: &str = "this file is a trailer";
+
 /// Why a store gives up if somebody else has just stored the same file, or
 /// others of its title. Another try finds everything as it is then.
 pub const TITLE_CHANGED: &str = "the title of this file changed meanwhile";

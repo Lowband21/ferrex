@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.match_verdicts\n             WHERE id = $1 AND verdict = 'trailer'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "849b8852f695354326650b5c51f71a9cbd5ed03eb9b6fe740e10952045c77e25"
+}

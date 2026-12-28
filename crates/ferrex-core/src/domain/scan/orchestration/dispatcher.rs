@@ -11,7 +11,7 @@ use crate::database::repository_ports::{
     collections::CollectionRepository,
     intelligence::IntelligenceRepository,
     library::LibraryRepository,
-    media_references::{ANOTHER_LIBRARY_HAS_IT, TITLE_CHANGED},
+    media_references::{ANOTHER_LIBRARY_HAS_IT, IS_A_TRAILER, TITLE_CHANGED},
     transcripts::{
         TranscriptProcessingState, TranscriptProcessingStatusUpdate,
         TranscriptRepository,
@@ -62,6 +62,7 @@ use crate::domain::scan::orchestration::{
     },
     series_state::SeriesScanStateRepository,
 };
+use crate::domain::scan::trailers::{FoundTrailer, Home, KnownTrailers};
 use crate::error::{MediaError, Result};
 use crate::infra::media::timed_text::{
     TimedTextExtractionConfig, TimedTextExtractionFailure,
@@ -292,6 +293,11 @@ fn classify_media_error(err: MediaError) -> DispatchStatus {
         // job, the file is gone.
         MediaError::Conflict(why) if why == ANOTHER_LIBRARY_HAS_IT => {
             debug!("another library has the file of a job by now");
+            DispatchStatus::Success
+        }
+        // Somebody or its length said so after the job had begun.
+        MediaError::Conflict(why) if why == IS_A_TRAILER => {
+            debug!("the file of a job is a trailer by now");
             DispatchStatus::Success
         }
         MediaError::InvalidMedia(msg)
@@ -996,7 +1002,8 @@ where
         if !matches!(context, FolderScanContext::MovieLibraryRoot(_))
             && nothing_fits
             && plan.total_entries > 0
-            && (left_out.is_empty() || reasons.any(is_lost))
+            && (left_out.is_empty() && plan.trailers.is_empty()
+                || reasons.any(is_lost))
         {
             found.push((folder.to_string(), ProblemCode::FolderWithoutVideo));
         }
@@ -1071,6 +1078,51 @@ where
             }
         }
         Ok(true)
+    }
+
+    /// Keeps the trailers of a folder beside its films or episodes. Returns the
+    /// files that are none.
+    async fn keep_trailers(
+        &self,
+        context: &FolderScanContext,
+        plan: &FolderListingPlan,
+        known: &KnownTrailers,
+        discovered: Vec<MediaFileDiscovered>,
+    ) -> Result<Vec<MediaFileDiscovered>> {
+        let library_id = context.library_id();
+        let folder = context.folder_path_norm();
+        let (mut trailers, mut others) = (plan.trailers.clone(), Vec::new());
+        for media in discovered {
+            let stamp = FileStamp::from(&media.fingerprint);
+            let known = known.trailers.get(&media.path_norm);
+            match known.filter(|known| known.is(stamp)) {
+                Some(known) => trailers.push(FoundTrailer {
+                    path: media.path_norm,
+                    stamp,
+                    beside: None,
+                    film: known.film,
+                }),
+                None => others.push(media),
+            }
+        }
+        let films = others.iter().map(|media| Path::new(&media.path_norm));
+        let own = Home::of(context).own_folder(films);
+        let own = own.map(|folder| folder.to_string_lossy().into_owned());
+        for trailer in &mut trailers[plan.trailers.len()..] {
+            trailer.beside.clone_from(&own);
+        }
+        let were = self
+            .deltas
+            .keep_trailers(library_id, folder, &trailers)
+            .await?;
+        for media_id in &were {
+            self.refresh_intelligence_read_model(library_id, *media_id)
+                .await?;
+        }
+        if !were.is_empty() {
+            self.mark_system_discovery_catalog_stale(library_id).await?;
+        }
+        Ok(others)
     }
 
     async fn reconcile_folder_delta(
@@ -1344,7 +1396,7 @@ where
             path = %context.folder_path_norm()
         );
         async {
-            let plan = match self.actors.folder.plan_listing(job).await {
+            let mut plan = match self.actors.folder.plan_listing(job).await {
                 Ok(plan) => plan,
                 Err(err) => return classify_media_error(err),
             };
@@ -1484,11 +1536,36 @@ where
                 return DispatchStatus::Success;
             }
 
+            let known = match self
+                .deltas
+                .known_trailers(
+                    context.library_id(),
+                    context.folder_path_norm(),
+                )
+                .await
+            {
+                Ok(known) => known,
+                Err(err) => return classify_media_error(err),
+            };
+            // What somebody chose a film for is one, whatever it is called.
+            let films: Vec<_> = plan
+                .trailers
+                .extract_if(.., |one| known.films.contains(&one.path))
+                .map(|film| PathBuf::from(film.path))
+                .collect();
+            plan.media_files.extend(films);
             let DiscoveredMedia {
                 files: discovered,
                 excluded_paths: left_out,
             } = match self.actors.folder.sort_media(&plan, job).await {
                 Ok(media) => media,
+                Err(err) => return classify_media_error(err),
+            };
+            let discovered = match self
+                .keep_trailers(&context, &plan, &known, discovered)
+                .await
+            {
+                Ok(discovered) => discovered,
                 Err(err) => return classify_media_error(err),
             };
             let look_again_at = if explicit {
@@ -3728,6 +3805,7 @@ mod tests {
                 directories: vec![PathBuf::from("/library/movie/child")],
                 unknown_folders: vec![],
                 media_files: vec![PathBuf::from("/library/movie/movie.mkv")],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: unique_hash.clone(),
@@ -4065,6 +4143,7 @@ mod tests {
                 directories: vec![],
                 unknown_folders: vec![],
                 media_files: vec![],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: "noop".into(),
@@ -4291,6 +4370,7 @@ mod tests {
                 media_files: vec![PathBuf::from(
                     "/library/Stable Movie/feature.mkv",
                 )],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: listing_hash.clone(),
@@ -4440,6 +4520,7 @@ mod tests {
                 media_files: vec![PathBuf::from(
                     "/library/Flaky Movie/feature.mkv",
                 )],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: listing_hash.clone(),
@@ -4598,6 +4679,7 @@ mod tests {
                     .collect(),
                 unknown_folders: vec![],
                 media_files: vec![],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: "child-burst-listing".into(),
@@ -4734,6 +4816,7 @@ mod tests {
                     directories: vec![PathBuf::from(SEASON_PATH)],
                     unknown_folders: vec![],
                     media_files: vec![],
+                    trailers: Vec::new(),
                     ancillary_files: vec![],
                     excluded_paths: Vec::new(),
                     generated_listing_hash: listing_hash.clone(),
@@ -4897,6 +4980,7 @@ mod tests {
                 directories: vec![PathBuf::from(season_folder_path.as_str())],
                 unknown_folders: vec![],
                 media_files: vec![],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: listing_hash.clone(),
@@ -5154,6 +5238,7 @@ mod tests {
                 directories: vec![],
                 unknown_folders: vec![],
                 media_files: vec![PathBuf::from(media_path)],
+                trailers: Vec::new(),
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
                 generated_listing_hash: "correlated-movie-listing".into(),

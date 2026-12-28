@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH here AS (\n                SELECT file.library_id, film.tmdb_id, place.beside,\n                       false AS is_series\n                FROM ferrex.movie_references film\n                JOIN ferrex.media_files file\n                  ON file.media_id = film.id AND file.is_available\n                CROSS JOIN LATERAL (\n                    VALUES (regexp_replace(file.file_path, '/[^/]*$', '')),\n                           (regexp_replace(file.file_path, '[.][^./]*$', ''))\n                ) AS place(beside)\n                WHERE film.id = $1\n                UNION\n                SELECT folder.library_id, NULL, folder.series_root_path, true\n                FROM ferrex.series_scan_state folder\n                WHERE folder.series_id = $1\n            )\n            SELECT DISTINCT file.id AS \"id!\", file.file_path AS \"path!\",\n                   kept.seen_in AS \"seen_in!\",\n                   here.is_series AS \"is_of_series!\",\n                   (seen.facts->>'duration')::float8 AS seconds\n            FROM here\n            JOIN ferrex.trailers kept\n              ON kept.library_id = here.library_id\n             AND (\n                 kept.beside = here.beside\n                 OR kept.beside IS NULL AND kept.tmdb_id = here.tmdb_id\n             )\n            JOIN ferrex.media_files file\n              ON file.id = kept.file_id AND file.is_available\n             AND file.missing_since IS NULL\n            LEFT JOIN ferrex.media_inspections seen\n              ON seen.media_file_id = file.id\n            WHERE here.library_id = ANY($2)\n            ORDER BY 2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "seen_in!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_of_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "seconds",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "00bf704a832a617f0bca7800f38922856413f6672ed51a6c44118c697121ea91"
+}

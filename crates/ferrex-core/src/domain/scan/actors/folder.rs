@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -40,9 +40,12 @@ use super::messages::{
 use crate::domain::scan::orchestration::job::{
     FolderScanJob, MediaFingerprint,
 };
-use crate::domain::scan::orchestration::problem::links_in;
+use crate::domain::scan::orchestration::problem::{FileStamp, links_in};
 use crate::domain::scan::orchestration::scan_cursor::{
     ListingEntry, compute_listing_hash,
+};
+use crate::domain::scan::trailers::{
+    FoundTrailer, Home, Video, file_name, is_called_trailer, stem,
 };
 
 /// Work item accepted by a `FolderScanActor`.
@@ -66,6 +69,9 @@ pub struct FolderListingPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_folders: Vec<PathBuf>,
     pub media_files: Vec<PathBuf>,
+    /// They belong to a film or to the series. None of them is a media file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trailers: Vec<FoundTrailer>,
     pub ancillary_files: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_paths: Vec<(String, ScanExclusion)>,
@@ -300,6 +306,15 @@ fn excluded_folder_reason(name: &str) -> Option<ScanExclusion> {
     }
 }
 
+/// Whether a video is a short piece of another one, as far as its name and its
+/// size tell.
+fn is_sample(name: &str, size: u64) -> bool {
+    static SAMPLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[._-])(?:sample|minta)$").unwrap()
+    });
+    size < 300_000_000 && SAMPLE.is_match(name)
+}
+
 /// Whether a folder has only what comes with a film or an episode, as far as
 /// its name tells, such as `Subs` or `Extras`.
 pub fn is_beside_a_title(name: &str) -> bool {
@@ -368,9 +383,6 @@ impl DefaultFolderScanActor {
         entry: &ListingEntry,
         stems: &BTreeSet<String>,
     ) -> Option<ScanExclusion> {
-        static SAMPLE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:^|[._-])(?:sample|minta)$").unwrap()
-        });
         let stem = path.file_stem()?.to_str()?;
         let parent = path.parent()?.file_name()?.to_str()?;
         let is_movie_root =
@@ -383,8 +395,7 @@ impl DefaultFolderScanActor {
                             && year.bytes().all(|byte| byte.is_ascii_digit())
                     })
             });
-        if entry.size < 300_000_000
-            && SAMPLE.is_match(stem)
+        if is_sample(stem, entry.size)
             && (is_movie_root || !title_matches_folder)
         {
             return Some(ScanExclusion::Sample);
@@ -407,6 +418,46 @@ impl DefaultFolderScanActor {
             return Some(ScanExclusion::EpisodeInMovieLibrary);
         }
         None
+    }
+
+    /// The videos among what is in a folder.
+    fn videos(
+        &self,
+        root: &Path,
+        folder: &Path,
+        entries: &[ListingEntry],
+        ignore: &IgnoreRules,
+    ) -> Vec<Video> {
+        let videos = entries.iter().filter_map(|entry| {
+            let path = folder.join(&entry.name);
+            let counts = !entry.is_dir
+                && self.is_media_file(&path)
+                && !is_hidden(&entry.name)
+                && !is_sample(stem(&path), entry.size)
+                && !ignore.excludes(root, &path, false);
+            let stamp = FileStamp {
+                size: entry.size,
+                modified: entry.modified_ms,
+            };
+            counts.then_some(Video { path, stamp })
+        });
+        videos.collect()
+    }
+
+    /// The videos in a folder for extras. A link can lead anywhere, so it does
+    /// not count.
+    async fn videos_in(
+        &self,
+        root: &Path,
+        folder: &Path,
+    ) -> Result<Vec<Video>> {
+        let patterns = &self.filters.ignored_path_patterns;
+        let ignore = IgnoreRules::load(root, folder, patterns).await?;
+        let (mut unreadable, mut links) = (Vec::new(), Vec::new());
+        let entries = self
+            .list_directory(folder, &mut unreadable, &mut links)
+            .await?;
+        Ok(self.videos(root, folder, &entries, &ignore))
     }
 
     async fn list_directory(
@@ -596,6 +647,7 @@ impl FolderScanActor for DefaultFolderScanActor {
 
         let mut directories = Vec::new();
         let mut unknown_folders = Vec::new();
+        let mut extras = Vec::new();
         let mut media_files = Vec::new();
         let mut ancillary_files = Vec::new();
         let is_library =
@@ -616,6 +668,25 @@ impl FolderScanActor for DefaultFolderScanActor {
                     .to_str()
                     .map(str::to_lowercase)
             })
+            .collect();
+        let home = Home::of(context);
+        let mut videos =
+            self.videos(library_root, &folder_path, &entries, &ignore);
+        let largest = videos.iter().map(|video| video.stamp.size).max();
+        let largest = largest.unwrap_or_default();
+        if matches!(home, Home::Series(_)) {
+            // An episode can be called `Trailer`, too. An NFO file tells.
+            let names: HashSet<_> =
+                entries.iter().map(|entry| entry.name.as_str()).collect();
+            videos.retain(|video| {
+                let nfo = video.path.with_extension("nfo");
+                !names.contains(file_name(&nfo))
+            });
+        }
+        let mut trailers = home.trailers(&videos);
+        let is_trailer: HashSet<_> = trailers
+            .iter()
+            .map(|one| PathBuf::from(&one.path))
             .collect();
         for entry in &entries {
             let entry_path = folder_path.join(&entry.name);
@@ -662,22 +733,34 @@ impl FolderScanActor for DefaultFolderScanActor {
                 {
                     directories.push(entry_path);
                 } else if !is_library {
-                    if let Some(reason) = excluded_folder_reason(&entry.name) {
+                    let reason = excluded_folder_reason(&entry.name);
+                    let belongs_here =
+                        reason.is_some() || belongs_to(&entry.name, title);
+                    if reason == Some(ScanExclusion::Extra)
+                        || belongs_here
+                            && is_called_trailer(&entry.name, file_name(title))
+                    {
+                        extras.push(entry_path.clone());
+                    }
+                    if let Some(reason) = reason {
                         excluded_paths.push((
                             entry_path.to_string_lossy().into_owned(),
                             reason,
                         ));
-                    } else if !belongs_to(&entry.name, title) {
+                    } else if !belongs_here {
                         unknown_folders.push(entry_path);
                     }
                 }
+            } else if is_trailer.contains(&entry_path) {
+                // It comes with the film or the series.
             } else if self.is_media_file(&entry_path) {
-                if let Some(reason) = self.excluded_video_reason(
-                    context,
-                    &entry_path,
-                    entry,
-                    &stems,
-                ) {
+                let reason = self
+                    .excluded_video_reason(context, &entry_path, entry, &stems)
+                    .or_else(|| {
+                        home.is_of_episode(&entry_path, entry.size, largest)
+                            .then_some(ScanExclusion::Extra)
+                    });
+                if let Some(reason) = reason {
                     excluded_paths.push((
                         entry_path.to_string_lossy().into_owned(),
                         reason,
@@ -689,6 +772,21 @@ impl FolderScanActor for DefaultFolderScanActor {
                 }
             } else {
                 ancillary_files.push(entry_path);
+            }
+        }
+
+        if !extras.is_empty() {
+            videos.retain(|video| media_files.contains(&video.path));
+        }
+        for folder in extras {
+            match self.videos_in(library_root, &folder).await {
+                Ok(inside) => {
+                    let more = home.trailers_in(&folder, &inside, &videos);
+                    trailers.extend(more);
+                }
+                Err(error) => {
+                    tracing::warn!(target: "scan::jobs", path = %folder.display(), %error, "skipping unreadable folder for extras");
+                }
             }
         }
 
@@ -706,6 +804,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                         && !belongs_to(&link.name, title));
             }
             self.is_media_file(&path)
+                && !is_called_trailer(stem(&path), file_name(title))
                 && !matches!(
                     self.excluded_video_reason(context, &path, link, &stems),
                     Some(ScanExclusion::Sample | ScanExclusion::Extra)
@@ -720,6 +819,17 @@ impl FolderScanActor for DefaultFolderScanActor {
 
         // Only the accepted roles contribute to this cursor. A prior scanner
         // included extras as primary files, so its hash must be re-evaluated.
+        // The same goes for trailers, which nobody kept.
+        let trailer_entries = trailers.iter().map(|trailer| {
+            let path = Path::new(&trailer.path);
+            let name = path.strip_prefix(&folder_path).unwrap_or(path);
+            ListingEntry {
+                name: format!("trailer/{}", name.display()),
+                is_dir: false,
+                size: trailer.stamp.size,
+                modified_ms: trailer.stamp.modified,
+            }
+        });
         let tracked_names: BTreeSet<_> = directories
             .iter()
             .chain(&unknown_folders)
@@ -734,12 +844,14 @@ impl FolderScanActor for DefaultFolderScanActor {
             })
             .chain(&links)
             .cloned()
+            .chain(trailer_entries)
             .collect();
         let generated_listing_hash = compute_listing_hash(&tracked_entries);
         Ok(FolderListingPlan {
             directories,
             unknown_folders,
             media_files,
+            trailers,
             ancillary_files,
             excluded_paths,
             generated_listing_hash,
@@ -1355,6 +1467,48 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn every_change_of_a_trailer_is_noticed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Rocky (1976)");
+        let put = async |file: &str, size: usize| -> Result<()> {
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).await?;
+            Ok(fs::write(file, vec![0; size]).await?)
+        };
+        put("Rocky.mkv", 100).await?;
+        let actor = DefaultFolderScanActor::new();
+        let job = movie_scan_job(temp.path(), &folder);
+        let mut before = actor.plan_listing(&job).await?;
+        assert!(before.trailers.is_empty());
+
+        // Nothing in the names of the last two says it, but their folders do.
+        for (file, size, expected) in [
+            ("Rocky - Official Trailer.mkv", 9, 1),
+            ("Rocky - Official Trailer.mkv", 8, 1),
+            ("Extras/Teaser.mkv", 9, 2),
+            ("Extras/Training.mkv", 9, 2),
+            ("Trailers/Fight.mkv", 9, 3),
+            ("Rocky (1976) Trailers/Mickey.mkv", 9, 4),
+        ] {
+            put(file, size).await?;
+            let plan = actor.plan_listing(&job).await?;
+            assert_eq!(plan.trailers.len(), expected, "{file}");
+            assert_eq!(
+                plan.generated_listing_hash == before.generated_listing_hash,
+                plan.trailers == before.trailers,
+                "{file}"
+            );
+            assert_eq!(plan.media_files, [folder.join("Rocky.mkv")]);
+            assert!(plan.unknown_folders.is_empty(), "{file}");
+            before = plan;
+        }
+        let owner = folder.to_str();
+        let mut trailers = before.trailers.iter();
+        assert!(trailers.all(|one| one.beside.as_deref() == owner));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn links_to_films_and_folders_are_noticed_but_not_followed()
@@ -1527,7 +1681,17 @@ rescued.mkv
             .map(|path| path.to_str().unwrap())
             .collect()
         );
-        assert_eq!(listing.excluded_paths.len(), 6);
+        assert_eq!(listing.excluded_paths.len(), 5);
+        let trailers = listing.trailers.iter();
+        let trailers: Vec<_> = trailers
+            .map(|one| (one.path.as_str(), one.beside.as_deref()))
+            .collect();
+        let film = root.join("The Interview (2014)");
+        let trailer = root.join("The Interview (2014)-trailer.mkv");
+        assert_eq!(
+            trailers,
+            [(trailer.to_str().unwrap(), Some(film.to_str().unwrap()))]
+        );
         assert!(
             listing.excluded_paths.contains(&(
                 root.join("the-interview.sample.mkv")

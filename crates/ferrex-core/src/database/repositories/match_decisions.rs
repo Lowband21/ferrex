@@ -401,6 +401,74 @@ impl MatchDecisions {
         Ok(films.chain(series).collect())
     }
 
+    /// Films in files that take so many minutes at most, and such files without
+    /// a title, as far as somebody has looked into them.
+    pub async fn short_films(&self, minutes: u32) -> Result<Vec<KeptDecision>> {
+        sqlx::query_as!(
+            DecisionRow,
+            r#"
+            SELECT decision.id AS "id!", decision.library_id, decision.subject,
+                   decision.path, decision.media_id, decision.said,
+                   decision.candidates, decision.chosen, decision.how,
+                   decision.grade, decision.reasons, decision.decided_at,
+                   decision.measured, decision.compared
+            FROM ferrex.match_decisions decision
+            WHERE decision.subject = 'film' AND decision.measured
+              AND (decision.said->>'minutes')::bigint <= $1
+              AND (
+                  decision.media_id IS NULL
+                  OR EXISTS (
+                      SELECT
+                      FROM ferrex.media_files file
+                      WHERE file.id = decision.file_id
+                        AND file.is_available AND file.missing_since IS NULL
+                  )
+              )
+            ORDER BY decision.path
+            "#,
+            i64::from(minutes),
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(KeptDecision::try_from)
+        .collect()
+    }
+
+    /// The last file that a scan stored is the one that a film plays. If that
+    /// is much too short, the film plays one that is about as long as it is
+    /// from now on. Says how many films there were.
+    pub async fn play_whole_films(&self) -> Result<u64> {
+        let changed = sqlx::query!(
+            r#"
+            WITH whole AS (
+                SELECT DISTINCT ON (film.id) film.id, file.id AS file_id
+                FROM ferrex.movie_references film
+                JOIN ferrex.movie_metadata about ON about.movie_id = film.id
+                JOIN ferrex.media_inspections short
+                  ON short.media_file_id = film.file_id
+                JOIN ferrex.media_files file
+                  ON file.media_id = film.id AND file.id <> film.file_id
+                 AND file.is_available AND file.missing_since IS NULL
+                JOIN ferrex.media_inspections seen
+                  ON seen.media_file_id = file.id
+                WHERE (short.facts->>'duration')::float8 * 3
+                      < about.runtime * 60
+                  AND (seen.facts->>'duration')::float8 * 2
+                      > about.runtime * 60
+                ORDER BY film.id, file.discovered_at DESC, file.id
+            )
+            UPDATE ferrex.movie_references film
+            SET file_id = whole.file_id
+            FROM whole
+            WHERE film.id = whole.id
+            "#
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(changed.rows_affected())
+    }
+
     /// Doubtful and missing titles whose candidates nobody has compared yet,
     /// the latest first. They wait for the inspection, but some files cannot
     /// be inspected for a long time.
@@ -429,23 +497,26 @@ impl MatchDecisions {
     pub async fn household(&self, library_id: LibraryId) -> Result<Household> {
         let rows = sqlx::query!(
             r#"
+            WITH heard AS (
+                SELECT file.id, seen.facts->'audio' AS audio
+                FROM media_files file
+                JOIN media_inspections seen ON seen.media_file_id = file.id
+                WHERE file.library_id = $1 AND file.is_available
+                  AND seen.facts IS NOT NULL
+                  -- People take trailers in any language.
+                  AND NOT EXISTS (
+                      SELECT
+                      FROM ferrex.trailers kept
+                      WHERE kept.file_id = file.id
+                  )
+            )
             SELECT track.audio->>'language' AS "language!",
-                   count(DISTINCT file.id) AS "files!",
-                   (
-                       SELECT count(*)
-                       FROM media_files one
-                       JOIN media_inspections seen
-                         ON seen.media_file_id = one.id
-                       WHERE one.library_id = $1 AND one.is_available
-                         AND seen.facts IS NOT NULL
-                   ) AS "all!"
-            FROM media_files file
-            JOIN media_inspections seen ON seen.media_file_id = file.id
-            CROSS JOIN LATERAL jsonb_array_elements(seen.facts->'audio')
+                   count(DISTINCT heard.id) AS "files!",
+                   (SELECT count(*) FROM heard) AS "all!"
+            FROM heard
+            CROSS JOIN LATERAL jsonb_array_elements(heard.audio)
               AS track(audio)
-            WHERE file.library_id = $1
-              AND file.is_available
-              AND track.audio->>'language' IS NOT NULL
+            WHERE track.audio->>'language' IS NOT NULL
             GROUP BY 1
             "#,
             library_id.to_uuid(),
@@ -509,10 +580,14 @@ impl MatchDecisions {
                 library_id, subject, path, file_id, media_id, said, candidates,
                 chosen, how, grade, reasons, measured, compared, waits_since
             )
-            VALUES (
-                $1, $2, $3, (SELECT id FROM file), $4, $5, $6, $7, $8, $9, $10,
-                $11, $12,
-                CASE WHEN $9::text IN ('doubtful','unmatched') THEN now() END
+            SELECT $1, $2, $3, (SELECT id FROM file), $4, $5, $6, $7, $8, $9,
+                   $10, $11, $12,
+                   CASE WHEN $9::text IN ('doubtful','unmatched') THEN now() END
+            -- It can have turned out to be a trailer in the meantime.
+            WHERE NOT EXISTS (
+                SELECT
+                FROM ferrex.trailers kept
+                JOIN file ON file.id = kept.file_id
             )
             ON CONFLICT (id) DO UPDATE
             SET subject = EXCLUDED.subject,
@@ -589,7 +664,7 @@ impl MatchLog for MatchDecisions {
             SELECT said.tmdb_id AS "tmdb_id!"
             FROM (SELECT ferrex.place_in($1, $2) AS place) here
             JOIN ferrex.match_verdicts said ON said.library_id = $1
-            WHERE said.subject = 'film'
+            WHERE said.subject = 'film' AND said.verdict <> 'trailer'
               AND regexp_replace(said.place, '[^/]*$', '')
                   = regexp_replace(here.place, '[^/]*$', '')
               -- Any other folder can have several films.

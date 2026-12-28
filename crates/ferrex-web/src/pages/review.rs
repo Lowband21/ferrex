@@ -356,6 +356,7 @@ fn together(bench: Bench, picked: usize) -> Element {
     let rows = desk.console.review.picked().map(|item| {
         let best = match &item.best {
             Some(best) => format!("Fits best: {best}"),
+            None if item.is_short => "Short enough for a trailer".into(),
             None => "Nothing fits well".into(),
         };
         let out = action("Leave out").quiet().only_sign("x");
@@ -405,6 +406,9 @@ fn explained(bench: Bench, case: &Case) -> Element {
     let next = effect.and_then(|effect| effect.advice());
     rsx! {
         {part(bench, "Why it is here", &case.story, None)}
+        if let Some((name, words)) = case.as_trailer() {
+            {part(bench, name, words, None)}
+        }
         if let Some(effect) = effect {
             {part(bench, "What this choice changes", &effect.say(), None)}
         }

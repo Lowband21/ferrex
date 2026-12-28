@@ -46,7 +46,7 @@ static EXTRAS_FOLDER_PATTERNS: LazyLock<Vec<ExtraPattern>> =
             ),
             (
                 "trailers",
-                Regex::new(r"(?i)^trailers?$").unwrap(),
+                Regex::new(r"(?i)^(?:teaser|trailer)s?$").unwrap(),
                 ExtraType::Trailer,
             ),
             (
@@ -130,7 +130,7 @@ static EXTRAS_FILENAME_PATTERNS: LazyLock<Vec<ExtraPattern>> =
             ),
             (
                 "trailer_filename",
-                Regex::new(r"(?i)trailers?").unwrap(),
+                Regex::new(r"(?i)(?:teaser|trailer)s?").unwrap(),
                 ExtraType::Trailer,
             ),
             (

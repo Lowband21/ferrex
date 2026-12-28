@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO ferrex.match_verdicts AS known (\n                library_id, place, path, verdict, subject, tmdb_id, title,\n                year, was, before, decided_by\n            )\n            SELECT $1, ferrex.place_in($1, $2), $2, 'trailer',\n                   CASE WHEN COALESCE(film.tmdb_id, $6) IS NOT NULL\n                        THEN 'film' END,\n                   COALESCE(film.tmdb_id, $6), COALESCE(film.title, $7),\n                   CASE WHEN film.id IS NULL THEN $8\n                        ELSE extract(year FROM about.release_date)::integer\n                        END,\n                   film.tmdb_id, $4, $5\n            FROM (SELECT $3::uuid AS id) was\n            LEFT JOIN ferrex.movie_references film ON film.id = was.id\n            LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id\n            ON CONFLICT (library_id, place) DO UPDATE\n            SET path = EXCLUDED.path, verdict = 'trailer',\n                file_size = NULL, file_modified = NULL,\n                before = COALESCE(known.before, '{}') || jsonb_build_object(\n                    -- What somebody said about the title counts again later.\n                    'said', CASE WHEN known.verdict IN ('choose','confirm')\n                            THEN jsonb_build_object(\n                                'verdict', known.verdict,\n                                'by', known.decided_by,\n                                'at', known.decided_at\n                            )\n                            ELSE known.before->'said' END\n                ),\n                decided_by = EXCLUDED.decided_by, decided_at = now()\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Jsonb",
+        "Uuid",
+        "Int8",
+        "Varchar",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "877fe55f72292025069d102b24729ed93deca03604c97a8ebf364868d74bbf3f"
+}

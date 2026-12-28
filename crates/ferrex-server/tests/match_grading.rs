@@ -322,6 +322,43 @@ async fn what_the_library_has_is_graded_once_and_stays_as_it_is(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_plays_the_file_that_is_as_long_as_it_is(pool: PgPool) {
+    let home = Home::new(pool, "movies").await;
+    let name = "Dune (2021)/Dune.mkv";
+    let (film, whole) =
+        home.film(name, 438631, "Dune", "2021-09-15", 155).await;
+    let promo = home.file("Dune (2021)/Dune Promo.mkv", film).await;
+    let plays = async |file: Option<Uuid>| -> Uuid {
+        sqlx::query_scalar("UPDATE movie_references SET file_id=COALESCE($1,file_id) RETURNING file_id")
+            .bind(file)
+            .fetch_one(&home.pool)
+            .await
+            .unwrap()
+    };
+    // The last file that a scan stored is the one that plays.
+    assert_eq!(plays(Some(promo)).await, promo);
+    let whole_films = async || home.matches.play_whole_films().await.unwrap();
+    assert_eq!(whole_films().await, 0, "nobody knows how long they are");
+    home.inspected(promo, 2.5, "eng").await;
+    home.inspected(whole, 60.0, "eng").await;
+    assert_eq!(whole_films().await, 0, "that one is not whole either");
+    home.inspected(whole, 152.0, "eng").await;
+    assert_eq!(whole_films().await, 1);
+    assert_eq!(plays(None).await, whole);
+    assert_eq!(whole_films().await, 0);
+
+    // The scan graded both.
+    home.grader().round(false).await.unwrap();
+    let short = home.matches.short_films(10).await.unwrap();
+    let short: Vec<_> = short
+        .iter()
+        .map(|kept| (&kept.decision.path, kept.decision.said.minutes))
+        .collect();
+    let there = home.path("Dune (2021)/Dune Promo.mkv");
+    assert_eq!(short, [(&there, Some(3))]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn names_that_downloads_have_raise_no_doubts(pool: PgPool) {
     let home = Home::new(pool, "movies").await;
     let release = "Night.Train.Home.1961.1080p.BluRay.x264-GRP";

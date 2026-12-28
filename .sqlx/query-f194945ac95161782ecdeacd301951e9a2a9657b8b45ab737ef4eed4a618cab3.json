@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id, file.library_id, file.media_id, file.file_path,\n               file.media_type = 'episode' AS \"is_episode!\",\n               kept.file_id IS NOT NULL AS \"is_trailer!\",\n               file.library_id <> $1\n                   AND ferrex.place_in(file.library_id, file.file_path)\n                       <> file.file_path AS \"stays!\"\n        FROM ferrex.media_files file\n        LEFT JOIN ferrex.trailers kept ON kept.file_id = file.id\n        WHERE file.file_path = ANY($2)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "file_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "is_episode!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "is_trailer!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "stays!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f194945ac95161782ecdeacd301951e9a2a9657b8b45ab737ef4eed4a618cab3"
+}

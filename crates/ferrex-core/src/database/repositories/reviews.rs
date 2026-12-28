@@ -400,6 +400,10 @@ impl Reviews {
                 JOIN ferrex.media_files file
                   ON starts_with(file.file_path, one.path || '/')
                 WHERE file.library_id = $1 AND file.is_available
+                  AND NOT EXISTS (
+                      SELECT FROM ferrex.trailers kept
+                      WHERE kept.file_id = file.id
+                  )
                 UNION
                 SELECT problem.path
                 FROM unnest($2::text[]) AS one(path)

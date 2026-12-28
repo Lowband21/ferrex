@@ -528,7 +528,7 @@ fn is_sidecar_error(lower: &str) -> bool {
 }
 
 /// How a file was at some time.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FileStamp {
     pub size: u64,
     /// In milliseconds since 1970.
