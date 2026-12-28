@@ -536,6 +536,7 @@ impl HubCore {
                     blocked: false,
                     media: Some(media.clone()),
                     expires: now.us.saturating_add(ROOM_LIFETIME),
+                    used_at: now.us,
                     screens: Vec::new(),
                     timeline: PlaybackTimeline {
                         clock_id: self.boot_id,

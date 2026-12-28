@@ -35,7 +35,7 @@ Adding a channel to the queue contributes a copy of its current lineup. For a pe
 | **Leave party** | Just your screen leaves. If the host leaves, another eligible screen takes over or the party ends. |
 | **End for everyone** | The host pauses all screens and closes the party. |
 
-A party ends after 24 hours or a server restart. Each account keeps its own watch history.
+A party closes after 30 minutes with nobody watching, and ends after 24 hours or a server restart. A paused title still counts as watching. Each account keeps its own watch history.
 
 ## If a screen falls behind
 

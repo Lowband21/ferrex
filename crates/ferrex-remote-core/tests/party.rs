@@ -1318,5 +1318,96 @@ fn inaccessible_next_item_remains_queued_in_an_idle_room() {
     assert_eq!(programme.queue, queued.programme.unwrap().queue);
 }
 
+/// Everybody stays connected and authorized until `until`.
+fn stay(hub: &mut HubCore, from: u64, until: u64) -> Vec<Effect> {
+    let mut seen = vec![];
+    let mut us = from;
+    while us < until {
+        us = (us + 10_000_000).min(until);
+        for n in 1..=4 {
+            let frame = ClientFrame::Ping {
+                c0: us,
+                rtt_us: None,
+            };
+            let mut effects = hub.step(
+                Event::Frame {
+                    link: link(n),
+                    frame,
+                },
+                now(us),
+            );
+            // Renewals of access come due once a minute.
+            while let Some((to, check)) = effects.iter().find_map(|e| match e {
+                Effect::CheckParty { link, check } => {
+                    Some((*link, check.clone()))
+                }
+                _ => None,
+            }) {
+                effects.retain(|e| {
+                    !matches!(e, Effect::CheckParty { check: c, .. } if *c == check)
+                });
+                effects.extend(hub.step(
+                    Event::PartyAccess {
+                        link: to,
+                        check,
+                        grant: grant(to.0.as_u128() - 1000),
+                    },
+                    now(us),
+                ));
+            }
+            seen.extend(effects);
+        }
+    }
+    seen
+}
+
+fn left(effects: &[Effect], n: u128) -> Option<Option<PartyProblem>> {
+    effects.iter().find_map(|e| match e {
+        Effect::Send {
+            link: to,
+            frame: ServerFrame::Party(PartyEvent::Left { reason, .. }),
+        } if *to == link(n) => Some(*reason),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_party_closes_quietly_after_half_an_hour_with_nobody_watching() {
+    const MINUTE: u64 = 60_000_000;
+    let mut hub = party();
+    let room = snapshot(&admit(&mut hub, 3, 2, join()), 1);
+    let watching = |watching| PartyRequest::Watching {
+        room: room.room,
+        occurrence: room.occurrence().unwrap(),
+        watching,
+    };
+    // The title is paused and stays open on both screens for two hours.
+    let paused = stay(&mut hub, 2, 120 * MINUTE);
+    assert!(left(&paused, 1).is_none() && left(&paused, 3).is_none());
+
+    // One screen is enough.
+    let mut t = 120 * MINUTE;
+    send(&mut hub, 1, 60, watching(false), t);
+    assert!(left(&stay(&mut hub, t, t + 40 * MINUTE), 1).is_none());
+
+    // Whoever comes back starts the half hour again.
+    t += 40 * MINUTE;
+    send(&mut hub, 3, 61, watching(false), t);
+    assert!(left(&stay(&mut hub, t, t + 29 * MINUTE), 1).is_none());
+    t += 29 * MINUTE;
+    send(&mut hub, 1, 62, watching(true), t);
+    send(&mut hub, 1, 63, watching(false), t + 1);
+    assert!(left(&stay(&mut hub, t + 1, t + 29 * MINUTE), 1).is_none());
+
+    // Then it closes for both, with nothing to explain to either.
+    let closed = stay(&mut hub, t + 29 * MINUTE, t + 31 * MINUTE);
+    assert_eq!(left(&closed, 1), Some(None));
+    assert_eq!(left(&closed, 3), Some(None));
+    refused(
+        &send(&mut hub, 3, 64, join(), t + 31 * MINUTE),
+        PartyProblem::Unavailable,
+    );
+}
+
 #[path = "party/channels.rs"]
 mod channels;

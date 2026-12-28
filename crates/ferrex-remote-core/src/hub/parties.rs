@@ -19,6 +19,9 @@ use programme::{Entry, PendingSelection};
 pub use story::{StoryAdmissions, StoryParty};
 
 const ROOM_LIFETIME: u64 = 24 * 60 * 60 * SECOND;
+/// Enough for a meal between two episodes, and too short for last night's
+/// party to be there in the morning.
+const UNWATCHED_LIMIT: u64 = 30 * 60 * SECOND;
 const GRACE: u64 = 30 * SECOND;
 const ACCESS_INTERVAL: u64 = 60 * SECOND;
 const ACCESS_TIMEOUT: u64 = 10 * SECOND;
@@ -108,6 +111,8 @@ struct Room {
     id: Uuid,
     code: Text,
     expires: u64,
+    /// When somebody last watched or changed anything.
+    used_at: u64,
     version: u16,
     automatic: bool,
     media: Option<PartyMedia>,
@@ -125,6 +130,15 @@ struct Room {
 }
 
 impl Room {
+    /// Whether a screen has the current title open. A pause keeps it open.
+    fn watched(&self) -> bool {
+        self.media.is_some()
+            && self
+                .screens
+                .iter()
+                .any(|s| s.link.is_some() && s.health != PartyHealth::Browsing)
+    }
+
     fn has_screen(&self, account: Uuid) -> bool {
         self.screens
             .iter()
@@ -354,6 +368,7 @@ impl HubCore {
             return;
         };
         room.sequence += 1;
+        room.used_at = now.us;
         let updates: Vec<_> = room
             .screens
             .iter()
@@ -896,6 +911,7 @@ impl HubCore {
                         blocked: false,
                         media: grant.media.clone(),
                         expires: now.us.saturating_add(ROOM_LIFETIME),
+                        used_at: now.us,
                         screens: Vec::new(),
                         timeline: PlaybackTimeline {
                             clock_id: self.boot_id,
@@ -1166,6 +1182,7 @@ impl HubCore {
         self.close_party(id, Some(PartyProblem::Ended), now)
     }
 
+    /// Without a reason the screens leave quietly: nobody was watching.
     fn close_party(
         &mut self,
         id: Uuid,
@@ -1197,11 +1214,18 @@ impl HubCore {
             !attempts.is_empty()
         });
         let mut ended = Vec::new();
+        let mut unwatched = Vec::new();
         let mut gone = Vec::new();
         let mut refresh = Vec::new();
-        for room in parties.rooms.values() {
+        for room in parties.rooms.values_mut() {
             if now.us >= room.expires {
                 ended.push(room.id);
+                continue;
+            }
+            if room.watched() {
+                room.used_at = now.us;
+            } else if now.us.saturating_sub(room.used_at) >= UNWATCHED_LIMIT {
+                unwatched.push(room.id);
                 continue;
             }
             for s in &room.screens {
@@ -1229,6 +1253,9 @@ impl HubCore {
         }
         for id in ended {
             self.end_party(id, now);
+        }
+        for id in unwatched {
+            self.close_party(id, None, now);
         }
         for key in gone {
             self.drop_member(key, None, now);
