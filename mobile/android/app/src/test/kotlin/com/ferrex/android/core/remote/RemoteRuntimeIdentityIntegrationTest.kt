@@ -162,6 +162,9 @@ class RemoteRuntimeIdentityIntegrationTest {
                 f.runtime.state.value?.acceptsRemoteStart == true &&
                     f.runtime.state.value?.session?.rendering == Rendering.PAUSED && installed.isCurrent()
             }
+            // The lapse closed the link. Its next Welcome drops what is under way, and no server
+            // sends a command before it.
+            until("the link is back") { f.runtime.roster.roster.value?.devices?.size == 1 }
             assertEquals(f.sessionId, f.runtime.state.value?.session?.id)
             assertEquals(launch, f.host.launchId)
             assertEquals(generation, f.host.nativeGeneration)
@@ -245,7 +248,7 @@ class RemoteRuntimeIdentityIntegrationTest {
     private suspend fun TestScope.tick() {
         ShadowSystemClock.advanceBy(Duration.ofMillis(25))
         advanceTimeBy(25); runCurrent()
-        withContext(Dispatchers.IO) { Thread.sleep(2) }
+        withContext(Dispatchers.IO) { Thread.sleep(5) } // The sockets are real and answer in their own time.
     }
     private suspend fun TestScope.until(label: String, done: () -> Boolean) {
         repeat(400) { runCurrent(); if (done()) return; tick() }
@@ -379,7 +382,7 @@ class RemoteRuntimeIdentityIntegrationTest {
             repeat(400) {
                 runCurrent(); if (done()) return
                 ShadowSystemClock.advanceBy(Duration.ofMillis(25)); advanceTimeBy(25); runCurrent()
-                withContext(Dispatchers.IO) { Thread.sleep(2) }
+                withContext(Dispatchers.IO) { Thread.sleep(5) } // The sockets are real and answer in their own time.
             }
             fail("Runtime did not settle: identity=${auth.authenticatedDeviceIdentity() != null}, state=${runtime.state.value}, prepared=${native.preparations}")
         }

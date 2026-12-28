@@ -52,7 +52,8 @@ class PlaybackLoadingRhythmTest {
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             if (at >= LENGTH) return C.RESULT_END_OF_INPUT
             val count = minOf(length, LENGTH - at)
-            for (i in 0 until count) buffer[offset + i] = head.getOrElse(at + i) { 0 }
+            buffer.fill(0, offset, offset + count)
+            if (at < head.size) head.copyInto(buffer, offset, at, minOf(head.size, at + count))
             at += count; bytesTransferred(count)
             return count
         }
@@ -95,7 +96,11 @@ class PlaybackLoadingRhythmTest {
             player.setMediaSource(ProgressiveMediaSource.Factory(DataSource.Factory { Film() }).createMediaSource(MediaItem.fromUri("film://large")))
             player.prepare(); player.play()
             pass(3_000)
+            // A slow machine fills the buffer later than the player's clock expects.
+            val limit = System.nanoTime() + 60_000_000_000
+            while ((player.playbackState != Player.STATE_READY || player.isLoading) && System.nanoTime() < limit) pass(10)
             assertEquals(Player.STATE_READY, player.playbackState)
+            assertFalse("The buffer is full", player.isLoading)
             val from = player.currentPosition
             player.addListener(object : Player.Listener { override fun onIsLoadingChanged(isLoading: Boolean) { turns++ } })
             pass(10_000)
