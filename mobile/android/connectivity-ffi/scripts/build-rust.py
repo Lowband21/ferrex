@@ -91,11 +91,17 @@ def build_android(out: Path, abis):
         raise SystemExit(f"Set ANDROID_NDK_HOME to Android NDK {PINNED_NDK}")
     readelf = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
     env = dict(os.environ, ANDROID_NDK_HOME=str(ndk))
+    flags = " -C link-arg=-Wl,-z,max-page-size=16384"
+    if os.environ.get("FERREX_SOURCES_DATED"):
+        # Released libraries name no folder of the machine that built them. Other builds keep their
+        # paths: these flags would make each checkout compile everything again.
+        cargo = os.environ.get("CARGO_HOME") or Path.home() / ".cargo"
+        flags += f" --remap-path-prefix={REPO}=/ferrex --remap-path-prefix={cargo}=/cargo"
     for abi in abis:
         triple = ABIS[abi][0]
         # 16 KB pages for 64-bit devices; harmless and uniform for 32-bit ABIs.
         key = "CARGO_TARGET_" + triple.upper().replace("-", "_") + "_RUSTFLAGS"
-        env[key] = (env.get(key, "") + " -C link-arg=-Wl,-z,max-page-size=16384").strip()
+        env[key] = (env.get(key, "") + flags).strip()
     args = ["cargo", "ndk"]
     for abi in abis:
         args += ["-t", abi]
