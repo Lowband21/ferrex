@@ -16,7 +16,7 @@ struct PlayerChannelLineup: View {
     @State private var attempt = 0
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 Text(session.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 if let order {

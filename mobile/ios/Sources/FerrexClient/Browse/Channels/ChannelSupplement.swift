@@ -59,6 +59,7 @@ struct ChannelSupplement: View {
                     }
                 }
             }
+            .listBackToTop()
             .scrollContentBackground(.hidden).background(ShellPalette.canvas)
             .navigationTitle(kind.rawValue).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

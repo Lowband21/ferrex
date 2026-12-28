@@ -760,6 +760,19 @@ pub(crate) fn visible(state: &State) -> bool {
         })
 }
 
+pub(crate) fn page_grid(
+    state: &State,
+) -> Option<&super::views::library_surface::SurfaceState> {
+    let s = active(state)?;
+    (s.detail.is_none() && s.page.is_some()).then_some(&s.grid)
+}
+
+pub(crate) fn reset_grid_scroll(state: &mut State) {
+    if let Some(s) = state.catalog.surface.as_mut() {
+        s.grid.scroll_y = 0.0;
+    }
+}
+
 pub(crate) fn handles_back(state: &State) -> bool {
     if state.domains.search.state.presentation.is_open()
         || state.domains.ui.state.tenfoot_shell.browse_library_picker

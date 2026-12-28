@@ -11,7 +11,7 @@ use crate::{
         search::{SearchMessage, keyboard::TenFootKeyboardDirection},
         ui::shell_ui::{
             UiShellMessage,
-            tenfoot::{Message, RemotePoint},
+            tenfoot::{Message, RemotePage, RemotePoint},
         },
     },
     state::State,
@@ -412,6 +412,7 @@ struct Region {
     bounds: Rectangle,
     content: Rectangle,
     translation: Vector,
+    top_level: bool,
 }
 #[derive(Clone)]
 struct HitArea {
@@ -468,6 +469,52 @@ struct Measure {
     containers: std::collections::HashMap<Id, HitArea>,
     actions: std::collections::HashMap<Id, DomainMessage>,
     card_ids: std::collections::HashSet<Id>,
+}
+impl Measure {
+    fn point(&self, focus: Option<Id>) -> RemotePoint {
+        // Use the main vertical viewport, never an individual result card,
+        // horizontal rail or the small editor above the results.
+        let page = self
+            .regions
+            .iter()
+            .filter(|region| {
+                region.top_level
+                    && region.id.is_some()
+                    && region.bounds.height > 0.0
+                    && region.content.height > region.bounds.height
+            })
+            .max_by(|a, b| {
+                let area = |r: &Region| r.bounds.width * r.bounds.height;
+                area(a).total_cmp(&area(b))
+            })
+            .and_then(|region| {
+                let first = self.nodes.iter().find(|node| {
+                    node.regions.iter().any(|r| r.id == region.id)
+                });
+                Some(RemotePage {
+                    id: region.id.clone()?,
+                    height: region.bounds.height,
+                    first: first.map(|n| n.id.clone()),
+                })
+            });
+        RemotePoint {
+            focus,
+            page,
+            offsets: self
+                .regions
+                .iter()
+                .filter_map(|region| {
+                    Some((
+                        region.id.clone()?,
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: region.translation.x,
+                            y: region.translation.y,
+                        },
+                    ))
+                })
+                .collect(),
+        }
+    }
 }
 impl Operation for Measure {
     fn custom(
@@ -565,6 +612,7 @@ impl Operation for Measure {
             bounds,
             content,
             translation,
+            top_level: self.ancestors.is_empty(),
         };
         self.regions.push(region.clone());
         self.pending = Some(region);
@@ -666,6 +714,42 @@ pub fn current_scene(state: &State) -> Option<String> {
         channel_scene(&channels.personal)
     })
 }
+pub(super) fn back_to_top(state: &mut State) -> iced::Task<DomainMessage> {
+    let Some(scene) = current_scene(state) else {
+        return iced::Task::none();
+    };
+    let ui = &mut state.domains.ui.state;
+    let Some(point) = ui.tenfoot_shell.remote.get_mut(&scene) else {
+        return iced::Task::none();
+    };
+    let Some(page) = &point.page else {
+        return iced::Task::none();
+    };
+    if let Some(offset) = point.offsets.get_mut(&page.id) {
+        offset.y = 0.0;
+    }
+    let mut tasks = Vec::new();
+    if page.id
+        == Id::from(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID)
+    {
+        tasks.push(iced::Task::done(DomainMessage::Search(
+            SearchMessage::ResultsScrolled(0.0),
+        )));
+    }
+    use crate::domains::ui::channels::authoring::personal::model::Route;
+    let presentation = &mut ui.channels.personal.presentation;
+    if let Route::Board(id) = presentation.route
+        && page.id == Id::from(format!("personal-board:{id}"))
+    {
+        presentation.board_scroll = 0.0;
+    }
+    point.focus = page.first.clone();
+    if let Some(first) = &point.focus {
+        tasks.push(crate::common::input_focus::main(first.clone()));
+    }
+    iced::Task::batch(tasks)
+}
+
 pub fn input(
     state: &State,
     action: crate::common::focus::SpatialAction,
@@ -898,22 +982,7 @@ impl RemoteScope<'_> {
         if let Some(id) = focused.as_ref() {
             tree.state.downcast_mut::<Local>().focus.focus(id.clone());
         }
-        let point = RemotePoint {
-            focus: focused,
-            offsets: measure
-                .regions
-                .iter()
-                .filter_map(|region| {
-                    Some((
-                        region.id.clone()?,
-                        iced::widget::scrollable::AbsoluteOffset {
-                            x: region.translation.x,
-                            y: region.translation.y,
-                        },
-                    ))
-                })
-                .collect(),
-        };
+        let point = measure.point(focused);
         let local = tree.state.downcast_mut::<Local>();
         if local.last_point.as_ref() != Some(&point) {
             local.last_point = Some(point.clone());
@@ -1063,22 +1132,8 @@ impl RemoteScope<'_> {
             _ => {}
         }
         let measured = self.measure(tree, layout, renderer);
-        let point = RemotePoint {
-            focus: tree.state.downcast_ref::<Local>().focus.focused().cloned(),
-            offsets: measured
-                .regions
-                .iter()
-                .filter_map(|region| {
-                    Some((
-                        region.id.clone()?,
-                        iced::widget::scrollable::AbsoluteOffset {
-                            x: region.translation.x,
-                            y: region.translation.y,
-                        },
-                    ))
-                })
-                .collect(),
-        };
+        let point = measured
+            .point(tree.state.downcast_ref::<Local>().focus.focused().cloned());
         messages.push(DomainMessage::Ui(
             UiShellMessage::TenFoot(Message::RememberRemote {
                 scene: self.scene.clone(),

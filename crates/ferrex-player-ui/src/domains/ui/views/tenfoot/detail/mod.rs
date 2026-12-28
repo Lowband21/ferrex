@@ -82,6 +82,10 @@ impl TenFootDetailState {
         self.couch.view().focus
     }
 
+    pub(crate) fn options_open(&self) -> bool {
+        self.options.is_some()
+    }
+
     fn window(&self, kind: SectionKind) -> usize {
         self.windows
             .iter()
@@ -229,6 +233,18 @@ fn couch(state: &State, page: &Page) -> CouchDetail {
         NOW,
     );
     couch
+}
+
+pub(crate) fn back_to_top(state: &mut State) {
+    // Ask the controller for this title's first available action, keeping
+    // the selected season and the windows of the horizontal rails.
+    let page = Page::read(state);
+    let ui = &mut state.domains.ui.state;
+    ui.tenfoot_detail.scroll_y = 0.0;
+    ui.background_shader_state.set_vertical_scroll_px(0.0);
+    ui.tenfoot_detail.couch = CouchDetail::new();
+    let first = couch(state, &page);
+    settle(state, &page, first);
 }
 
 /// How many screenfuls About takes, by its measured height.

@@ -1,5 +1,6 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
 import com.ferrex.android.core.collections.CollectionMediaId
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
@@ -126,7 +126,7 @@ internal fun HomeDestinationContent(
             modifier = Modifier.fillMaxSize().testTag(FerrexQaTags.Phone.Home),
             backdrop = if (resolved.canRenderBackdrop) { { TheaterPlateResolvedBackdrop(resolved) } } else null,
         ) {
-            LazyColumn(
+            PhonePageColumn(
                 state = listState, modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),

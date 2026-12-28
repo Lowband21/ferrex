@@ -5,7 +5,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +18,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.ui.player.CatalogPlayer
 import com.ferrex.connectivity.CatalogTitle
@@ -212,7 +212,7 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
     val ready = !screen.busy
     val send: (CatalogCommand) -> Unit = { libraries.send(screen.visit, it) }
     BackHandler(enabled = screen.playback == null) { send(CatalogCommand.Back) }
-    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+    PhonePageColumn(modifier, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
             TextButton(onClick = { send(CatalogCommand.Back) }) { Text("Back") }
             if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())

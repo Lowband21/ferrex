@@ -2,7 +2,6 @@ package com.ferrex.android.ui.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -15,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 
@@ -40,7 +40,7 @@ internal fun PhoneHomeChannelSelectionScreen(
                 TextButton(onClick = binding.onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back") }
                 Text("Choose channels", Modifier.weight(1f), fontSize = 20.sp, color = ModernBrowseTheme.Text)
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
+            PhonePageColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                 contentPadding = PaddingValues(16.dp)) {
                 item("instruction") {
                     Text("Choose the channels you want on Home.", fontSize = 13.sp, color = ModernBrowseTheme.Muted)

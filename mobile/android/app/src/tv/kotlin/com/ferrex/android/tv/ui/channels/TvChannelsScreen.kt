@@ -251,7 +251,7 @@ private fun Directory(
     })
     val keys = rows.map { it.id }
     val target = keys.firstOrNull()?.let { focus.restoreItem("channel-directory", keys, it) }
-    LazyColumn(modifier.tvCompactFocusViewport(), state = list, contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
+    LazyColumn(modifier.tvPageTop(list).tvCompactFocusViewport(), state = list, contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(rows, key = { it.id }) { definition ->
             val requester = remember(definition.id) { FocusRequester() }
@@ -375,7 +375,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
     val previousEnabled by remember(forecastList) { derivedStateOf { forecastList.canScrollBackward } }
     val laterEnabled by remember(forecastList) { derivedStateOf { forecastList.canScrollForward } }
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        Column(Modifier.weight(1.15f).verticalScroll(currentScroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1.15f).tvPageTop(currentScroll).verticalScroll(currentScroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             TvCompactText(currentLabel, TvCompactTextRole.Section)
             val current = board.current?.items.orEmpty()
             current.firstOrNull()?.let { item ->
@@ -432,7 +432,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
             }
             TvButtonRow(forecastActions, focusRestorer = focus, surfaceKey = "channel-forecast",
                 autoFocus = preferred == "channel-forecast", compact = true)
-            LazyColumn(Modifier.weight(1f).tvCompactFocusViewport(), state = forecastList,
+            LazyColumn(Modifier.weight(1f).tvPageTop(forecastList).tvCompactFocusViewport(), state = forecastList,
                 contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(upcoming, key = { it.item.key }) { row ->

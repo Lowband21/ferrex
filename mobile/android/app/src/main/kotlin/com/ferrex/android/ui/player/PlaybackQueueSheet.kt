@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -33,6 +34,7 @@ import com.ferrex.android.core.playback.ChannelLineupAction
 import com.ferrex.android.core.playback.ChannelPlayerStatus
 import com.ferrex.android.core.playback.PlaybackQueueArtwork
 import com.ferrex.android.ui.components.RemoteDialogFocus
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.components.remoteFocusRing
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import com.ferrex.presentation.core.Queue
@@ -150,7 +152,7 @@ private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Uni
         }
         Spacer(Modifier.height(12.dp))
         if (queue.entries.isEmpty()) Text("Lineup is not available yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val entries: LazyListScope.() -> Unit = {
             itemsIndexed(queue.entries, key = { _, row -> row.item.key }) { index, row ->
                 QueueRow(row, tv, resolutions[row.imageKey()], artwork,
                     if (tv && !channel && index == current) Modifier.focusRequester(focus) else Modifier,
@@ -158,6 +160,10 @@ private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Uni
                     onClick = { onJump(row.item.key) })
             }
         }
+        val viewport = Modifier.weight(1f, fill = false)
+        val spacing = Arrangement.spacedBy(4.dp)
+        if (tv) LazyColumn(viewport, list, verticalArrangement = spacing, content = entries)
+        else PhonePageColumn(viewport, list, verticalArrangement = spacing, content = entries)
         if (queue.offset > 0u || queue.offset + queue.entries.size.toUInt() < queue.facts.totalEntries) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(enabled = queue.offset > 0u, onClick = { onPage((queue.offset.toInt() - 256).coerceAtLeast(0)) }) { Text("Earlier") }

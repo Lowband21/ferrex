@@ -166,7 +166,7 @@ struct PersonalLibraryContent: View {
         let title = detail.summary
         let action = catalogAction(kind: title.kind, available: title.available, audio: true, video: true)
         let playable = canPlay && detail.choices.contains { $0.playable } && (action == .video || action == .audio)
-        return ScrollView {
+        return PageScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let key = title.poster {
                     BrowseArtwork(key: key, images: images)

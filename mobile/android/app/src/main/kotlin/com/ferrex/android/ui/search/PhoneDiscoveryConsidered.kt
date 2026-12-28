@@ -2,7 +2,6 @@ package com.ferrex.android.ui.search
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -11,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
@@ -27,7 +27,7 @@ internal fun PhoneDiscoveryConsideredPanel(presentation: PhoneSearchPresentation
     val actions = presentation.actions
     BackHandler(enabled = !presentation.proposalSave.busy) { actions.onCloseConsidered() }
     ModernBrowseTypography {
-        LazyColumn(state = presentation.listState, modifier = modifier.fillMaxSize().testTag("phone-discovery-considered"),
+        PhonePageColumn(state = presentation.listState, modifier = modifier.fillMaxSize(), listModifier = Modifier.testTag("phone-discovery-considered"),
             contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(key = "search:considered:heading") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

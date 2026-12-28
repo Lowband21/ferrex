@@ -200,7 +200,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             val target=remember(directoryRestorer,keys) { derivedStateOf { keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) } } }.value
             val allowed=LocalTvFocusAllowed.current
             LaunchedEffect(allowed,target,keys) { if (allowed && lastSurface !in setOf("header", "collection-view", TvGridFocusPolicy.SURFACE_CARDS) && target!=null) runCatching { directoryEntry.requestFocus() } }
-            LazyColumn(Modifier.weight(1f).tvCompactFocusViewport().focusGroup().onPreviewKeyEvent { event ->
+            LazyColumn(Modifier.weight(1f).tvPageTop(directoryList).tvCompactFocusViewport().focusGroup().onPreviewKeyEvent { event ->
                 event.type == KeyEventType.KeyDown && when(event.key) {
                     Key.DirectionRight -> !builderSelected && runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)
                     Key.DirectionUp -> if (directoryRestorer.state.lastTarget(directoryRestorer.screen)?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false

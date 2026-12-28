@@ -87,7 +87,7 @@ internal fun TvCollectionMemberGrid(
     } else if (directoryPreview) tvPosterColumns(maxWidth, maximum = 5) else tvPosterColumns(maxWidth)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns), state = grid,
-        modifier = Modifier.fillMaxSize().tvCompactFocusViewport().testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->
+        modifier = Modifier.fillMaxSize().tvPageTop(grid, restorer::cancelPendingFocusForNavigation).tvCompactFocusViewport().testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->
             val focused = restorer.state.lastTarget(restorer.screen)?.item
             val index = indexByKey[focused?.removeSuffix(":play")] ?: -1
             event.type == KeyEventType.KeyDown && when (event.key) {

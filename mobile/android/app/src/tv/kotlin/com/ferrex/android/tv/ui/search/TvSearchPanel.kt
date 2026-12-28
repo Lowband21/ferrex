@@ -198,7 +198,7 @@ private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferre
         }
     }
     // Lazy composition owns requesters only for currently composed rows.
-    LazyColumn(modifier.tvCompactFocusViewport(), state = p.list,
+    LazyColumn(modifier.tvPageTop(p.list).tvCompactFocusViewport(), state = p.list,
         contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (p.rows.isEmpty() && !p.appending) item(key = "search:no-typed-results") {

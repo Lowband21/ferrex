@@ -5,7 +5,6 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +35,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.admin.*
 import com.ferrex.android.core.browse.CatalogCommand
@@ -186,7 +186,7 @@ internal fun PhoneAccountWorkspace(
                     val roomy = (if (expanded) policy.width - 264.dp else policy.width) >= (340 * policy.fontScale).dp
                     CompositionLocalProvider(LocalAccountInputFocus provides inputFocus) {
                     ServerFrame(server.takeIf { serverPage }) {
-                    LazyColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    PhonePageColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize(), listModifier = Modifier.testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item("account:header") {
                             // Keep transient read/feedback chrome in this fixed
                             // item so a returning body's saved index cannot

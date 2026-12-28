@@ -77,7 +77,7 @@ struct ConnectionProfileSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            PageScrollView {
                 if current() {
                     VStack(alignment: .leading, spacing: 18) {
                         ConnectionProfileContent(name: name, profile: page?.profile ?? profile,

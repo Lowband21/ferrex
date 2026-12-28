@@ -145,7 +145,7 @@ private struct ChannelList: View {
 
     private var guide: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if reading { ProgressView("Checking channels…") }
                     if let message {

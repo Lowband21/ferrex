@@ -246,6 +246,7 @@ internal fun TvAccountServerScreen(
     val focusRestorer = rememberSaveable(saver = TvAccountFocusSaver) { TvFocusRestorer(AccountFocusScreen) }
     val accountScroll = rememberScrollState()
     val toolsScroll = rememberScrollState()
+    val scroll = if (toolsVisible) toolsScroll else accountScroll
     fun cacheActionEnabled(action: TvAccountCacheAction): Boolean = cacheStatus?.pending != true || cacheStatus.action == action
 
     // Connection tools close first (I6); the account root's own Back is TvHomeScreen's (D14).
@@ -254,7 +255,8 @@ internal fun TvAccountServerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(if (toolsVisible) toolsScroll else accountScroll)
+                .then(if (focusActions) Modifier.tvPageTop(scroll) else Modifier)
+                .verticalScroll(scroll)
                 .padding(horizontal = TvCompactGeometry.pageSideInset, vertical = TvCompactGeometry.pageVerticalInset),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

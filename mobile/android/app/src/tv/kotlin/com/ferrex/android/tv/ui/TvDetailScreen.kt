@@ -338,7 +338,10 @@ internal fun TvMediaDetailScreen(
                         }) {
                         val artwork = remember(imageResolutions, imageLoader, scope) { TvDetailArtwork(imageResolutions, imageLoader, scope) }
                         if (page != null && page.emptyState == null) TvDetailBackdrop(page, artwork, scroll)
-                        Column(Modifier.fillMaxSize().verticalScroll(scroll).onPlaced { couch.content = it }.padding(start = PageInset, top = 20.dp, bottom = 24.dp),
+                        val play = if (bar.row.isEmpty()) null else couch.requester(CouchFocus(CouchRow.Bar, 0u))
+                        Column(Modifier.fillMaxSize()
+                            .then(if (options == null) Modifier.tvPageTop(scroll, play) else Modifier)
+                            .verticalScroll(scroll).onPlaced { couch.content = it }.padding(start = PageInset, top = 20.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)) {
                             when {
                                 page == null -> TvCompactText("Loading details…", TvCompactTextRole.Heading)

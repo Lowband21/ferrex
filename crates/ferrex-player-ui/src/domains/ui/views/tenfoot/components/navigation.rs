@@ -497,6 +497,52 @@ pub fn input(
     DomainUpdateResult::task(Task::none())
 }
 
+fn current_scene(state: &AppState) -> Option<Scene> {
+    Some(match super::super::route(state) {
+        Some(super::super::Route::Browse(_)) => {
+            super::super::browse::scene(state)
+        }
+        Some(
+            super::super::Route::Collections
+            | super::super::Route::Collection(_),
+        ) => super::super::collections::scene(state),
+        _ => return None,
+    })
+}
+
+pub(crate) fn back_to_top(state: &mut AppState) -> Task<DomainMessage> {
+    let Some(scene) = current_scene(state) else {
+        return Task::none();
+    };
+    // A grid can have pinned controls above its first row. Put the next
+    // remote step on that row and replace the retained deep scroll anchor.
+    let first = scene
+        .targets
+        .iter()
+        .find(|t| t.item.is_some() || matches!(t.reveal, Some((_, false, 0.0))))
+        .or_else(|| scene.targets.first());
+    if let Some(surface) = scene.surface {
+        let page = library_surface::retained_mut(state).surface_mut(surface);
+        page.scroll_y = 0.0;
+        page.focused = first.and_then(|t| t.item.clone());
+        page.anchor = page.focused.clone();
+    } else {
+        crate::domains::ui::catalog::reset_grid_scroll(state);
+    }
+    register(state, &scene, &scene.targets, false);
+    first.map_or_else(Task::none, |target| {
+        let key = &target.node.id;
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(key.clone());
+        input_focus::main(widget_id(key))
+    })
+}
+
 /// Explicit route entry/return registers a current graph and restores native
 /// focus without changing an already-retained viewport or invoking an action.
 pub fn prepare(state: &mut AppState) -> Task<DomainMessage> {
@@ -505,15 +551,8 @@ pub fn prepare(state: &mut AppState) -> Task<DomainMessage> {
     {
         return Task::none();
     }
-    let scene = match super::super::route(state) {
-        Some(super::super::Route::Browse(_)) => {
-            super::super::browse::scene(state)
-        }
-        Some(
-            super::super::Route::Collections
-            | super::super::Route::Collection(_),
-        ) => super::super::collections::scene(state),
-        _ => return Task::none(),
+    let Some(scene) = current_scene(state) else {
+        return Task::none();
     };
     register(state, &scene, &scene.targets, scene.modal_close.is_some());
     state

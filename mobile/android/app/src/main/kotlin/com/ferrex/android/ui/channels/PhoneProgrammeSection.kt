@@ -2,7 +2,6 @@ package com.ferrex.android.ui.channels
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -11,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import java.text.DateFormat
@@ -83,7 +83,7 @@ internal fun PhoneProgrammeSection(
         busy = false
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = channelListInset(), vertical = 20.dp),
+        PhonePageColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = channelListInset(), vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item("heading") {
                 ChannelHeading(if (history) "Recent activity" else "Schedule", "Programme", back)

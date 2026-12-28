@@ -6,12 +6,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
@@ -186,7 +186,7 @@ fun PhoneCollectionsScreen(
                 HorizontalDivider(color = PhoneMediaColors.Line)
             }
             contextContent?.invoke()
-            LazyVerticalGrid(
+            PhonePageGrid(
                 columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(if (inspection == null) 0.dp else 16.dp),

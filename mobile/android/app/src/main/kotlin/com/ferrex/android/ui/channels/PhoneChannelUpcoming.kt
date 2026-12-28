@@ -1,7 +1,6 @@
 package com.ferrex.android.ui.channels
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -15,6 +14,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.ui.components.FerrexDialogSystemBars
 
@@ -93,12 +93,12 @@ internal fun UpcomingEditor(draft: UpcomingDraft, stale: Boolean, enabled: Boole
         }
         Text(if (reviewing) "Review lineup" else "Edit upcoming", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         if (stale) Text("This session changed. Close this draft and check the latest lineup.", color = MaterialTheme.colorScheme.error)
-        LazyColumn(Modifier.weight(1f, fill = false), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PhonePageColumn(Modifier.weight(1f, fill = false), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text(if (base.has_started) "Only upcoming titles change. Your current programme and saved lineup stay the same."
                     else "These changes apply to this session. The saved channel stays the same.", color = ChannelPhoneColors.Muted)
             }
-            if (stale) return@LazyColumn
+            if (stale) return@PhonePageColumn
             if (edit.rows.isEmpty()) item { Text(if (base.has_started) "Stop after this programme." else "Undo a removal to keep at least one title.") }
             itemsIndexed(edit.rows, key = { _, entry -> entry.occurrence_id }) { index, entry ->
                 Column {
@@ -157,7 +157,7 @@ private fun ColumnScope.UpcomingDestination(rows: List<FiniteEntry>, from: Int, 
     Text("Move from position ${from + 1}", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     Text(rows[from].title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
     Text("Choose a new position in this run.", color = ChannelPhoneColors.Muted)
-    LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    PhonePageColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         itemsIndexed(rows, key = { _, entry -> entry.occurrence_id }) { index, entry ->
             val relation = when {
                 index == from -> "Current position"

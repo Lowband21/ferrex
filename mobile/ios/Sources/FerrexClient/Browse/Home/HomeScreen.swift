@@ -26,7 +26,7 @@ struct HomeScreen: View {
     var body: some View {
         let presentation = model.presentation
         ScrollViewReader { proxy in
-            ScrollView {
+            PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 20) {
                     if presentation.status != .ready || presentation.rows.isEmpty || !presentation.message.isEmpty {
                         BrowseStatusBand(

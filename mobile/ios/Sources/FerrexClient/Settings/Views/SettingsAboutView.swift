@@ -49,7 +49,7 @@ struct SettingsNoticeView: View {
     let notice: ThirdPartyNotice
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 Text(notice.name)
                     .font(.title3.weight(.semibold))

@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -25,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -95,9 +95,9 @@ internal fun PhoneCompactDetail(
     val seasonBar = remember(page.seasonSelector?.actions, barWidth) {
         page.seasonSelector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.COMPACT, barWidth) } ?: DetailWatchBar.Empty
     }
-    LazyColumn(
+    PhonePageColumn(
         state = composition.listState ?: androidx.compose.foundation.lazy.rememberLazyListState(),
-        modifier = Modifier.widthIn(max = PageMaxWidth).fillMaxSize().testTag("phone-compact-detail"),
+        modifier = Modifier.widthIn(max = PageMaxWidth).fillMaxSize(), listModifier = Modifier.testTag("phone-compact-detail"),
         contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

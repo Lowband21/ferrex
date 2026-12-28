@@ -26,7 +26,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
@@ -74,6 +77,7 @@ import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
+import com.ferrex.android.ui.components.pageDepth
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurface
@@ -268,6 +272,7 @@ internal fun TvHomeContent(
 
 /** Home row geometry for the current viewport; null outside the Home viewport. */
 internal val LocalTvRowMetrics = staticCompositionLocalOf<TvRowMetrics?> { null }
+private val LocalFirstShelf = staticCompositionLocalOf<Pair<String, FocusRequester>?> { null }
 
 /** Lays a section out on whole pitches (content top-aligned), so no window ends inside a shelf. */
 internal fun Modifier.tvSnapToPitches(metrics: TvRowMetrics): Modifier = layout { measurable, constraints ->
@@ -413,13 +418,22 @@ internal fun TvHomeViewport(
             // The viewport reads the scroll offset, so this runs after every scroll change too.
             shelfLayout.keepOnEdge()
         }
+        // Every shelf remains composed when it scrolls out of view. Asking
+        // the whole column for focus can take us back to a lower shelf.
+        val first = remember(firstFocusable) { firstFocusable?.let { it to FocusRequester() } }
         CompositionLocalProvider(
             LocalBringIntoViewSpec provides TvRowOwnedScroll,
             LocalTvRowMetrics provides metrics,
+            LocalFirstShelf provides first,
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(top = topPadding).height(height)
                     .onGloballyPositioned { shelfLayout.settle() }
+                    .tvPageTop(shelfLayout to window, {
+                        snapshotFlow { pageDepth(scroll.value.toFloat(), window) }
+                    }, target = first?.second) {
+                        shelfLayout.revealStart()
+                    }
                     .verticalScroll(scroll)
                     .onPreviewKeyEvent { event ->
                         val shelf = shelfLayout.focused ?: focused
@@ -461,10 +475,12 @@ internal fun TvHomeViewportSection(
     content: @Composable () -> Unit,
 ) {
     val metrics = LocalTvRowMetrics.current
+    val first = LocalFirstShelf.current
     Column(
         Modifier.fillMaxWidth()
             .onSizeChanged { layout.measure(key, it.height) }
             .then(if (metrics != null && pitchAligned) Modifier.tvSnapToPitches(metrics) else Modifier)
+            .then(if (first != null && first.first == key) Modifier.focusRequester(first.second) else Modifier)
             .onFocusChanged { layout.focus(key, it.hasFocus) }
             .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(metrics?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap),

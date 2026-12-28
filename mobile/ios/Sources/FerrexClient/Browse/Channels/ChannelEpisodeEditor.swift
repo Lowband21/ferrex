@@ -105,6 +105,7 @@ struct ChannelEpisodeEditor: View {
                     Button("Use saved choices") { apply(nil); dismiss() }
                 }
             }
+            .listBackToTop()
             .scrollContentBackground(.hidden).background(ShellPalette.canvas)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Choose episodes").navigationBarTitleDisplayMode(.inline)

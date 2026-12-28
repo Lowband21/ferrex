@@ -43,6 +43,7 @@ struct ManagementSheet: View {
                     }
                 }
             }
+            .listBackToTop()
             .disabled(busy)
             // A refusal leaves the form where it is, so its words have to be found.
             .accountPageFollowsNotice(form.message.map { AccountPageNotice($0) })

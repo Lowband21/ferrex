@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -77,6 +76,7 @@ import com.ferrex.android.core.browse.LibraryBrowseControlsCallbacks
 import com.ferrex.android.core.browse.LibraryBrowseControlsState
 import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
@@ -167,7 +167,7 @@ internal fun PhoneBrowseQueryEditor(
             }
             if (shortWindow) EditorErrors(state, Modifier.fillMaxWidth()
                 .background(ModernBrowseTheme.Canvas.copy(alpha = .93f)).padding(horizontal = 16.dp))
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
+            PhonePageColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
                 item("library") {
                     val scopeLabel = if (collection != null) listOf(collection.title, when (collection.mediaType) {

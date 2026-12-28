@@ -1,8 +1,13 @@
 package com.ferrex.android.tv.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +20,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -23,6 +29,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -30,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
+import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 
@@ -76,6 +84,7 @@ internal fun TvNavigationShell(
     var more by remember { mutableStateOf(false) }
     var returnTo by remember { mutableStateOf<String?>(null) }
     var lastPaneFocus by remember(destination, visit) { mutableStateOf<FocusRequester?>(null) }
+    val pageActions = remember(destination, visit) { TvPageActions() }
     val connectionFocus = remember { FocusRequester() }
     var restoreConnectionFocus by remember(destination, visit) { mutableStateOf(false) }
     val requesters = remember(headerFocus) {
@@ -150,7 +159,16 @@ internal fun TvNavigationShell(
                         onFocused = {}, onSelect = back.onBack)
                     (sidebarDestinations + sidebarUtilities).forEach { (key, label) ->
                         if (key == "party" && onWatchParty == null) return@forEach
-                        if (key == "search") Spacer(Modifier.height(12.dp))
+                        if (key == "search") {
+                            // Keep one stable slot between destinations and utilities.
+                            BackToTopSlot(pageActions, requesters.getValue("search")) {
+                                onNavigationInterrupted()
+                                lastPaneFocus = null
+                                // The temporary action is about to disappear. Leave the
+                                // remote on a permanent control until the page takes it.
+                                (requesters[destination] ?: headerFocus).requestFocus()
+                            }
+                        }
                         SidebarItem(
                             key = key,
                             label = label,
@@ -173,7 +191,7 @@ internal fun TvNavigationShell(
                 }
                 val recordPaneFocus: ((FocusRequester) -> Unit)? =
                     if (allowed) ({ requester -> lastPaneFocus = requester }) else null
-                CompositionLocalProvider(LocalTvPaneFocus provides recordPaneFocus) {
+                CompositionLocalProvider(LocalTvPaneFocus provides recordPaneFocus, LocalTvPageActions provides pageActions) {
                     Column(
                         Modifier.weight(1f).fillMaxHeight().clipToBounds().focusGroup(),
                     ) {
@@ -206,6 +224,42 @@ internal fun TvNavigationShell(
                         TvActionPanelAction("close", "Close", TvActionRole.Back, onSelect = dismiss),
                     ), Modifier.padding(20.dp), presentation = TvControlPresentation.Compact)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackToTopSlot(actions: TvPageActions, next: FocusRequester, leave: () -> Unit) {
+    val action = actions.backToTop
+    val allowed = LocalTvFocusAllowed.current
+    val visible = action != null && allowed
+    val requester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    if (!visible && focused && allowed) {
+        // A pointer can scroll the page while the remote is on this slot.
+        SideEffect {
+            focused = false
+            next.requestFocus()
+        }
+    }
+    val duration = FerrexDesignTokens.Motion.SurfaceMillis
+    val activate: () -> Unit = {
+        if (visible && action != null && actions.backToTop === action) {
+            leave()
+            action()
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(SidebarItemHeight), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(visible, enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
+            if (visible) {
+                Box(Modifier.onFocusChanged { focused = it.hasFocus }
+                    .pointerInput(action) { detectTapGestures { activate() } }) {
+                    SidebarItem("back-to-top", "Back to top", selected = false, enabled = true,
+                        requester = requester, onFocused = {}, onSelect = activate)
+                }
+            } else {
+                BrowseIcon("back-to-top")
             }
         }
     }

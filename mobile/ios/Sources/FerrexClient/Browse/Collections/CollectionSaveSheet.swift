@@ -24,6 +24,7 @@ struct CollectionSaveSheet: View {
                     fields
                 }
             }
+            .listBackToTop()
             .navigationTitle("Save to collection")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

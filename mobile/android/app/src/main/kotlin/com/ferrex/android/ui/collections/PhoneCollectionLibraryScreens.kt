@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -185,7 +186,7 @@ internal fun PhoneCollectionMemberEditLibrary(
                     }
                 }
             }
-            LazyVerticalGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
+            PhonePageGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item("collection-edit-title", span = { GridItemSpan(maxLineSpan) }) {
                     Text(plan.title, style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary)

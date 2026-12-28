@@ -2,7 +2,6 @@ package com.ferrex.android.ui.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.home.*
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
@@ -53,7 +53,7 @@ internal fun PhoneHomeManagementScreen(
             PhoneViewSwitch("Basic rows", !suggestions) { suggestions = false }
             PhoneViewSwitch("${suggested.size} suggestions", suggestions) { suggestions = true }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        PhonePageColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val shown = if (choosing) if (suggestions) suggested else basic else feature.rows.filterNot { it.preference.hidden }
             items(shown, key = { it.preference.row_key }) { row ->

@@ -112,7 +112,7 @@ private struct ConnectionsVisit: View {
 
     private func results(_ page: MediaConnections.Page) -> some View {
         ScrollViewReader { reader in
-            ScrollView {
+            PageScrollView(reader) {
                 VStack(alignment: .leading, spacing: 24) {
                     origin(page)
                     ForEach(page.groups.indices, id: \.self) { i in

@@ -77,6 +77,7 @@ struct ChannelPicker: View {
                 }
             }
         }
+        .listBackToTop()
         .navigationTitle(heading)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by title")
@@ -211,6 +212,7 @@ private struct EpisodePicker: View {
                 seasonSection(season)
             }
         }
+        .listBackToTop()
         .navigationTitle(row.title)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

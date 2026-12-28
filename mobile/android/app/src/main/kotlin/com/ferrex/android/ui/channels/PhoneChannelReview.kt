@@ -2,7 +2,6 @@ package com.ferrex.android.ui.channels
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.LocalDensity
@@ -13,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.ui.components.FerrexDialogSystemBars
@@ -161,7 +161,7 @@ internal fun UpdatedLineupSheet(choice: UpdatedChannelLineup, dismiss: () -> Uni
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Updated lineup", style = MaterialTheme.typography.titleLarge)
-            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PhonePageColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Text(choice.explanation, style = MaterialTheme.typography.bodyMedium)
                     preview.warnings.distinct().forEach { Text(it, color = ChannelPhoneColors.Accent) }
@@ -204,7 +204,7 @@ internal fun ChannelActionList(list: LazyListState, actions: @Composable () -> U
     BoxWithConstraints(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
         val inline = maxHeight < 420.dp || maxHeight < 330.dp * LocalDensity.current.fontScale
         Column(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = inset, vertical = 16.dp),
+            PhonePageColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = inset, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 content()
                 if (inline) item("actions") { Column { actions() } }

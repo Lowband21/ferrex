@@ -78,6 +78,23 @@ class TvDetailRemoteTest {
         assertTrue("the page is at its top again", visible("Signal Grove"))
     }
 
+    @Test(timeout = 120_000) fun theSidebarReturnsToTheTitleAndHandsTheRemoteBackToPlay() = visit(sample.series(), rows = 2) {
+        val shortcut = "tv-sidebar:back-to-top"
+        assertEquals(null, says(shortcut))
+        assertStarts("About", go(DOWN, DOWN, DOWN, DOWN))
+        settle()
+        assertEquals("Back to top", says(shortcut))
+        assertStarts("Back to library", go(LEFT))
+        assertStarts("Back to top", go(DOWN, DOWN, DOWN, DOWN, DOWN))
+        assertStarts("Resume S2 E3", go(OK))
+        settle()
+        assertEquals(null, says(shortcut))
+        assertTrue(visible("Signal Grove"))
+        assertStarts("Season 2", go(DOWN))
+        assertEquals(0, backs)
+        assertTrue(played.isEmpty())
+    }
+
     /** Moving along the tabs shows each season's episodes; OK on a tab opens that season's controls. */
     @Test(timeout = 120_000) fun seasonTabsShowTheirEpisodesAndHoldTheirControls() = visit(sample.series()) {
         go(DOWN)

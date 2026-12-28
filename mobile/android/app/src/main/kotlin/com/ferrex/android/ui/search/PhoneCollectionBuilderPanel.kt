@@ -2,7 +2,6 @@ package com.ferrex.android.ui.search
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -21,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.components.*
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -73,8 +73,8 @@ internal fun PhoneCollectionBuilderPanel(
     }
     ModernBrowseTypography {
         Box(modifier.fillMaxSize().onSizeChanged { queryViewport = it }) {
-            LazyColumn(
-                state = presentation.listState, modifier = Modifier.fillMaxSize().testTag("phone-collection-builder"),
+            PhonePageColumn(
+                state = presentation.listState, modifier = Modifier.fillMaxSize(), listModifier = Modifier.testTag("phone-collection-builder"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 0.dp else 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -83,7 +83,7 @@ internal fun PhoneCollectionBuilderPanel(
                 }
                 if (state.phase == PhoneSearchPhase.Unavailable || review == null) {
                     item("search:builder-unavailable") { Text("Waiting for library access…") }
-                    return@LazyColumn
+                    return@PhonePageColumn
                 }
                 if (editing && !working && !review.stalled && !presentation.proposalSave.busy) {
                     item("search:builder-idea") {
@@ -140,7 +140,7 @@ internal fun PhoneCollectionBuilderPanel(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (review.stalled || presentation.proposalSave.busy) return@LazyColumn
+                if (review.stalled || presentation.proposalSave.busy) return@PhonePageColumn
                 if (editing && !working) {
                     item("search:builder-examples") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -158,12 +158,12 @@ internal fun PhoneCollectionBuilderPanel(
                             }
                         }
                     }
-                    return@LazyColumn
+                    return@PhonePageColumn
                 }
-                if (working) return@LazyColumn
+                if (working) return@PhonePageColumn
                 if (saving) {
                     discoverySaveMembers(presentation)
-                    return@LazyColumn
+                    return@PhonePageColumn
                 }
                 val outcome = state.outcome as? MediaSearchOutcome.Results
                 outcome?.discoveryCoverage?.let { suppliedCoverage ->

@@ -14,7 +14,7 @@ struct ChannelLibraryArtwork: View {
     @State private var options: [BrowseImageKey]?
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(row.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 if let options, let images = browse?.images, !options.isEmpty {

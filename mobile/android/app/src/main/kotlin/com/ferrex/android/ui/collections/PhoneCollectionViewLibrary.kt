@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -80,7 +81,7 @@ internal fun PhoneCollectionViewLibrary(
                         TextButton(onClick = view.onSavedOrder) { Text("Saved order") }
                 }
             } else {
-                LazyVerticalGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
+                PhonePageGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     item("collection-view-summary", span = { GridItemSpan(maxLineSpan) }) {
                         Column {

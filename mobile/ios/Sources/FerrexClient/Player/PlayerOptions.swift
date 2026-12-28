@@ -69,6 +69,7 @@ struct PlayerOptions: View {
                             controller.jump(to: index, generation: generation)
                         }
                     }
+                    .listBackToTop()
                     .onAppear { proxy.scrollTo(queue.index, anchor: .center) }
                 }
             }

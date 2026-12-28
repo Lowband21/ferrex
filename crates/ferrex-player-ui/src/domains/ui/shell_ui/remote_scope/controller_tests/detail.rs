@@ -244,6 +244,41 @@ async fn back_from_a_trailer_is_on_its_button_again() {
     assert!(!offered(&mut frame));
 }
 
+#[tokio::test]
+async fn back_to_top_returns_the_remote_to_play_without_moving_the_sidebar() {
+    use SpatialDirection as D;
+    let mut frame = series(Size::new(960.0, 540.0), 2.0).await;
+    let arrow = Id::from("tenfoot-header:BackToTop");
+    let search = Id::from("tenfoot-header:Search");
+    let original = frame.measurement().containers;
+    assert!(!original.contains_key(&arrow));
+    for _ in 0..12 {
+        frame.go(D::Down).await;
+    }
+    assert!(frame.scrolled() >= frame.size.height);
+    frame.settle_back_to_top();
+    frame.assert_control_visible(&arrow);
+    assert_eq!(
+        frame.measurement().containers[&search].bounds,
+        original[&search].bounds
+    );
+    frame.controller(SpatialAction::Move(D::Left)).await;
+    for _ in 0..5 {
+        frame.controller(SpatialAction::Move(D::Down)).await;
+    }
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_shell.header_focus,
+        Some(HeaderTarget::BackToTop)
+    );
+    frame.controller(SpatialAction::Activate).await;
+    tenfoot::synchronize(&mut frame.state);
+    frame.layout_tick().await;
+    assert_eq!(frame.resting(), (CouchRow::Bar, 0));
+    assert_eq!(frame.scrolled(), 0.0);
+    assert!(!frame.measurement().containers.contains_key(&arrow));
+    assert_eq!(frame.go(D::Down).await.0, SEASONS);
+}
+
 /// Left from Play lands on Back at the top of the sidebar, and it returns to
 /// the page this one was opened from. A page of its own has no Back.
 #[tokio::test]

@@ -3,7 +3,6 @@ package com.ferrex.android.ui.search
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectableGroup
@@ -32,6 +31,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.components.*
 import com.ferrex.android.ui.home.PhoneViewSwitch
@@ -95,9 +95,9 @@ internal fun PhoneSearchPanel(
     val rendered = presentation.copy(actions = actions)
     ModernBrowseTypography {
         MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(secondary = MaterialTheme.colorScheme.primary)) {
-            LazyColumn(
+            PhonePageColumn(
                 state = presentation.listState,
-                modifier = modifier.fillMaxSize().testTag(FerrexQaTags.Phone.SearchPanel)
+                modifier = modifier.fillMaxSize(), listModifier = Modifier.testTag(FerrexQaTags.Phone.SearchPanel)
                     .onSizeChanged { queryViewport = it },
                 contentPadding = PaddingValues(horizontal = 16.dp,
                     vertical = if (compactEditing) 0.dp else PhoneSearchListVerticalPadding),

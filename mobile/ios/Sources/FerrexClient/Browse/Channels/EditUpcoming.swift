@@ -175,6 +175,7 @@ struct EditUpcoming: View {
             }
             if let inline { inline.listRowInsets(EdgeInsets()) }
         }
+        .listBackToTop()
         .environment(\.editMode, .constant(reviewing ? .inactive : .active))
         .id(reviewing)
     }

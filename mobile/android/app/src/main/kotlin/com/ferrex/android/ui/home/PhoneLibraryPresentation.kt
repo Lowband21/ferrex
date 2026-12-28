@@ -2,6 +2,7 @@
 
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
 import androidx.compose.foundation.Canvas
@@ -213,8 +214,9 @@ internal fun LibraryDestinationContent(
                         FerrexStageDensityFamily.Compact, Modifier.fillMaxSize(), onSyncSelected, onClearSelected,
                         onChangeServer, onResetConnection, onOpenDiagnostics)
                 } else {
-                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.fillMaxSize().testTag(FerrexQaTags.Phone.LibraryGrid),
+                    PhonePageGrid(
+                        showShortcut = seriesMetadataError == null,
+                        columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.fillMaxSize(), gridModifier = Modifier.testTag(FerrexQaTags.Phone.LibraryGrid),
                         contentPadding = PaddingValues(top = if (shellPanels != null) 16.dp else 0.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (shellPanels == null) item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
@@ -332,9 +334,9 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
             Text(if (canScan) "No videos yet. Scan folders in Libraries & scans." else "No videos yet.",
                 color = PhoneMediaColors.Secondary, modifier = Modifier.padding(vertical = 16.dp))
         } else {
-            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            PhonePageGrid(
                 columns = GridCells.Fixed(columns), state = state,
-                modifier = Modifier.fillMaxWidth().weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
+                modifier = Modifier.fillMaxWidth().weight(1f), gridModifier = Modifier.testTag(FerrexQaTags.Phone.LibraryGrid),
                 contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),

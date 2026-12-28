@@ -6,7 +6,7 @@ import SwiftUI
 /// Icons stand in for text, so every control using one carries a label.
 public enum FerrexIcon: String, CaseIterable, Sendable {
     case home, browse, search, collections, image, menu, close, channels, account
-    case back, check, down, wideLayout, posterLayout, sortFilter, status, refresh, more
+    case back, backToTop, check, down, wideLayout, posterLayout, sortFilter, status, refresh, more
     case play, details, forward, clear, watched, inProgress, warning, error, offline, empty, nowPlaying, settings
 
     /// The SF Symbol name.
@@ -22,6 +22,7 @@ public enum FerrexIcon: String, CaseIterable, Sendable {
         case .channels: "play.tv"
         case .account: "person.crop.circle"
         case .back: "chevron.backward"
+        case .backToTop: "arrow.up.to.line"
         case .check: "checkmark"
         case .down: "chevron.down"
         case .wideLayout: "rectangle.grid.1x2"

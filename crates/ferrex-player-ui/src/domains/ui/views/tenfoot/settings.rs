@@ -260,6 +260,16 @@ fn register(state: &mut State, actions: &[Action]) {
         .register(scene, targets);
 }
 
+pub(crate) fn back_to_top(state: &mut State) {
+    let actions = actions(state);
+    register(state, &actions);
+    let page = &mut state.domains.ui.state.tenfoot_shell.settings;
+    page.scroll_y = 0.0;
+    if let Some(first) = actions.first() {
+        page.focus.focus(key(first));
+    }
+}
+
 /// Observe a reflow/return through the existing selected semantic control.
 /// No field-index estimates or separate remembered focus participate.
 pub fn layout_ready(

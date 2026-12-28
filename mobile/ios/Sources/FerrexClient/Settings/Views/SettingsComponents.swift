@@ -182,6 +182,7 @@ extension View {
     func settingsList() -> some View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .listBackToTop()
             .background { SettingsPalette.canvas.ignoresSafeArea() }
     }
 

@@ -40,7 +40,7 @@ struct CollectionBuilder: View {
                      : "This will clear the current picks. Saved collections stay in your library.")
             }
             BrowseRule()
-            ScrollView {
+            PageScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     summary.padding(.top, 18).id("top")
                     if let message = model.message {

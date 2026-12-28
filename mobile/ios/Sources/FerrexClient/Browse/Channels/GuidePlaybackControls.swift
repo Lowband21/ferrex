@@ -323,6 +323,7 @@ private struct UpdatedLineupReview: View {
                 }
                 if let inline { inline.listRowInsets(EdgeInsets()) }
             }
+            .listBackToTop()
             .navigationTitle("Updated lineup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -8,7 +8,7 @@ use crate::{
     },
     domains::ui::{
         shell_ui::tenfoot,
-        views::tenfoot::{access, search, settings},
+        views::tenfoot::{access, search, settings, sidebar_width},
         windows::WindowKind,
     },
     infra::design_tokens::{ScalingContext, SizeProvider},
@@ -56,10 +56,10 @@ fn view(state: &State) -> Element<'_, DomainMessage> {
     }
     let content = if !state.is_authenticated || access::server_editing(state) {
         access::view(state)
-    } else if state.domains.search.state.presentation.is_open() {
+    } else if state.domains.search.state.presentation.is_overlay() {
         super::search(state, search::view(state))
     } else {
-        // Actual nonzero shell header/content layout, not an origin-zero leaf.
+        // Search history is a page too. Measure it with its left sidebar.
         return crate::view::view(
             state,
             state.windows.get(WindowKind::Main).unwrap(),
@@ -660,6 +660,18 @@ impl Frame {
         let regions = self.measurement().regions;
         let region = regions.iter().find(|region| region.id == id);
         region.unwrap().translation.y
+    }
+
+    fn settle_back_to_top(&mut self) {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        // A focus event may already have started the dwell on this frame.
+        for ms in [0, 200, 400] {
+            tenfoot::back_to_top::synchronize(
+                &mut self.state,
+                now + Duration::from_millis(ms),
+            );
+        }
     }
 
     async fn click_input_control(&mut self, id: Id) {
@@ -2045,12 +2057,31 @@ async fn completion_measured_access_and_settings_reveal_scaled_controls_with_wra
     assert_eq!(key.entity, "back");
     let shell = frame.measurement();
     let target = shell.containers.get(&input_focus::reveal_id(&key)).unwrap();
+    let settings = &frame.state.domains.ui.state.tenfoot_shell.settings;
+    let viewport = target
+        .regions
+        .iter()
+        .find(|region| region.id.as_ref() == Some(&settings.scrollable_id))
+        .expect("Back is inside the Settings viewport");
+    let sidebar = sidebar_width(&frame.state);
     assert!(
-        target.regions.iter().any(|region| region.bounds.x > 0.0),
-        "the bar beside the page moves the origin of what scrolls"
+        sidebar > 0.0 && (viewport.bounds.x - sidebar).abs() < 1.0,
+        "Settings starts at the right edge of the sidebar"
     );
+    assert!(settings.scroll_y > 0.0);
     frame.assert_control_visible(&input_focus::reveal_id(&key));
-    assert!(frame.state.domains.ui.state.tenfoot_shell.settings.scroll_y > 0.0);
+    frame.settle_back_to_top();
+    frame.assert_control_visible(&Id::from("tenfoot-header:BackToTop"));
+    let task = tenfoot::update(&mut frame.state, Message::BackToTop).task;
+    frame.drain(task).await;
+    frame.layout_tick().await;
+    let settings = &frame.state.domains.ui.state.tenfoot_shell.settings;
+    assert_eq!(settings.scroll_y, 0.0);
+    let first = settings.focus.focused().unwrap();
+    assert_eq!(first.entity, "scale-smaller");
+    let id = input_focus::reveal_id(first);
+    frame.assert_control_visible(&id);
+
     frame.state.is_authenticated = false;
     frame.state.domains.auth.state.is_authenticated = false;
     frame.state.domains.auth.state.auth_flow = ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin {
@@ -3080,6 +3111,76 @@ async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_ret
 }
 
 #[tokio::test]
+async fn back_to_top_pointer_resets_the_channel_directory_and_its_focus() {
+    use crate::domains::ui::{
+        channels::{
+            self,
+            authoring::personal::{guide::Facts, model::*},
+        },
+        types::ViewState,
+    };
+    let mut state = Box::new(
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
+    );
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Channels;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    drop(channels::personal_root::synchronize(&mut state));
+    let channels = &mut state.domains.ui.state.channels;
+    channels.personal_io = None;
+    channels.personal_runtime = None;
+    let p = &mut channels.personal;
+    p.reads = Default::default();
+    p.capability_checked = true;
+    p.presentation.route = Route::Directory;
+    for n in 0..36 {
+        let id = uuid::Uuid::new_v4();
+        p.channels.push(ChannelRow {
+            id,
+            title: format!("Channel {n}"),
+            personal: false,
+            archived: false,
+        });
+        p.guide.facts.insert(id, Facts::new(1, 2));
+    }
+    let mut frame = Frame::new(state).await;
+    frame.layout_tick().await;
+    let directory = "tenfoot-channels-directory";
+    let first = frame
+        .measurement()
+        .nodes
+        .into_iter()
+        .find(|node| {
+            node.regions
+                .iter()
+                .any(|r| r.id == Some(Id::from(directory)))
+        })
+        .unwrap()
+        .id;
+    for _ in 0..12 {
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .await;
+    }
+    assert!(frame.scrolled_in(directory) >= frame.size.height);
+    frame.settle_back_to_top();
+    let arrow = Id::from("tenfoot-header:BackToTop");
+    let center = frame.measurement().containers[&arrow].bounds.center();
+    for event in iced_test::simulator::click() {
+        frame
+            .raw_input(event, mouse::Cursor::Available(center))
+            .await;
+    }
+    frame.layout_tick().await;
+    tenfoot::synchronize(&mut frame.state);
+    assert_eq!(frame.scrolled_in(directory), 0.0);
+    frame.assert_focused(first);
+    assert!(!frame.measurement().containers.contains_key(&arrow));
+}
+
+#[tokio::test]
 async fn channels_guide_remote_find_and_archive_have_their_own_back_target() {
     use crate::domains::ui::{
         channels::{
@@ -3728,12 +3829,8 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
     assert!(p.playback_pending.is_none() && p.writes.is_empty());
 }
 
-#[tokio::test]
-async fn home_controller_return_reveals_first_row_heading_and_artwork_context()
-{
-    use crate::domains::ui::{
-        home_rows::runtime::layout as home_layout, views::tenfoot::home,
-    };
+async fn home_with_shelves() -> Frame {
+    use crate::domains::ui::home_rows::runtime::layout as home_layout;
     use ferrex_core::api::types::home::HomeRowKind;
     let mut state = home_layout::tests::fixture().await;
     home_layout::tests::mutate_projection(&mut state, |wire| {
@@ -3756,7 +3853,46 @@ async fn home_controller_return_reveals_first_row_heading_and_artwork_context()
             })
             .collect();
     });
-    let mut frame = Frame::new(Box::new(state)).await;
+    Frame::new(Box::new(state)).await
+}
+
+#[tokio::test]
+async fn back_to_top_restores_the_first_home_shelf() {
+    use crate::domains::ui::views::tenfoot::home;
+    let mut frame = home_with_shelves().await;
+    for _ in 0..3 {
+        frame.layout_tick().await;
+    }
+    let first = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_home
+        .focus_id
+        .clone()
+        .unwrap();
+    let down = SpatialAction::Move(SpatialDirection::Down);
+    for _ in 0..6 {
+        frame.controller(down).await;
+        frame.layout_tick().await;
+    }
+    frame.settle_back_to_top();
+    frame.assert_control_visible(&Id::from("tenfoot-header:BackToTop"));
+    let task = tenfoot::update(&mut frame.state, Message::BackToTop).task;
+    frame.drain(task).await;
+    frame.layout_tick().await;
+    let page = &frame.state.domains.ui.state.tenfoot_home;
+    assert_eq!(page.scroll_y, 0.0);
+    assert_eq!(page.focus_id.as_ref(), Some(&first));
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&first)));
+}
+
+#[tokio::test]
+async fn home_controller_return_reveals_first_row_heading_and_artwork_context()
+{
+    use crate::domains::ui::views::tenfoot::home;
+    let mut frame = home_with_shelves().await;
     for (size, scale) in [
         (Size::new(1920.0, 1200.0), 1.0),
         (Size::new(3840.0, 2160.0), 1.2),

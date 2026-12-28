@@ -235,7 +235,15 @@ pub fn subscription_with_keyboard(
 
     // Frame-synchronized ticking for any per-frame motion/animation. We only
     // subscribe once, then dispatch work via `UiMessage::FrameTick`.
-    if state.domains.ui.state.motion_controller.is_active() {
+    if state.domains.ui.state.motion_controller.is_active()
+        || state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .back_to_top
+            .needs_frame()
+    {
         needs_frame_tick = true;
     }
 

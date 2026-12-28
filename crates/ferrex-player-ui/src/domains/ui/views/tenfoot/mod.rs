@@ -102,8 +102,8 @@ pub(crate) fn sidebar_width(state: &State) -> f32 {
 
 pub(crate) fn sidebar_item_height(state: &State) -> f32 {
     use crate::domains::ui::shell_ui::tenfoot::HEADER_TARGETS;
-    // Keep space for the title/collection shortcut below Account, even
-    // on pages without it. The destinations stay at the same positions.
+    // The fixed slots include Back to top. Reserve the title/collection
+    // shortcut below Account even on pages without it.
     let controls = HEADER_TARGETS.len() + 1;
     state
         .domains

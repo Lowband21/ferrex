@@ -112,7 +112,7 @@ struct DetailScreen: View {
         return GeometryReader { frame in
             let viewport = frame.size
             ScrollViewReader { proxy in
-                ScrollView {
+                PageScrollView(proxy) {
                     VStack(alignment: .leading, spacing: 0) {
                         if content.hero.backdrop != nil {
                             DetailHeroView(hero: content.hero, title: content.title, images: images,

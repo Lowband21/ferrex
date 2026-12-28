@@ -325,7 +325,7 @@ fn connection_button<'a>(
 
 pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
-        HeaderTarget, Message, header_targets, page_back,
+        HeaderTarget, Message, header_slots, page_back,
     };
     let width = super::tenfoot::sidebar_width(state);
     let height = super::tenfoot::sidebar_item_height(state);
@@ -337,9 +337,12 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         // Back's place; the destinations keep theirs on every page.
         controls = controls.push(Space::new().height(height));
     }
-    for target in header_targets(state) {
-        if target == HeaderTarget::Search {
-            controls = controls.push(Space::new().height(height * 0.23));
+    let shortcut = &state.domains.ui.state.tenfoot_shell.back_to_top;
+    let icon_size = (height * 0.45).min(width * 0.45);
+    for target in header_slots(state) {
+        if target == HeaderTarget::BackToTop && shortcut.opacity == 0.0 {
+            controls = controls.push(Space::new().height(height));
+            continue;
         }
         let icon = match target {
             HeaderTarget::Back => Icon::ArrowLeft,
@@ -348,11 +351,26 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
             HeaderTarget::Browse => Icon::LibraryBig,
             HeaderTarget::Collections => Icon::Layers,
             HeaderTarget::Channels => Icon::MonitorPlay,
+            HeaderTarget::BackToTop => Icon::ArrowUpToLine,
             HeaderTarget::Search => Icon::Search,
             HeaderTarget::NowPlaying => Icon::Cast,
             HeaderTarget::Account => Icon::User,
             HeaderTarget::WatchRecovery => Icon::RotateCcw,
         };
+        let mut glyph = icon_text_with_size(icon, icon_size);
+        if target == HeaderTarget::BackToTop {
+            glyph = glyph.color(
+                theme::MediaServerTheme::TEXT_PRIMARY
+                    .scale_alpha(shortcut.opacity),
+            );
+            if !shortcut.available() {
+                // No button, tooltip or remote stop during fade-out.
+                controls = controls.push(
+                    container(glyph).center_x(Length::Fill).center_y(height),
+                );
+                continue;
+            }
+        }
         let selected = if (search_overlay
             || matches!(state.domains.ui.state.view, ViewState::Search(_)))
             && state.domains.ui.state.search_sessions.workspace.builder()
@@ -385,12 +403,9 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         let focused =
             state.domains.ui.state.tenfoot_shell.header_focus == Some(target);
         let button = button(
-            container(icon_text_with_size(
-                icon,
-                (height * 0.45).min(width * 0.45),
-            ))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+            container(glyph)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
         )
         .on_press_maybe(
             (!search_overlay).then(|| Message::ActivateHeader(target).into()),

@@ -93,6 +93,7 @@ private struct CollectionList: View {
                         .listRowBackground(ShellPalette.bar)
                     }
                 }
+                .listBackToTop()
             case .members(let header, let rows):
                 List {
                     Section {
@@ -143,6 +144,7 @@ private struct CollectionList: View {
                     .labelStyle(MemberLabelStyle())
                     .listRowBackground(ShellPalette.bar)
                 }
+                .listBackToTop()
             case .missing:
                 ContentUnavailableView("Collection unavailable", systemImage: "square.stack")
             case .failed:

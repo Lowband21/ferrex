@@ -303,7 +303,7 @@ struct LibraryGrid: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            PageScrollView(proxy) {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                     ForEach(cards) { card in
                         cell(card).id(card.key)
@@ -417,6 +417,7 @@ struct LibraryChooserSheet: View {
                 }
             }
             .listStyle(.plain)
+            .listBackToTop()
             .scrollContentBackground(.hidden)
             .background(BrowsePalette.canvas)
             .navigationTitle("Choose library")

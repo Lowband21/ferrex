@@ -1,4 +1,6 @@
 //! Couch shell presentation and explicit same-app Desktop editor journeys.
+pub(super) mod back_to_top;
+
 use super::{Destination, UiShellMessage};
 use crate::{
     common::{
@@ -63,6 +65,7 @@ pub enum HeaderTarget {
     Browse,
     Collections,
     Channels,
+    BackToTop,
     Search,
     NowPlaying,
     Account,
@@ -78,6 +81,7 @@ impl HeaderTarget {
             Self::Browse => "Browse",
             Self::Collections => "Collections",
             Self::Channels => "Channels",
+            Self::BackToTop => "Back to top",
             Self::Search => "Search",
             Self::NowPlaying => "Devices",
             Self::Account => "Account",
@@ -100,6 +104,7 @@ impl HeaderTarget {
             Self::Channels => {
                 UiShellMessage::SelectDestination(Destination::Channels)
             }
+            Self::BackToTop => UiShellMessage::TenFoot(Message::BackToTop),
             Self::Search => UiShellMessage::OpenSearchOverlay,
             Self::NowPlaying => {
                 UiShellMessage::TenFoot(Message::OpenRemoteController)
@@ -112,11 +117,12 @@ impl HeaderTarget {
     }
 }
 
-pub const HEADER_TARGETS: [HeaderTarget; 7] = [
+pub const HEADER_TARGETS: [HeaderTarget; 8] = [
     HeaderTarget::Home,
     HeaderTarget::Browse,
     HeaderTarget::Collections,
     HeaderTarget::Channels,
+    HeaderTarget::BackToTop,
     HeaderTarget::Search,
     HeaderTarget::NowPlaying,
     HeaderTarget::Account,
@@ -132,8 +138,10 @@ pub(crate) fn page_back(state: &State) -> Option<String> {
     .then(|| super::navigation::back_label(state))
 }
 
-/// Back (when available), destinations and the current page's shortcut.
-pub(crate) fn header_targets(state: &State) -> Vec<HeaderTarget> {
+/// Keep each destination in place while the page shortcut fades.
+pub(crate) fn header_slots(
+    state: &State,
+) -> impl Iterator<Item = HeaderTarget> {
     page_back(state)
         .map(|_| HeaderTarget::Back)
         .into_iter()
@@ -142,12 +150,21 @@ pub(crate) fn header_targets(state: &State) -> Vec<HeaderTarget> {
             super::super::connections::source(state)
                 .map(|_| HeaderTarget::Connections),
         )
+}
+
+pub(crate) fn header_targets(state: &State) -> Vec<HeaderTarget> {
+    header_slots(state)
+        .filter(|target| {
+            *target != HeaderTarget::BackToTop
+                || state.domains.ui.state.tenfoot_shell.back_to_top.available()
+        })
         .collect()
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenRemoteController,
+    BackToTop,
     Input(SpatialAction),
     RetryBulkWatch,
     OpenConnections,
@@ -249,8 +266,16 @@ pub enum Message {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePoint {
     pub focus: Option<Id>,
+    pub page: Option<RemotePage>,
     pub offsets:
         std::collections::HashMap<Id, iced::widget::scrollable::AbsoluteOffset>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemotePage {
+    pub id: Id,
+    pub height: f32,
+    pub first: Option<Id>,
 }
 
 #[derive(Debug, Default)]
@@ -260,6 +285,7 @@ pub struct ShellState {
     controller_signature: Option<String>,
     pub header_focus: Option<HeaderTarget>,
     pub remembered_header: Option<HeaderTarget>,
+    pub(crate) back_to_top: back_to_top::Shortcut,
     editor: Option<EditorReturn>,
     pub notice: Option<String>,
     pub access: tenfoot::access::StateData,
@@ -1314,6 +1340,10 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 crate::remote::controller::open_from_header(state),
             );
         }
+        Message::BackToTop
+        | Message::ActivateHeader(HeaderTarget::BackToTop) => {
+            return DomainUpdateResult::task(back_to_top::activate(state));
+        }
         Message::ActivateHeader(target) => {
             state.domains.ui.state.tenfoot_shell.browse_library_picker = false;
             if !matches!(target, HeaderTarget::Back | HeaderTarget::Connections)
@@ -1787,6 +1817,7 @@ pub fn synchronize(state: &mut State) {
         shell.remote_order.clear();
         shell.remote_authority = current;
     }
+    back_to_top::synchronize(state, std::time::Instant::now());
     if !state.is_authenticated {
         state.domains.ui.state.tenfoot_shell.editor = None;
         state.domains.ui.state.tenfoot_shell.header_focus = None;

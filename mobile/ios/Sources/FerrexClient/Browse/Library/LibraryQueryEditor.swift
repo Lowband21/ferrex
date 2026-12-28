@@ -52,6 +52,7 @@ struct LibraryQueryEditor: View {
                 }
             }
             .listStyle(.plain)
+            .listBackToTop()
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background(BrowsePalette.canvas)

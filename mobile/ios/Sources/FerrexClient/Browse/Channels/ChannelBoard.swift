@@ -64,7 +64,7 @@ struct ChannelBoard: View {
     private var active: Bool { directory.mode?.active == card.id }
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 header
                 if let message { Text(message).foregroundStyle(GuideInk.quiet) }

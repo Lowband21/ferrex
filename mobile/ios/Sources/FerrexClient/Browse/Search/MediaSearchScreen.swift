@@ -106,7 +106,7 @@ struct MediaSearchResults: View {
     var body: some View {
         let state = model.state
         ScrollViewReader { proxy in
-            ScrollView {
+            PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     status(state)
                     notices(state)

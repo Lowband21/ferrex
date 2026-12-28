@@ -24,6 +24,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.components.PhoneBackToTop
+import com.ferrex.android.ui.components.depths
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
@@ -394,19 +396,22 @@ private fun ConnectionResults(
                         navigationPane()
                     }
                     Column(Modifier.weight(1f).verticalScroll(scroll)
+                        .padding(bottom = if (tv) 0.dp else 72.dp)
                         .padding(horizontal = if (wide) 22.dp else 12.dp, vertical = if (wide) pageInset else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp)) { results() }
                 }
             } else {
                 // Keep the scroll layer inside the page gutters. On older Android
                 // renderers an edge-to-edge layer can clip the trailing actions.
-                Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(scroll),
+                Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(scroll)
+                    .padding(bottom = if (tv) 0.dp else 72.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) { navigationPane() }
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) { results() }
                 }
             }
         }
+        if (!tv && turned == null) PhoneBackToTop(scroll, scroll::depths) { scroll.animateScrollTo(0) }
     }
 }
 

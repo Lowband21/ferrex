@@ -95,6 +95,37 @@ async fn the_remote_reaches_every_search_and_what_deletes_it() {
     }
 }
 
+#[tokio::test]
+async fn back_to_top_returns_to_the_first_search_on_the_current_page() {
+    use SpatialDirection as D;
+    let searches = (1..=2 * PAGE_SIZE as u128)
+        .map(Uuid::from_u128)
+        .collect::<Vec<_>>();
+    let mut state = remembered(&searches).await;
+    // The focus request goes through the root reducer. Keep its initial
+    // disk read pending so it cannot overwrite this fixture's history.
+    drop(search_sessions::initialize(&mut state));
+    drop(search_sessions::update(&mut state, Session::History));
+    let mut frame = on_screen(state, Size::new(1280.0, 720.0), 1.5).await;
+    drop(search_sessions::update(&mut frame.state, Session::Page(1)));
+    let id = Focus::Back.id();
+    frame.operate(Box::new(SetFocus { id }));
+    let page = &searches[PAGE_SIZE..];
+    for id in page {
+        frame.leads(D::Down, Focus::Open(*id).id()).await;
+    }
+    assert!(frame.scrolled_in("history-scroll") >= frame.size.height);
+    frame.settle_back_to_top();
+    frame.assert_control_visible(&Id::from("tenfoot-header:BackToTop"));
+    let task = tenfoot::update(&mut frame.state, Message::BackToTop).task;
+    frame.drain(task).await;
+    frame.layout_tick().await;
+    assert_eq!(frame.state.domains.ui.state.search_sessions.page(), 1);
+    assert_eq!(frame.scrolled_in("history-scroll"), 0.0);
+    frame.assert_focused(Focus::Open(page[0]).id());
+    frame.leads(D::Down, Focus::Open(page[1]).id()).await;
+}
+
 /// The field is so wide that its middle is nearer to the "Delete" of the
 /// newest search than to the commands right below it.
 #[tokio::test]

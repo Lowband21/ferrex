@@ -2,7 +2,6 @@ package com.ferrex.android.ui.channels
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -16,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -77,7 +77,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
             val expanded = maxWidth >= 760.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
             // Keep the rest of this turn ahead of every forecast, even on wide screens.
             val next = board.future.firstOrNull()?.takeIf { expanded && remainder.isEmpty() }
-            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp),
+            PhonePageColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 item("heading") {
                     Column {

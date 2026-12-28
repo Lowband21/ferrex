@@ -1187,6 +1187,16 @@ fn shelf_offset(
     )
 }
 
+pub(crate) fn back_to_top(state: &mut State) -> Task<DomainMessage> {
+    home_rows::runtime::channels::cancel_return_focus(state);
+    let start = reveal_page_start(state).unwrap_or_else(Task::none);
+    let focus = layout_resolved_focus(state, None)
+        .map_or_else(Task::none, |first| {
+            set_layout_focus(state, first).map(DomainMessage::Ui)
+        });
+    Task::batch([start, focus])
+}
+
 pub(crate) fn reveal_page_start(
     state: &mut State,
 ) -> Option<Task<DomainMessage>> {

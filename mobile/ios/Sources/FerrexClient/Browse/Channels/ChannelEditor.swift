@@ -72,6 +72,7 @@ struct ChannelEditor: View {
                     Button("Discard draft", role: .destructive) { discard = true }
                 }
             }
+            .listBackToTop()
             .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden).background(ShellPalette.canvas)
             .environment(\.editMode, $changingOrder)
@@ -451,6 +452,7 @@ struct ChannelEditor: View {
             }
             if let inline { inline.listRowInsets(EdgeInsets()) }
         }
+        .listBackToTop()
         .scrollContentBackground(.hidden).background(ShellPalette.canvas)
         .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy || model.uncertain)
@@ -564,6 +566,9 @@ private struct ChannelCollectionPicker: View {
                     }.frame(minHeight: 44)
                 }
             }
-        }.searchable(text: $search, prompt: "Find a collection").navigationTitle("Choose collection")
+        }
+        .listBackToTop()
+        .searchable(text: $search, prompt: "Find a collection")
+        .navigationTitle("Choose collection")
     }
 }

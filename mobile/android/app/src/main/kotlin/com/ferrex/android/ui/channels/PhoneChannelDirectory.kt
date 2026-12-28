@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.ui.artwork.EntityArtwork
@@ -66,7 +67,8 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
         scope.launch { list.scrollToItem(0) }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyVerticalGrid(columns = GridCells.Adaptive((360 * fontScale).dp), modifier = Modifier.widthIn(max = 1220.dp).fillMaxSize(), state = list,
+        PhonePageGrid(columns = GridCells.Adaptive((360 * fontScale).dp), modifier = Modifier.widthIn(max = 1220.dp).fillMaxSize(), state = list,
+            bottomInset = if (canCreate && !empty) 72.dp else 0.dp,
             contentPadding = PaddingValues(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 112.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item("heading", span = { GridItemSpan(maxLineSpan) }) {

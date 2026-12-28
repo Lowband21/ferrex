@@ -517,7 +517,8 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
     }
     Row(Modifier.fillMaxSize().padding(contentPadding).padding(24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         if (title?.coverPath != null) CatalogCover(libraries.browser, screen.visit, title, Modifier.width(180.dp).aspectRatio(2f / 3f))
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        val scroll = rememberScrollState()
+        Column(Modifier.weight(1f).tvPageTop(scroll).verticalScroll(scroll)) {
             TvCompactActionPanel(
                 actions = actions, focusRestorer = focus, autoFocus = screen.playback == null && detail != null,
                 title = title?.title ?: "Loading video…",
@@ -890,6 +891,10 @@ private fun <T> TvLibraryCells(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(windowHeight)
+                    .tvPageTop(gridState) {
+                        focusRestorer.cancelPendingFocusForNavigation()
+                        focusedIndex = null
+                    }
                     .tvCompactFocusViewport()
                     .onPreviewKeyEvent { event ->
                         val topRow = (focusedIndex ?: -1) in 0 until columns

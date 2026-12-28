@@ -2107,6 +2107,29 @@ mod scene_tests {
     }
 
     #[tokio::test]
+    async fn back_to_top_replaces_the_retained_grid_anchor_and_focus() {
+        let (mut state, id) = fixture().await;
+        let surface = SurfaceId::Library(id);
+        install_scoped(&mut state, id, (0..64).map(|n| movie(id, n)).collect());
+        resize(&mut state, 1280.0, 720.0, 1.0);
+        let first = scene(&state)
+            .targets
+            .into_iter()
+            .find(|t| t.item.is_some())
+            .unwrap();
+        let page =
+            library_surface::retained_mut(&mut state).surface_mut(surface);
+        page.scroll_y = 1420.0;
+        page.anchor = Some(ItemKey("old".into()));
+        drop(nav::back_to_top(&mut state));
+        let page = &library_surface::retained(&state).surfaces[&surface];
+        assert_eq!(page.scroll_y, 0.0);
+        assert_eq!(page.focused, first.item);
+        assert_eq!(page.anchor, first.item);
+        assert!(nav::focused(&state, &first.node.id));
+    }
+
+    #[tokio::test]
     async fn browse_dpad_keeps_whole_rows_and_returns_to_the_grid_start() {
         use crate::common::focus::SpatialDirection;
 

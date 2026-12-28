@@ -98,9 +98,10 @@ internal fun TvCollectionBuilder(p: PhoneSearchPresentation, focus: TvFocusResto
         Row(Modifier.fillMaxSize().padding(horizontal = TvCompactGeometry.pageSideInset,
             vertical = TvCompactGeometry.pageVerticalInset), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             key(step) {
-                Column(Modifier.weight(0.43f).fillMaxHeight()
+                val scroll = rememberScrollState()
+                Column(Modifier.weight(0.43f).fillMaxHeight().tvPageTop(scroll)
                     .onFocusChanged { if (it.hasFocus) focus.record("controls", step.name) }.focusGroup()
-                    .verticalScroll(rememberScrollState()).padding(8.dp),
+                    .verticalScroll(scroll).padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     BuilderControls(p, step, main)
                     TvCompactButton("Back to collections", onBack, Modifier.fillMaxWidth(),
@@ -118,7 +119,7 @@ internal fun TvCollectionBuilder(p: PhoneSearchPresentation, focus: TvFocusResto
                         if (step == Step.Name) "${review.reviewedIds.size} in collection  ·  ${record.savePinned.size} pinned"
                         else "${review.reviewedIds.size} in draft  ·  ${record.kept.size} locked",
                         TvCompactTextRole.Section, maxLines = 1)
-                    LazyColumn(Modifier.fillMaxSize().tvCompactFocusViewport(), state = p.listState,
+                    LazyColumn(Modifier.fillMaxSize().tvPageTop(p.listState).tvCompactFocusViewport(), state = p.listState,
                         verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp)) {
                         items(rows, key = { it.key }) { entry ->
                             val restore = entry.key == target
@@ -337,7 +338,8 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
 @Composable
 private fun BuilderGuide(p: PhoneSearchPresentation, step: Step) {
     val review = p.state.review
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(6.dp),
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxSize().tvPageTop(scroll).verticalScroll(scroll).padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (step == Step.Idea) {
             TvCompactText("Try an idea", TvCompactTextRole.Section)
