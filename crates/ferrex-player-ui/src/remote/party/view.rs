@@ -1004,26 +1004,17 @@ pub(in crate::remote) fn indicator<'a>(
     let p = &state.domains.player.state;
     if v.channel_viewers > 0 && p.controls && !active(state) {
         let sizes = surface::panel_sizes(state);
-        // As large as the party's own line, but bare. In a window the same
-        // place would put these words on top of the film's title. They stand
-        // below it, and below the note about the film when there is one.
-        let (size, top) = if state.interface_mode.is_tenfoot() {
-            (sizes.font.subtitle, sizes.spacing.md)
+        // As large as the party's own line, but bare.
+        let size = if state.interface_mode.is_tenfoot() {
+            sizes.font.subtitle
         } else {
-            let note = p.film_note().map_or(0., |_| 20.);
-            (sizes.scale(14.), sizes.scale(56. + note))
+            sizes.scale(14.)
         };
         let words = text(format!(
             "You’re hosting  ·  {} watching",
             v.channel_viewers + 1
         ));
-        return widget::stack![
-            content,
-            container(words.size(size).font(semibold()))
-                .center_x(Length::Fill)
-                .padding(iced::Padding::ZERO.top(top))
-        ]
-        .into();
+        return with_line(state, content, words.size(size).font(semibold()));
     }
     let Some(room) = current(state) else {
         return content;
@@ -1066,11 +1057,36 @@ pub(in crate::remote) fn indicator<'a>(
             .on_press(msg(Input::Open))
             .into()
     };
+    with_line(state, content, badge)
+}
+
+/// Puts a line over the player. In a window the title of the film is at the
+/// top, with the note about the film below it when there is one, so the line
+/// comes after both. It stays there while the controls are hidden, so that it
+/// does not jump. A short notice about the tracks shows in the same place for
+/// a few seconds, and the line waits until it is gone.
+fn with_line<'a>(
+    state: &State,
+    content: Element<'a, DomainMessage>,
+    line: impl Into<Element<'a, DomainMessage>>,
+) -> Element<'a, DomainMessage> {
+    let p = &state.domains.player.state;
+    let sizes = surface::panel_sizes(state);
+    let top = if state.interface_mode.is_tenfoot() {
+        sizes.spacing.md
+    } else {
+        // An open menu keeps such a notice out of sight.
+        let menu = p.menu_is_open() && !p.show_quality_scale;
+        if p.track_notification.is_some() && !menu {
+            // Still a stack, so that the player keeps its place in it.
+            return widget::stack![content].into();
+        }
+        sizes.scale(56. + p.film_note().map_or(0., |_| 20.))
+    };
+    let place = iced::Padding::from([0., sizes.spacing.sm]).top(top);
     widget::stack![
         content,
-        container(badge)
-            .center_x(Length::Fill)
-            .padding([sizes.spacing.md, sizes.spacing.sm])
+        container(line).center_x(Length::Fill).padding(place)
     ]
     .into()
 }
