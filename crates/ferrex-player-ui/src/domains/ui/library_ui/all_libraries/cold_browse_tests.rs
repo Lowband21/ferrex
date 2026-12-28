@@ -603,6 +603,7 @@ impl HttpFixture {
                             .collect::<Vec<_>>();
                         let observation = BrowseCollectionObservation { query_hash: ferrex_core::application::lab_selection::canonical_hash(&query).unwrap(), ordered_membership_hash: ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(), member_count: items.len(), authority: ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority { server_id: grant.server_id, policy_revision: grant.policy_revision, corpus_revision: grant.corpus_revision } };
                         let index = AllLibraryIndicesResponse {
+                            sort_groups: vec![],
                             schema_version: 1,
                             request_id: req.request_id,
                             stamp,

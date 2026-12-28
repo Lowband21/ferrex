@@ -309,6 +309,7 @@ fn combined_browse_catalogue_scale_profile() {
             },
         };
         let response = AllLibraryIndicesResponse {
+            sort_groups: vec![],
             schema_version: 1,
             request_id: request,
             stamp: AllLibraryIndexStamp {

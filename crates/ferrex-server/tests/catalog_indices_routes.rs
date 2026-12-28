@@ -95,6 +95,14 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
     assert!(initial.complete);
     assert_eq!(initial.items.len(), 3210);
+    // Only "Catalogue …" is visible, never the hidden title's initial.
+    assert_eq!(
+        initial.valid_sort_groups(),
+        &[CatalogSortGroup {
+            start: 0,
+            label: "C".into()
+        }]
+    );
     assert_eq!(initial.movies.len(), 2796);
     assert_eq!(initial.series.len(), 414);
     assert_eq!(initial.counts.movies.total, 2796);
@@ -136,6 +144,38 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             q["filters"]["order"] = json!(order);
             let result = browse(&pool, &server, &auth, &q).await;
             assert_eq!(result.items.len(), 3210);
+            let runs = result.valid_sort_groups();
+            assert!(!runs.is_empty(), "{sort:?} {order}");
+            let ascending = order == "ascending";
+            use ferrex_core::query::types::SortBy;
+            match sort {
+                SortBy::ContentRating | SortBy::Resolution => {
+                    let labels = match sort {
+                        SortBy::ContentRating => ["PG", "R"],
+                        _ => ["1080p+", "2160p+"],
+                    };
+                    assert_eq!(runs.len(), 2);
+                    assert_eq!(runs[0].label, labels[usize::from(!ascending)]);
+                    assert_eq!(runs[1].start, 1605);
+                    assert_eq!(runs[1].label, labels[usize::from(ascending)]);
+                }
+                SortBy::LastWatched => assert_eq!(runs[0].label, "Never"),
+                SortBy::ReleaseDate => {
+                    assert_eq!(runs.len(), 20);
+                    assert_eq!(
+                        runs[0].label,
+                        if ascending { "2000" } else { "2019" }
+                    );
+                }
+                SortBy::Runtime => {
+                    let series = runs.last().unwrap();
+                    assert_eq!(
+                        (series.start, series.label.as_str()),
+                        (2796, "Unknown")
+                    );
+                }
+                _ => {}
+            }
             let input =
                 json!({"kind":"expression","query":result.normalized_query});
             let p = server
@@ -151,7 +191,6 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
                 p.observation.ordered_membership_hash,
                 result.observation.unwrap().ordered_membership_hash
             );
-            use ferrex_core::query::types::SortBy;
             let first = match (sort, order) {
                 (
                     SortBy::Title

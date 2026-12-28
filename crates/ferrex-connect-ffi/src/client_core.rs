@@ -23,7 +23,8 @@ use ferrex_client_core::{
         CatalogIndexQuery, CatalogIndexRequest as Request,
         CatalogIndexRequestError, CatalogIndexScope, CatalogIndexStamp,
         CatalogIndexSummary, CatalogIndexWindow, CatalogMediaKind,
-        CatalogRange, CatalogSort, CatalogSortOrder, CatalogWatchStatus,
+        CatalogRange, CatalogSort, CatalogSortGroup, CatalogSortOrder,
+        CatalogWatchStatus,
     },
     home::{
         Home, HomeArtworkCategory, HomeCapabilities, HomeCatalogStatus,
@@ -152,6 +153,13 @@ pub fn decode_catalog_index_capabilities(
     body: Vec<u8>,
 ) -> Result<CatalogIndexCapabilities, ResponseError> {
     CatalogIndexCapabilities::decode(status, retry_after.as_deref(), &body)
+}
+
+/// One group in a prepared order, identified by its first member.
+#[uniffi::remote(Record)]
+pub struct CatalogSortGroup {
+    pub start: u32,
+    pub label: String,
 }
 
 /// One key of the index; join it to a card from the FlatBuffers cache.
@@ -305,7 +313,12 @@ impl CatalogIndexHandle {
         .map(Self)
     }
 
-    /// Everything about the index except its items.
+    /// Read once with the order. Older servers have no boundaries.
+    pub fn sort_groups(&self) -> Vec<CatalogSortGroup> {
+        self.0.sort_groups().to_vec()
+    }
+
+    /// Identity, stamp and totals for this order.
     pub fn summary(&self) -> CatalogIndexSummary {
         self.0.summary()
     }

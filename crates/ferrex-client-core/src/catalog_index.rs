@@ -11,6 +11,7 @@ use crate::{
     collections::browse::CollectionBrowseCapture,
     response::{self, ResponseError},
 };
+pub use ferrex_api_types::api::types::catalog_indices::CatalogSortGroup;
 use ferrex_api_types::{
     api::{
         routes::v1,
@@ -947,6 +948,7 @@ fn id(text: &str) -> Result<Uuid, CatalogIndexRequestError> {
 pub struct CatalogIndex {
     summary: CatalogIndexSummary,
     keys: Vec<Key>,
+    sort_groups: Vec<CatalogSortGroup>,
     capture: Option<Box<CollectionBrowseCapture>>,
 }
 
@@ -1107,6 +1109,11 @@ impl CatalogIndex {
                 series: count(&response.counts.series),
             },
             keys,
+            sort_groups: if response.valid_sort_groups().is_empty() {
+                Vec::new()
+            } else {
+                response.sort_groups
+            },
             capture: None,
         })
     }
@@ -1116,7 +1123,12 @@ impl CatalogIndex {
         self.capture.as_deref().cloned()
     }
 
-    /// Everything about the index except its items.
+    /// Boundaries for the admitted order, independent of card cache coverage.
+    pub fn sort_groups(&self) -> &[CatalogSortGroup] {
+        &self.sort_groups
+    }
+
+    /// Identity, stamp and totals for this order.
     pub fn summary(&self) -> CatalogIndexSummary {
         self.summary.clone()
     }
@@ -1177,6 +1189,7 @@ mod tests {
             matched: n,
         };
         AllLibraryIndicesResponse {
+            sort_groups: vec![],
             schema_version: ALL_LIBRARY_INDEX_VERSION,
             request_id: Uuid::from_u128(0xBEEF),
             stamp: AllLibraryIndexStamp {
@@ -1206,6 +1219,32 @@ mod tests {
 
     fn decode(response: &AllLibraryIndicesResponse) -> CatalogIndex {
         CatalogIndex::decode(200, None, &body(response)).unwrap()
+    }
+
+    #[test]
+    fn group_hints_cannot_shift_or_replace_index_members() {
+        let mut answer = index(3, 0);
+        let original = decode(&answer).window(0, 3);
+        assert!(decode(&answer).sort_groups().is_empty());
+        let group = |start, label: &str| CatalogSortGroup {
+            start,
+            label: label.into(),
+        };
+        answer.sort_groups = vec![group(0, "B"), group(2, "A")];
+        assert_eq!(decode(&answer).sort_groups(), answer.sort_groups);
+        for groups in [
+            vec![group(1, "B")],
+            vec![group(0, "B"), group(0, "A")],
+            vec![group(0, "B"), group(3, "A")],
+            vec![group(0, "A"), group(2, "B"), group(1, "C")],
+            vec![group(0, "\n")],
+            vec![group(0, &"a".repeat(33))],
+        ] {
+            answer.sort_groups = groups;
+            let admitted = decode(&answer);
+            assert!(admitted.sort_groups().is_empty());
+            assert_eq!(admitted.window(0, 3), original);
+        }
     }
 
     /// `catalog::capabilities()` (ferrex-core indices/catalog.rs) as the
@@ -1568,6 +1607,7 @@ mod tests {
                 member_count: items.len(),
             });
         AllLibraryIndicesResponse {
+            sort_groups: vec![],
             schema_version: ALL_LIBRARY_INDEX_VERSION,
             request_id: request.wire.request_id,
             stamp,

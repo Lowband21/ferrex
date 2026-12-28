@@ -1,4 +1,6 @@
 //! Connection-owned scalar index execution shared by All Browse and Save.
+mod sort_groups;
+
 use crate::{
     api::types::{
         FilterIndicesRequest, catalog_indices::*, collection_authoring::*,
@@ -228,10 +230,24 @@ fn watches(query: &CollectionBrowseQuery) -> bool {
         || query.sort.secondary == Some(SortBy::LastWatched)
 }
 struct Entry {
+    sort_value: Option<i64>,
     kind: String,
     media_id: Uuid,
     library_id: Uuid,
 }
+impl Entry {
+    fn item(self) -> CatalogIndexEntry {
+        CatalogIndexEntry {
+            media_id: if self.kind == "movie" {
+                MediaID::Movie(MovieID(self.media_id))
+            } else {
+                MediaID::Series(SeriesID(self.media_id))
+            },
+            library_id: LibraryId(self.library_id),
+        }
+    }
+}
+
 struct Count {
     kind: String,
     total: i64,
@@ -267,6 +283,18 @@ pub async fn entries_on(
     corpus: &AuthorizedCorpus,
     query: &CollectionBrowseQuery,
 ) -> Result<Vec<CatalogIndexEntry>> {
+    Ok(rows_on(connection, corpus, query)
+        .await?
+        .into_iter()
+        .map(Entry::item)
+        .collect())
+}
+
+async fn rows_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    query: &CollectionBrowseQuery,
+) -> Result<Vec<Entry>> {
     validate(query)?;
     if query
         .filters
@@ -366,17 +394,7 @@ pub async fn entries_on(
             "combined index exceeds 100000 matches; narrow scope",
         ));
     }
-    Ok(entries
-        .into_iter()
-        .map(|e| CatalogIndexEntry {
-            media_id: if e.kind == "movie" {
-                MediaID::Movie(MovieID(e.media_id))
-            } else {
-                MediaID::Series(SeriesID(e.media_id))
-            },
-            library_id: LibraryId(e.library_id),
-        })
-        .collect())
+    Ok(entries)
 }
 pub fn observation(
     query: &CollectionBrowseQuery,
@@ -427,7 +445,12 @@ pub(super) async fn all_prepared_on(
     } else {
         Some(sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?)
     };
-    let items = entries_on(connection, corpus, &query).await?;
+    let rows = rows_on(connection, corpus, &query).await?;
+    let sort_groups = sort_groups::runs(
+        query.sort.primary,
+        rows.iter().map(|e| e.sort_value),
+    );
+    let items: Vec<_> = rows.into_iter().map(Entry::item).collect();
     let mut movies = vec![];
     let mut series = vec![];
     for (position, item) in items.iter().enumerate() {
@@ -452,6 +475,7 @@ pub(super) async fn all_prepared_on(
         Some(observation(&query, corpus, &items)?)
     };
     Ok(AllLibraryIndicesResponse {
+        sort_groups,
         schema_version: 1,
         request_id: request.request_id,
         stamp,

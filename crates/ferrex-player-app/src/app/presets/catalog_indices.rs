@@ -84,6 +84,7 @@ pub(super) fn for_seed(
         member_count: items.len(),
     };
     AllLibraryIndicesResponse {
+        sort_groups: vec![],
         schema_version: 1,
         request_id: Uuid::new_v4(),
         stamp: AllLibraryIndexStamp {

@@ -70,6 +70,9 @@ pub struct CatalogPartitionCounts {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AllLibraryIndicesResponse {
+    /// Contiguous runs in `items` order. Older servers omit this presentation hint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_groups: Vec<CatalogSortGroup>,
     pub schema_version: u16,
     pub request_id: Uuid,
     pub stamp: AllLibraryIndexStamp,
@@ -80,6 +83,38 @@ pub struct AllLibraryIndicesResponse {
     pub complete: bool,
     pub normalized_query: Option<CollectionBrowseQuery>,
     pub observation: Option<BrowseCollectionObservation>,
+}
+
+/// First member of one occupied unit of the primary sort, up to the next
+/// group's start (or the end of the answer). Labels can recur under a
+/// database collation, so the position, not the label, identifies the run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogSortGroup {
+    pub start: u32,
+    pub label: String,
+}
+
+impl AllLibraryIndicesResponse {
+    /// A bad presentation hint must never change membership or open a card.
+    /// Validate once at admission, before deriving partition-local ranges.
+    pub fn valid_sort_groups(&self) -> &[CatalogSortGroup] {
+        let groups = &self.sort_groups;
+        if groups.len() > self.items.len()
+            || groups.first().is_none_or(|g| g.start != 0)
+            || groups
+                .last()
+                .is_some_and(|g| g.start as usize >= self.items.len())
+            || groups.windows(2).any(|w| w[0].start >= w[1].start)
+            || groups.iter().any(|g| {
+                g.label.len() > 32
+                    || g.label.trim().is_empty()
+                    || g.label.chars().any(char::is_control)
+            })
+        {
+            return &[];
+        }
+        groups
+    }
 }
 /// An optional request header on the existing index POST. Its value is the
 /// number of leading cards useful to this viewport (1..=MEDIA_CARDS_LIMIT).

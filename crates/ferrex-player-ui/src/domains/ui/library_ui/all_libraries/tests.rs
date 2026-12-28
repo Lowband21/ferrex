@@ -80,6 +80,7 @@ pub(super) fn response(state: &State) -> AllLibraryIndicesResponse {
         vec![movie, MediaID::Series(SeriesID(Uuid::from_u128(21))), movie];
     let observation=BrowseCollectionObservation {query_hash:ferrex_core::application::lab_selection::canonical_hash(&normalized_query).unwrap(),ordered_membership_hash:ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(),member_count:3,authority:ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority {server_id:grant.server_id,policy_revision:grant.policy_revision,corpus_revision:grant.corpus_revision}};
     AllLibraryIndicesResponse {
+        sort_groups: vec![],
         schema_version: 1,
         request_id: pending_request(state).unwrap(),
         stamp: AllLibraryIndexStamp {

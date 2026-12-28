@@ -541,6 +541,7 @@ fn seed_http_fixture_scoped(
                 let ids: Vec<_> = items.iter().map(|i| i.media_id).collect();
                 let observation = BrowseCollectionObservation { authority:ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority { server_id:grant.server_id, policy_revision:grant.policy_revision, corpus_revision:grant.corpus_revision }, query_hash:ferrex_core::application::lab_selection::canonical_hash(&query).unwrap(), ordered_membership_hash:ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(), member_count:items.len() };
                 serde_json::to_value(AllLibraryIndicesResponse {
+                    sort_groups: vec![],
                     schema_version: 1,
                     request_id: request.request_id,
                     stamp: stamp.clone(),
