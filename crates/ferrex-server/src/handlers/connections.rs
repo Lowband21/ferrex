@@ -1,5 +1,6 @@
-//! Connections uses ordinary catalog access. Neither endpoint starts a
-//! Discovery run or sends a viewer's choices to a metadata provider.
+//! Connections uses ordinary catalog access. An explicit About read can
+//! request the public person's ID from the server's metadata provider.
+//! No title choices, accounts, library contents or history go with it.
 use crate::infra::{app_state::AppState, demo_mode, errors::AppResult};
 use axum::{Extension, Json, extract::State};
 use ferrex_core::{
@@ -65,8 +66,13 @@ pub async fn explore(
 ) -> AppResult<Json<ApiResponse<ConnectionResponse>>> {
     check_scope(&state, &corpus)?;
     let following = request.view == ConnectionView::Following;
-    let mut response =
-        state.media_connections.explore(&corpus, request).await?;
+    let metadata = (!demo_mode::is_demo_mode(&state))
+        .then(|| state.discovery_tmdb())
+        .flatten();
+    let mut response = state
+        .media_connections
+        .explore_with_metadata(&corpus, request, metadata.as_deref())
+        .await?;
     if scope != SessionScope::Full {
         for group in &mut response.groups {
             group.interest = None;

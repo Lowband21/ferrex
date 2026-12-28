@@ -1,3 +1,8 @@
+#[cfg(feature = "database")]
+mod person;
+#[cfg(feature = "database")]
+pub(crate) use person::PersonDetails;
+
 use std::{
     fmt,
     sync::{Arc, Mutex, PoisonError, RwLock},
@@ -244,6 +249,8 @@ struct Access {
     trust: Mutex<Trust>,
     /// Belongs to whoever finds out whether the key is accepted.
     first: tokio::sync::Mutex<()>,
+    #[cfg(feature = "database")]
+    profiles: person::Profiles,
 }
 
 impl Access {
@@ -269,6 +276,8 @@ impl Access {
             tvdb_token: choice.tvdb_token,
             trust: Mutex::new(Trust::Unknown),
             first: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "database")]
+            profiles: person::Profiles::new(),
         }
     }
 
@@ -501,35 +510,20 @@ impl TmdbApiProvider {
         access.hear(answer).await
     }
 
-    async fn fetch_discovery_metadata(
+    /// Overrides for person metadata are set only by the server's test harness.
+    /// Use the bounded client without redirects, and never echo a keyed URL.
+    async fn bounded_metadata(
         &self,
-        access: &Access,
-        media: Media,
-        id: u64,
-        language: Option<&str>,
-    ) -> Result<
-        crate::api::types::semantic_discovery::DiscoverySupplement,
-        ProviderError,
-    > {
+        url: String,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<u8>, ProviderError> {
         let client = self.discovery_http.as_ref().ok_or_else(|| {
             ProviderError::ApiError(
                 "Discovery metadata client is unavailable".into(),
             )
         })?;
-        let kind = match media {
-            Media::Movie => "movie",
-            Media::Series => "tv",
-        };
-        let mut query = vec![("api_key", access.api_key.as_str())];
-        if let Some(language) = language.or(access.language.as_deref()) {
-            query.push(("language", language));
-        }
-        let mut response = client
-            .get(format!("{TMDB_V3_BASE}/{kind}/{id}"))
-            .query(&query)
-            .send()
-            .await
-            .map_err(|error| {
+        let mut response =
+            client.get(url).query(query).send().await.map_err(|error| {
                 ProviderError::NetworkError(error.without_url())
             })?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -563,6 +557,30 @@ impl TmdbApiProvider {
             }
             bytes.extend_from_slice(&chunk);
         }
+        Ok(bytes)
+    }
+
+    async fn fetch_discovery_metadata(
+        &self,
+        access: &Access,
+        media: Media,
+        id: u64,
+        language: Option<&str>,
+    ) -> Result<
+        crate::api::types::semantic_discovery::DiscoverySupplement,
+        ProviderError,
+    > {
+        let kind = match media {
+            Media::Movie => "movie",
+            Media::Series => "tv",
+        };
+        let mut query = vec![("api_key", access.api_key.as_str())];
+        if let Some(language) = language.or(access.language.as_deref()) {
+            query.push(("language", language));
+        }
+        let bytes = self
+            .bounded_metadata(format!("{TMDB_V3_BASE}/{kind}/{id}"), &query)
+            .await?;
         #[derive(Deserialize)]
         struct Genre {
             name: String,

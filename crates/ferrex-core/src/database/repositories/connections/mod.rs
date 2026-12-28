@@ -5,6 +5,7 @@
 mod catalog;
 mod explore;
 mod paths;
+mod profile;
 mod rank;
 mod store;
 
@@ -15,8 +16,9 @@ use crate::{
         ConnectionFact as Fact, ConnectionFilters as Filters,
         ConnectionGroup as Group, ConnectionKind as Kind,
         ConnectionLink as Link, ConnectionNode as Node,
-        ConnectionRequest as Request, ConnectionResponse as Response,
-        ConnectionView as View, CreditCoverage, InterestUpdate,
+        ConnectionProfile as Profile, ConnectionRequest as Request,
+        ConnectionResponse as Response, ConnectionView as View, CreditCoverage,
+        InterestUpdate,
     },
     error::{MediaError, Result},
 };
@@ -39,6 +41,14 @@ fn invalid() -> MediaError {
 }
 
 fn validate(r: &Request) -> Result<()> {
+    if r.view == View::Profile {
+        let mut explicit = Request::new(r.source);
+        explicit.view = View::Profile;
+        explicit.expected = r.expected.clone();
+        if !matches!(r.source, Node::Person(id) if id > 0) || r != &explicit {
+            return Err(invalid());
+        }
+    }
     if r.omit.len() > MAX_OMIT
         || r.text.chars().count() > MAX_TEXT
         || [&r.topic, &r.filters.without]

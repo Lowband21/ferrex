@@ -438,7 +438,18 @@ impl ConnectionRepository {
     pub async fn explore(
         &self,
         corpus: &AuthorizedCorpus,
+        request: Request,
+    ) -> Result<Response> {
+        self.explore_with_metadata(corpus, request, None).await
+    }
+
+    /// Only a deliberate About request may ask the configured metadata
+    /// provider. A regular person read never waits for a provider response.
+    pub async fn explore_with_metadata(
+        &self,
+        corpus: &AuthorizedCorpus,
         mut request: Request,
+        metadata: Option<&crate::infra::media::providers::TmdbApiProvider>,
     ) -> Result<Response> {
         validate(&request)?;
         if request
@@ -508,7 +519,7 @@ impl ConnectionRepository {
             }
         }
         let graph = entry.graph.clone();
-        let response = tokio::task::spawn_blocking(move || {
+        let mut response = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             graph.explore(request, &viewer)
         })
@@ -522,6 +533,15 @@ impl ConnectionRepository {
             })
         {
             return Err(changed());
+        }
+        if let Some(person) = &mut response.profile {
+            // No provider contact before resolving the person in *this*
+            // catalog and rechecking the grant. Do not hold a DB handle or
+            // an interactive permit while waiting for biography metadata.
+            if person.about.is_none() {
+                self.verify(corpus, &entry).await?;
+            }
+            profile::fill(&self.pool, person, metadata).await?;
         }
         self.verify(corpus, &entry).await?;
         Ok(response)

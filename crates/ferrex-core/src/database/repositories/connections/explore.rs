@@ -132,6 +132,9 @@ impl Explore<'_> {
         g.items = values.iter().skip(start).take(PAGE).map(make).collect();
         if start + PAGE < values.len() && self.request.page < u16::MAX {
             let mut next = self.request.clone();
+            if next.view == View::Profile {
+                next.view = View::Explore;
+            }
             next.page += 1;
             g.actions.push(action(
                 format!("More · {} left", values.len() - start - PAGE),
@@ -144,6 +147,7 @@ impl Explore<'_> {
     fn respond(&self) -> Result<Response> {
         let r = self.request;
         let mut response = Response {
+            profile: None,
             title: self.name(r.source).into(),
             detail: String::new(),
             actions: vec![],
@@ -154,7 +158,7 @@ impl Explore<'_> {
             authority: self.viewer.authority.clone(),
         };
         match r.view {
-            View::Explore => self.explore(&mut response)?,
+            View::Explore | View::Profile => self.explore(&mut response)?,
             View::Choose => self.choose(&mut response)?,
             View::Credits => self.credits(&mut response)?,
             View::Trace => {
@@ -269,6 +273,18 @@ impl Explore<'_> {
                     self.related(out, id);
                 }
                 Node::Person(p) => {
+                    out.profile = Some(Profile {
+                        id: p,
+                        title_count: self.catalog.people[&p].works.len(),
+                        // Keep a new request kind out of the actions that older
+                        // clients decode. It is offered only on a person page.
+                        about: (r.view != View::Profile).then(|| {
+                            let mut request = Request::new(r.source);
+                            request.view = View::Profile;
+                            request
+                        }),
+                        ..Profile::default()
+                    });
                     self.roles(out);
                     let works = self.catalog.people[&p]
                         .works

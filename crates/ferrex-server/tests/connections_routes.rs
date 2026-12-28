@@ -44,6 +44,202 @@ async fn read(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn profiles_only_enrich_an_explicit_authorized_person_read(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::infra::media::providers::tmdb_api_provider::MetadataChoice;
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _dir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (viewer, token) =
+        common::create_test_account(&server, &state, "profiles").await?;
+    let bearer = format!("Bearer {token}");
+    let libs = fixture::Libraries::new();
+    fixture::seed(&pool, libs, 4, 1, false).await?;
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1")
+        .bind(viewer).execute(&pool).await?;
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)")
+        .bind(viewer).bind(libs.movies).execute(&pool).await?;
+    let credits = json!({"cast":[{"id":5511,"name":"Jo River","order":1}],
+        "crew":[{"id":5512,"name":"Jo River","job":"Director"}]});
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||$1::jsonb||jsonb_build_object('id',tmdb_id)
+        WHERE media_kind='movie' AND tmdb_id IN (1,3)")
+        .bind(credits).execute(&pool).await?;
+    sqlx::query("INSERT INTO persons(tmdb_id,name,known_for_department,homepage) VALUES
+        (5511,'Jo River','Acting','PRIVATE HOME TITLE'),(5512,'Jo River','Directing',NULL),
+        (5599,'Uncredited','Acting',NULL)").execute(&pool).await?;
+
+    let provider = state.metadata_provider();
+    let tmdb = tmdb::open(provider).await?;
+    tmdb.extra.lock().unwrap().extend([
+        ("/person/5511".into(), json!({"id":5511, "biography":"  A stage performer.\n\nA second paragraph.  ",
+            "birthday":"1948-07-22","deathday":"2024-07-21","place_of_birth":"  Toronto  ",
+            "homepage":"PRIVATE HOME TITLE","known_for_department":"Wrong department"})),
+        ("/person/5512".into(), json!({"id":5511,"biography":"Wrong person"})),
+        ("/person/5599".into(), json!({"id":5599,"biography":"Inaccessible"})),
+    ]);
+    let preview = json!({"source":{"person":5511}});
+    let explicit = json!({"source":{"person":5511},"view":"profile"});
+    server
+        .post(CONNECTIONS)
+        .json(&explicit)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .post(CONNECTIONS)
+        .add_header("authorization", bearer.as_str())
+        .json(&json!({"source":{"person":5599},"view":"profile"}))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let first = read(&server, &bearer, preview.clone()).await?;
+    let person = first.profile.as_ref().unwrap();
+    assert_eq!((person.id, person.title_count), (5511, 2));
+    assert_eq!(person.department.as_deref(), Some("Acting"));
+    assert!(person.age.is_none() && person.biography.is_none());
+    let about = person.about.as_ref().unwrap();
+    assert_eq!(about.view, ConnectionView::Profile);
+    let mut invalid = about.clone();
+    invalid.expected = Some(first.authority.clone());
+    invalid.expected.as_mut().unwrap().policy_revision += 1;
+    server
+        .post(CONNECTIONS)
+        .add_header("authorization", bearer.as_str())
+        .json(&invalid)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let mut invalid = about.clone();
+    invalid.other = Some(ConnectionNode::Person(5512));
+    assert!(
+        server
+            .post(CONNECTIONS)
+            .add_header("authorization", bearer.as_str())
+            .json(&invalid)
+            .await
+            .status_code()
+            .is_client_error()
+    );
+    assert!(tmdb.asked.lock().unwrap().is_empty());
+
+    let (a, b) = tokio::try_join!(
+        read(&server, &bearer, serde_json::to_value(about)?),
+        read(&server, &bearer, explicit.clone())
+    )?;
+    assert_eq!(a, b);
+    let profile = a.profile.unwrap();
+    assert!(profile.about.is_none());
+    assert_eq!(profile.age, Some(75));
+    assert_eq!(profile.born.as_deref(), Some("July 22, 1948"));
+    assert_eq!(profile.died.as_deref(), Some("July 21, 2024"));
+    assert_eq!(profile.birthplace.as_deref(), Some("Toronto"));
+    assert_eq!(profile.department.as_deref(), Some("Acting"));
+    assert_eq!(
+        profile.biography.as_deref(),
+        Some("A stage performer.\n\nA second paragraph.")
+    );
+    assert_eq!(a.groups, first.groups);
+    let again = read(&server, &bearer, preview.clone())
+        .await?
+        .profile
+        .unwrap();
+    assert_eq!(again.age, Some(75));
+    assert!(again.biography.is_none());
+    assert_eq!(*tmdb.asked.lock().unwrap(), ["/person/5511"]);
+
+    let director = read(
+        &server,
+        &bearer,
+        json!({"source":{"person":5512},"view":"profile"}),
+    )
+    .await?;
+    assert_eq!(director.groups[0].items.len(), 2);
+    let other = director.profile.unwrap();
+    assert_eq!(other.department.as_deref(), Some("Directing"));
+    assert!(other.biography.is_none() && other.age.is_none());
+
+    provider.choose(MetadataChoice::default());
+    let offline = read(&server, &bearer, explicit.clone()).await?;
+    assert!(offline.profile.unwrap().biography.is_none());
+    assert_eq!(offline.groups, first.groups);
+    sqlx::query("UPDATE persons SET biography='From this server', birthday='1986-02-03' WHERE tmdb_id=5511")
+        .execute(&pool).await?;
+    let local = read(&server, &bearer, explicit.clone())
+        .await?
+        .profile
+        .unwrap();
+    assert_eq!(local.biography.as_deref(), Some("From this server"));
+    assert_eq!(local.born.as_deref(), Some("February 3, 1986"));
+    // Keep one About read in flight. A regular selection must still finish
+    // immediately, and a grant lost before the biography arrives must win.
+    let started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notify = started.clone();
+    let gate = release.clone();
+    let delayed = axum::Router::new().route(
+        "/person/5511",
+        axum::routing::get(move || async move {
+            notify.notify_one();
+            gate.notified().await;
+            axum::Json(json!({"id":5511, "place_of_birth":"After revocation"}))
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    provider.ask_at(&format!("http://{}", socket.local_addr()?));
+    provider.choose(MetadataChoice {
+        api_key: Some(tmdb::KEY.into()),
+        ..MetadataChoice::default()
+    });
+    let serving =
+        tokio::spawn(async move { axum::serve(socket, delayed).await });
+    let about = async {
+        server
+            .post(CONNECTIONS)
+            .add_header("authorization", bearer.as_str())
+            .json(&explicit)
+            .await
+    };
+    let during = async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            started.notified(),
+        )
+        .await?;
+        let nearby = read(&server, &bearer, preview).await?;
+        assert!(nearby.profile.unwrap().birthplace.is_none());
+        assert_eq!(nearby.groups, first.groups);
+        sqlx::query("DELETE FROM account_library_grants WHERE account_id=$1")
+            .bind(viewer)
+            .execute(&pool)
+            .await?;
+        release.notify_one();
+        Ok::<_, anyhow::Error>(())
+    };
+    let (rejected, checked) = tokio::join!(about, during);
+    serving.abort();
+    checked?;
+    assert!(rejected.status_code().is_client_error());
+    assert!(!rejected.text().contains("After revocation"));
+    assert!(
+        server
+            .post(CONNECTIONS)
+            .add_header("authorization", bearer.as_str())
+            .json(&explicit)
+            .await
+            .status_code()
+            .is_client_error()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn title_to_other_collaborations_and_explicit_interest_round_trip(
     pool: PgPool,
 ) -> Result<()> {

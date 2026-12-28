@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- The caller already resolved this identity in the authorized graph.\n-- Never expose service identifiers or links from a person's contact fields.\nSELECT tmdb_id AS id,\n       left(known_for_department, 128) AS known_for_department,\n       left(biography, 16384) AS biography,\n       to_char(birthday, 'YYYY-MM-DD') AS birthday,\n       to_char(deathday, 'YYYY-MM-DD') AS deathday,\n       left(place_of_birth, 320) AS place_of_birth\n  FROM persons\n WHERE tmdb_id = $1\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "known_for_department",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "biography",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "birthday",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "deathday",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "place_of_birth",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d9a84ea6002c586dab214d70b51aad35c93472deebb46440dee472a4e6e0fd6f"
+}

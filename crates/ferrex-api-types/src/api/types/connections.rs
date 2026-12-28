@@ -31,6 +31,8 @@ pub enum ConnectionView {
     TraceFirstRole,
     TraceSecondRole,
     Following,
+    /// An explicit request for a person's full biography.
+    Profile,
 }
 
 /// Roles are exact credit jobs. "Cast" includes episode guest appearances.
@@ -186,8 +188,27 @@ pub struct CreditCoverage {
     pub series_with_credits: usize,
 }
 
+/// A person already present in the caller's playable catalog. The display
+/// dates and age refer to the same point in time. A missing date is unknown.
+/// A preview carries the request to expand it. A full profile omits it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionProfile {
+    pub id: i64,
+    pub title_count: usize,
+    pub department: Option<String>,
+    pub birthplace: Option<String>,
+    pub born: Option<String>,
+    pub died: Option<String>,
+    /// Completed years on the date of death, or today for a living person.
+    pub age: Option<u32>,
+    pub biography: Option<String>,
+    pub about: Option<ConnectionRequest>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ConnectionProfile>,
     pub title: String,
     pub detail: String,
     pub actions: Vec<ConnectionAction>,
