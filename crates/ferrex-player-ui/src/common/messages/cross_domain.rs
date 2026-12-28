@@ -249,50 +249,6 @@ pub fn handle_event(
             ))
         }
 
-        // Play media with ID
-        CrossDomainEvent::MediaPlayWithId(media_file, media_id) => {
-            log::info!("[CrossDomain] Play media with ID: {:?}", media_id);
-
-            // The shared start rule (D2) decides the resume position.
-            let watch_state =
-                state.domains.media.state.user_watch_state.as_ref();
-            let resume_opt =
-                crate::domains::ui::playback_ui::start::saved_start_seconds(
-                    watch_state,
-                    media_id,
-                );
-            let watch_duration_hint = watch_state
-                .and_then(|watch| watch.get_by_media_id(media_id.as_uuid()))
-                .filter(|item| item.duration > 0.0)
-                .map(|item| item.duration as f64);
-
-            // Prefer metadata duration when available, fall back to watch cache hint
-            let metadata_duration_hint = media_file
-                .media_file_metadata
-                .as_ref()
-                .and_then(|meta| meta.duration)
-                .filter(|d| *d > 0.0);
-
-            let duration_hint = watch_duration_hint.or(metadata_duration_hint);
-
-            // Seed player state with progress hints so UI can update immediately
-            state.domains.player.state.last_valid_position =
-                resume_opt.map(|pos| pos as f64).unwrap_or(0.0);
-            state.domains.player.state.last_valid_duration =
-                duration_hint.unwrap_or(0.0);
-
-            // Store resume position so the player picks it up during PlayMediaWithId
-            state.domains.media.state.pending_resume_position = resume_opt;
-            // Also prime the player domain for immediate seek during load
-            state.domains.player.state.pending_resume_position = resume_opt;
-
-            Task::done(DomainMessage::Player(
-                crate::domains::player::messages::PlayerMessage::PlayMediaWithId(
-                    media_file, media_id,
-                ),
-            ))
-        }
-
         // Window management events
         CrossDomainEvent::SetWindowMode(mode) => {
             log::info!("[CrossDomain] Set window mode: {:?}", mode);

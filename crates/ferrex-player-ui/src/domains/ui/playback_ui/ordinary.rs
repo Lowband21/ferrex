@@ -38,6 +38,8 @@ pub struct Start {
     pub backend: BackendRequest,
     pub start_paused: bool,
     pub(crate) catch_up: Option<Box<CatchUp>>,
+    /// Nothing reads it. It is here so that only `super::update` makes a start.
+    pub(crate) _admitted: super::update::Admitted,
 }
 
 #[derive(Debug, Clone)]
@@ -719,6 +721,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 backend: player.backend_request,
                 start_paused: player.start_paused,
                 catch_up: None,
+                _admitted: super::update::Admitted::recovered(),
             };
             start(state, recovered, Some(binding.viewing_id))
         }

@@ -46,6 +46,8 @@ pub enum PlaybackMessage {
         starter: Starter,
         start: Box<PlaybackMessage>,
     },
+    /// A title that this device did not hold when its start came.
+    Fetched(Box<update::Fetched>),
 }
 
 impl From<PlaybackMessage> for UiMessage {
@@ -69,6 +71,7 @@ impl PlaybackMessage {
             Self::PlayMediaWithIdFromStart(_) => "UI::PlayMediaWithIdFromStart",
             Self::PlaySeriesNextEpisode(_) => "UI::PlaySeriesNextEpisode",
             Self::AfterChannel { .. } => "UI::PlayAfterChannel",
+            Self::Fetched(_) => "UI::PlayFetchedTitle",
         }
     }
 }
@@ -116,6 +119,7 @@ impl std::fmt::Debug for PlaybackMessage {
             Self::AfterChannel { starter, start } => {
                 write!(f, "UI::PlayAfterChannel({starter:?}, {start:?})")
             }
+            Self::Fetched(_) => f.write_str("UI::PlayFetchedTitle"),
         }
     }
 }

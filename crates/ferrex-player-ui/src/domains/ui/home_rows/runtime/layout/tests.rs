@@ -74,7 +74,8 @@ pub(crate) type ResponseRoute = Box<dyn FnOnce(Vec<u8>) -> Vec<u8> + Send>;
 fn bounded_request(
     listener: &std::net::TcpListener,
 ) -> (std::net::TcpStream, Vec<u8>) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // Only a request that never comes waits this long, on a busy machine too.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -87,6 +88,10 @@ fn bounded_request(
             other => panic!("Selected request did not arrive: {other:?}"),
         }
     };
+    let request = read_request(&mut stream).expect("a complete request");
+    (stream, request)
+}
+fn read_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -105,11 +110,10 @@ fn bounded_request(
                 .unwrap_or(0);
             assert!(length <= 65536, "bounded selected request body");
             if request.len() >= end + 4 + length {
-                return (stream, request);
+                return Some(request);
             }
         }
-        let count = stream.read(&mut bytes).unwrap();
-        assert!(count > 0);
+        let count = stream.read(&mut bytes).ok().filter(|count| *count > 0)?;
         request.extend_from_slice(&bytes[..count]);
         assert!(request.len() <= 70000);
     }
@@ -118,8 +122,20 @@ fn respond(stream: &mut std::net::TcpStream, body: &[u8]) {
     respond_as(stream, "application/json", body);
 }
 fn respond_as(stream: &mut std::net::TcpStream, kind: &str, body: &[u8]) {
-    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-    stream.write_all(body).unwrap();
+    reply(stream, "200 OK", kind, body).unwrap();
+}
+fn reply(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    kind: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)
 }
 
 /// The same production adapter and initial Home admission, with optional
@@ -135,6 +151,85 @@ async fn fixture_before_home_read(
     configure: impl FnOnce(&mut HomeResponse),
     routes: Vec<ResponseRoute>,
     before: impl FnOnce(&mut State),
+) -> (Box<State>, std::thread::JoinHandle<()>) {
+    signed_in(configure, before, move |listener| {
+        for route in routes {
+            let (mut stream, request) = bounded_request(listener);
+            let line = request.split(|b| *b == b'\r').next().unwrap();
+            // Whole series travel in the archive format, not as JSON.
+            let kind = if line.windows(16).any(|w| w == b"/series-bundles/") {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            };
+            respond_as(&mut stream, kind, &route(request));
+        }
+    })
+    .await
+}
+
+/// Answers by request line and body, or not at all.
+pub(crate) type Answer = fn(&str, &[u8]) -> Option<(&'static str, Vec<u8>)>;
+
+/// A server that answers whatever the application asks for, in any order. The
+/// application can give up on a request, or open a connection that it does not
+/// use, so neither may hold up the others or fail a test.
+pub(crate) struct AnsweringServer {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for AnsweringServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            // A server that failed has printed why, and nobody got an answer.
+            let _ = thread.join();
+        }
+    }
+}
+
+fn answer_one(mut stream: std::net::TcpStream, answer: Answer) -> Option<()> {
+    let request = read_request(&mut stream)?;
+    let end = request.windows(4).position(|b| b == b"\r\n\r\n")?;
+    let line = String::from_utf8_lossy(&request).lines().next()?.to_owned();
+    let (status, kind, body) = match answer(&line, &request[end + 4..]) {
+        Some((kind, body)) => ("200 OK", kind, body),
+        None => ("404 Not Found", "text/plain", vec![]),
+    };
+    reply(&mut stream, status, kind, &body).ok()
+}
+
+pub(crate) async fn fixture_answering(
+    configure: impl FnOnce(&mut HomeResponse),
+    before: impl FnOnce(&mut State),
+    answer: Answer,
+) -> (Box<State>, AnsweringServer) {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let (state, thread) = signed_in(configure, before, move |listener| {
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    std::thread::spawn(move || answer_one(stream, answer));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    })
+    .await;
+    let server = AnsweringServer {
+        stop,
+        thread: Some(thread),
+    };
+    (state, server)
+}
+
+/// Signs in on a server that names its capabilities, answers one Home read and
+/// then does what `serve` says.
+async fn signed_in(
+    configure: impl FnOnce(&mut HomeResponse),
+    before: impl FnOnce(&mut State),
+    serve: impl FnOnce(&std::net::TcpListener) + Send + 'static,
 ) -> (Box<State>, std::thread::JoinHandle<()>) {
     let identity = TestApiService::new("http://127.0.0.1:9");
     let user = identity.fetch_current_user().await.unwrap();
@@ -250,17 +345,7 @@ async fn fixture_before_home_read(
         assert!(request.starts_with(target));
         respond(&mut stream, &body);
         drop(stream);
-        for route in routes {
-            let (mut stream, request) = bounded_request(&listener);
-            let line = request.split(|b| *b == b'\r').next().unwrap();
-            // Whole series travel in the archive format, not as JSON.
-            let kind = if line.windows(16).any(|w| w == b"/series-bundles/") {
-                "application/octet-stream"
-            } else {
-                "application/json"
-            };
-            respond_as(&mut stream, kind, &route(request));
-        }
+        serve(&listener);
     });
     let client = Arc::new(ApiClient::new(url.clone()));
     client

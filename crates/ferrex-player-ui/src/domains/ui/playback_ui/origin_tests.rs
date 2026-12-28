@@ -181,6 +181,25 @@ fn assert_inert(result: DomainUpdateResult) {
     assert_eq!(result.task.units(), 0);
 }
 
+/// Delivers what the server says about a title that this device did not hold.
+/// The fixture's server knows none.
+async fn title_answered(
+    state: &mut State,
+    asked: DomainUpdateResult,
+) -> DomainUpdateResult {
+    let mut stream = iced_runtime::task::into_stream(asked.task)
+        .expect("the server is asked for the title");
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Playback(answer @ PlaybackMessage::Fetched(_)),
+        )) = action
+        {
+            return update_playback_ui(state, answer);
+        }
+    }
+    panic!("nothing was heard about the title");
+}
+
 /// Back during playback: Rust closes the layer (ClosePlayback), so the caller
 /// frame is back at once; the player stops without navigating itself.
 async fn complete_ordinary_back(state: &mut State, exit: DomainUpdateResult) {
@@ -482,16 +501,16 @@ async fn continuation_capture_keeps_the_first_detail_origin() {
         state.domains.ui.state.background_shader_state.scroll_offset = 0.0;
         origin::capture(&mut state);
     }
-    // A missing fixture row emits no source request; continuation still exercises
-    // the actual UI branch and must not rotate the attempt or replace the caller.
-    let result = update_playback_ui(
+    // The next episode is not in the fixture, so the server is asked for it.
+    // That must not rotate the attempt or replace the caller.
+    let asked = update_playback_ui(
         &mut state,
         PlaybackMessage::ContinueMedia {
             media_id: MediaID::Episode(EpisodeID(Uuid::from_u128(0x305))),
             attempt,
         },
     );
-    assert_inert(result);
+    assert_inert(title_answered(&mut state, asked).await);
     assert_eq!(state.domains.player.state.playback_attempt, attempt);
     state.domains.player.state.reset();
     let result = update_playback_ui(
@@ -728,9 +747,9 @@ async fn ordinary_intent_detaches_channel_ticket_before_back_cancellation() {
     state.domains.player.state.channel_suspended = true;
     let previous_attempt = state.domains.player.state.playback_attempt;
 
-    // Deliberately do not execute optional channel reconciliation. A missing
-    // local target must still cancel as an ordinary intent without a channel
-    // Exit acknowledgment or engine fixture.
+    // Deliberately do not execute optional channel reconciliation. A title
+    // that is still asked for must cancel as an ordinary intent without a
+    // channel Exit acknowledgment or engine fixture.
     drop(update_playback_ui(
         &mut state,
         PlaybackMessage::PlayMediaWithIdFromStart(MediaID::Episode(EPISODE)),
@@ -746,7 +765,7 @@ async fn ordinary_intent_detaches_channel_ticket_before_back_cancellation() {
     assert!(state.domains.ui.state.channels.ordinary_selected);
     assert!(matches!(
         state.domains.ui.state.view,
-        ViewState::VideoError { .. }
+        ViewState::LoadingVideo { .. }
     ));
     let exit = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
     complete_ordinary_back(&mut state, exit).await;
@@ -766,9 +785,8 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
         } else {
             PlaybackMessage::PlayMediaWithId(MediaID::Episode(EPISODE))
         };
-        // Optional API reconciliation is outside this lifecycle test. The
-        // empty next-up read's result is delivered explicitly.
-        drop(update_playback_ui(&mut state, intent));
+        // The empty next-up read's result is delivered explicitly.
+        let asked = update_playback_ui(&mut state, intent);
         let no_playable = PlaybackMessage::Intent {
             op: OpId(1),
             result: EffectResult::NextUp {
@@ -777,9 +795,11 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
                 episode_number: 0,
             },
         };
-        if empty_series {
-            assert_inert(update_playback_ui(&mut state, no_playable.clone()));
-        }
+        assert_inert(if empty_series {
+            update_playback_ui(&mut state, no_playable.clone())
+        } else {
+            title_answered(&mut state, asked).await
+        });
         let ViewState::VideoError { message } = &state.domains.ui.state.view
         else {
             panic!(
@@ -794,6 +814,25 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
         assert_inert(update_playback_ui(&mut state, no_playable));
         assert_origin_restored(&state);
     }
+}
+
+/// Back does not wait for a title that the server was asked for, and an answer
+/// that comes too late neither starts it nor reports it as missing.
+#[tokio::test]
+async fn a_title_that_arrives_after_back_starts_nothing() {
+    let mut state = fixture().await;
+    let asked = update_playback_ui(
+        &mut state,
+        PlaybackMessage::PlayMediaWithId(MediaID::Episode(EPISODE)),
+    );
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::LoadingVideo { .. }
+    ));
+    let exit = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    complete_ordinary_back(&mut state, exit).await;
+    assert_inert(title_answered(&mut state, asked).await);
+    assert_origin_restored(&state);
 }
 
 /// S6 on the desktop host: a series Play's next-up read is pending when Stop,

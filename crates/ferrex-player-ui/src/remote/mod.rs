@@ -2583,6 +2583,40 @@ pub(crate) fn test_protocol_frames(
 ) -> Arc<Mutex<mpsc::Receiver<ClientFrame>>> {
     state.remote.rx.clone()
 }
+/// This screen follows the playback of another device of the account.
+#[cfg(test)]
+pub(crate) fn follow_test_source(state: &mut State) {
+    let mut session = tests::session();
+    session.role = Role::Follower;
+    session.channel = None;
+    let device = DeviceKey {
+        account_id: Uuid::new_v4(),
+        client_device_id: Uuid::new_v4(),
+    };
+    drop(retain_test_source(state, session, device));
+}
+/// Another device of the account asks this screen to play a title.
+#[cfg(test)]
+pub(crate) fn load_test_command(id: Uuid) -> Message {
+    Message::Wire {
+        frame: ServerFrame::Command(tests::command(CommandBody::Load {
+            track_intent: None,
+            session: SessionId(Uuid::new_v4()),
+            owner_rev: OwnerRev::LOCAL,
+            item: Item {
+                id,
+                kind: Kind::Video,
+            },
+            from: From::At { us: 45_000_000 },
+            start: Start::Playing,
+            queue: Limited::default(),
+            role: Role::Leader,
+            leader: None,
+            timeline: None,
+        })),
+        received: Instant::now(),
+    }
+}
 #[cfg(test)]
 pub(crate) fn expire_test_command(state: &mut State, id: Uuid) {
     state.remote.arrivals.get_mut(&id).unwrap().0 =

@@ -15,7 +15,7 @@ use ferrex_remote_core::{
 mod channels;
 mod desktop;
 #[cfg(test)]
-mod load_tests;
+pub(crate) mod load_tests;
 #[cfg(all(test, feature = "mpv"))]
 mod native_tests;
 pub(crate) use channels::{channel_unavailable, invitation, watch_channel};
@@ -1095,6 +1095,14 @@ fn launch(
     state.remote.party.page = Page::People;
     state.remote.controller.open = false;
     result.task
+}
+
+/// Whether the panel asks what the party should do with a chosen title, or
+/// which episode of a chosen series it should have.
+#[cfg(test)]
+pub(crate) fn offered(state: &State) -> bool {
+    state.remote.party.open
+        && matches!(state.remote.party.page, Page::Selection(_) | Page::Results)
 }
 
 /// Whether this screen still opens the party's title.

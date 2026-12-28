@@ -284,27 +284,12 @@ pub struct MediaRepo {
 }
 
 impl MediaRepo {
+    /// A repository without a library. It holds the archive of an empty list,
+    /// because lookups open the archive without checking it again.
     pub fn new_empty() -> Self {
-        Self {
-            qualified_index: QualifiedIndex::default(),
-            catalogue_generation: next_catalogue_generation(),
-            catalogue_receipts: HashMap::new(),
-            catalogue_runtime: HashMap::new(),
-            catalogue_deleted: HashSet::new(),
-            libraries_buffer: Arc::new(AlignedVec::new()),
-            libraries_index: Vec::new(),
-            media_id_index: HashMap::new(),
-            modifications: RuntimeModifications::default(),
-            movie_batches: MovieBatchOverlay::default(),
-            series_bundles: SeriesBundleOverlay::default(),
-            materialized_media: Mutex::new(HashMap::new()),
-            materialized_media_lru: Mutex::new(VecDeque::new()),
-            materialized_media_cap: 2048,
-            library_episode_lens: Mutex::new(HashMap::new()).into(),
-            library_episode_lens_dirty: Mutex::new(HashMap::new()).into(),
-            sorted_indices: None,
-            current_library_sort_states: None,
-        }
+        let none = to_bytes::<Error>(&Vec::<Library>::new())
+            .expect("an empty list can be archived");
+        Self::new(none).expect("the archive was just written")
     }
 
     pub fn new(bytes: AlignedVec) -> Result<Self, Error> {

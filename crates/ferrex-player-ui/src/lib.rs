@@ -33,3 +33,6 @@ pub mod update;
 pub mod view;
 
 pub mod remote;
+
+#[cfg(test)]
+mod journeys;

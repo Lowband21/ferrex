@@ -1,5 +1,8 @@
+//! The one way into playback, and the way back out of it.
 use crate::{
-    common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
+    common::messages::{
+        ContentTaskAuthority, DomainMessage, DomainUpdateResult,
+    },
     domains::{
         library::series::{self, SeriesStatus},
         ui::{playback_ui::PlaybackMessage, shell_ui::UiShellMessage},
@@ -7,9 +10,55 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{EpisodeLike, Media, MediaID, MovieLike};
-use ferrex_player_playback::contract::BackendRequest;
+use ferrex_player_api::media_references::{
+    ReferenceHydrationRequest, ReferenceHydrationResponse,
+};
+use ferrex_player_playback::{
+    contract::BackendRequest, update::PlaybackUiShell,
+};
 use ferrex_presentation::play_intent::{self, LaunchDecision};
 use iced::Task;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// How long a start waits for a title that this device does not hold.
+const TITLE_WAIT: Duration = Duration::from_secs(15);
+
+/// Shows that a start came through [`start`]. Only this module can make one,
+/// so no screen can hand the player a title by itself.
+#[derive(Debug, Clone, Copy)]
+pub struct Admitted(());
+
+impl Admitted {
+    /// The viewing that plays goes on under a new delivery.
+    pub(super) fn recovered() -> Self {
+        Self(())
+    }
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self(())
+    }
+}
+
+/// A start past every check, on its way to the player.
+#[derive(Debug, Clone)]
+pub struct Opening {
+    media: MediaID,
+    /// The position the action showed. Without one the shared rule decides.
+    at: Option<f32>,
+    attempt: u64,
+    replay: bool,
+    decision: Option<LaunchDecision>,
+    catch_up: Option<Box<super::ordinary::CatchUp>>,
+}
+
+/// The answer for a title that this device did not hold.
+#[derive(Debug, Clone)]
+pub struct Fetched {
+    opening: Opening,
+    request: ReferenceHydrationRequest,
+    response: Option<ReferenceHydrationResponse>,
+}
 
 fn unavailable(state: &mut State) -> DomainUpdateResult {
     // Rust-owned copy (D5), shared with the play-intent controller's view.
@@ -17,48 +66,6 @@ fn unavailable(state: &mut State) -> DomainUpdateResult {
         message: play_intent::not_playable_copy().en,
     };
     DomainUpdateResult::task(Task::none())
-}
-
-fn play_media_with_position(
-    state: &mut State,
-    media_id: MediaID,
-    position: f32,
-) -> DomainUpdateResult {
-    state.domains.player.state.backend_request = BackendRequest::Auto;
-    match state.domains.ui.state.repo_accessor.get(&media_id) {
-        Ok(media) => {
-            let media_file = match media {
-                Media::Movie(movie) => movie.file(),
-                Media::Episode(episode) => episode.file(),
-                _ => {
-                    log::error!("Media not playable type {}", media_id);
-                    return unavailable(state);
-                }
-            };
-
-            let duration_hint = media_file
-                .media_file_metadata
-                .as_ref()
-                .and_then(|meta| meta.duration)
-                .filter(|duration| *duration > 0.0)
-                .unwrap_or(0.0);
-
-            state.domains.player.state.last_valid_position = position as f64;
-            state.domains.player.state.last_valid_duration = duration_hint;
-            state.domains.media.state.pending_resume_position = Some(position);
-            state.domains.player.state.pending_resume_position = Some(position);
-
-            DomainUpdateResult::task(Task::done(DomainMessage::Player(
-                crate::domains::player::messages::PlayerMessage::PlayMediaWithId(
-                    media_file, media_id,
-                ),
-            )))
-        }
-        Err(_) => {
-            log::error!("Failed to get media with id {}", media_id);
-            unavailable(state)
-        }
-    }
 }
 
 /// Who asked for a start.
@@ -135,24 +142,23 @@ pub(crate) fn start(
     if let PlaybackMessage::Trailers(message) = message {
         return super::trailers::update(state, message);
     }
+    if let PlaybackMessage::Fetched(fetched) = message {
+        return arrived(state, *fetched);
+    }
     if let PlaybackMessage::Intent { op, result } = message {
         return match super::intent::deliver(state, op, result) {
             super::intent::Outcome::Launch(media_id, decision) => {
                 // This completes an existing intent. Never treat a delayed
                 // lookup as a fresh click or rotate the reconciliation epoch.
-                let attempt = state.domains.player.state.playback_attempt;
-                let result = update_playback_ui_inner(
-                    state,
-                    PlaybackMessage::PlayMediaWithId(media_id),
-                );
-                fence_prepared_start(
-                    state,
-                    result,
-                    attempt,
-                    false,
-                    Some(decision),
-                    None,
-                )
+                let opening = Opening {
+                    media: media_id,
+                    at: None,
+                    attempt: state.domains.player.state.playback_attempt,
+                    replay: false,
+                    decision: Some(decision),
+                    catch_up: None,
+                };
+                open(state, opening)
             }
             super::intent::Outcome::Pending(task) => {
                 DomainUpdateResult::task(task)
@@ -194,20 +200,18 @@ pub(crate) fn start(
     );
     // This screen now plays for itself. The gate above has passed, so nothing
     // leaves a party or another device for a start that was refused.
-    let local = if starter == Starter::Person
-        && (ordinary || catch_up.is_some())
-    {
-        crate::remote::local_start(state)
-    } else {
-        Task::none()
-    };
+    let local =
+        if starter == Starter::Person && (ordinary || catch_up.is_some()) {
+            crate::remote::local_start(state)
+        } else {
+            Task::none()
+        };
     if ordinary && let Some(asked) = asked {
         // The personal channel path owns this start; abandon the controller's.
         super::intent::back(state);
-        let start =
-            super::super::channels::personal_playback::start_ordinary(
-                state, asked, starter,
-            );
+        let start = super::super::channels::personal_playback::start_ordinary(
+            state, asked, starter,
+        );
         return DomainUpdateResult::task(Task::batch([local, start]));
     }
     let reconcile = if ordinary {
@@ -262,27 +266,20 @@ pub(crate) fn start(
             super::intent::hold(state);
             DomainUpdateResult::task(lookup)
         }
-        Some(Ok(decision)) => {
-            let result = update_playback_ui_inner(state, message);
-            fence_prepared_start(
-                state,
-                result,
-                attempt,
-                replay,
-                Some(decision),
-                catch_up,
-            )
-        }
-        None => {
-            let result = update_playback_ui_inner(state, message);
-            if ordinary {
-                fence_prepared_start(
-                    state, result, attempt, replay, None, catch_up,
-                )
-            } else {
-                result
+        activation => match title(&message) {
+            Some((media, at)) => {
+                let opening = Opening {
+                    media,
+                    at,
+                    attempt,
+                    replay,
+                    decision: activation.and_then(Result::ok),
+                    catch_up,
+                };
+                open(state, opening)
             }
-        }
+            None => follow(state, message),
+        },
     };
     result.task = Task::batch([result.task, reconcile, local]);
     result
@@ -301,18 +298,27 @@ pub(crate) fn nothing_follows(state: &State) -> Task<DomainMessage> {
     })
 }
 
+/// The one title that a message plays, and where it says to begin.
+fn title(message: &PlaybackMessage) -> Option<(MediaID, Option<f32>)> {
+    match message {
+        PlaybackMessage::PlayMediaWithId(id) => Some((*id, None)),
+        PlaybackMessage::PlayMediaWithIdAt(id, at) => Some((*id, Some(*at))),
+        PlaybackMessage::PlayMediaWithIdFromStart(id) => Some((*id, Some(0.0))),
+        PlaybackMessage::PlayMediaWithOptions { id, position, .. } => {
+            Some((*id, Some(*position)))
+        }
+        _ => None,
+    }
+}
+
 /// Another device can choose something else while a channel closes.
 fn still_asked(
     state: &State,
     message: &PlaybackMessage,
     starter: Starter,
 ) -> bool {
-    let id = match message {
-        PlaybackMessage::PlayMediaWithId(id)
-        | PlaybackMessage::PlayMediaWithIdAt(id, _)
-        | PlaybackMessage::PlayMediaWithIdFromStart(id)
-        | PlaybackMessage::PlayMediaWithOptions { id, .. } => *id,
-        _ => return starter == Starter::Person,
+    let Some((id, _)) = title(message) else {
+        return starter == Starter::Person;
     };
     match starter {
         Starter::Person => true,
@@ -322,91 +328,153 @@ fn still_asked(
     }
 }
 
-// Fence even the queued kickoff: cancelling before its next event-loop turn
-// must not reopen playback. Materialize ordinary cross-domain starts first.
-fn fence_prepared_start(
-    state: &mut State,
-    mut result: DomainUpdateResult,
-    attempt: u64,
-    replay: bool,
-    decision: Option<LaunchDecision>,
-    catch_up: Option<Box<super::ordinary::CatchUp>>,
-) -> DomainUpdateResult {
-    let watch = state.domains.media.state.user_watch_state.clone();
-    let mut tasks = vec![result.task];
-    for event in std::mem::take(&mut result.events) {
-        tasks.push(crate::common::messages::cross_domain::handle_event(
-            state, event,
-        ));
+fn open(state: &mut State, opening: Opening) -> DomainUpdateResult {
+    state.domains.player.state.backend_request = BackendRequest::Auto;
+    match state.domains.ui.state.repo_accessor.get(&opening.media) {
+        Ok(media) => hand_over(state, opening, media),
+        Err(_) => fetch(state, opening),
     }
-    let position = state.domains.media.state.pending_resume_position;
-    let duration = state.domains.player.state.last_valid_duration;
-    let backend = state.domains.player.state.backend_request;
-    let start_paused = state.domains.player.state.start_paused;
-    // The controller's decision is the start; without one (an automatic
-    // continuation) the same shared rule reads the watch cache.
-    let replay = decision.as_ref().map_or(replay, super::intent::replays);
-    let decided = decision.as_ref().map(super::intent::start_seconds);
-    result.task = Task::batch(tasks).map(move |message| {
-        use crate::domains::player::messages::PlayerMessage;
-        match message {
-            DomainMessage::Player(PlayerMessage::PlayMediaWithId(
-                media,
-                media_id,
-            )) => {
-                let position = match decided {
-                    Some(decided) => decided,
-                    None if replay => Some(0.0),
-                    None => position.or_else(|| {
-                        super::start::saved_start_seconds(
-                            watch.as_ref(),
-                            media_id,
-                        )
-                    }),
-                };
-                DomainMessage::Ui(
-                    PlaybackMessage::Ordinary(super::ordinary::Message::Start(
-                        super::ordinary::Start {
-                            media,
-                            attempt,
-                            replay,
-                            position,
-                            duration,
-                            backend,
-                            start_paused,
-                            catch_up: catch_up.clone(),
-                        },
-                    ))
-                    .into(),
-                )
-            }
-            other => other,
-        }
-    });
-    result
 }
 
-fn update_playback_ui_inner(
+/// Whoever starts a title need not have loaded it. The start goes on once the
+/// title is here, unless it was abandoned or another one began.
+fn fetch(state: &mut State, opening: Opening) -> DomainUpdateResult {
+    let Some(authority) = ContentTaskAuthority::capture(state)
+        .filter(|authority| authority.is_current(state))
+        .and_then(|authority| authority.snapshot)
+    else {
+        return unavailable(state);
+    };
+    let request = ReferenceHydrationRequest {
+        request_id: Uuid::new_v4(),
+        authority,
+        media_ids: vec![opening.media],
+    };
+    let read = state.api_service.hydrate_media_references(request.clone());
+    state.domains.ui.state.set_loading_video_view(String::new());
+    DomainUpdateResult::task(Task::perform(
+        async move {
+            let read = tokio::time::timeout(TITLE_WAIT, read).await;
+            read.ok().and_then(Result::ok)
+        },
+        move |response| {
+            let fetched = Fetched {
+                opening: opening.clone(),
+                request: request.clone(),
+                response,
+            };
+            DomainMessage::Ui(
+                PlaybackMessage::Fetched(Box::new(fetched)).into(),
+            )
+        },
+    ))
+}
+
+fn arrived(state: &mut State, fetched: Fetched) -> DomainUpdateResult {
+    let Fetched {
+        opening,
+        request,
+        response,
+    } = fetched;
+    if state.domains.player.state.playback_attempt != opening.attempt {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let found = response
+        .filter(|response| request.validate_response(response).is_ok())
+        .and_then(|response| {
+            response
+                .items
+                .into_iter()
+                .find(|item| item.media_id == opening.media)
+        })
+        .and_then(|item| item.media.zip(item.library_id));
+    let Some((media, library)) = found else {
+        log::error!("Failed to get media with id {}", opening.media);
+        return unavailable(state);
+    };
+    let library_domain = &state.domains.library.state;
+    if let Err(error) = library_domain.repo_accessor.upsert(media, &library) {
+        log::error!("Could not keep {}: {error}", opening.media);
+        return unavailable(state);
+    }
+    match state.domains.ui.state.repo_accessor.get(&opening.media) {
+        Ok(media) => hand_over(state, opening, media),
+        Err(_) => unavailable(state),
+    }
+}
+
+/// Give the player a title that this device holds. The attempt fences even the
+/// queued kickoff: cancelling before its next event-loop turn must not reopen
+/// playback.
+fn hand_over(
     state: &mut State,
-    message: PlaybackMessage,
+    opening: Opening,
+    media: Media,
 ) -> DomainUpdateResult {
+    let id = opening.media;
+    let file = match media {
+        Media::Movie(movie) => movie.file(),
+        Media::Episode(episode) => episode.file(),
+        _ => {
+            log::error!("Media not playable type {id}");
+            return unavailable(state);
+        }
+    };
+    let recorded = file
+        .media_file_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.duration)
+        .filter(|duration| *duration > 0.0);
+    let watch = state.domains.media.state.user_watch_state.as_ref();
+    let (position, duration) = match opening.at {
+        Some(at) => (Some(at), recorded),
+        None => {
+            let watched = watch
+                .and_then(|watch| watch.get_by_media_id(id.as_uuid()))
+                .filter(|item| item.duration > 0.0)
+                .map(|item| f64::from(item.duration));
+            // The shared start rule (D2) decides the resume position.
+            let saved = super::start::saved_start_seconds(watch, id);
+            (saved, watched.or(recorded))
+        }
+    };
+    // Seed the player so that its controls show the position at once.
+    let duration = duration.unwrap_or(0.0);
+    let player = &mut state.domains.player.state;
+    player.last_valid_position = position.map_or(0.0, f64::from);
+    player.last_valid_duration = duration;
+    player.pending_resume_position = position;
+    let (backend, start_paused) = (player.backend_request, player.start_paused);
+    state.domains.media.state.pending_resume_position = position;
+    // The controller's decision is the start. An automatic continuation has
+    // none and goes by the saved position.
+    let decision = opening.decision.as_ref();
+    let replay = decision.map_or(opening.replay, super::intent::replays);
+    let position = match decision.map(super::intent::start_seconds) {
+        Some(decided) => decided,
+        None if replay => Some(0.0),
+        None => position,
+    };
+    let start = super::ordinary::Start {
+        media: file,
+        attempt: opening.attempt,
+        replay,
+        position,
+        duration,
+        backend,
+        start_paused,
+        catch_up: opening.catch_up,
+        _admitted: Admitted(()),
+    };
+    DomainUpdateResult::task(Task::done(DomainMessage::Ui(
+        PlaybackMessage::Ordinary(super::ordinary::Message::Start(start))
+            .into(),
+    )))
+}
+
+/// What the player itself asks for once something plays.
+fn follow(state: &mut State, message: PlaybackMessage) -> DomainUpdateResult {
     match message {
-        PlaybackMessage::PlayMediaWithOptions { .. }
-        | PlaybackMessage::CatchUp(_) => {
-            unreachable!("options normalized before ordinary start")
-        }
-        PlaybackMessage::Ordinary(_) => {
-            unreachable!("handled at the root transport adapter")
-        }
-        PlaybackMessage::Trailers(_) => {
-            unreachable!("a trailer is no title to look up")
-        }
-        PlaybackMessage::Intent { .. } => {
-            unreachable!("delivered to the play-intent controller")
-        }
-        PlaybackMessage::AfterChannel { .. } => {
-            unreachable!("unwrapped before the start")
-        }
         PlaybackMessage::ContinueMedia { media_id, attempt } => {
             if state.domains.player.state.playback_attempt != attempt
                 || !state.is_authenticated
@@ -423,11 +491,15 @@ fn update_playback_ui_inner(
             // prepare that started the previous episode paused must not leak
             // into the next one.
             state.domains.player.state.start_paused = false;
-            let result = update_playback_ui_inner(
-                state,
-                PlaybackMessage::PlayMediaWithId(media_id),
-            );
-            fence_prepared_start(state, result, attempt, false, None, None)
+            let opening = Opening {
+                media: media_id,
+                at: None,
+                attempt,
+                replay: false,
+                decision: None,
+                catch_up: None,
+            };
+            open(state, opening)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
             use crate::domains::ui::shell_ui::navigation;
@@ -474,46 +546,7 @@ fn update_playback_ui_inner(
             }
             DomainUpdateResult::task(navigation::playback_ended(state, layer))
         }
-
-        PlaybackMessage::PlayMediaWithId(media_id) => {
-            state.domains.player.state.backend_request = BackendRequest::Auto;
-            match state.domains.ui.state.repo_accessor.get(&media_id) {
-                Ok(media) => match media {
-                    Media::Movie(movie) => DomainUpdateResult::with_events(
-                        Task::none(),
-                        vec![CrossDomainEvent::MediaPlayWithId(
-                            movie.file(),
-                            media_id,
-                        )],
-                    ),
-                    Media::Episode(episode) => DomainUpdateResult::with_events(
-                        Task::none(),
-                        vec![CrossDomainEvent::MediaPlayWithId(
-                            episode.file(),
-                            media_id,
-                        )],
-                    ),
-                    _ => {
-                        log::error!("Media not playable type {}", media_id);
-                        unavailable(state)
-                    }
-                },
-                Err(_) => {
-                    log::error!("Failed to get media with id {}", media_id);
-                    unavailable(state)
-                }
-            }
-        }
-        PlaybackMessage::PlayMediaWithIdAt(media_id, position) => {
-            play_media_with_position(state, media_id, position)
-        }
-        PlaybackMessage::PlayMediaWithIdFromStart(media_id) => {
-            play_media_with_position(state, media_id, 0.0)
-        }
-        // Series activations resolve through the play-intent controller,
-        // which reads the next-up before any start (see `intent`).
-        PlaybackMessage::PlaySeriesNextEpisode(_) => {
-            DomainUpdateResult::task(Task::none())
-        }
+        // Starts and lookups were settled above.
+        _ => DomainUpdateResult::task(Task::none()),
     }
 }

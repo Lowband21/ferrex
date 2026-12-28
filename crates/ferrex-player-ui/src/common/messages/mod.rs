@@ -12,9 +12,7 @@ use ferrex_player_library::messages::LibraryMessage;
 
 use crate::domains::search;
 
-use ferrex_core::player_prelude::{
-    LibraryId, MediaFile, MediaID, User, UserPermissions,
-};
+use ferrex_core::player_prelude::{LibraryId, MediaID, User, UserPermissions};
 use iced::Task;
 
 /// Result of a domain update operation.
@@ -367,7 +365,6 @@ pub enum CrossDomainEvent {
     MediaStopped,
     MediaPaused,
     MediaToggleFullscreen, // Toggle fullscreen mode
-    MediaPlayWithId(MediaFile, MediaID), // Play media with tracking ID
 
     // Player coordination events
     MediaStarted(MediaID), // Player notifies media domain of started playback
