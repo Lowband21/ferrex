@@ -2170,7 +2170,7 @@ fn a_bare_sign_on_a_white_picture_has_a_shadow_and_no_plate() {
         let kit = Kit::new(scale).with_accent(Color::from_rgb8(150, 12, 20));
         for icon in [
             Icon::Play,
-            Icon::Waypoints,
+            Icon::Ellipsis,
             Icon::X,
             Icon::CircleQuestionMark,
         ] {
@@ -2199,32 +2199,6 @@ fn a_bare_sign_on_a_white_picture_has_a_shadow_and_no_plate() {
                 }
             }
         }
-    }
-}
-
-#[test]
-fn a_bare_name_on_a_white_picture_can_be_read() {
-    for scale in [1.0, 1.25, 1.5] {
-        let kit = Kit::new(scale).with_accent(Color::from_rgb8(150, 12, 20));
-        let view = |ground: Color| -> Element<'static, Said> {
-            let sign = on_picture(&kit, Icon::Waypoints, "Connections");
-            surface(Paint::fill(ground), sign.whole()).fill().into()
-        };
-        let mut stage = Stage::new(240.0 * scale, 360.0 * scale);
-        let rest = beside_strokes(&mut stage, view);
-        stage.point(view(Color::WHITE), 20.0, 20.0);
-        let pointed = beside_strokes(&mut stage, view);
-        let places = rest.len();
-        for contrasts in [rest, pointed] {
-            // The very end of a stroke may be a little weaker.
-            let most = contrasts[contrasts.len() / 10];
-            let least = contrasts[0];
-            assert!(most >= 4.5 && least >= 2.0, "{scale}: {most}, {least}");
-        }
-        // A narrow picture only has room for the sign.
-        stage.reset(Size::new(120.0 * scale, 180.0 * scale));
-        let alone = beside_strokes(&mut stage, view);
-        assert!(!alone.is_empty() && alone.len() < places / 2);
     }
 }
 

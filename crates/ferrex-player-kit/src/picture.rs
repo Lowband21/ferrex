@@ -2,18 +2,17 @@
 //! words, the frame of a chosen one, and the bare signs that lie on them.
 
 use crate::color::veil;
-use crate::label::{Line, draw_icon, label};
+use crate::label::{draw_icon, label};
 use crate::mesh::Shape;
 use crate::paint::{self, Mark, Paint, Side};
 use crate::surface::surface;
-use crate::tokens::{Ink, Kit, Type, space, tone};
+use crate::tokens::{Ink, Kit, Type, tone};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
     renderer,
 };
 use iced::border::Radius;
-use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::{
     Background, Color, ContentFit, Element, Event, Length, Point, Radians,
@@ -491,7 +490,6 @@ pub fn on_picture(kit: &Kit, icon: Icon, name: impl Into<String>) -> OnPicture {
         kit: *kit,
         icon,
         name: name.into(),
-        whole: false,
     }
 }
 
@@ -501,23 +499,12 @@ pub struct OnPicture {
     kit: Kit,
     icon: Icon,
     name: String,
-    whole: bool,
 }
 
 /// The side of a sign, in units.
 const SIGN: f32 = 18.0;
 
 impl OnPicture {
-    /// The whole picture can be pressed. The sign lies in its lower right
-    /// corner, with its name beside it when there is room.
-    #[must_use]
-    pub fn whole(self) -> Self {
-        Self {
-            whole: true,
-            ..self
-        }
-    }
-
     fn plays(&self) -> bool {
         matches!(self.icon, Icon::Play)
     }
@@ -526,24 +513,6 @@ impl OnPicture {
     /// ends inside of it, or an edge of the square would show.
     fn side(&self) -> f32 {
         self.kit.px(if self.plays() { 56.0 } else { 44.0 })
-    }
-
-    /// Where the middle of the sign is, and where its name begins.
-    fn place(&self, bounds: Rectangle, name: Size) -> (Point, Option<Point>) {
-        if !self.whole {
-            return (bounds.center(), None);
-        }
-        let px = |units: f32| self.kit.px(units);
-        let (edge, side) = (px(space::EDGE), px(SIGN));
-        let right = bounds.x + bounds.width - edge;
-        let middle = bounds.y + bounds.height - edge - side / 2.0;
-        let begins = right - name.width;
-        let sign = begins - px(space::SMALL) - side / 2.0;
-        if sign - side / 2.0 < bounds.x + edge {
-            return (Point::new(right - side / 2.0, middle), None);
-        }
-        let name = Point::new(begins, middle - name.height / 2.0);
-        (Point::new(sign, middle), Some(name))
     }
 
     /// The triangle of a poster, with three equal sides around a point.
@@ -572,39 +541,31 @@ impl OnPicture {
         shape.draw(renderer, clip);
     }
 
-    /// A sign of the icon font and its name.
+    /// A sign of the icon font.
     fn draw_sign(
         &self,
         renderer: &mut Renderer,
-        (middle, name): (Point, Option<Point>),
-        line: &Line,
+        middle: Point,
         pointed: bool,
         clip: Rectangle,
     ) {
-        let units = |units: f32| units * self.kit.scale();
         let (ink, [near, far, wide]) = if pointed {
             (Ink::Live, [0.9, 0.8, 0.88])
         } else {
             (Ink::Text, [0.65, 0.55, 0.6])
         };
-        let end = name
-            .map_or(middle.x, |name| name.x + line.size().width - units(4.0));
-        let way = [middle, Point::new(end, middle.y)];
-        let ends = (units(6.0), self.side() / 2.0);
+        let ends = (6.0 * self.kit.scale(), self.side() / 2.0);
         let mut shape = Shape::default();
-        shape.shadow(&way, ends, Color::BLACK.scale_alpha(wide));
+        shape.shadow(&[middle], ends, Color::BLACK.scale_alpha(wide));
         shape.draw(renderer, clip);
 
         let side = self.kit.px(SIGN);
         let corner = middle - Vector::new(side, side) * 0.5;
         let sign = Rectangle::new(corner, Size::new(side, side));
-        let mut letters = |beside: Vector, color: Color| {
+        let mut letter = |beside: Vector, color: Color| {
             draw_icon(renderer, self.icon, sign + beside, side, color, clip);
-            if let Some(name) = name {
-                line.draw(renderer, name + beside, color, clip);
-            }
         };
-        // Copies right beside the letters and on a circle around those are a
+        // Copies right beside the sign and on a circle around those are a
         // shadow that follows every stroke. The wide one below them makes it
         // soft. More copies would cost more and look the same.
         let circles = [(1.0, 1.0, near), (2.0, 1.5, far)];
@@ -613,43 +574,25 @@ impl OnPicture {
             // Letters only lie on whole pixels.
             let (a, b) = (self.kit.px(straight), self.kit.px(slant));
             for (x, y) in [(a, 0.0), (b, b), (0.0, a), (-b, b)] {
-                letters(Vector::new(x, y), color);
-                letters(Vector::new(-x, -y), color);
+                letter(Vector::new(x, y), color);
+                letter(Vector::new(-x, -y), color);
             }
         }
-        letters(Vector::ZERO, self.kit.ink(ink));
+        letter(Vector::ZERO, self.kit.ink(ink));
     }
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for OnPicture {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Line>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(Line::default())
-    }
-
     fn size(&self) -> Size<Length> {
-        let side = if self.whole {
-            Length::Fill
-        } else {
-            Length::Shrink
-        };
-        Size::new(side, side)
+        Size::new(Length::Shrink, Length::Shrink)
     }
 
     fn layout(
         &mut self,
-        tree: &mut Tree,
+        _tree: &mut Tree,
         _renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        if self.whole {
-            let line = tree.state.downcast_mut::<Line>();
-            line.write(&self.kit, &self.name, Type::Body, Weight::Medium);
-            return layout::atomic(limits, Length::Fill, Length::Fill);
-        }
         let side = self.side();
         layout::atomic(&limits.loose(), side, side)
     }
@@ -666,7 +609,7 @@ impl<Message> Widget<Message, Theme, Renderer> for OnPicture {
 
     fn draw(
         &self,
-        tree: &Tree,
+        _tree: &Tree,
         renderer: &mut Renderer,
         _theme: &Theme,
         _style: &renderer::Style,
@@ -678,13 +621,11 @@ impl<Message> Widget<Message, Theme, Renderer> for OnPicture {
         if bounds.intersection(viewport).is_none() {
             return;
         }
-        let pointed = cursor.is_over(bounds);
-        let line = tree.state.downcast_ref::<Line>();
-        let place = self.place(bounds, line.size());
+        let (middle, pointed) = (bounds.center(), cursor.is_over(bounds));
         if self.plays() {
-            self.draw_play(renderer, place.0, pointed, *viewport);
+            self.draw_play(renderer, middle, pointed, *viewport);
         } else {
-            self.draw_sign(renderer, place, line, pointed, *viewport);
+            self.draw_sign(renderer, middle, pointed, *viewport);
         }
     }
 }
