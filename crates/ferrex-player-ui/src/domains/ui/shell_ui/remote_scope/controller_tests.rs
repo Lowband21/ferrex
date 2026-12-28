@@ -2046,8 +2046,8 @@ async fn completion_measured_access_and_settings_reveal_scaled_controls_with_wra
     let shell = frame.measurement();
     let target = shell.containers.get(&input_focus::reveal_id(&key)).unwrap();
     assert!(
-        target.regions.iter().any(|region| region.bounds.y > 0.0),
-        "actual root shell supplies a nonzero scroll viewport origin"
+        target.regions.iter().any(|region| region.bounds.x > 0.0),
+        "the bar beside the page moves the origin of what scrolls"
     );
     frame.assert_control_visible(&input_focus::reveal_id(&key));
     assert!(frame.state.domains.ui.state.tenfoot_shell.settings.scroll_y > 0.0);

@@ -343,20 +343,20 @@ async fn tenfoot_unknown_footer_focus_can_return_to_content_and_retry_the_origin
             && retry.y + retry.height <= size.height
             && retry.width > 0.0
     );
-    assert!(native.find("Back or Down to return to content").is_ok());
+    assert!(native.find("Back or Right to return to the page").is_ok());
     drop(native);
     drop(tenfoot::update(
         &mut state,
-        Shell::Input(SpatialAction::Move(SpatialDirection::Down)),
+        Shell::Input(SpatialAction::Move(SpatialDirection::Right)),
     ));
     assert_eq!(state.domains.ui.state.tenfoot_shell.header_focus, None);
     assert_eq!(format!("{:?}", state.domains.ui.state.view), view);
-    // The normal header graph exposes the retained footer after Account.
+    // In the bar on the left, the retained footer follows Account.
     state.domains.ui.state.tenfoot_shell.header_focus =
         Some(HeaderTarget::Account);
     drop(tenfoot::update(
         &mut state,
-        Shell::Input(SpatialAction::Move(SpatialDirection::Right)),
+        Shell::Input(SpatialAction::Move(SpatialDirection::Down)),
     ));
     assert_eq!(
         state.domains.ui.state.tenfoot_shell.header_focus,

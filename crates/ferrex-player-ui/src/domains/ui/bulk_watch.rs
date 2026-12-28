@@ -1083,7 +1083,7 @@ fn couch_question(state: &State) -> Option<Element<'_, UiMessage>> {
         let mut footer = column![retry].spacing(sizes.scale(8.0));
         if focused {
             footer = footer.push(
-                text("Back or Down to return to content")
+                text("Back or Right to return to the page")
                     .size(sizes.scale_font(18.0)),
             );
         }
