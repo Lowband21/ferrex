@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
@@ -169,6 +170,14 @@ class TvPosterConnectionsTest {
 
             val neighbor = nextFilmLeft()
             screen.picture("design-home-tv")
+            // Keep the action available to a screen reader without putting a
+            // second, labelled overlay on the focused artwork.
+            assertTrue(screen.nodes().any { node ->
+                node.config.getOrNull(SemanticsActions.OnLongClick)?.label == "Details and Connections for Arrival"
+            })
+            assertFalse(screen.nodes().any { node ->
+                "Hold OK for Connections" in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+            })
             // The caption below the focused cover stays visible during the turn.
             val first = screen.nodes().filter { node ->
                 node.config.getOrNull(SemanticsProperties.TestTag) != null &&

@@ -5,26 +5,17 @@ import android.view.ViewConfiguration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.ferrex.android.ui.components.BrowseIcon
-import com.ferrex.android.ui.theme.ModernBrowseTheme as Colors
 
 /** Keep the real TV card focused through the turn and the return from a dialog.
  * Up and Down choose a row. Left and Right still reach the adjacent poster. */
@@ -43,7 +34,6 @@ internal fun TurnablePoster(
     }
     var choice by remember(identity) { mutableStateOf<PosterAction?>(null) }
     val turned = choice != null
-    var focused by remember { mutableStateOf(false) }
     val angle by animateFloatAsState(if (turned) 180f else 0f, tween(255), label = "Poster actions")
     fun open(row: PosterAction) {
         if (choice == null) return
@@ -51,7 +41,6 @@ internal fun TurnablePoster(
         if (row == PosterAction.Details) onDetails() else onConnections()
     }
     val remote = Modifier.onFocusChanged {
-        focused = it.hasFocus
         if (!it.hasFocus) choice = null
     }.onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
@@ -83,7 +72,7 @@ internal fun TurnablePoster(
             else -> false
         }
     }.semantics {
-        onLongClick("Turn over $title") { choice = PosterAction.Connections; true }
+        onLongClick("Details and Connections for $title") { choice = PosterAction.Connections; true }
     }.focusGroup()
 
     if (turned) BackHandler { choice = null }
@@ -117,24 +106,6 @@ internal fun TurnablePoster(
                             onClick(action.label) { open(action); true }
                         }
                         PosterActionRow(action, active, width, control, tvRow = rowHeight)
-                    }
-                }
-            }
-        }
-        if (focused && !turned) {
-            // Rails measure children at their natural width. A focus hint must
-            // never widen a narrow poster or move the next film sideways.
-            BoxWithConstraints(Modifier.matchParentSize().padding(4.dp), contentAlignment = Alignment.TopEnd) {
-                val room = with(LocalDensity.current) { maxWidth.toSp() }
-                Row(Modifier.background(Colors.Canvas.copy(alpha = .90f), RoundedCornerShape(4.dp))
-                    .padding(4.dp).clearAndSetSemantics { contentDescription = "Hold OK for Connections" },
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (room >= 74.sp || room < 48.sp) {
-                        BrowseIcon("connections", size = 14.dp, tint = Colors.Teal)
-                    }
-                    if (room >= 48.sp) {
-                        Text("Hold OK", color = Colors.Text, style = MaterialTheme.typography.labelSmall,
-                            fontSize = if (room >= 74.sp) 12.sp else 10.sp, letterSpacing = 0.sp, maxLines = 1)
                     }
                 }
             }

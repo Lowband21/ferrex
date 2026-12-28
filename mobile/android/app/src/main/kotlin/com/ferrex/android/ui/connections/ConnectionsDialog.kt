@@ -427,7 +427,7 @@ private fun Origin(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (cover != null && loader != null && LocalDensity.current.fontScale < 1.45f) {
-                OriginPoster(cover, images[cover] as? ImageResolution.Ready, loader)
+                OriginPoster(page.title, cover, images[cover] as? ImageResolution.Ready, loader)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (page.detail == RelatedTitleDetail) {

@@ -472,12 +472,13 @@ private fun initials(title: String) = title.split(' ').filter(String::isNotBlank
     .joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase()
 
 @Composable
-internal fun OriginPoster(key: ImageRequestKey, ready: ImageResolution.Ready?, loader: ImageLoader) {
+internal fun OriginPoster(title: String, key: ImageRequestKey, ready: ImageResolution.Ready?, loader: ImageLoader) {
     val landscape = key.category != BrowseImageCategory.Poster
     Box(Modifier.width(if (landscape) 86.dp else 52.dp)
         .aspectRatio(if (landscape) 16f / 9f else 2f / 3f).clip(RoundedCornerShape(6.dp))
         .background(Colors.Drawer).clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
-        BrowseIcon("connections", tint = Colors.Teal)
+        Text(initials(title), maxLines = 1, color = Colors.Muted,
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         if (ready != null) {
             AsyncImage(model = ready.url, imageLoader = loader, contentDescription = null,
                 contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
