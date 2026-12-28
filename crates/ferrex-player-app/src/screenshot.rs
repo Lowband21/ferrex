@@ -13,8 +13,6 @@ mod desktop_foundation_tests;
 #[cfg(test)]
 mod atmosphere_tests;
 #[cfg(test)]
-mod background_tests;
-#[cfg(test)]
 mod channel_acceptance_tests;
 #[cfg(test)]
 mod channel_builder_tests;
@@ -54,6 +52,8 @@ mod tenfoot_detail_tests;
 mod tenfoot_journey_tests;
 #[cfg(test)]
 mod tenfoot_search_channel_tests;
+#[cfg(test)]
+mod wallpaper_tests;
 
 use std::{
     ffi::OsString,

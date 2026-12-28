@@ -11,6 +11,7 @@ struct Probe {
     atlas_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
+    colors: [[f32; 4]; 10],
 }
 
 impl Probe {
@@ -124,9 +125,16 @@ impl Probe {
             atlas_group,
             globals,
             globals_group,
+            colors: colors_in_use(),
         };
         probe.write_art(false);
         (probe, info)
+    }
+
+    /// The ground of the app, on which the artwork's reflection lies.
+    fn ground(&self) -> [u8; 4] {
+        let [r, g, b, a] = self.colors[4];
+        Color::from_linear_rgba(r, g, b, a).into_rgba8()
     }
 
     fn write_art(&self, white: bool) {
@@ -193,7 +201,7 @@ impl Probe {
             atlas_is_srgb: 1.,
             target_is_srgb: 1.,
             text_scale: 1.,
-            _padding: [0.; 4],
+            colors: self.colors,
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -426,7 +434,8 @@ fn check_pixels(gpu: &Probe) -> (Vec<serde_json::Value>, f64, f64) {
             };
             let src = (sy * 512 + sx) * 4;
             let dst = (y * 512 + x) * 4;
-            for (c, ink) in [(0, 10.), (2, 23.)] {
+            for c in [0, 2] {
+                let ink = f64::from(gpu.ground()[c]);
                 let expected = ink
                     + (f64::from(sharp[src + c]) - ink) * 0.86 * (1. - veil);
                 assert!(
@@ -463,9 +472,15 @@ fn check_pixels(gpu: &Probe) -> (Vec<serde_json::Value>, f64, f64) {
 #[ignore = "requires Vulkan with timestamp queries, software adapters allowed for pixels only"]
 fn artwork_crop_and_contrast() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let (gpu, adapter) = Probe::new().await;
-        let (checks,max_luma,contrast) = check_pixels(&gpu);
-        println!("Adapter {adapter:?}, {checks:?}, brightest reading surface {max_luma}, metadata contrast {contrast}");
+        let (mut gpu, adapter) = Probe::new().await;
+        // On the ground that the app was drawn with, and on a chosen one.
+        assert_eq!(gpu.ground(), [10, 17, 23, 255]);
+        for ground in [[10, 17, 23], [26, 11, 21]] {
+            let [r, g, b] = ground;
+            gpu.colors[4] = Color::from_rgb8(r, g, b).into_linear();
+            let (checks, max_luma, contrast) = check_pixels(&gpu);
+            println!("Adapter {adapter:?}, ground {ground:?}, {checks:?}, brightest reading surface {max_luma}, metadata contrast {contrast}");
+        }
     });
 }
 

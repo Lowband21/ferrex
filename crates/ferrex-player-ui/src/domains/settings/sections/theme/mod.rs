@@ -1,6 +1,5 @@
-//! The accent and the background.
+//! The colors and the wallpaper.
 
-pub mod background;
 pub mod messages;
 pub mod state;
 

@@ -12,6 +12,7 @@ use crate::infra::design_tokens::SurfaceTokens;
 use crate::infra::theme::{
     accent,
     accent::{focus_on_slate, no_lighter_than},
+    amount_on_slate,
 };
 use crate::state::State;
 use ferrex_player_kit::{color::mix, tone, word};
@@ -114,56 +115,37 @@ pub struct MediaServerTheme;
 
 impl MediaServerTheme {
     pub fn theme() -> Theme {
-        let mut palette = theme::Palette::DARK;
-        // Default to an opaque background to avoid app-wide transparency.
-        palette.background = tone::canvas();
-        palette.text = word::text();
-        palette.primary = accent();
-        palette.success = word::good();
-        palette.danger = word::danger();
-
-        built(palette)
+        built(tone::canvas())
     }
 
-    /// Choose a theme based on application state and window.
-    ///
-    /// - Uses an opaque background everywhere by default.
-    /// - Gives the dedicated native-player overlay an explicitly transparent
-    ///   surface.
+    /// The same for one of the app's windows. The one over a film lets it
+    /// through, and all others are opaque.
     pub fn theme_for_state(
         state: &State,
         window: Option<iced::window::Id>,
     ) -> Theme {
-        let mut palette = theme::Palette::DARK;
-
-        let use_transparent_bg = window.is_some_and(|window| {
+        let over_a_film = window.is_some_and(|window| {
             state.windows.is_player_overlay_window(window)
         });
-        palette.background = if use_transparent_bg {
+        built(if over_a_film {
             Color::TRANSPARENT
         } else {
             tone::canvas()
-        };
-        palette.text = word::text();
-        palette.primary = if state
-            .design_preview
-            .as_ref()
-            .is_some_and(|p| p.bundle.is_some())
-        {
-            accent()
-        } else {
-            state.domains.settings.theme.effective_accent()
-        };
-        palette.success = word::good();
-        palette.danger = word::danger();
-
-        built(palette)
+        })
     }
 }
 
 /// Iced mixes more greys from the background, and they come out blue. Of all
 /// that is drawn with them only the plain scroll bars are left.
-fn built(palette: theme::Palette) -> Theme {
+fn built(background: Color) -> Theme {
+    let palette = theme::Palette {
+        background,
+        text: word::text(),
+        primary: accent(),
+        success: word::good(),
+        danger: word::danger(),
+        ..theme::Palette::DARK
+    };
     Theme::custom_with_fn("Ferrex Dark", palette, |palette| {
         let mut all = theme::palette::Extended::generate(palette);
         all.background.weak.color = tone::canvas();
@@ -218,26 +200,6 @@ mod tests {
                     >= 4.5
             );
         }
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn ordinary_theme_preserves_explicit_accent_preferences() {
-        let mut state = State::default();
-        state.domains.settings.theme.accent_color.primary_hue = 315.0;
-        state.domains.settings.theme.accent_color.primary_saturation = 75.0;
-        state.domains.settings.theme.accent_color.lightness = 65.0;
-        let expected = state.domains.settings.theme.effective_accent();
-        assert!(state.design_preview.is_none());
-        assert_eq!(
-            MediaServerTheme::theme_for_state(&state, None)
-                .palette()
-                .primary,
-            expected
-        );
-        assert_eq!(
-            state.domains.settings.theme.accent_color.primary_hue,
-            315.0
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -345,8 +307,8 @@ pub fn cover(corner: f32) -> impl Fn(&Theme) -> container::Style {
 /// What a button is for. `ControlRole` says when one has a ground.
 #[derive(Debug)]
 pub enum Button {
-    /// The one that most people came for, in copper. A surface has at most
-    /// one of them.
+    /// The one that most people came for, in the second color. A surface has
+    /// at most one of them.
     Primary,
     /// One of several.
     Secondary,
@@ -536,7 +498,7 @@ impl Progress {
     pub fn style() -> fn(&Theme) -> progress_bar::Style {
         |_| progress_bar::Style {
             background: tone::seam_strong().into(),
-            bar: focus_on_slate(accent()).into(),
+            bar: amount_on_slate().into(),
             border: Border::default(),
         }
     }
@@ -586,14 +548,12 @@ impl Slider {
         |_, status| {
             // Iced paints the first rail up to the current value. Keep
             // the rest visible on both the panel and the dark page.
-            let mark = focus_on_slate(accent());
+            let mark = amount_on_slate();
+            let rest = mix(tone::seam_strong(), word::dim(), 0.6);
             let held = !matches!(status, slider::Status::Active);
             slider::Style {
                 rail: slider::Rail {
-                    backgrounds: (
-                        mark.into(),
-                        Color::from_rgb8(95, 123, 130).into(),
-                    ),
+                    backgrounds: (mark.into(), rest.into()),
                     width: 4.,
                     border: Border::default(),
                 },
@@ -618,7 +578,7 @@ pub struct Checkbox;
 impl Checkbox {
     pub fn style() -> fn(&Theme, checkbox::Status) -> checkbox::Style {
         |_, status| {
-            let mark = focus_on_slate(accent());
+            let mark = amount_on_slate();
             let (fill, line, words) = match status {
                 checkbox::Status::Active { is_checked: true }
                 | checkbox::Status::Hovered { is_checked: true } => {

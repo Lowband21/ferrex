@@ -245,7 +245,7 @@ pub fn confirmation(state: &State) -> Element<'_, DomainMessage> {
         .padding(sizes.scale(32.0))
         .max_width(sizes.scale(900.0))
         .style(|_| container::Style {
-            background: Some(controls::PANEL.into()),
+            background: Some(ferrex_player_kit::tone::raised().into()),
             ..Default::default()
         })
         .into()

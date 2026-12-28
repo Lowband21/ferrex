@@ -1,4 +1,5 @@
 //! Couch controls share native scale, semantic surfaces and named focus targets.
+use super::super::components;
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{
@@ -12,16 +13,11 @@ use crate::{
     infra::design_tokens::SurfaceTokens,
     state::State,
 };
-use ferrex_player_kit::Icon;
+use ferrex_player_kit::{Icon, tone, word};
 use iced::{
-    Border, Color, Element, Font, Length, Theme,
+    Border, Element, Font, Length, Theme,
     widget::{self, button, container, text},
 };
-
-pub(super) const INK: Color = Color::from_rgb8(10, 17, 23);
-pub(super) const PANEL: Color = Color::from_rgb8(20, 35, 42);
-pub(super) const WHITE: Color = Color::from_rgb8(242, 242, 235);
-pub(super) const MUTED: Color = Color::from_rgb8(179, 192, 194);
 
 pub(in crate::domains::ui::views::tenfoot) fn label<'a>(
     state: &State,
@@ -35,9 +31,9 @@ pub(in crate::domains::ui::views::tenfoot) fn label<'a>(
         .font(Font::with_name("Inter"))
         .size(sizes.scale_font(size))
         .color(if muted {
-            surfaces.secondary(MUTED)
+            surfaces.secondary(word::soft())
         } else {
-            surfaces.primary(WHITE)
+            surfaces.primary(word::text())
         })
 }
 
@@ -129,22 +125,22 @@ pub(super) fn action_with_width<'a>(
         background: Some(
             surfaces
                 .surface(if selected {
-                    Color::from_rgb8(34, 52, 59)
+                    tone::selected()
                 } else {
-                    PANEL
+                    tone::raised()
                 })
                 .into(),
         ),
         text_color: if status == button::Status::Disabled {
-            surfaces.secondary(MUTED).scale_alpha(0.72)
+            surfaces.secondary(word::soft()).scale_alpha(0.72)
         } else {
-            surfaces.primary(WHITE)
+            surfaces.primary(word::text())
         },
         border: Border {
             color: if status == button::Status::Hovered {
                 accent
             } else {
-                surfaces.border(Color::from_rgb8(57, 79, 86))
+                surfaces.border(components::edge())
             },
             width: if selected { 2.0 } else { 1.0 },
             radius: surfaces.control_radius(0.0).into(),

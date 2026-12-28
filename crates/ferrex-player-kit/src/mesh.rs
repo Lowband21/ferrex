@@ -20,7 +20,7 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    fn vertex(&mut self, at: Point, color: Color) -> u32 {
+    pub(crate) fn vertex(&mut self, at: Point, color: Color) -> u32 {
         let index = self.vertices.len() as u32;
         self.vertices.push(mesh::SolidVertex2D {
             position: [at.x, at.y],
@@ -30,7 +30,7 @@ impl Shape {
     }
 
     /// Two triangles between two pairs of points that run side by side.
-    fn span(&mut self, [a, b]: [u32; 2], [c, d]: [u32; 2]) {
+    pub(crate) fn span(&mut self, [a, b]: [u32; 2], [c, d]: [u32; 2]) {
         self.indices.extend([a, b, c, b, d, c]);
     }
 
@@ -176,6 +176,15 @@ impl Shape {
             }
             inside = ring;
         }
+    }
+
+    /// Where its triangles meet, and how much of a color is there.
+    #[cfg(test)]
+    pub(crate) fn corners(&self) -> impl Iterator<Item = (Point, f32)> {
+        self.vertices.iter().map(|vertex| {
+            let [x, y] = vertex.position;
+            (Point::new(x, y), vertex.color.components()[3])
+        })
     }
 
     /// Draws the shape, cut at `clip`.

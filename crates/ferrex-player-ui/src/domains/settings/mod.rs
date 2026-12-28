@@ -14,8 +14,7 @@ pub mod update;
 pub mod workspace;
 
 pub use ferrex_player_settings::{
-    AccentColorConfig, HsluvColor, ScalePreset, SettingsDomainState,
-    SettingsMessage, SettingsSection,
+    ScalePreset, SettingsDomainState, SettingsMessage, SettingsSection,
 };
 
 use std::path::PathBuf;

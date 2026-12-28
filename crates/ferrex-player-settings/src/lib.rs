@@ -6,8 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-/// The accent and its color space.
-pub mod color;
 /// Settings domain messages.
 pub mod messages;
 /// Named scale presets shared with UI.
@@ -25,8 +23,6 @@ use ferrex_core::player_prelude::UserPermissions;
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_auth::AuthService;
 
-/// Color configuration types used by settings and theme UI.
-pub use color::{AccentColorConfig, HsluvColor};
 /// Settings message type.
 pub use messages::SettingsMessage;
 /// Named UI scale presets.

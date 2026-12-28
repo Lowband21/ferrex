@@ -14,7 +14,8 @@ Start with the [desktop crate map](/reference/rust-api/#desktop-player). Keep th
 | --- | --- |
 | Startup, root state, tasks or subscriptions | `ferrex-player-app` |
 | Player pages, image handles, themes, shaders or remote focus | `ferrex-player-ui` |
-| Reusable Iced controls shared with the desktop console | `ferrex-player-kit`. Pass data and messages into the controls. Keep this crate independent of other workspace crates. |
+| Reusable Iced controls shared with the desktop console | `ferrex-player-kit`. Pass data and messages into the controls. The only workspace crate it may use is `ferrex-design`. |
+| A color of the interface, or what a wallpaper looks like | `ferrex-design`, in `palette.rs` and `wallpaper.rs`. Pages read colors from `ferrex_player_kit::{tone, word}` each time they are built. |
 | A server console action | Shared logic in `ferrex-console`, desktop rendering in `ferrex-player-console` and browser rendering in `ferrex-web` |
 | A shared decision such as what to play next | `ferrex-presentation`. Supply time and inputs explicitly. Keep I/O in the host. |
 | API transport, repository updates or feature state | `ferrex-player-api`, `ferrex-player-repository` or the relevant domain crate |
@@ -25,7 +26,8 @@ For example, put a search state transition in `ferrex-player-search`. Test it th
 ## Dependency rules
 
 - Keep `ferrex-player-foundation` small. Shared primitives must work without Iced, playback libraries or Ferrex domain crates.
-- API, authentication, repository, library, media, metadata and search code must stay independent of UI and playback runtimes. The settings crate can use `iced_core` for value types such as colors and points.
+- API, authentication, repository, library, media, metadata, search and settings code must stay independent of UI and playback runtimes.
+- Give a new surface, line or word a tone of the [palette](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-design/src/palette.rs), not a color of its own. All of them follow from one color that somebody picks, and the palette's tests keep them readable with every one. Fixed colors are for pictures and for what identifies a channel.
 - Import types from the crate that owns them. Keep desktop application and UI dependencies out of lower layers.
 - Keep the default player build usable without linking native mpv. Test the linked renderer in the [native build](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player/README.md).
 

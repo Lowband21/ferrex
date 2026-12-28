@@ -1,33 +1,35 @@
-//! How the app looks: its size, its accent and the pattern behind it.
+//! How the app looks: its size, its colors and what is behind the pages.
 
 use super::{changed, measured};
 use crate::{
     domains::{
-        settings::{
-            AccentColorConfig,
-            sections::theme::{
-                ThemeMessage,
-                background::{Background, Message, Phase, REGENERATE_ID},
-            },
-        },
+        settings::sections::theme::{ThemeMessage, ThemeState},
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage},
     },
-    infra::{background::Pair, design_tokens::ScalePreset},
+    infra::{
+        design_tokens::ScalePreset,
+        shader_widgets::wallpaper::wallpaper,
+        wallpaper::{Message, share},
+    },
     state::State,
 };
 use ferrex_core::player_prelude::UserScale;
+use ferrex_design::palette::{Colors, Pairing, Palette, Rgb, Seed};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, bar, field, icon, joined, label,
-    paint::{Edges, Mark, Paint, Side},
-    press, setting,
-    setting::Setting,
-    slider, space, statement, surface, tip, tone, word,
+    Icon, Ink, Kit, Type, action, bar,
+    color::mix,
+    ends, field, icon, joined, label,
+    paint::{Mark, Paint, Side},
+    press,
+    press::Status,
+    prose, sample, segments, setting, slider, space, statement, surface, tip,
+    tone, wheel,
 };
 use iced::{
-    Alignment, Color, ContentFit, Element, Length,
-    widget::{Column, Row, image},
+    Alignment, Color, Element, Length,
+    widget::{Column, Row, Space, Stack},
 };
-use std::ops::RangeInclusive;
+use std::{ops::RangeInclusive, sync::LazyLock};
 
 pub(in super::super) fn appearance<'a>(
     state: &'a State,
@@ -39,12 +41,8 @@ pub(in super::super) fn appearance<'a>(
                 .note("Changes count at once, on this device", Ink::Dim),
         )
         .extend(size(state, kit))
-        .extend(accent(state, kit))
-        .push(
-            bar(kit, "Background")
-                .note("Behind Home, Browse, Collections, Channels and Search"),
-        )
-        .extend(background(&state.background, kit));
+        .extend(colors(state, kit))
+        .extend(background(state, kit));
     super::super::scrolls(state, kit, rows)
 }
 
@@ -71,26 +69,14 @@ fn size<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 2] {
             .push(sample)
             .push(label(&kit, percent.clone()).size(Type::Small).ink(ink))
             .align_x(Alignment::Center);
-        let cell = press(&kit, content, move |status| Paint {
-            fill: if chosen {
-                Some(tone::selected())
-            } else if status.hovered {
-                Some(tone::hover())
-            } else {
-                Some(tone::track())
-            },
-            mark: chosen
-                .then(|| Mark::new(Side::Bottom, kit.px(3.0), kit.mark())),
-            text: Some(kit.ink(Ink::Soft)),
-            ..Paint::default()
-        })
-        .width(Length::Fill)
-        .height(kit.px(68.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .named(percent)
-        .id(format!("display-scale-{preset:?}"))
-        .on_press(SettingsUiMessage::SetScalePreset(preset).into());
+        let cell = press(&kit, content, tile(kit, chosen))
+            .width(Length::Fill)
+            .height(kit.px(68.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .named(percent)
+            .id(format!("display-scale-{preset:?}"))
+            .on_press(SettingsUiMessage::SetScalePreset(preset).into());
         tip(&kit, cell, preset.display_name()).into()
     });
     let sizes = joined(cells).line(tone::seam_strong()).around().even();
@@ -138,6 +124,22 @@ fn size<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 2] {
     [sizes.into(), exact.into()]
 }
 
+/// The paint of something to pick, one of several that touch.
+fn tile(kit: Kit, chosen: bool) -> impl Fn(Status) -> Paint {
+    move |status| Paint {
+        fill: Some(if chosen {
+            tone::selected()
+        } else if status.hovered {
+            tone::hover()
+        } else {
+            tone::track()
+        }),
+        mark: chosen.then(|| Mark::new(Side::Bottom, kit.px(3.0), kit.mark())),
+        text: Some(kit.ink(Ink::Soft)),
+        ..Paint::default()
+    }
+}
+
 /// The sizes that the app is made for, in percent.
 const SIZES: RangeInclusive<f32> = 50.0..=300.0;
 
@@ -153,308 +155,409 @@ fn typed_size(typed: &str) -> Option<f32> {
     SIZES.contains(&size).then_some(size / 100.0)
 }
 
-/// Accents that go well with the panels. None of them means anything else in
-/// the app, as amber, copper and red do.
-const ACCENTS: [(&str, Color); 7] = [
-    ("Sea", Color::from_rgb8(133, 198, 200)),
-    ("Sky", Color::from_rgb8(138, 184, 230)),
-    ("Violet", Color::from_rgb8(185, 167, 232)),
-    ("Rose", Color::from_rgb8(227, 160, 188)),
-    ("Leaf", Color::from_rgb8(156, 203, 143)),
-    ("Sand", Color::from_rgb8(214, 192, 137)),
-    ("Stone", Color::from_rgb8(181, 189, 196)),
-];
+/// A set to start from: its name, what somebody would have chosen for it, and
+/// what comes of that.
+type Set = (&'static str, Colors, Palette);
 
-/// The one color that is the user's own: some to pick from, and any other.
-fn accent<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 4] {
-    let now = state.domains.settings.theme.accent_color;
-    let choose = |accent| theme(ThemeMessage::SetAccent(accent));
-    let swatches = ACCENTS.map(|(name, color)| {
-        let accent = AccentColorConfig::from(color);
-        let chosen = is_near(&now, &accent);
-        let sign = chosen.then(|| icon(kit, Icon::Check));
-        press(kit, Row::new().push(sign), move |status| Paint {
-            fill: Some(color),
-            edges: Edges::all(if chosen || status.hovered {
-                word::text()
-            } else {
-                tone::seam_strong()
-            }),
-            text: Some(tone::canvas()),
-            ..Paint::default()
-        })
-        .width(kit.px(36.0))
-        .height(kit.px(36.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .named(name)
-        .on_press(choose(accent))
-        .into()
-    });
-    let swatches = Row::with_children(swatches)
-        .spacing(kit.px(space::SMALL))
-        .wrap();
-    let swatches = setting(kit, "Accent", swatches).help(
-        "Marks what is chosen, where the keyboard is, and what is going on.",
-    );
-    let usual = is_near(&now, &AccentColorConfig::default());
-    let undo = || theme(ThemeMessage::ResetToDefault);
-    let swatches = changed(swatches, (!usual).then(undo));
+/// How many sets lie side by side.
+const SETS_IN_A_ROW: usize = 5;
 
-    // Every rail shows the colors that it leads to.
-    let mix = |name: &'static str,
-               help: &'static str,
-               amount: f32,
-               most: f32,
-               unit: &'static str,
-               with: fn(AccentColorConfig, f32) -> AccentColorConfig|
-     -> Setting<'a, UiMessage> {
-        let rail = slider(kit, 0.0..=most, amount, move |amount| {
-            choose(with(now, amount))
-        })
-        .shows(move |amount| with(now, amount).primary_color())
-        .id(format!("accent:{name}"));
-        let rail = measured(kit, rail, format!("{amount:.0}{unit}"));
-        setting(kit, name, rail).help(help).plain()
+static SETS: LazyLock<[Set; 10]> = LazyLock::new(|| {
+    let set = |name, seed, pairing| {
+        let seed = Rgb::hex(seed).into();
+        let colors = Colors {
+            seed,
+            pairing,
+            ..Colors::default()
+        };
+        (name, colors)
     };
     [
-        swatches.into(),
-        mix(
-            "Any other color",
-            "Its place on the color wheel.",
-            now.primary_hue,
-            359.0,
-            "°",
-            |accent, primary_hue| AccentColorConfig {
-                primary_hue,
-                ..accent
-            },
-        )
-        .aside(code(kit, now.primary_color()))
-        .into(),
-        mix(
-            "How strong",
-            "Strong ones draw the eye away from posters.",
-            now.primary_saturation,
-            100.0,
-            "%",
-            |accent, primary_saturation| AccentColorConfig {
-                primary_saturation,
-                ..accent
-            },
-        )
-        .into(),
-        mix(
-            "How light",
-            "Dark ones are hard to see on the panels.",
-            now.lightness,
-            100.0,
-            "%",
-            |accent, lightness| AccentColorConfig {
-                lightness,
-                ..accent
-            },
-        )
-        .into(),
+        ("Sea", Colors::default()),
+        set("Sky", 0x8ab8e6, Pairing::Opposite),
+        set("Indigo", 0x8f9df0, Pairing::Split),
+        set("Violet", 0xb9a7e8, Pairing::Opposite),
+        set("Rose", 0xe3a0bc, Pairing::Opposite),
+        set("Coral", 0xf0957d, Pairing::Opposite),
+        set("Sand", 0xd6c089, Pairing::Opposite),
+        set("Leaf", 0x9ccb8f, Pairing::Opposite),
+        set("Mint", 0x79d0a5, Pairing::Three),
+        set("Stone", 0xb5bdc4, Pairing::Alone),
+    ]
+    .map(|(name, colors)| (name, colors, colors.into()))
+});
+
+/// How light a seed may be, in percent. Darker ones could not be told from the
+/// panels, and lighter ones not from white.
+const LIGHT: RangeInclusive<f32> = 35.0..=95.0;
+
+/// One color that somebody picks, and everything that follows from it.
+fn colors<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 6] {
+    let now = state.domains.settings.theme.colors;
+    let head = bar(kit, "Colors")
+        .note("Pick one, and all others are made to go with it")
+        .action((!is_usual(now)).then(|| {
+            action(kit, "Back to the usual ones")
+                .icon(Icon::RotateCcw)
+                .id("colors-usual")
+                .on_press(choose(Colors::default()))
+        }));
+
+    let light = slider(kit, LIGHT, now.seed.light, move |light| {
+        try_out(with_light(now, light.round()))
+    })
+    .rest(Seed::SEA.light)
+    .shows(move |light| shown(with_light(now, light).seed.color()))
+    .on_release(theme(ThemeMessage::Keep))
+    .id("colors-light");
+    let light = measured(kit, light, format!("{:.0}%", now.seed.light));
+    let light = setting(kit, "How light", light)
+        .help("Dark ones are hard to see on the panels.")
+        .plain();
+
+    let with_panels = move |panels| Colors { panels, ..now };
+    let [gray, deep] = [0.0, Colors::MOST_PANELS]
+        .map(|panels| shown(Palette::from(with_panels(panels)).pressed));
+    let panels = 0.0..=Colors::MOST_PANELS;
+    let panels = slider(kit, panels, now.panels, move |panels| {
+        try_out(with_panels(panels.round()))
+    })
+    .rest(100.0)
+    .shows(move |panels| mix(gray, deep, panels / Colors::MOST_PANELS))
+    .on_release(theme(ThemeMessage::Keep))
+    .id("colors-panels");
+    let panels = measured(kit, panels, format!("{:.0}%", now.panels));
+    let panels = setting(kit, "Panels", panels)
+        .help("How much of the color they take. Without any they are gray.");
+    let undo = (now.panels != 100.0).then(|| choose(with_panels(100.0)));
+    let panels = changed(panels, undo);
+
+    [
+        head.into(),
+        sets(kit, now),
+        on_the_wheel(kit, now),
+        light.into(),
+        code(state, kit, now),
+        panels.into(),
     ]
 }
 
-/// The accent as other programs write it. A press copies it.
-fn code<'a>(kit: &Kit, accent: Color) -> Element<'a, UiMessage> {
-    let value = accent.to_string();
-    let content = Row::new()
-        .push(icon(kit, Icon::Copy).size(12.0))
-        .push(label(kit, value.clone()).size(Type::Small))
-        .spacing(kit.px(space::SMALL))
-        .align_y(Alignment::Center);
-    let kit = *kit;
-    let copy = press(&kit, content, move |status| {
-        let ink = if status.hovered { Ink::Text } else { Ink::Soft };
-        Paint::none().text(kit.ink(ink))
-    })
-    .named(format!("Copy {value}"))
-    .padding(kit.pad(4.0, 0.0))
-    .id("accent-code")
-    .on_press(SettingsUiMessage::CopyAccent.into());
-    tip(&kit, copy, "Copy").into()
+fn choose(colors: Colors) -> UiMessage {
+    theme(ThemeMessage::Choose(colors))
 }
 
-/// Whether two accents look the same.
-fn is_near(one: &AccentColorConfig, other: &AccentColorConfig) -> bool {
-    let [one, other] = [one, other].map(|one| one.primary_color());
-    let far = |one: f32, other: f32| (one - other).abs() > 0.012;
-    !(far(one.r, other.r) || far(one.g, other.g) || far(one.b, other.b))
+/// Shows colors at once. They are kept when the pointer lets go.
+fn try_out(colors: Colors) -> UiMessage {
+    theme(ThemeMessage::Try(colors))
 }
 
-/// The pattern behind most pages: how it looks, its color, and another one.
-fn background<'a>(
-    background: &'a Background,
+fn with_light(colors: Colors, light: f32) -> Colors {
+    let seed = Seed {
+        light,
+        ..colors.seed
+    };
+    Colors { seed, ..colors }
+}
+
+fn shown(Rgb([r, g, b]): Rgb) -> Color {
+    Color::from_rgb8(r, g, b)
+}
+
+fn is_usual(colors: Colors) -> bool {
+    is_near(colors, Colors::default()) && colors.panels == 100.0
+}
+
+/// Whether two choices look the same, no matter how much the panels take.
+fn is_near(one: Colors, other: Colors) -> bool {
+    let [seed, its] = [one, other].map(|colors| colors.seed.color().0);
+    let far = |(one, other): (u8, u8)| one.abs_diff(other) > 2;
+    one.pairing == other.pairing && !seed.into_iter().zip(its).any(far)
+}
+
+/// Sets that look good as they are. Each one is shown as the app would be.
+fn sets<'a>(kit: &Kit, now: Colors) -> Element<'a, UiMessage> {
+    let cell = |(name, colors, palette): &Set| {
+        let chosen = is_near(now, *colors);
+        let kit = kit.lit(chosen);
+        let ink = if chosen { Ink::Text } else { Ink::Soft };
+        let content = Column::new()
+            .push(sample(&kit, *palette, 66.0))
+            .push(label(&kit, *name).size(Type::Small).ink(ink))
+            .spacing(kit.px(space::TINY))
+            .align_x(Alignment::Center);
+        let colors = Colors {
+            panels: now.panels,
+            ..*colors
+        };
+        press(&kit, content, tile(kit, chosen))
+            .width(Length::Fill)
+            .padding(kit.pad(8.0, 8.0))
+            .named(*name)
+            .id(format!("colors-set-{name}"))
+            .on_press(choose(colors))
+            .into()
+    };
+    tiles(kit, SETS_IN_A_ROW, SETS.iter().map(cell))
+}
+
+/// Things to pick, so many side by side, with a line around each of them.
+fn tiles<'a>(
     kit: &Kit,
-) -> [Element<'a, UiMessage>; 3] {
-    let candidate = background.candidate.as_ref();
-    let new = candidate.and_then(|candidate| candidate.pair.as_ref());
-    let name = if new.is_some() { "Now" } else { "As it is" };
-    let pictures = Row::new()
-        .push(picture(kit, name, &background.selected))
-        .push(new.map(|new| picture(kit, "The new one", new)))
-        .spacing(kit.px(space::EDGE))
-        .wrap();
-    let pictures = surface(Paint::none(), pictures)
-        .width(Length::Fill)
-        .padding(kit.pad(18.0, space::EDGE));
-
-    let color = slider(kit, 0.0..=359.0, background.hue_degrees(), |hue| {
-        Message::SetHue(turn(hue)).ui()
-    })
-    .rest(BLUE)
-    .shows(|hue| hsl(hue, 0.45, 0.6))
-    .disabled(!background.editable())
-    .id("appearance-background-color");
-    let degrees = format!("{:.0}°", background.hue_degrees());
-    let color = measured(kit, color, degrees);
-    let wrong = background.color_error.as_deref();
-    let color = setting(kit, "Color", color)
-        .help(wrong.unwrap_or("The pattern stays as it is."));
-    let undo = (background.hue.turn != 0 && background.editable())
-        .then(|| Message::SetHue(0).ui());
-    let color = changed(color, undo);
-
-    let mut said = saying(background).to_owned();
-    if !matches!(background.phase, Phase::Uncertain | Phase::Checking)
-        && let Some(error) = &background.error
-    {
-        said = format!("{said} {error}");
-    }
-    let steps = Row::with_children(steps(background, kit))
-        .spacing(kit.px(space::SMALL))
-        .wrap();
-    let pattern = setting(kit, "Pattern", steps).help(said).plain();
-    [pictures.into(), color.into(), pattern.into()]
-}
-
-fn picture<'a>(
-    kit: &Kit,
-    name: &'a str,
-    pair: &Pair,
+    side_by_side: usize,
+    cells: impl Iterator<Item = Element<'a, UiMessage>>,
 ) -> Element<'a, UiMessage> {
-    let picture = image(pair.normal.clone())
+    let line = tone::seam_strong();
+    let mut cells = cells.peekable();
+    let mut rows = Column::new();
+    while cells.peek().is_some() {
+        let row = joined(cells.by_ref().take(side_by_side)).line(line);
+        let row = surface(Paint::none(), row.even()).width(Length::Fill);
+        let last = cells.peek().is_none();
+        rows = rows.push(if last {
+            row
+        } else {
+            row.edge(Side::Bottom, line)
+        });
+    }
+    framed(kit, rows)
+}
+
+/// Puts a line around something, and a margin that leaves room for the bar
+/// which scrolls the page.
+fn framed<'a>(
+    kit: &Kit,
+    content: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    let frame = surface(Paint::none(), content)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .content_fit(ContentFit::Cover);
-    let picture = surface(Paint::none(), picture)
-        .width(kit.px(288.0))
-        .height(kit.px(192.0))
         .padding(1.0)
         .outline(tone::seam_strong());
-    Column::new()
-        .push(label(kit, name).size(Type::Small).ink(Ink::Dim))
-        .push(picture)
-        .spacing(kit.px(space::TINY))
+    surface(Paint::none(), frame)
+        .width(Length::Fill)
+        .padding(kit.pad(space::GAP, space::EDGE))
         .into()
 }
 
-/// How things are with the pattern.
-fn saying(background: &Background) -> &'static str {
-    if !background.loaded {
-        return if background.error.is_some() {
-            "The one you kept could not be read, so this is the first one. \
-             Open the app again to try once more."
-        } else {
-            "The one you kept is on its way."
-        };
-    }
-    match background.phase {
-        Phase::Idle => "The app draws it by itself, and never the same twice.",
-        Phase::Generating => "Another one is being drawn. Yours stays.",
-        Phase::Coloring => "It gets its new color.",
-        Phase::Ready => {
-            "Take the new one, or keep yours. The color can still change."
+/// How the others are chosen: a word for it, and what comes of it.
+fn paired(pairing: Pairing) -> [&'static str; 2] {
+    match pairing {
+        Pairing::Alone => ["One color", "Everything in shades of the one."],
+        Pairing::Neighbors => {
+            ["Neighbors", "The two that lie beside it. They look calm."]
         }
-        Phase::GenerationError => "No new one came of it. Yours stays.",
-        Phase::Applying => "The new one is being kept.",
-        Phase::ApplyError => {
-            "The new one could not be kept. Yours stays until it is."
-        }
-        Phase::Uncertain => {
-            "Nobody can say yet which one was kept. Try again to find out."
-        }
-        Phase::Checking => "Looking which one was kept.",
-    }
-}
-
-/// What can be done about the pattern now.
-fn steps<'a>(
-    background: &Background,
-    kit: &Kit,
-) -> Vec<Element<'a, UiMessage>> {
-    let take = || {
-        action(kit, "Use it")
-            .lead()
-            .busy(background.phase == Phase::Applying)
-            .id("background-use")
-            .on_press_maybe(background.can_use().then(|| Message::Use.ui()))
-    };
-    let keep = |word| {
-        action(kit, word).id("background-cancel").on_press_maybe(
-            background.can_cancel().then(|| Message::Cancel.ui()),
-        )
-    };
-    let retry = || {
-        let checking = background.phase == Phase::Checking;
-        action(kit, "Try again")
-            .busy(checking)
-            .id("background-retry")
-            .on_press(Message::Retry.ui())
-    };
-    match background.phase {
-        Phase::Ready | Phase::Applying => {
-            vec![take().into(), keep("Keep mine").into()]
-        }
-        Phase::Generating | Phase::Coloring
-            if background.candidate.is_some() =>
-        {
-            vec![keep("Stop").into()]
-        }
-        Phase::GenerationError
-        | Phase::ApplyError
-        | Phase::Uncertain
-        | Phase::Checking => {
-            vec![retry().into(), keep("Keep mine").into()]
-        }
-        _ => vec![
-            action(kit, "Draw another one")
-                .id(REGENERATE_ID)
-                .on_press_maybe(
-                    background.editable().then(|| Message::Regenerate.ui()),
-                )
-                .into(),
+        Pairing::Opposite => [
+            "Opposite",
+            "The one across. Each makes the other stand out.",
         ],
+        Pairing::Split => {
+            ["Split", "The two beside the one across. They clash less."]
+        }
+        Pairing::Three => {
+            ["Three", "Three as far apart as can be. They look lively."]
+        }
     }
 }
 
-/// The hue of the first pattern.
-const BLUE: f32 = 190.0;
+/// The wheel with the color that somebody picked, and beside it which ones go
+/// with it and what each of them is for.
+fn on_the_wheel<'a>(kit: &Kit, now: Colors) -> Element<'a, UiMessage> {
+    let disc = wheel(kit, now, try_out)
+        .on_release(theme(ThemeMessage::Keep))
+        .id("colors-wheel");
 
-/// How far a hue is turned away from blue, as the pattern stores it.
-fn turn(hue: f32) -> u16 {
-    let share = (hue - BLUE).rem_euclid(360.0) / 360.0;
-    ((share * 65536.0).round() as u32 % 65536) as u16
+    let words = Pairing::ALL.map(|pairing| (pairing, paired(pairing)[0]));
+    let pairings = segments(kit, words, &now.pairing, move |pairing| {
+        choose(Colors { pairing, ..now })
+    })
+    .fill()
+    .id("colors-pairing");
+    let about = prose(kit, paired(now.pairing)[1], Type::Small, Ink::Dim);
+    let pairings = Column::new()
+        .push(pairings)
+        .push(about)
+        .spacing(kit.px(space::SMALL));
+
+    let palette = Palette::from(now);
+    let parts = [
+        ("What is chosen", palette.first),
+        ("The main button", palette.second),
+        ("Sliders and progress", palette.third),
+    ];
+    let parts = parts.map(|(name, color)| part(kit, name, color));
+    let parts = joined(parts).line(tone::seam_strong()).around().even();
+    let surprise = action(kit, "Surprise me")
+        .icon(Icon::Dices)
+        .id("colors-surprise")
+        .on_press(choose(now.another()));
+
+    let beside = Column::new()
+        .push(pairings)
+        .push(parts)
+        .push(surprise)
+        .spacing(kit.px(space::GAP))
+        .width(Length::Fill);
+    let block = ends(disc, beside)
+        .leads()
+        .gap(kit.px(space::EDGE))
+        .keep(kit.px(340.0))
+        .wraps();
+    surface(Paint::none(), block)
+        .width(Length::Fill)
+        .padding(kit.pad(18.0, space::EDGE))
+        .into()
 }
 
-fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
-    let hue = hue.rem_euclid(360.0) / 60.0;
-    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
-    let x = chroma * (1.0 - (hue.rem_euclid(2.0) - 1.0).abs());
-    let (r, g, b) = match hue as u8 {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
+/// One of the colors, and what it is for. A press copies it.
+fn part<'a>(
+    kit: &Kit,
+    name: &'static str,
+    color: Rgb,
+) -> Element<'a, UiMessage> {
+    let code = color.to_string();
+    let field = surface(Paint::fill(shown(color)), Space::new())
+        .width(Length::Fill)
+        .height(kit.px(40.0));
+    let copied = Row::new()
+        .push(icon(kit, Icon::Copy).size(12.0))
+        .push(label(kit, code.clone()).size(Type::Small))
+        .spacing(kit.px(space::SMALL))
+        .align_y(Alignment::Center);
+    let words = Column::new()
+        .push(label(kit, name).size(Type::Small).ink(Ink::Text).fill())
+        .push(copied);
+    let words = surface(Paint::none(), words)
+        .width(Length::Fill)
+        .padding(kit.pad(8.0, 10.0));
+    let content = Column::new().push(field).push(words);
+    let cell = press(kit, content, tile(*kit, false))
+        .width(Length::Fill)
+        .named(format!("Copy {code}"))
+        .id(format!("colors-copy:{name}"))
+        .on_press(SettingsUiMessage::CopyColor(color).into());
+    tip(kit, cell, "Copy").into()
+}
+
+/// The seed as other programs write it, to read or to type.
+fn code<'a>(state: &State, kit: &Kit, now: Colors) -> Element<'a, UiMessage> {
+    let typed = state.domains.ui.state.color_typed.as_deref();
+    let entered = typed.and_then(Rgb::read);
+    let words =
+        typed.map_or_else(|| now.seed.color().to_string(), str::to_owned);
+    let input = field::text(kit, words)
+        .id("colors-code")
+        .on_input(|typed| SettingsUiMessage::ColorTyped(typed).into());
+    let input = match entered {
+        Some(color) => {
+            let seed = color.into();
+            input.on_submit(choose(Colors { seed, ..now }))
+        }
+        None => input,
     };
-    let base = lightness - chroma / 2.0;
-    Color::from_rgb(r + base, g + base, b + base)
+    let help = match (typed, entered) {
+        (None, _) => "To use one from somewhere else.",
+        (_, None) => "It has six digits, such as #85c6c8.",
+        (_, Some(_)) => "It counts when you press Enter.",
+    };
+    setting(kit, "Color code", input).help(help).plain().into()
+}
+
+/// How many wallpapers lie side by side.
+const WALLPAPERS_IN_A_ROW: usize = 3;
+
+/// What is behind the pages: the one of now, and others to take instead.
+fn background<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 5] {
+    let ThemeState {
+        wallpaper: now,
+        wallpaper_shows: shows,
+        ..
+    } = state.domains.settings.theme;
+    let usual = ThemeState::default();
+    let head = bar(kit, "Background")
+        .note("Behind Home, Browse, Collections, Channels and Search")
+        .action((now != usual.wallpaper).then(|| {
+            action(kit, "Back to the usual one")
+                .icon(Icon::RotateCcw)
+                .id("wallpaper-usual")
+                .on_press(theme(ThemeMessage::Wallpaper(usual.wallpaper)))
+        }));
+
+    let more = slider(kit, 0.0..=100.0, shows, |shows| {
+        theme(ThemeMessage::WallpaperShows(shows.round()))
+    })
+    .rest(usual.wallpaper_shows)
+    .on_release(theme(ThemeMessage::Keep))
+    .id("wallpaper-shows");
+    let more = measured(kit, more, format!("{shows:.0}%"));
+    let more = setting(kit, "How much it shows", more)
+        .help("With less of it, words are easier to read.")
+        .plain();
+
+    let offers = state.wallpapers.offers(now).into_iter().enumerate();
+    let offers =
+        offers.map(|(at, number)| wallpaper_tile(state, kit, at + 1, number));
+    let offers = tiles(kit, WALLPAPERS_IN_A_ROW, offers);
+    let others = action(kit, "Draw others")
+        .icon(Icon::Dices)
+        .id("wallpaper-others")
+        .on_press(SettingsUiMessage::Wallpaper(Message::Others).into());
+    let others = setting(kit, "Other ones", others)
+        .help("The app paints them in the colors above.")
+        .plain();
+    let look = framed(kit, behind_words(state, kit));
+    [head.into(), look, more.into(), offers, others.into()]
+}
+
+/// The wallpaper of now as strong as it is behind the pages, with words in
+/// front of it. The panels here cover the one behind this page.
+fn behind_words<'a>(state: &State, kit: &Kit) -> Element<'a, UiMessage> {
+    let picture = match state.wallpapers.behind() {
+        Some(painted) => wallpaper(painted.clone(), share(state)),
+        None => Space::new().into(),
+    };
+    let picture = surface(Paint::fill(tone::canvas()), picture)
+        .width(Length::Fill)
+        .height(kit.px(200.0));
+    let small = "Small words like these are the first to get lost.";
+    let words = Column::new()
+        .push(
+            label(kit, "This is how it looks")
+                .size(Type::Title)
+                .strong(),
+        )
+        .push(label(kit, "Names and text stand in front.").ink(Ink::Soft))
+        .push(label(kit, small).size(Type::Small).ink(Ink::Dim))
+        .spacing(kit.px(space::TINY));
+    let words = surface(Paint::none(), words)
+        .fill()
+        .padding(kit.px(space::EDGE))
+        .align_y(Alignment::End);
+    Stack::new().push(picture).push(words).into()
+}
+
+/// One of the wallpapers. It is small, so it has to show well, however much of
+/// it there is behind the pages.
+fn wallpaper_tile<'a>(
+    state: &State,
+    kit: &Kit,
+    at: usize,
+    number: u32,
+) -> Element<'a, UiMessage> {
+    let chosen = number == state.domains.settings.theme.wallpaper;
+    let kit = kit.lit(chosen);
+    let picture = match state.wallpapers.small(number) {
+        Some(painted) => wallpaper(painted.clone(), share(state).max(0.7)),
+        None => Space::new().into(),
+    };
+    let picture = surface(Paint::fill(tone::well()), picture)
+        .width(Length::Fill)
+        .height(kit.px(150.0));
+    press(&kit, picture, tile(kit, chosen))
+        .width(Length::Fill)
+        .padding(kit.pad(8.0, 8.0))
+        .named(format!("Background {at}"))
+        .id(format!("wallpaper-{at}"))
+        .on_press(theme(ThemeMessage::Wallpaper(number)))
+        .into()
 }
 
 #[cfg(test)]
@@ -496,36 +599,20 @@ mod tests {
     }
 
     #[test]
-    fn every_accent_to_pick_is_found_again_and_is_like_no_other() {
-        for (name, color) in ACCENTS {
-            let kept = AccentColorConfig::from(color);
-            let like = |(other, color): &(&'static str, Color)| {
-                is_near(&kept, &AccentColorConfig::from(*color))
-                    .then_some(*other)
+    fn every_set_is_found_again_and_is_like_no_other() {
+        for (name, colors, palette) in SETS.iter() {
+            // As it comes back from the file, and with other panels.
+            let kept = serde_json::to_string(colors).unwrap();
+            let kept: Colors = serde_json::from_str(&kept).unwrap();
+            assert_eq!(Palette::from(kept), *palette);
+            let kept = Colors {
+                panels: 40.0,
+                ..kept
             };
-            let found: Vec<_> = ACCENTS.iter().filter_map(like).collect();
-            assert_eq!(found, [name]);
+            let like = SETS.iter().filter(|set| is_near(kept, set.1));
+            let found: Vec<_> = like.map(|set| set.0).collect();
+            assert_eq!(found, [*name]);
         }
-        let usual = AccentColorConfig::default();
-        assert!(is_near(&usual, &AccentColorConfig::from(ACCENTS[0].1)));
-    }
-
-    #[test]
-    fn a_hue_is_stored_as_a_turn_away_from_blue() {
-        assert_eq!(turn(BLUE), 0);
-        // Violet and rose, as they were always stored.
-        assert_eq!(turn(270.0), 14564);
-        assert_eq!(turn(340.0), 27307);
-        assert_eq!(turn(10.0), 32768);
-    }
-
-    #[test]
-    fn hues_have_the_colors_of_their_names() {
-        let [r, g, b, _] = hsl(0.0, 1.0, 0.5).into_rgba8();
-        assert_eq!((r, g, b), (255, 0, 0));
-        let [r, g, b, _] = hsl(240.0, 1.0, 0.5).into_rgba8();
-        assert_eq!((r, g, b), (0, 0, 255));
-        let [r, g, b, _] = hsl(359.9, 0.0, 0.4).into_rgba8();
-        assert_eq!((r, g, b), (102, 102, 102));
+        assert!(is_usual(SETS[0].1));
     }
 }

@@ -1400,7 +1400,7 @@ impl<Message: 'static> Widget<Message, Theme, Renderer>
         } else {
             kit.ink(Ink::Dim)
         };
-        let mut color = mix(off, kit.mark(), share);
+        let mut color = mix(off, kit.amount(), share);
         if self.disabled {
             color = mix(tone::panel(), color, 0.45);
         }

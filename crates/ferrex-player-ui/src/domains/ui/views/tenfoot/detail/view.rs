@@ -4,7 +4,7 @@
 //! 1080p screen is 960 by 540 of them on both, so the two pages match.
 
 use super::{
-    super::components::{self, INK, MUTED, PRIMARY, label, measure},
+    super::components::{self, label, measure},
     super::content_width,
     Drawn, Options, Panel, TenFootDetailMessage as Message, couch,
     data::{
@@ -22,11 +22,14 @@ use crate::{
         views::library_surface::card_text::{self, Treatment},
         widgets::image_for,
     },
-    infra::shader_widgets::poster::animation::AnimationBehavior,
+    infra::{
+        shader_widgets::poster::animation::AnimationBehavior,
+        theme::amount_on_slate,
+    },
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
-use ferrex_player_kit::{picture::corner, reaching, word};
+use ferrex_player_kit::{picture::corner, reaching, tone, word};
 use ferrex_presentation::{
     couch_detail::{CouchFocus, CouchRow},
     detail_page::SectionKind,
@@ -44,17 +47,13 @@ use iced::{
 use lucide_icons::Icon;
 use std::f32::consts::{FRAC_PI_2, PI};
 
-/// A secondary control, and the panels over the page.
-const CONTROL: Color = Color::from_rgb8(27, 52, 60);
-const PANEL: Color = Color::from_rgb8(16, 33, 41);
-
 /// One control of the bar, in units.
 const BAR: f32 = 36.0;
 const BAR_PADDING: f32 = 12.0;
 const BAR_ICON: f32 = 15.0;
 const BAR_ICON_GAP: f32 = 7.0;
 
-/// What is selected, watched or in progress has the accent of the app.
+/// What is selected or watched has the first color of the app.
 fn signal() -> Color {
     theme::design_accent()
 }
@@ -257,7 +256,11 @@ impl Draw<'_> {
     /// The focus ring every ten-foot page draws.
     fn ring(&self, focused: bool) -> Border {
         Border {
-            color: if focused { PRIMARY } else { Color::TRANSPARENT },
+            color: if focused {
+                word::text()
+            } else {
+                Color::TRANSPARENT
+            },
             width: if focused { self.m.px(1.5) } else { 0.0 },
             ..Default::default()
         }
@@ -310,7 +313,8 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
     let shade = |radians: f32, stops: [(f32, f32); 3]| {
         let mut gradient = Linear::new(iced::Radians(radians));
         for (offset, alpha) in stops {
-            gradient = gradient.add_stop(offset, INK.scale_alpha(alpha));
+            gradient =
+                gradient.add_stop(offset, tone::canvas().scale_alpha(alpha));
         }
         move |_: &iced::Theme| container::Style {
             background: Some(Background::Gradient(gradient.into())),
@@ -392,7 +396,7 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
         page.title.clone(),
         m.px(27.0),
         2,
-        PRIMARY,
+        word::text(),
         Treatment::Title,
     ));
     if !page.meta.is_empty() {
@@ -407,7 +411,7 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
                 overview.clone(),
                 m.px(13.0),
                 3,
-                MUTED,
+                word::soft(),
                 Treatment::Synopsis,
             ))
             .width(hero.words.min(m.px(480.0))),
@@ -420,8 +424,11 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
         hero.words,
     ));
     if let Some(status) = status(draw, page) {
-        copy = copy
-            .push(label(status, m.px(10.0)).color(MUTED).width(Length::Fill));
+        copy = copy.push(
+            label(status, m.px(10.0))
+                .color(word::soft())
+                .width(Length::Fill),
+        );
     }
     match hero.art {
         Some((width, height)) => row![art(draw, page, width, height), copy]
@@ -526,7 +533,7 @@ fn bar<'a>(
                 }
                 None => (
                     icon_text_with_size(Icon::Ellipsis, m.px(16.0))
-                        .color(PRIMARY)
+                        .color(word::text())
                         .into(),
                     m.more_width(),
                     true,
@@ -536,12 +543,17 @@ fn bar<'a>(
         let mut layers = stack![container(content).center(Length::Fill)];
         if let Some(progress) = progress.filter(|_| play) {
             layers = layers.push(
-                container(line(progress, m.px(3.0), INK, INK))
-                    .padding([m.px(2.0), m.px(4.0)])
-                    .align_bottom(Length::Fill),
+                container(line(
+                    progress,
+                    m.px(3.0),
+                    tone::canvas(),
+                    tone::canvas(),
+                ))
+                .padding([m.px(2.0), m.px(4.0)])
+                .align_bottom(Length::Fill),
             );
         }
-        let fill = if play { word::lead() } else { CONTROL };
+        let fill = if play { word::lead() } else { tone::selected() };
         let ring = draw.ring(draw.focused(focus));
         controls = controls.push(
             container(
@@ -559,7 +571,7 @@ fn bar<'a>(
                             }
                             .into(),
                         ),
-                        text_color: PRIMARY,
+                        text_color: word::text(),
                         border: ring,
                         ..Default::default()
                     }),
@@ -581,11 +593,11 @@ fn mark_tint(icon: BarIcon, control: &Control, tint: Color) -> Color {
 
 fn control_tint(control: &Control, primary: bool) -> Color {
     if !control.enabled() {
-        MUTED.scale_alpha(0.6)
+        word::soft().scale_alpha(0.6)
     } else if primary {
         word::on_lead()
     } else {
-        PRIMARY
+        word::text()
     }
 }
 
@@ -642,10 +654,11 @@ fn notice_row<'a>(
     let m = &draw.m;
     let mut copy = column![label(notice.title.clone(), m.px(12.0))];
     if let Some(message) = &notice.message {
-        copy = copy.push(label(message.clone(), m.px(10.0)).color(MUTED));
+        copy =
+            copy.push(label(message.clone(), m.px(10.0)).color(word::soft()));
     }
     let mut content = row![
-        icon_text_with_size(Icon::CircleAlert, m.px(15.0)).color(PRIMARY),
+        icon_text_with_size(Icon::CircleAlert, m.px(15.0)).color(word::text()),
         copy.width(Length::Fill)
     ]
     .spacing(m.px(12.0))
@@ -670,8 +683,8 @@ fn notice_row<'a>(
                 .on_press(draw.press(focus))
                 .style(move |_, status| button::Style {
                     background: matches!(status, button::Status::Hovered)
-                        .then(|| CONTROL.into()),
-                    text_color: PRIMARY,
+                        .then(|| tone::selected().into()),
+                    text_color: word::text(),
                     border: ring,
                     ..Default::default()
                 }),
@@ -703,7 +716,7 @@ fn season_tabs<'a>(
             index: index as u32,
         };
         let shown = seasons.shown == Some(index);
-        let tint = if shown { PRIMARY } else { MUTED };
+        let tint = if shown { word::text() } else { word::soft() };
         let mut name = row![
             label(season.label.clone(), m.px(14.0))
                 .font(font(Weight::Medium))
@@ -722,7 +735,7 @@ fn season_tabs<'a>(
                     format!("{}/{}", season.watched, season.total),
                     m.px(10.0),
                 )
-                .color(MUTED),
+                .color(word::soft()),
             );
         }
         let ring = draw.ring(draw.focused(focus));
@@ -765,8 +778,10 @@ fn season_tabs<'a>(
     if m.width >= m.px(520.0) && draw.focus.is_some_and(|focus| focus.row == at)
     {
         content = content.push(
-            container(label("OK for season options", m.px(10.0)).color(MUTED))
-                .padding([0.0, m.px(12.0)]),
+            container(
+                label("OK for season options", m.px(10.0)).color(word::soft()),
+            )
+            .padding([0.0, m.px(12.0)]),
         );
     }
     container(content).id(row_id(at)).width(m.width).into()
@@ -803,7 +818,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
         if let Some(index) = focused.filter(|_| total > visible) {
             heading = heading.push(
                 label(format!("{} of {total}", index + 1), m.px(10.0))
-                    .color(MUTED),
+                    .color(word::soft()),
             );
         }
         content = content.push(heading);
@@ -825,7 +840,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 &credit.title,
                 17.,
                 4,
-                PRIMARY,
+                word::text(),
                 Treatment::Title,
             ));
         } else {
@@ -836,7 +851,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                         &fact.label,
                         11.,
                         2,
-                        MUTED,
+                        word::soft(),
                         Treatment::Synopsis,
                     ))
                     .push(words(
@@ -844,7 +859,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                         &fact.value,
                         14.,
                         2,
-                        PRIMARY,
+                        word::text(),
                         Treatment::Title,
                     ));
             }
@@ -855,7 +870,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 &summary,
                 12.,
                 3,
-                MUTED,
+                word::soft(),
                 Treatment::Synopsis,
             ));
         }
@@ -867,7 +882,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                     .padding([m.px(8.), m.px(12.)])
                     .on_press(draw.press(focus))
                     .style(move |_, _| button::Style {
-                        background: Some(CONTROL.into()),
+                        background: Some(tone::selected().into()),
                         border: ring,
                         ..Default::default()
                     });
@@ -879,7 +894,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 status,
                 11.,
                 4,
-                MUTED,
+                word::soft(),
                 Treatment::Synopsis,
             ));
         }
@@ -930,7 +945,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 button(card).padding(0).on_press(draw.press(focus)).style(
                     |_, _| button::Style {
                         background: None,
-                        text_color: PRIMARY,
+                        text_color: word::text(),
                         ..Default::default()
                     },
                 ),
@@ -1022,7 +1037,9 @@ fn episode<'a>(
                         .color(signal()),
                 )
                 .center(m.px(18.0))
-                .style(|_| container::background(INK.scale_alpha(0.8))),
+                .style(|_| {
+                    container::background(tone::canvas().scale_alpha(0.8))
+                }),
             )
             .width(size.0)
             .align_right(size.0)
@@ -1032,11 +1049,16 @@ fn episode<'a>(
     } else if card.progress > 0.0 {
         Some(
             // It ends where the round corners begin.
-            container(line(card.progress, m.px(3.0), PRIMARY, signal()))
-                .width(size.0)
-                .align_bottom(size.1)
-                .padding([0.0, corner(size.into())])
-                .into(),
+            container(line(
+                card.progress,
+                m.px(3.0),
+                word::text(),
+                amount_on_slate(),
+            ))
+            .width(size.0)
+            .align_bottom(size.1)
+            .padding([0.0, corner(size.into())])
+            .into(),
         )
     } else {
         None
@@ -1051,9 +1073,16 @@ fn episode<'a>(
     column![
         picture(draw, image.into(), marks, selected, focused, size),
         Space::new().height(m.px(2.0)),
-        lines(draw, &card.title, 12.0, 1, PRIMARY, Treatment::Title),
-        lines(draw, &meta, 10.0, 1, MUTED, Treatment::Synopsis),
-        lines(draw, &card.synopsis, 10.0, 2, MUTED, Treatment::Synopsis),
+        lines(draw, &card.title, 12.0, 1, word::text(), Treatment::Title),
+        lines(draw, &meta, 10.0, 1, word::soft(), Treatment::Synopsis),
+        lines(
+            draw,
+            &card.synopsis,
+            10.0,
+            2,
+            word::soft(),
+            Treatment::Synopsis
+        ),
     ]
     .spacing(m.px(2.0))
     .width(width)
@@ -1072,7 +1101,7 @@ fn match_film<'a>(
         let border = draw.ring(focused);
         return container(
             label(credit.action_label(index).to_owned(), m.px(12.))
-                .color(if focused { PRIMARY } else { signal() }),
+                .color(if focused { word::text() } else { signal() }),
         )
         .center_x(width)
         .center_y(m.px(40.))
@@ -1108,7 +1137,7 @@ fn match_film<'a>(
             &film.title,
             16.,
             3,
-            if focused { signal() } else { PRIMARY },
+            if focused { signal() } else { word::text() },
             Treatment::Title
         ),]
         .spacing(m.px(4.))
@@ -1119,7 +1148,7 @@ fn match_film<'a>(
                 &film.timing,
                 12.,
                 2,
-                MUTED,
+                word::soft(),
                 Treatment::Synopsis,
             ));
         }
@@ -1144,7 +1173,7 @@ fn match_film<'a>(
     let mut cell = column![
         picture(draw, image, None, false, focused, (width, height)),
         Space::new().height(m.px(3.)),
-        words(draw, &film.title, 12., 2, PRIMARY, Treatment::Title),
+        words(draw, &film.title, 12., 2, word::text(), Treatment::Title),
     ]
     .spacing(m.px(2.))
     .width(width);
@@ -1154,7 +1183,7 @@ fn match_film<'a>(
             &film.timing,
             11.,
             2,
-            MUTED,
+            word::soft(),
             Treatment::Synopsis,
         ));
     }
@@ -1212,10 +1241,10 @@ fn person<'a>(
             &card.name,
             12.0,
             2,
-            if selected { signal() } else { PRIMARY },
+            if selected { signal() } else { word::text() },
             Treatment::Title
         ),
-        words(draw, &card.role, 10.0, 2, MUTED, Treatment::Synopsis),
+        words(draw, &card.role, 10.0, 2, word::soft(), Treatment::Synopsis),
     ]
     .spacing(m.px(2.0))
     .align_x(Alignment::Center)
@@ -1236,7 +1265,7 @@ fn about<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
         facts = facts.push(
             row![
                 label(name.clone(), m.px(10.0))
-                    .color(MUTED)
+                    .color(word::soft())
                     .width(m.px(84.0)),
                 label(value.clone(), m.px(10.0))
                     .wrapping(Wrapping::WordOrGlyph)
@@ -1347,7 +1376,8 @@ fn options_panel<'a>(
         let mut copy =
             column![label(control.label.clone(), m.px(12.0)).color(tint)];
         if let Some(reason) = &control.reason {
-            copy = copy.push(label(reason.clone(), m.px(10.0)).color(MUTED));
+            copy = copy
+                .push(label(reason.clone(), m.px(10.0)).color(word::soft()));
         }
         let ring = draw.ring(options.index == index);
         let drawn = draw.drawn;
@@ -1367,8 +1397,8 @@ fn options_panel<'a>(
                 .on_press(Message::PressOption { index, drawn }.into())
                 .style(move |_, status| button::Style {
                     background: matches!(status, button::Status::Hovered)
-                        .then(|| CONTROL.into()),
-                    text_color: PRIMARY,
+                        .then(|| tone::selected().into()),
+                    text_color: word::text(),
                     border: ring,
                     ..Default::default()
                 }),
@@ -1385,7 +1415,7 @@ fn options_panel<'a>(
                     row![
                         icon_text_with_size(Icon::Waypoints, m.px(BAR_ICON))
                             .color(signal()),
-                        label("Connections", m.px(12.)).color(PRIMARY),
+                        label("Connections", m.px(12.)).color(word::text()),
                     ]
                     .spacing(m.px(10.))
                     .align_y(Alignment::Center),
@@ -1395,8 +1425,8 @@ fn options_panel<'a>(
                 .on_press(Message::Connections(caller).into())
                 .style(move |_, status| button::Style {
                     background: matches!(status, button::Status::Hovered)
-                        .then(|| CONTROL.into()),
-                    text_color: PRIMARY,
+                        .then(|| tone::selected().into()),
+                    text_color: word::text(),
                     border: ring,
                     ..Default::default()
                 }),
@@ -1406,7 +1436,7 @@ fn options_panel<'a>(
     }
     let mut top = column![heading(title, m)];
     if let Some(detail) = detail {
-        top = top.push(label(detail, m.px(10.0)).color(MUTED));
+        top = top.push(label(detail, m.px(10.0)).color(word::soft()));
     }
     let list = scrollable(column![top, list].spacing(m.px(10.0)))
         .id(options_id())
@@ -1418,9 +1448,9 @@ fn options_panel<'a>(
         .max_height(m.height * 0.86)
         .padding(m.px(16.0))
         .style(|_| container::Style {
-            background: Some(PANEL.into()),
+            background: Some(tone::panel().into()),
             border: Border {
-                color: components::EDGE,
+                color: components::edge(),
                 width: 1.0,
                 ..Default::default()
             },
@@ -1438,7 +1468,7 @@ fn options_panel<'a>(
 }
 
 fn panel(_: &iced::Theme) -> container::Style {
-    container::background(PANEL.scale_alpha(0.75))
+    container::background(tone::panel().scale_alpha(0.75))
 }
 
 fn lighter(color: Color) -> Color {

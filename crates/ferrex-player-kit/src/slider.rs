@@ -456,12 +456,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Slider<'_, Message> {
                     ..line
                 }
             };
-            quad(renderer, done, dim(kit.mark()));
+            quad(renderer, done, dim(kit.amount()));
             // A gap keeps the block apart from the rail.
             quad(renderer, block.expand([0.0, 2.0]), tone::panel());
             let held = state.slide.is_some() || state.hovered;
             let color = if held && !self.disabled {
-                kit.mark()
+                kit.amount()
             } else {
                 dim(kit.ink(Ink::Text))
             };

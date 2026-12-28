@@ -66,7 +66,7 @@ fn header<'a>(
     let words = text(status).size(16.0 * scale).color(if news {
         Color::WHITE
     } else {
-        theme::QUIET
+        theme::quiet()
     });
     let mut notice = container(words)
         .width(Length::Fill)
@@ -118,7 +118,7 @@ fn exchange_panel(
         body = body.push(
             text("Captions are on just for this replay.")
                 .size(14. * scale)
-                .color(theme::QUIET),
+                .color(theme::quiet()),
         );
     }
     let mut options = row![].align_y(Alignment::Center).spacing(6. * scale);
@@ -518,7 +518,7 @@ impl PlayerDomainState {
             s,
         );
         // Play leads on this screen, so not even the first of these two
-        // takes its copper.
+        // takes its color.
         let primary = button(text(card.label).size(15. * s))
             .style(move |theme, status| {
                 let style = theme::button_raised(theme, status);
@@ -560,7 +560,7 @@ impl PlayerDomainState {
             );
         }
         let mut title =
-            row![text(card.heading).size(14. * s).color(theme::QUIET)]
+            row![text(card.heading).size(14. * s).color(theme::quiet())]
                 .align_y(Alignment::Center);
         if !couch {
             title = title

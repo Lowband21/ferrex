@@ -446,7 +446,7 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         .height(Length::Fill)
         .padding([height * 0.14, width * 0.045])
         .style(|_| container::Style {
-            background: Some(iced::Color::from_rgb8(16, 33, 41).into()),
+            background: Some(ferrex_player_kit::tone::panel().into()),
             ..Default::default()
         })
         .into()

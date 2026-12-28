@@ -19,7 +19,6 @@ use crate::{
         },
         ui::{
             shell_ui::{UiShellMessage, tenfoot},
-            theme,
             views::components::primitives::{
                 ControlRole, ControlState, ControlStyle, PinnedPanel,
             },

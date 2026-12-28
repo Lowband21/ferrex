@@ -35,8 +35,8 @@ use ferrex_player_playback::{
     film_panel::{film_details, film_note, quality_scale},
     story::Action as StoryAction,
     theme::{
-        OFF, QUIET, accent, button_raised, button_transparent,
-        container_film_note,
+        accent, amount, button_raised, button_transparent, container_film_note,
+        off, quiet,
     },
     view::{
         playback_mouse_area, playback_status_overlay, playback_surface_status,
@@ -1446,7 +1446,7 @@ fn overlay(
             .height(Length::Fill)
             .center();
         let label = if reason.is_some() {
-            label.color(OFF)
+            label.color(off())
         } else {
             label
         };
@@ -1672,7 +1672,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         let color = if player.story.status.is_some() || reason.is_some() {
             accent()
         } else {
-            QUIET
+            quiet()
         };
         let mut body =
             body.push(text(description).color(color).size(19.0 * scale));
@@ -1690,7 +1690,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             body
         }
     } else {
-        body.push(text(counter).size(18.0 * scale).color(QUIET))
+        body.push(text(counter).size(18.0 * scale).color(quiet()))
     };
     if menu == PlayerMenu::Audio && player.available_audio_tracks.is_empty() {
         body = body
@@ -1768,7 +1768,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             .width(Length::Fill)
             .height(60.0 * scale)
             .style(move |_, _| button::Style {
-                text_color: if actionable { Color::WHITE } else { OFF },
+                text_color: if actionable { Color::WHITE } else { off() },
                 background: Some(
                     if selected {
                         tone::selected()
@@ -2394,7 +2394,7 @@ fn player_container_style(_theme: &Theme) -> container::Style {
 fn top_gradient_style(_theme: &Theme) -> container::Style {
     container::Style {
         text_color: Some(Color::WHITE),
-        background: Some(Color::from_rgba8(10, 17, 23, 0.96).into()),
+        background: Some(tone::canvas().scale_alpha(0.96).into()),
         ..Default::default()
     }
 }
@@ -2420,7 +2420,7 @@ fn notification_style(_theme: &Theme) -> container::Style {
 
 fn progress_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(accent())),
+        background: Some(amount().into()),
         ..Default::default()
     }
 }
@@ -2445,7 +2445,7 @@ fn overlay_button_style(
     let accent = accent();
     let primary = ferrex_player_playback::theme::button_play(_theme, status);
     let background = if focused {
-        Color::from_rgb8(28, 54, 62)
+        tone::selected()
     } else if hovered {
         Color::from_rgba(1.0, 1.0, 1.0, 0.08)
     } else {

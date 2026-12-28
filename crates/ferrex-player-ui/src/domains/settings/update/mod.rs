@@ -6,16 +6,18 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::{
-        auth::types::AuthenticationFlow, settings::messages::SettingsMessage,
+        auth::types::AuthenticationFlow,
+        settings::{messages::SettingsMessage, sections::theme::ThemeMessage},
     },
     infra::{
         constants::layout::calculations::ScaledLayout,
         design_tokens::{ScalingContext, SizeProvider},
         shader_widgets::poster,
-        theme::set_accent,
+        theme::use_palette,
     },
     state::State,
 };
+use ferrex_design::palette::Colors;
 use ferrex_player_api::auth::AutoLoginScope;
 use ferrex_player_settings::update::{
     SettingsEffect, SettingsUpdate, SettingsUpdateContext, SettingsUpdateTarget,
@@ -33,7 +35,11 @@ pub fn update_settings(
             | SettingsMessage::SetScalePreset(_)
             | SettingsMessage::Display(_)
             | SettingsMessage::Playback(_)
-            | SettingsMessage::Theme(_)
+            | SettingsMessage::Theme(
+                ThemeMessage::Choose(_)
+                    | ThemeMessage::Wallpaper(_)
+                    | ThemeMessage::Keep
+            )
     );
     if let SettingsMessage::AutoLoginToggled(result) = &message {
         sync_auto_login_auth_state(state, result);
@@ -93,7 +99,7 @@ fn apply_settings_update(
                 apply_scale_preset_runtime(state, preset);
             }
             SettingsEffect::RefreshGridLayout => refresh_grid_layout(state),
-            SettingsEffect::ApplyAccentColor(color) => set_accent(color),
+            SettingsEffect::ApplyColors(colors) => apply_colors(state, colors),
         }
     }
 
@@ -104,6 +110,17 @@ fn apply_settings_update(
     };
 
     DomainUpdateResult::with_events(task, events)
+}
+
+/// Draws the app in these colors from the next frame on.
+pub(super) fn apply_colors(state: &mut State, colors: Colors) {
+    use_palette(colors.into());
+    state
+        .domains
+        .ui
+        .state
+        .background_shader_state
+        .take_palette();
 }
 
 fn check_user_has_pin_task(state: &State) -> Task<DomainMessage> {

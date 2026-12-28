@@ -1,6 +1,8 @@
 //! Local application preferences, deliberately separate from account credentials.
 use super::sections::{
-    display::DisplayState, playback::PlaybackState, theme::ThemeState,
+    display::DisplayState,
+    playback::PlaybackState,
+    theme::{ThemeState, state::Accent},
 };
 use crate::{
     infra::{
@@ -9,6 +11,7 @@ use crate::{
     state::State,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 
 const FILE: &str = "preferences.json";
@@ -73,7 +76,7 @@ pub fn save(state: &State) -> Result<(), String> {
         scale: state.domains.ui.state.scaling_context.user_scale,
         display: settings.display.clone(),
         playback: settings.playback.clone(),
-        theme: settings.theme.clone(),
+        theme: settings.theme,
         runtime: state.runtime_config.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(|e| e.to_string())?;
@@ -144,7 +147,8 @@ fn restore(state: &mut State) {
     state.domains.player.state.seek_amounts =
         state.runtime_config.seek_amounts();
     state.domains.ui.state.scaling_context.set_user_scale(scale);
-    crate::infra::theme::set_accent(s.theme.effective_accent());
+    let colors = s.theme.colors;
+    super::update::apply_colors(state, colors);
     crate::infra::shader_widgets::poster::set_hover_scale(
         state.runtime_config.animation_hover_scale(),
     );
@@ -158,27 +162,47 @@ fn restore(state: &mut State) {
 }
 
 fn decode(bytes: &[u8]) -> Result<Preferences, serde_json::Error> {
-    // Merge known fields onto current defaults so newly added section fields do
-    // not discard an older user's saved scale or playback preferences.
-    fn merge(default: &mut serde_json::Value, saved: &serde_json::Value) {
-        if let (Some(dst), Some(src)) =
-            (default.as_object_mut(), saved.as_object())
-        {
-            for (k, v) in dst {
-                if let Some(saved) = src.get(k) {
-                    merge(v, saved)
-                }
+    let saved: Value = serde_json::from_slice(bytes)?;
+    let mut all = serde_json::to_value(Preferences::default())?;
+    take_over(&mut all, "", &saved);
+    let mut read = Preferences::deserialize(&all)?;
+    // Before all colors followed from one, there was only an accent.
+    let theme = &saved["theme"];
+    if theme.get("colors").is_none()
+        && let Some(accent) = theme.get("accent_color")
+        && let Ok(accent) = Accent::deserialize(accent)
+    {
+        read.theme.colors = accent.into();
+    }
+    Ok(read)
+}
+/// Puts what was saved on the defaults, field by field. So a field that is new,
+/// or that another version of the app wrote in its own way, has its default and
+/// takes nothing else with it.
+fn take_over(all: &mut Value, path: &str, saved: &Value) {
+    let Some(place) = all.pointer_mut(path) else {
+        return;
+    };
+    if let (Some(known), Some(saved)) = (place.as_object(), saved.as_object()) {
+        let known: Vec<_> = known.keys().cloned().collect();
+        for name in known {
+            if let Some(saved) = saved.get(&name) {
+                take_over(all, &format!("{path}/{name}"), saved);
             }
-        } else {
-            *default = saved.clone();
+        }
+        return;
+    }
+    let default = std::mem::replace(place, saved.clone());
+    if let Err(error) = Preferences::deserialize(&*all) {
+        log::warn!("Local preference {path} could not be read: {error}");
+        if let Some(place) = all.pointer_mut(path) {
+            *place = default;
         }
     }
-    let saved: serde_json::Value = serde_json::from_slice(bytes)?;
-    let mut defaults = serde_json::to_value(Preferences::default())?;
-    merge(&mut defaults, &saved);
-    serde_json::from_value(defaults)
 }
 fn normalize(p: &mut Preferences) {
+    let theme = &mut p.theme;
+    theme.wallpaper_shows = theme.wallpaper_shows.clamp(0., 100.);
     let d = &mut p.display;
     d.grid_poster_gap = d.grid_poster_gap.clamp(0., 100.);
     d.scrollbar_scroller_min_length_px =
@@ -225,6 +249,7 @@ mod tests {
         domains::settings::tuning::CACHES, infra::cache::PlayerDiskImageCache,
     };
     use ferrex_core::infra::cache::ImageCacheRoot;
+    use ferrex_design::palette::{Pairing, Seed};
     use ferrex_player_foundation::units::ByteSize;
     use std::sync::Arc;
 
@@ -337,7 +362,12 @@ mod tests {
         }"#;
         let read = decode(old).unwrap();
         assert_eq!(read.scale, 1.2);
-        assert_eq!(read.theme.accent_color.primary_hue, 12.0);
+        // The accent of back then is the seed of all colors now.
+        let colors = read.theme.colors;
+        assert_eq!(colors.pairing, Pairing::Three);
+        assert_ne!(colors.seed, Seed::SEA);
+        let again = decode(&serde_json::to_vec(&read).unwrap()).unwrap();
+        assert_eq!(again.theme, read.theme);
         assert_eq!(
             read.display.library_poster_quality,
             ferrex_model::PosterSize::W342
@@ -346,6 +376,7 @@ mod tests {
         let written = serde_json::to_string(&read).unwrap();
         for gone in [
             "corner_radius",
+            "accent",
             "harmony",
             "resume",
             "performance",
@@ -356,6 +387,43 @@ mod tests {
         ] {
             assert!(!written.contains(gone), "{gone}");
         }
+    }
+    #[test]
+    fn what_cannot_be_read_takes_nothing_else_with_it() {
+        let mut chosen = Preferences {
+            scale: 1.5,
+            ..Preferences::default()
+        };
+        chosen.theme.colors.seed.hue = 12.0;
+        chosen.theme.colors.pairing = Pairing::Split;
+        chosen.theme.wallpaper = 7;
+        chosen.playback.auto_play_next = false;
+        let whole = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(whole["theme"]["wallpaper"], 7);
+        for (path, odd) in [
+            ("/theme/wallpaper", Value::from(-1)),
+            ("/theme/wallpaper", Value::from(1.5)),
+            ("/theme/wallpaper", Value::from(1_u64 << 40)),
+            ("/theme/wallpaper", Value::Null),
+            ("/theme/colors/pairing", Value::from("Of a later version")),
+            ("/theme/colors/seed", Value::from("teal")),
+            ("/display", Value::from("small")),
+            ("/runtime/keep_alive_ms", Value::from("soon")),
+        ] {
+            let mut saved = whole.clone();
+            *saved.pointer_mut(path).unwrap() = odd.clone();
+            let read = decode(saved.to_string().as_bytes()).unwrap();
+            let read = serde_json::to_value(&read).unwrap();
+            let mut expected = whole.clone();
+            *expected.pointer_mut(path).unwrap() =
+                serde_json::to_value(Preferences::default())
+                    .unwrap()
+                    .pointer(path)
+                    .unwrap()
+                    .clone();
+            assert_eq!(read, expected, "{path} is {odd}");
+        }
+        assert!(decode(b"{\"scale\": 1.5").is_err());
     }
     #[test]
     fn a_later_successful_save_clears_only_the_save_failure_banner() {

@@ -1,6 +1,6 @@
 # Ferrex design tokens and previews
 
-Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides [background generation](src/background/) for static previews.
+Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides the player's [colors](src/palette.rs), its [wallpapers](src/wallpaper.rs) and the [background generation](src/background/) that the Android app was ported from.
 
 ## Validate and regenerate
 
@@ -21,6 +21,12 @@ Each generated file starts with its own `gen-tokens` command. After an intention
 [Schema version 1](src/lib.rs) supports named tokens with `$type`, `$value` and an optional `$description`. Use sRGB hex colors, logical dimensions, numbers, durations in milliseconds or a single font family. A whole-value alias such as `{color.accent}` must resolve to a token of the same type. Cycles, unknown fields and unsupported units fail validation.
 
 Platforms are `desktop`, `desktop_tenfoot`, `android_mobile`, `android_tv` and `ios`. Overrides apply before alias resolution. Resolved JSON exports use RGBA hex. [Generated constants](src/codegen.rs) use ARGB colors and whole milliseconds. Tokens that differ between requested platforms are emitted per platform.
+
+## Colors and wallpapers
+
+`Palette::from(Colors)` makes every color of the player from one `Seed` and a `Pairing`. Each tone keeps the brightness that it was drawn with in `Palette::DRAWN`, so words stay readable with every seed. Change a tone there.
+
+`Wallpaper::new` makes the picture behind the pages from a number and three paintings. It holds no colors, only how bright a point is and which color of the palette it takes. The player's shader adds them, so new colors need no new picture. A number has to give the same picture forever, because people keep the one they chose. Add a new kind of light instead of changing an old one.
 
 ## Export a preview
 

@@ -100,7 +100,7 @@ pub(crate) enum Setting {
 }
 
 impl<'a, Message> Action<'a, Message> {
-    /// Makes it the leading action, in copper.
+    /// Makes it the leading action, in the second color.
     #[must_use]
     pub fn lead(self) -> Self {
         self.role(Role::Lead)
@@ -329,16 +329,16 @@ fn paint(
     // Working is not the same as unavailable, so a busy action keeps its look.
     let disabled = status.disabled && !busy;
     if role == Role::Lead {
-        let copper = kit.ink(Ink::Lead);
+        let lead = kit.ink(Ink::Lead);
         let (fill, text) = if disabled {
-            (mix(tone::panel(), copper, 0.22), kit.ink(Ink::Dim))
+            (mix(tone::panel(), lead, 0.22), kit.ink(Ink::Dim))
         } else if status.pressed {
             // Darker, and its word would be hard to read.
-            (mix(copper, tone::canvas(), 0.08), kit.ink(Ink::OnLead))
+            (mix(lead, tone::canvas(), 0.08), kit.ink(Ink::OnLead))
         } else if status.hovered {
-            (mix(copper, Color::WHITE, 0.14), kit.ink(Ink::OnLead))
+            (mix(lead, Color::WHITE, 0.14), kit.ink(Ink::OnLead))
         } else {
-            (copper, kit.ink(Ink::OnLead))
+            (lead, kit.ink(Ink::OnLead))
         };
         return Paint::fill(fill).text(text);
     }

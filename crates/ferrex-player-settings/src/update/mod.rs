@@ -8,8 +8,8 @@ pub mod preferences;
 pub mod security;
 
 use ferrex_core::player_prelude::UserScale;
+use ferrex_design::palette::Colors;
 use ferrex_player_auth::{messages::AuthCommand, pin_policy::PinPolicyRules};
-use iced_core::Color;
 
 use crate::{
     ScalePreset, SettingsMessage, SettingsSection,
@@ -62,8 +62,8 @@ pub enum SettingsEffect {
     ApplyScalePreset(ScalePreset),
     /// Recompute layout caches after settings changed grid dimensions.
     RefreshGridLayout,
-    /// Apply a live accent color preview.
-    ApplyAccentColor(Color),
+    /// Draw the app in these colors.
+    ApplyColors(Colors),
 }
 
 /// Reducer result containing side effects for the app shell to run.
@@ -218,11 +218,17 @@ fn reduce_theme(
     theme: &mut ThemeState,
     message: ThemeMessage,
 ) -> SettingsUpdate {
-    theme.accent_color = match message {
-        ThemeMessage::SetAccent(accent) => accent.valid(),
-        ThemeMessage::ResetToDefault => Default::default(),
-    };
-    SettingsUpdate::effect(SettingsEffect::ApplyAccentColor(
-        theme.accent_color.primary_color(),
-    ))
+    match message {
+        ThemeMessage::Try(colors) | ThemeMessage::Choose(colors) => {
+            theme.colors = colors.valid();
+            let colors = SettingsEffect::ApplyColors(theme.colors);
+            return SettingsUpdate::effect(colors);
+        }
+        ThemeMessage::Wallpaper(number) => theme.wallpaper = number,
+        ThemeMessage::WallpaperShows(percent) => {
+            theme.wallpaper_shows = percent.clamp(0.0, 100.0);
+        }
+        ThemeMessage::Keep => {}
+    }
+    SettingsUpdate::none()
 }

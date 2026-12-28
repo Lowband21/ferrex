@@ -4,7 +4,6 @@
 
 pub mod adapters;
 pub mod api_types;
-pub mod background;
 pub mod cache;
 pub mod constants;
 pub mod design_preview;
@@ -15,6 +14,7 @@ pub mod render;
 pub mod runtime_config;
 pub mod shader_widgets;
 pub mod theme;
+pub mod wallpaper;
 
 // New profiling modules (feature-gated)
 #[cfg(any(

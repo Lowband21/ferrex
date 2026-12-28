@@ -1,7 +1,7 @@
 use crate::{
     common::messages::DomainMessage,
     domains::{
-        settings::{SettingsSection, sections::theme::background},
+        settings::SettingsSection,
         ui::{
             messages::UiMessage,
             settings_ui::{SettingsUiMessage, keyboard as settings_keyboard},
@@ -473,37 +473,6 @@ async fn native_settings_form_opens_and_closes_without_moving_the_page() {
             .showing_password_change = open;
         assert_eq!(frame.scrolls(), before, "open: {open}");
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn native_settings_escape_leaves_without_the_new_background() {
-    let mut frame =
-        Frame::new(SettingsSection::Theme, Size::new(1440.0, 900.0), 1.0).await;
-    let (source, pair) = crate::infra::background::tests::fixture();
-    frame.state.background.loaded = true;
-    frame.state.background.selected_source = Some(source);
-    frame.state.background.selected = pair;
-    drop(background::update(
-        &mut frame.state,
-        background::Message::Regenerate,
-    ));
-    drop(background::update(
-        &mut frame.state,
-        background::Message::SetHue(14564),
-    ));
-    let hue = frame.state.background.hue;
-
-    // Holding the key down does nothing. Only a press leaves.
-    assert_eq!(frame.routed_escape(true).await.1, 0);
-    assert!(frame.state.background.candidate.is_some());
-    frame.release_escape();
-    assert_eq!(frame.routed_escape(false).await.1, 1);
-    assert!(matches!(
-        frame.state.domains.ui.state.view,
-        ViewState::Library
-    ));
-    assert!(frame.state.background.candidate.is_none());
-    assert_eq!(frame.state.background.hue, hue);
 }
 
 #[tokio::test(flavor = "current_thread")]

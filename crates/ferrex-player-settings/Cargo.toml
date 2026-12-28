@@ -38,10 +38,10 @@ ferrex-model = { path = "../ferrex-model", features = [
   "rkyv",
   "chrono",
 ] }
+ferrex-design = { workspace = true }
 ferrex-player-api = { workspace = true }
 ferrex-player-auth = { workspace = true }
 ferrex-player-foundation = { workspace = true }
 
 hsluv = "0.3"
-iced_core = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_core" }
 serde.workspace = true

@@ -27,7 +27,7 @@ missing_debug_implementations = "warn"
 
 [features]
 default = ["ui"]
-ui = ["dep:iced", "dep:iced_wgpu", "dep:lucide-icons"]
+ui = ["dep:ferrex-design", "dep:iced", "dep:iced_wgpu", "dep:lucide-icons"]
 # Tests can provide observations without a renderer or native library.
 test-support = []
 mpv = ["ferrex-player-mpv/linked"]
@@ -40,6 +40,7 @@ profile-with-tracing = ["dep:profiling"]
 ash = { version = "0.38", default-features = false, optional = true }
 ferrex-client-core = { path = "../ferrex-client-core" }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = ["rkyv"] }
+ferrex-design = { workspace = true, optional = true }
 ferrex-player-api = { workspace = true }
 ferrex-player-foundation = { workspace = true }
 ferrex-presentation = { path = "../ferrex-presentation" }

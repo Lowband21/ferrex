@@ -24,8 +24,11 @@ use iced::{
 use lucide_icons::Icon;
 use std::borrow::Cow;
 
-/// An input for text.
-pub fn text<'a, Message: 'a>(kit: &Kit, value: &'a str) -> Field<'a, Message> {
+/// An input for text. Until something is typed, it may be made on the spot.
+pub fn text<'a, Message: 'a>(
+    kit: &Kit,
+    value: impl Into<Cow<'a, str>>,
+) -> Field<'a, Message> {
     Field::new(kit, value.into(), Kind::Text)
 }
 

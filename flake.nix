@@ -315,8 +315,8 @@
                   "fixtures/pair-agency-001.json"
                 ]
               );
-              # The deterministic background kernel and the player's startup
-              # fallback embed these exact reviewed inputs at compile time.
+              # The background kernel and the player's wallpapers embed these
+              # exact reviewed inputs at compile time.
               backgroundSourceFilter = path: _type: builtins.elem (toString path) (
                 map (name: "${sourceRoot}/${name}") [
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/source.rgba"
@@ -325,9 +325,9 @@
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/taper-y-q16.u32le"
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/trig-q30.i32le"
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/manifest.json"
-                  "crates/ferrex-player-ui/src/infra/background/default/normal.png"
-                  "crates/ferrex-player-ui/src/infra/background/default/reduced.png"
-                  "crates/ferrex-player-ui/src/infra/background/default/manifest.json"
+                  "crates/ferrex-player-ui/src/infra/wallpaper/teal.jpg"
+                  "crates/ferrex-player-ui/src/infra/wallpaper/plum.jpg"
+                  "crates/ferrex-player-ui/src/infra/wallpaper/copper.jpg"
                 ]
               );
               # The server embeds the Lab workbench with include_str!.

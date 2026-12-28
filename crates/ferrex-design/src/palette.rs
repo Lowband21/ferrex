@@ -7,7 +7,9 @@
 //! A tone keeps the brightness that it was drawn with, whatever its hue. So
 //! what can be read with one seed can be read with every other.
 
+use crate::wallpaper::BRIGHTEST;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// A color as a screen gets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,15 +22,24 @@ impl Rgb {
         Self([r, g, b])
     }
 
-    fn linear(self) -> [f32; 3] {
-        self.0.map(|channel| {
-            let channel = f32::from(channel) / 255.0;
-            if channel <= 0.040_45 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
+    /// Reads a color as other programs write it, such as `#85c6c8` or `8cc`.
+    pub fn read(code: &str) -> Option<Self> {
+        let code = code.trim();
+        let digits = code.strip_prefix('#').unwrap_or(code);
+        let digit = |digit: char| Some(digit.to_digit(16)? as u8);
+        let digits: Vec<u8> =
+            digits.chars().map(digit).collect::<Option<_>>()?;
+        match digits[..] {
+            [r, g, b] => Some(Self([r, g, b].map(|one| 17 * one))),
+            [r, r2, g, g2, b, b2] => {
+                Some(Self([16 * r + r2, 16 * g + g2, 16 * b + b2]))
             }
-        })
+            _ => None,
+        }
+    }
+
+    fn linear(self) -> [f32; 3] {
+        self.0.map(|channel| linear(f32::from(channel) / 255.0))
     }
 
     /// How bright it is, from 0 for black to 1 for white.
@@ -41,6 +52,23 @@ impl Rgb {
     pub fn contrast(self, other: Self) -> f32 {
         let (one, other) = (self.luminance(), other.luminance());
         (one.max(other) + 0.05) / (one.min(other) + 0.05)
+    }
+}
+
+impl fmt::Display for Rgb {
+    /// Writes it as other programs do, such as `#85c6c8`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [r, g, b] = self.0;
+        write!(f, "#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
+/// How much light a number of a screen stands for.
+fn linear(channel: f32) -> f32 {
+    if channel <= 0.040_45 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -100,7 +128,7 @@ impl Lch {
             let channels = Self { chroma, ..self }.linear();
             channels.iter().all(|c| (-0.000_1..=1.000_1).contains(c))
         };
-        halved(0.4, |chroma| fits(chroma))
+        halved(0.4, fits)
     }
 
     /// The nearest one that a screen can show.
@@ -382,6 +410,33 @@ impl Colors {
         let [second, third] = self.pairing.turns();
         [0.0, second, third].map(|turn| self.seed.turned(turn))
     }
+
+    /// Others that go together as well and look clearly different.
+    ///
+    /// Asked again and again, it goes all around the wheel.
+    #[must_use]
+    pub fn another(self) -> Self {
+        // A turn by the golden angle comes near no hue of before for long.
+        let golden = |seed: Seed| seed.turned(137.5);
+        let mut seed = golden(self.valid().seed);
+        // What is chosen should not look like what is wrong.
+        if apart(seed.hue, 0.0).abs() < 20.0 {
+            seed = golden(seed);
+        }
+        // Everything else follows from the hue, and jumps with it.
+        let part = |times: f32| (times * seed.hue).fract();
+        let pairings = &Pairing::ALL[1..];
+        let pairing = pairings[(part(0.193) * pairings.len() as f32) as usize];
+        Self {
+            seed: Seed {
+                strength: (40.0 + 35.0 * part(0.377)).round(),
+                light: (72.0 + 10.0 * part(0.713)).round(),
+                ..seed
+            },
+            pairing,
+            ..self
+        }
+    }
 }
 
 /// Every color of the interface.
@@ -466,6 +521,39 @@ impl Palette {
         second: Rgb::hex(0xb77a53),
         third: Rgb::hex(0x85c6c8),
     };
+}
+
+/// How many tones of a color a wallpaper is painted with.
+pub const PAINTS: usize = 17;
+
+impl Palette {
+    /// What a [`Wallpaper`](crate::wallpaper::Wallpaper) is painted with: tones
+    /// of the three colors, in even steps from black to the brightest.
+    pub fn paints(&self) -> [[Rgb; PAINTS]; 3] {
+        [self.first, self.second, self.third].map(|color| {
+            let share = Seed::from(color).strength / Seed::SEA.strength;
+            let hue = Lch::from(color).hue;
+            // Dark orange and brown can be stronger than other dark colors.
+            let off = (apart(hue, 60.0).abs() / 50.0).min(1.0) * 90.0;
+            let warm = off.to_radians().cos().powi(2);
+            let strong = 0.13 * share.min(1.3).powf(0.8) * (1.0 + 0.25 * warm);
+            let lean = between(&LEANS, from_first(&LEANS, hue));
+            std::array::from_fn(|step| {
+                let step = step as f32 / (PAINTS - 1) as f32;
+                let bright = linear(BRIGHTEST * step);
+                let hue = hue + lean * (0.42 - 0.34 * step);
+                let tone = |light: f32| Lch {
+                    light,
+                    chroma: strong * light.powf(0.9),
+                    hue,
+                };
+                let light = halved(1.0, |light| {
+                    luminance(tone(light).shown()) < bright
+                });
+                tone(light).rgb()
+            })
+        })
+    }
 }
 
 impl From<Colors> for Palette {
@@ -731,6 +819,79 @@ mod tests {
         });
         for color in [p.canvas, p.panel, p.seam, p.dim, p.first, p.second] {
             assert!(Lch::from(color).chroma < 0.004, "{color:?}");
+        }
+    }
+
+    #[test]
+    fn wallpapers_are_as_bright_with_every_seed() {
+        for seed in seeds().step_by(5) {
+            let colors = Colors {
+                seed,
+                pairing: Pairing::Split,
+                ..Colors::default()
+            };
+            let palette = Palette::from(colors);
+            for (tones, color) in palette.paints().into_iter().zip([
+                palette.first,
+                palette.second,
+                palette.third,
+            ]) {
+                assert_eq!(tones[0], Rgb([0; 3]));
+                for (step, tone) in tones.into_iter().enumerate() {
+                    let bright = BRIGHTEST * step as f32 / 16.0;
+                    let off = tone.luminance() - linear(bright);
+                    assert!(off.abs() < 0.012, "{colors:?}, {step}: {tone}");
+                }
+                // They are tones of the color, and gray if it is gray.
+                let [color, tone] = [color, tones[12]].map(Lch::from);
+                if color.chroma > 0.03 {
+                    assert!(apart(color.hue, tone.hue).abs() < 12.0);
+                    assert!(tone.chroma > 0.02, "{colors:?}: {tone:?}");
+                } else if color.chroma < 0.002 {
+                    assert!(tone.chroma < 0.01, "{colors:?}: {tone:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_color_is_read_as_it_is_written() {
+        let sea = Palette::DRAWN.first;
+        assert_eq!(sea.to_string(), "#85c6c8");
+        for code in ["#85c6c8", " 85C6C8 "] {
+            assert_eq!(Rgb::read(code), Some(sea));
+        }
+        assert_eq!(Rgb::read("#0f9"), Some(Rgb::hex(0x00ff99)));
+        for wrong in ["", "#", "#85c6c", "#85c6c8ff", "+5c6c8", "sea", "ä5c6c"]
+        {
+            assert_eq!(Rgb::read(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn another_set_is_always_clearly_different() {
+        let mut colors = Colors {
+            panels: 140.0,
+            ..Colors::default()
+        };
+        let mut pairings = Vec::new();
+        let mut hues = Vec::new();
+        for _ in 0..40 {
+            let new = colors.another();
+            assert!(apart(new.seed.hue, colors.seed.hue).abs() > 80.0);
+            assert!(apart(new.seed.hue, 0.0).abs() >= 20.0, "{new:?}");
+            assert_eq!((new, new.panels), (new.valid(), 140.0));
+            pairings.push(new.pairing);
+            hues.push(new.seed.hue);
+            colors = new;
+        }
+        // All around the wheel, and with everything that can go with it.
+        for pairing in &Pairing::ALL[1..] {
+            assert!(pairings.contains(pairing), "{pairing:?}");
+        }
+        for place in (30..=330).step_by(30) {
+            let near = |hue: &f32| apart(*hue, place as f32).abs() < 15.0;
+            assert!(hues.iter().any(near), "{place}");
         }
     }
 

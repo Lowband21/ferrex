@@ -3,7 +3,7 @@
 
 mod stage;
 
-use ferrex_design::palette::{Palette, Rgb};
+use ferrex_design::palette::{Colors, Palette, Rgb, Seed};
 use ferrex_player_kit::field;
 use ferrex_player_kit::keyboard::{NativeAction, keyboard_action_with_id};
 use ferrex_player_kit::modal_scope::content_modal_scope;
@@ -20,7 +20,7 @@ use ferrex_player_kit::{
     choice, decision, dialog, ends, focus, framed, item, label, menu,
     notice::News, on_picture, over, picture, pin, popup, press, reaching,
     ruled, scroll, segments, setting, slider, split, statement, surface,
-    switch, table, tabs, toast, tone,
+    switch, table, tabs, toast, tone, wheel,
 };
 use iced::advanced::input_method;
 use iced::advanced::widget::{Id, Operation};
@@ -334,6 +334,24 @@ fn actions_go_below_a_name_before_they_crowd_it() {
     stage.reset(Size::new(240.0, 120.0));
     let [name, step] = places(&mut stage);
     assert!(name.y + name.height <= step.y, "below it");
+}
+
+#[test]
+fn a_picture_keeps_its_room_beside_words() {
+    let mut stage = Stage::new(500.0, 400.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let picture = surface(Paint::none(), label(&kit, "Picture"));
+        let picture = picture.width(200.0).height(200.0);
+        let words = label(&kit, "Words").fill();
+        let both = ends(picture, words).leads();
+        both.gap(20.0).keep(160.0).wraps().into()
+    };
+    let words = stage.find(view(), "Words").unwrap();
+    assert!(words.x >= 220.0 && words.y < 200.0, "beside it");
+    stage.reset(Size::new(300.0, 400.0));
+    let words = stage.find(view(), "Words").unwrap();
+    assert!(words.x < 1.0 && words.y >= 220.0, "below it");
 }
 
 /// A long list in a scrolling area.
@@ -2223,6 +2241,47 @@ fn a_bare_sign_on_a_white_picture_has_a_shadow_and_no_plate() {
             }
         }
     }
+}
+
+#[test]
+fn a_wheel_follows_the_pointer_and_tells_once_when_it_settles() {
+    let mut stage = Stage::new(232.0, 232.0);
+    // It says new colors, and nothing once they are settled.
+    let view = |colors: Colors| -> Element<'static, Option<Colors>> {
+        wheel(&kit(), colors, Some).on_release(None).into()
+    };
+    let one = |said: Vec<Option<Colors>>| match said[..] {
+        [Some(colors)] => colors,
+        _ => panic!("{said:?}"),
+    };
+    let usual = Colors::default();
+    // Taking hold of the first handle changes nothing yet.
+    stage.point(view(usual), 80.0, 152.0);
+    assert!(stage.press(view(usual)).is_empty());
+    // It stays at the edge when the pointer goes further.
+    let right = one(stage.point(view(usual), 900.0, 116.0));
+    assert!((right.seed.hue - 90.0).abs() < 1.0, "{right:?}");
+    assert_eq!(right.seed.strength, 100.0);
+    assert_eq!(stage.release(view(right)), [None]);
+
+    // A press beside the handles brings the first one there, and Escape takes
+    // it back.
+    stage.point(view(usual), 116.0, 40.0);
+    let top = one(stage.press(view(usual)));
+    assert!(top.seed.hue < 1.0 && top.seed.strength > 70.0, "{top:?}");
+    assert_eq!(stage.key(view(top), Named::Escape, NONE), [Some(usual)]);
+    assert!(stage.release(view(usual)).is_empty());
+
+    let turned = stage.key(view(usual), Named::ArrowRight, NONE);
+    let [Some(turned), None] = turned[..] else {
+        panic!("{turned:?}");
+    };
+    assert_eq!(turned.seed.hue, Seed::SEA.hue + 1.0);
+
+    // The corners do not belong to it.
+    stage.point(view(usual), 4.0, 4.0);
+    assert!(stage.press(view(usual)).is_empty());
+    assert!(stage.key(view(usual), Named::ArrowRight, NONE).is_empty());
 }
 
 #[test]

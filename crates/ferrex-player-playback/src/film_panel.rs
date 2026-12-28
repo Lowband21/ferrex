@@ -25,9 +25,6 @@ const AUTO: f32 = 72.0;
 /// Where the line is from the top.
 const LINE: f32 = SCALE_HEIGHT / 2.0;
 
-/// What the connection does not carry.
-const BEYOND: Color = Color::from_rgb(0.55, 0.60, 0.62);
-
 /// The qualities of a film along a line, few bits a second at the left. The
 /// accent goes as far as the connection does. `focus` is where a remote
 /// control is.
@@ -102,13 +99,15 @@ pub fn quality_scale(
         choice(FilmQuality::Auto, label.into(), color, start * 0.75).into(),
     );
 
+    // What the connection does not carry steps back.
+    let (quiet_words, beyond_words) = (theme::quiet(), theme::off());
     for step in &film.steps {
         let marked = step.plays || step.quality == film.chosen;
         let beyond = reach.is_some_and(|reach| step.at > reach);
         let (color, quiet) = match (marked, beyond) {
-            (true, _) => (theme::accent(), theme::QUIET),
-            (_, true) => (BEYOND, BEYOND),
-            _ => (Color::WHITE, theme::QUIET),
+            (true, _) => (theme::accent(), quiet_words),
+            (_, true) => (beyond_words, beyond_words),
+            _ => (Color::WHITE, quiet_words),
         };
         let x = place(step.at);
         let tick = if step.plays { (3.0, 15.0) } else { (1.0, 11.0) };
@@ -172,8 +171,8 @@ pub fn quality_scale(
 /// A few words that say what the server makes of the film.
 pub fn film_note(note: &str, size: f32) -> Element<'_, PlayerMessage> {
     row![
-        icon_text_with_size(Icon::RefreshCw, size).color(theme::QUIET),
-        text(note).size(size).color(theme::QUIET),
+        icon_text_with_size(Icon::RefreshCw, size).color(theme::quiet()),
+        text(note).size(size).color(theme::quiet()),
     ]
     .spacing(size * 0.6)
     .align_y(Alignment::Center)

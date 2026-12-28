@@ -480,7 +480,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Framed<'_, Message> {
 ///
 /// It has neither a plate nor a line, only a soft shadow that follows it and
 /// that nobody sees on a dark picture. Under the pointer it turns to the
-/// accent. [`Icon::Play`] is filled as on a poster and turns to copper,
+/// first color. [`Icon::Play`] is filled as on a poster and turns to the second,
 /// because playing is the leading action.
 ///
 /// It is the content of a button without a look of its own, and fills all

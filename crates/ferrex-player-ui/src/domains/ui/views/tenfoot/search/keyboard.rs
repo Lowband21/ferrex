@@ -1,5 +1,5 @@
 //! Presentation of the existing keyboard bound to the current canonical editor.
-use super::controls::{self, PANEL};
+use super::controls;
 use crate::{
     common::messages::DomainMessage,
     domains::{
@@ -71,7 +71,9 @@ pub(in crate::domains::ui::views::tenfoot) fn render(
         .padding(sizes.scale(12.0))
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surfaces.surface(PANEL).into()),
+            background: Some(
+                surfaces.surface(ferrex_player_kit::tone::raised()).into(),
+            ),
             ..Default::default()
         })
         .into()

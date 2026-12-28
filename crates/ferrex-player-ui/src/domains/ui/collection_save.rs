@@ -1671,6 +1671,8 @@ pub(crate) fn restore_origin(
     stop_browse_motion(state);
     let ui = &mut state.domains.ui.state;
     ui.background_shader_state = origin.background.clone();
+    // Somebody may have chosen other colors since.
+    ui.background_shader_state.take_palette();
     ui.carousel_focus = origin.carousel_focus.clone();
     let detail_height = ui.tenfoot_detail.viewport_height;
     let home_height = ui.tenfoot_home.viewport_height;

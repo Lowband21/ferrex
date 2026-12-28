@@ -17,10 +17,11 @@ use crate::{
                 create_batch_instance, create_placeholder_instance,
             },
         },
-        theme::accent::focus_on_slate,
+        theme::accent::{amount_on_slate, focus_on_slate},
     },
 };
 
+use ferrex_player_kit::{color::mix, tone, word};
 use iced::{Color, Point, Rectangle as LayoutRect, widget::image::Handle};
 use iced_wgpu::{
     primitive::{
@@ -203,7 +204,28 @@ struct Globals {
     target_is_srgb: f32,
     // UI text scale for poster title/meta (from unified scaling infra)
     text_scale: f32,
-    _padding: [f32; 4],
+    // The front of a poster reads the first two of these, and artwork with a
+    // surface beside it the first five.
+    colors: [[f32; 4]; 10],
+}
+
+/// The colors of the signs on a poster, of the surface beside wide artwork and
+/// of the menu on a poster's back, in linear light and in the order of the
+/// shaders.
+fn colors_in_use() -> [[f32; 4]; 10] {
+    [
+        word::lead(),
+        amount_on_slate(),
+        word::text(),
+        mix(tone::panel(), word::dim(), 0.7),
+        tone::canvas(),
+        tone::panel(),
+        tone::hover(),
+        tone::selected(),
+        tone::pressed(),
+        tone::seam(),
+    ]
+    .map(Color::into_linear)
 }
 
 /// Handles instanced draws for batched posters.
@@ -1507,7 +1529,7 @@ impl PrimitiveBatchState for PosterBatchState {
             atlas_is_srgb,
             target_is_srgb,
             text_scale: get_text_scale(),
-            _padding: [0.0; 4],
+            colors: colors_in_use(),
         };
 
         if self.globals_buffer.is_none() {

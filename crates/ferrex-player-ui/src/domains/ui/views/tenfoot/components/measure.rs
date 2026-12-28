@@ -304,7 +304,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
                         Some(*scale),
                     ),
                     border: iced::Border {
-                        color: super::PRIMARY,
+                        color: ferrex_player_kit::word::text(),
                         width: 3.0 * scale,
                         ..Default::default()
                     },

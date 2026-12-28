@@ -1,12 +1,9 @@
 //! Settings owns page Escape only after its child surface yields the event.
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
-    domains::{
-        settings::sections::theme::background,
-        ui::{
-            settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
-            types::ViewState, windows::WindowKind,
-        },
+    domains::ui::{
+        settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
+        types::ViewState, windows::WindowKind,
     },
     state::State,
 };
@@ -69,11 +66,6 @@ pub(crate) fn update(
         )
     {
         return DomainUpdateResult::task(Task::none());
-    }
-    if state.domains.ui.state.artwork.editor.is_none()
-        && background::on_appearance(state)
-    {
-        return background::update(state, background::Message::Escape);
     }
     // Dispatch the same command as the header Back button, through normal UI routing.
     DomainUpdateResult::task(Task::done(DomainMessage::Ui(

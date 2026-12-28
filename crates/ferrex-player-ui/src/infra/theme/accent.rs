@@ -9,7 +9,13 @@ use iced::Color;
 /// own styles.
 pub fn use_palette(palette: Palette) {
     ferrex_player_kit::use_palette(palette);
-    ferrex_player_playback::theme::set_accent(accent());
+    ferrex_player_playback::theme::use_palette(palette);
+}
+
+/// The third color for lines on pictures and on the panels of the app: how much
+/// of something there is, and how far it has come. A dark one gets lighter.
+pub fn amount_on_slate() -> Color {
+    focus_on_slate(amount())
 }
 
 /// Changes the first color and leaves all others as they are.

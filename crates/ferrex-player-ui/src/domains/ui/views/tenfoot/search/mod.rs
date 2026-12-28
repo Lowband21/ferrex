@@ -253,7 +253,11 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| container::Style {
-        background: Some(surfaces.background(controls::INK).into()),
+        background: Some(
+            surfaces
+                .background(ferrex_player_kit::tone::canvas())
+                .into(),
+        ),
         ..Default::default()
     })
     .into();

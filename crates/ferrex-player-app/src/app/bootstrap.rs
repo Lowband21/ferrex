@@ -13,7 +13,6 @@ use ferrex_player_ui::state::{InterfaceMode, State};
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
-    pub background_store: Option<std::path::PathBuf>,
     pub design_preview: Option<crate::design_preview::DesignPreviewConfig>,
     pub server_url: Arc<str>,
     pub use_test_stubs: bool,
@@ -28,7 +27,6 @@ impl AppConfig {
     pub fn new(server_url: impl Into<String>) -> Self {
         let server_url = sanitize_server_url(&server_url.into());
         Self {
-            background_store: None,
             design_preview: None,
             server_url: Arc::from(server_url),
             use_test_stubs: false,
@@ -74,7 +72,6 @@ impl AppConfig {
             );
 
             Self {
-                background_store: None,
                 design_preview: None,
                 server_url: Arc::from(server_url),
                 use_test_stubs: false,
@@ -87,7 +84,6 @@ impl AppConfig {
         #[cfg(not(feature = "demo"))]
         {
             Self {
-                background_store: None,
                 design_preview: None,
                 server_url: Arc::from(server_url),
                 use_test_stubs: false,
@@ -114,11 +110,6 @@ impl AppConfig {
         } else {
             InterfaceMode::Desktop
         }
-    }
-
-    pub fn with_background_store(mut self, path: std::path::PathBuf) -> Self {
-        self.background_store = Some(path);
-        self
     }
 
     pub fn with_test_stubs(mut self, enabled: bool) -> Self {
@@ -187,16 +178,6 @@ pub fn base_state(config: &AppConfig) -> State {
         config.interface_mode(),
     );
 
-    if let Some(path) = config.background_store.clone().or_else(|| {
-        if config.use_test_stubs() {
-            None
-        } else {
-            ferrex_player_ui::infra::background::default_store_path()
-        }
-    }) {
-        state.background.start(path);
-    }
-
     // Settings, pending collection saves and the lease requirement survive a
     // restart (S8, I5); isolated runs keep none.
     if !config.use_test_stubs() {
@@ -224,6 +205,7 @@ pub fn base_state(config: &AppConfig) -> State {
 
     if config.use_test_stubs() {
         apply_test_stubs(&mut state);
+        ferrex_player_ui::infra::wallpaper::paint_now(&mut state);
     }
 
     state

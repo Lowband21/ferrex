@@ -34,6 +34,7 @@ use ferrex_core::{
     },
     player_prelude::Priority,
 };
+use ferrex_player_kit::word;
 use iced::{
     Element, Length, Task,
     widget::{Space, column, container, operation::scroll_to, row, scrollable},
@@ -2413,7 +2414,7 @@ fn view_layout_card<'a>(
             .style(move |_| container::Style {
                 border: iced::Border {
                     color: if is_focused {
-                        components::PRIMARY
+                        word::text()
                     } else {
                         iced::Color::TRANSPARENT
                     },
@@ -2602,13 +2603,12 @@ fn row_heading<'a>(
                 format!("{}–{} / {}", start + 1, end, data.total(row)),
                 20.0 * layout.scale,
             )
-            .color(components::MUTED),
+            .color(word::soft()),
         );
     }
     if row.pinned {
-        heading = heading.push(
-            label("Pinned", 18.0 * layout.scale).color(components::MUTED),
-        );
+        heading = heading
+            .push(label("Pinned", 18.0 * layout.scale).color(word::soft()));
     }
     if layout_row_can_open(row) {
         let full = TenFootFocusId::Layout(LayoutFocusId::Row {
@@ -2642,7 +2642,7 @@ fn row_heading<'a>(
         content = content.push(
             container(
                 label(reason.to_owned(), 20.0 * layout.scale)
-                    .color(components::MUTED),
+                    .color(word::soft()),
             )
             .padding(
                 iced::Padding::ZERO
@@ -2674,12 +2674,12 @@ fn row_icon<'a>(
     .padding(0)
     .on_press(message.clone())
     .style(move |_, status| button::Style {
-        text_color: components::PRIMARY,
+        text_color: word::text(),
         background: matches!(status, button::Status::Hovered)
-            .then_some(components::EDGE.into()),
+            .then_some(components::edge().into()),
         border: iced::Border {
             color: if focused {
-                components::PRIMARY
+                word::text()
             } else {
                 iced::Color::TRANSPARENT
             },
@@ -2874,13 +2874,13 @@ fn view_layout_row<'a>(
                 },
                 24.0 * layout.scale,
             )
-            .color(components::MUTED),
+            .color(word::soft()),
         )
         .height(104.0 * layout.scale)
         .style(move |_| container::Style {
             border: iced::Border {
                 color: if row_focused {
-                    components::PRIMARY
+                    word::text()
                 } else {
                     iced::Color::TRANSPARENT
                 },

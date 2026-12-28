@@ -8,9 +8,9 @@ use ferrex_player_kit::paint::Paint;
 use ferrex_player_kit::{
     Icon, Ink, Kit, Shade, Source, Type, action, actions, attention, bar, cell,
     changes, chips, choice, decision, dialog, done, empty, entry, failed, icon,
-    item, label, loading, menu, panel, pin, prose, ruled, scroll, segments,
-    setting, slider, space, statement, surface, switch, tabs, tip, toast,
-    toggle, tone,
+    item, label, loading, menu, panel, pin, prose, ruled, sample, scroll,
+    segments, setting, slider, space, statement, surface, switch, tabs, tip,
+    toast, toggle, tone, wheel,
 };
 use iced::widget::{Column, Row, Space, column, responsive, row};
 use iced::{Alignment, Element, Length};
@@ -308,6 +308,18 @@ fn choices(app: &Gallery) -> Element<'_, Message> {
                 .rest(24.0)
                 .id("space")
                 .into(),
+        ),
+        named(
+            "Colors that go together",
+            row![
+                wheel(kit, app.colors, Message::Colors)
+                    .side(168.0)
+                    .id("wheel"),
+                sample(kit, app.colors.into(), 104.0),
+            ]
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center)
+            .into(),
         ),
         named(
             "Genres",

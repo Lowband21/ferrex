@@ -207,7 +207,7 @@ fn replace_endpoint(
         })
         .err()
         .map(|_| "Server changed. Address not saved.".into());
-    replacement.background = std::mem::take(&mut state.background);
+    replacement.wallpapers = std::mem::take(&mut state.wallpapers);
     // One lifecycle for the whole run: it learns of the new services below.
     replacement.connection = std::mem::take(&mut state.connection);
     replacement.runtime_config = std::mem::take(&mut state.runtime_config);

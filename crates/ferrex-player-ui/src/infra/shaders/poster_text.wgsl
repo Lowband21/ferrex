@@ -8,7 +8,7 @@ struct Globals {
     atlas_is_srgb: f32,
     target_is_srgb: f32,
     text_scale: f32,
-    _padding4: vec4<f32>,
+    lead: vec4<f32>,
 }
 
 struct VertexInput {

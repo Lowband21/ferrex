@@ -380,7 +380,7 @@ fn strip<'a>(
         false,
     ))
     .style(|_| container::Style {
-        background: Some(iced::Color::from_rgb8(13, 23, 30).into()),
+        background: Some(ferrex_player_kit::tone::track().into()),
         ..Default::default()
     })
     .into()

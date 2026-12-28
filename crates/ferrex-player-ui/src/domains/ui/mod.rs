@@ -120,6 +120,8 @@ pub struct UIDomainState {
     pub scale_slider_preview: Option<f32>,
     /// The size in percent that somebody types. It counts with Enter.
     pub scale_typed: Option<String>,
+    /// The code of a color that somebody types. It counts with Enter, too.
+    pub color_typed: Option<String>,
 
     pub expanded_shows: HashSet<String>,
     pub hovered_media_id: Option<PosterInstanceKey>,

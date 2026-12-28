@@ -211,7 +211,7 @@ impl Picker {
                     button::Status::Hovered | button::Status::Pressed
                 );
                 let (background, text_color) = if !enabled {
-                    (tone::raised(), theme::OFF)
+                    (tone::raised(), theme::off())
                 } else if chosen {
                     (
                         if hover { word::text() } else { theme::accent() },
@@ -438,7 +438,7 @@ impl Picker {
         .width(Fill);
         let note = text(self.guidance(couch, short)).size(17. * s).color(
             if self.failed.is_some() && !self.menu {
-                theme::DELETES
+                theme::deletes()
             } else {
                 word::soft()
             },
@@ -495,7 +495,7 @@ impl Picker {
                 "←  →   Step      ·      Space   Scan / pause      ·      Tab   Choose      ·      Enter   Select      ·      Esc   Cancel"
             };
             deck = deck.push(
-                container(text(keys).size(13. * s).color(theme::OFF))
+                container(text(keys).size(13. * s).color(theme::off()))
                     .center_x(Fill),
             )
         }

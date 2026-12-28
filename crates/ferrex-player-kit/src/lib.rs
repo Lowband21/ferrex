@@ -35,6 +35,7 @@
 //! | an input | [`field`], and [`pin()`] for a PIN |
 //! | a choice | [`choice()`], [`segments()`], [`switch()`], [`toggle()`], [`chips()`] |
 //! | an amount between two ends | [`slider()`] |
+//! | the colors of the app | [`wheel()`], and [`sample()`] for a set of them |
 //! | a row | [`ruled()`], [`entry()`], [`facts()`] |
 //! | thousands of rows | [`table()`] |
 //! | a setting, and changes that wait to be applied | [`setting()`], [`changes()`], [`above()`], [`code()`] |
@@ -73,6 +74,7 @@ pub mod pin;
 pub mod pinned;
 pub mod press;
 pub mod row;
+pub mod sample;
 pub mod scroll;
 pub mod seam;
 pub mod setting;
@@ -82,6 +84,7 @@ pub mod table;
 pub mod tip;
 pub mod tokens;
 pub mod typeface;
+pub mod wheel;
 pub mod workbench;
 
 pub use action::{action, actions, footer};
@@ -97,6 +100,7 @@ pub use picture::{artwork, backdrop, framed, on_picture};
 pub use pin::pin;
 pub use press::press;
 pub use row::{entry, facts, ruled};
+pub use sample::sample;
 pub use scroll::scroll;
 pub use seam::{Change, Panes, Seam, split};
 pub use setting::{Source, above, changes, code, decision, setting};
@@ -107,6 +111,7 @@ pub use tip::tip;
 pub use tokens::{
     Ink, Kit, Shade, Type, height, palette, space, tone, use_palette, word,
 };
+pub use wheel::wheel;
 pub use workbench::{Room, rail, section, workbench};
 
 /// Names a component in debug output without the parts that cannot be shown.

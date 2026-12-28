@@ -1,11 +1,13 @@
 //! Styling helpers for playback overlay controls.
 //!
 //! Theme functions centralize colors, borders, shadows, and widget styles used by
-//! the playback view.
+//! the playback view. What is written on a film itself is white. All else has
+//! the colors of the app, see [`use_palette`].
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use crate::constants::player_controls;
+use ferrex_design::palette::{Palette, Rgb};
 use iced::{
     Background, Border, Color, Shadow, Vector,
     overlay::menu,
@@ -15,29 +17,94 @@ use iced::{
     },
 };
 
-/// The accent as 0x00RRGGBB, see [`set_accent`].
-static ACCENT: AtomicU32 = AtomicU32::new(0x85c6c8);
+/// The colors in use, see [`use_palette`].
+static IN_USE: RwLock<Look> = RwLock::new(Look {
+    palette: Palette::DRAWN,
+    accent: shown(Palette::DRAWN.first),
+    amount: shown(Palette::DRAWN.third),
+});
 
-/// Takes the accent that somebody chose for the app. A dark one gets lighter,
-/// until its words can be read in a panel and what has played stands out along
-/// the time bar.
-pub fn set_accent(mut color: Color) {
-    while color.relative_contrast(CURRENT) < 5.5 {
-        let lighter = |channel: f32| channel + (1.0 - channel) * 0.1;
-        color = Color::from_rgb(
-            lighter(color.r),
-            lighter(color.g),
-            lighter(color.b),
-        );
-    }
-    let [r, g, b, _] = color.into_rgba8();
-    ACCENT.store(u32::from_be_bytes([0, r, g, b]), Ordering::Relaxed);
+/// A palette, and those of its colors that need enough light over a film.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    palette: Palette,
+    accent: Color,
+    amount: Color,
+}
+
+/// Takes the colors of the app. A dark accent gets lighter, until its words can
+/// be read in a panel and what has played stands out along the time bar.
+pub fn use_palette(palette: Palette) {
+    let current = shown(palette.selected);
+    let lit = |color| {
+        let mut color = shown(color);
+        while color.relative_contrast(current) < 5.5 {
+            color = toward(color, Color::WHITE, 0.1);
+        }
+        color
+    };
+    let look = Look {
+        palette,
+        accent: lit(palette.first),
+        amount: lit(palette.third),
+    };
+    *IN_USE.write().unwrap_or_else(PoisonError::into_inner) = look;
+}
+
+fn look() -> Look {
+    *IN_USE.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+const fn shown(Rgb([r, g, b]): Rgb) -> Color {
+    Color::from_rgb8(r, g, b)
+}
+
+/// A step from one color to another, from 0 to 1.
+fn toward(from: Color, to: Color, step: f32) -> Color {
+    let on = |from: f32, to: f32| from + (to - from) * step;
+    Color::from_rgb(on(from.r, to.r), on(from.g, to.g), on(from.b, to.b))
 }
 
 /// The accent of the app, light enough for words and lines over a film.
 pub fn accent() -> Color {
-    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
-    Color::from_rgb8(r, g, b)
+    look().accent
+}
+
+/// What fills a bar as far as something has come.
+pub fn amount() -> Color {
+    brighten(look().amount, 0.08)
+}
+
+/// The words of what deletes something, as in the rest of the app.
+pub fn deletes() -> Color {
+    shown(look().palette.danger)
+}
+
+/// Words that explain, beside the white of what they are about.
+pub fn quiet() -> Color {
+    shown(look().palette.soft)
+}
+
+/// The words of what cannot be used now. They have to stay readable.
+pub fn off() -> Color {
+    shown(look().palette.dim_lit)
+}
+
+/// The ground of what goes on now.
+pub(crate) fn current() -> Color {
+    shown(look().palette.selected)
+}
+
+/// The ground of a command.
+pub(crate) fn raised() -> Color {
+    shown(look().palette.raised)
+}
+
+/// The same under a hand, and while it is held down. Both are a little lighter
+/// than in the app, because a film is watched from further away.
+fn touched(held: bool) -> Color {
+    let ground = shown(look().palette.pressed);
+    toward(ground, Color::WHITE, if held { 0.04 } else { 0.0 })
 }
 
 pub(crate) fn accent_hover() -> iced::Color {
@@ -68,11 +135,11 @@ pub fn container_player(_theme: &iced::Theme) -> container::Style {
 }
 
 fn playback_shade(stops: &[(f32, f32)]) -> container::Style {
+    let shade = toward(shown(look().palette.well), Color::BLACK, 0.35);
     let gradient = stops.iter().fold(
         iced::gradient::Linear::new(iced::Radians::PI),
         |gradient, &(offset, alpha)| {
-            gradient
-                .add_stop(offset, Color::from_rgba(0.017, 0.035, 0.046, alpha))
+            gradient.add_stop(offset, with_alpha(shade, alpha))
         },
     );
     container::Style {
@@ -159,7 +226,7 @@ pub fn container_settings_panel(_theme: &iced::Theme) -> container::Style {
     container::Style {
         // A menu is a reading surface. Even a small transparent contribution
         // leaves bright video/HUD primitives visible after linear blending.
-        background: Some(Background::Color(Color::from_rgb8(11, 21, 26))),
+        background: Some(shown(look().palette.track).into()),
         text_color: Some(Color::WHITE),
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.2),
@@ -199,7 +266,7 @@ pub fn container_playback_menu_backdrop(
 /// [`container_subtle`] says something that can wait.
 pub(crate) fn container_news(_theme: &iced::Theme) -> container::Style {
     container::Style {
-        background: Some(CURRENT.into()),
+        background: Some(current().into()),
         text_color: Some(Color::WHITE),
         ..Default::default()
     }
@@ -208,10 +275,11 @@ pub(crate) fn container_news(_theme: &iced::Theme) -> container::Style {
 /// What can wait: a hint, a few facts. Its ground is solid, because a little
 /// white over a dark panel comes out as a plain grey.
 pub fn container_subtle(_theme: &iced::Theme) -> container::Style {
+    let palette = look().palette;
     container::Style {
-        background: Some(Color::from_rgb8(16, 28, 35).into()),
+        background: Some(shown(palette.panel).into()),
         border: Border {
-            color: Color::from_rgb8(51, 67, 76),
+            color: shown(palette.seam_strong),
             width: 1.0,
             ..Border::default()
         },
@@ -233,15 +301,6 @@ pub fn container_hdr_badge(_theme: &iced::Theme) -> container::Style {
     }
 }
 
-/// The words of what deletes something, as in the rest of the app.
-pub const DELETES: Color = Color::from_rgb8(255, 122, 112);
-/// Words that explain, beside the white of what they are about.
-pub const QUIET: Color = Color::from_rgb8(179, 192, 194);
-/// The words of what cannot be used now. They have to stay readable.
-pub const OFF: Color = Color::from_rgb8(146, 159, 164);
-/// The ground of what goes on now.
-pub(crate) const CURRENT: Color = Color::from_rgb8(31, 54, 60);
-
 // Button styles
 
 /// What can be pressed in a panel, with the ground and the words it has at
@@ -253,14 +312,10 @@ fn in_panel(
 ) -> button::Style {
     let (ground, words) = match status {
         button::Status::Active => (ground, words),
-        button::Status::Hovered => {
-            (Some(Color::from_rgb8(42, 65, 77)), Color::WHITE)
-        }
-        button::Status::Pressed => {
-            (Some(Color::from_rgb8(50, 79, 92)), Color::WHITE)
-        }
+        button::Status::Hovered => (Some(touched(false)), Color::WHITE),
+        button::Status::Pressed => (Some(touched(true)), Color::WHITE),
         button::Status::Disabled => {
-            (ground.map(|_| Color::from_rgb8(22, 31, 38)), OFF)
+            (ground.map(|_| shown(look().palette.panel)), off())
         }
     };
     button::Style {
@@ -275,7 +330,7 @@ pub fn button_raised(
     _theme: &iced::Theme,
     status: button::Status,
 ) -> button::Style {
-    in_panel(Some(Color::from_rgb8(24, 40, 50)), Color::WHITE, status)
+    in_panel(Some(raised()), Color::WHITE, status)
 }
 
 /// A quiet command, such as Close.
@@ -283,7 +338,7 @@ pub fn button_ghost(
     _theme: &iced::Theme,
     status: button::Status,
 ) -> button::Style {
-    in_panel(None, QUIET, status)
+    in_panel(None, quiet(), status)
 }
 
 /// A row in the list of a panel, or a command that only helps beside it.
@@ -294,19 +349,21 @@ pub fn button_menu_item(
     in_panel(None, Color::WHITE, status)
 }
 
-/// Contextual Play uses the same copper/ink role as title playback actions.
+/// Contextual Play leads like the playback actions of a title.
 pub fn button_play(
     _theme: &iced::Theme,
     status: button::Status,
 ) -> button::Style {
-    let copper = match status {
-        button::Status::Hovered => Color::from_rgb8(199, 138, 99),
-        button::Status::Pressed => Color::from_rgb8(174, 114, 75),
-        _ => Color::from_rgb8(183, 122, 83),
+    let Palette { second, canvas, .. } = look().palette;
+    let (lead, words) = (shown(second), shown(canvas));
+    let ground = match status {
+        button::Status::Hovered => toward(lead, Color::WHITE, 0.14),
+        button::Status::Pressed => toward(lead, words, 0.08),
+        _ => lead,
     };
     button::Style {
-        background: Some(copper.into()),
-        text_color: Color::from_rgb8(11, 21, 26),
+        background: Some(ground.into()),
+        text_color: words,
         ..Default::default()
     }
 }
@@ -401,7 +458,7 @@ pub fn slider_seek(
         slider::Status::Hovered => (0.06, (10, 18.), 6.),
         slider::Status::Dragged => (0.14, (12, 20.), 6.),
     };
-    let played = brighten(accent_hover(), light);
+    let played = brighten(amount(), light);
     slider::Style {
         rail: slider::Rail {
             backgrounds: (played.into(), REST.into()),
@@ -445,7 +502,7 @@ pub fn slider_volume(
 pub fn progress(_theme: &iced::Theme) -> progress_bar::Style {
     progress_bar::Style {
         background: REST.into(),
-        bar: accent_hover().into(),
+        bar: amount().into(),
         border: Border::default(),
     }
 }
@@ -490,7 +547,7 @@ pub fn pick_list_dark<T>(
 /// The list that a choice opens above its panel.
 pub fn pick_list_menu(_theme: &iced::Theme) -> menu::Style {
     menu::Style {
-        background: Color::from_rgb8(24, 40, 50).into(),
+        background: raised().into(),
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.3),
             width: 1.0,
@@ -498,7 +555,7 @@ pub fn pick_list_menu(_theme: &iced::Theme) -> menu::Style {
         },
         text_color: Color::WHITE,
         selected_text_color: Color::WHITE,
-        selected_background: Color::from_rgb8(50, 79, 92).into(),
+        selected_background: touched(true).into(),
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
             offset: Vector::new(0.0, 5.0),
@@ -518,10 +575,10 @@ pub fn text_input_dark(
         text_input::Status::Active => (Color::WHITE.scale_alpha(0.3), 1.0),
         text_input::Status::Disabled => (Color::WHITE.scale_alpha(0.15), 1.0),
     };
-    let off = matches!(status, text_input::Status::Disabled);
+    let disabled = matches!(status, text_input::Status::Disabled);
     text_input::Style {
         background: Color::BLACK
-            .scale_alpha(if off { 0.2 } else { 0.5 })
+            .scale_alpha(if disabled { 0.2 } else { 0.5 })
             .into(),
         border: Border {
             color: line,
@@ -529,8 +586,8 @@ pub fn text_input_dark(
             ..Border::default()
         },
         icon: Color::WHITE.scale_alpha(0.8),
-        placeholder: OFF,
-        value: if off { OFF } else { Color::WHITE },
+        placeholder: off(),
+        value: if disabled { off() } else { Color::WHITE },
         // White words can be read on it, however light the accent is.
         selection: with_alpha(
             accent(),
@@ -571,6 +628,7 @@ pub fn scrollable_dark(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_design::palette::{Colors, Pairing, Seed};
 
     /// What is seen where one color lies on another. The renderer mixes light,
     /// so a little white counts for more than its share.
@@ -588,8 +646,6 @@ mod tests {
         use button::Status::{Active, Disabled, Hovered, Pressed};
         type Style = fn(&iced::Theme, button::Status) -> button::Style;
         let theme = &iced::Theme::Dark;
-        let panel =
-            on(container_settings_panel(theme).background, Color::BLACK);
         let styles: [(&str, Style); 5] = [
             ("a command", button_raised),
             ("a quiet command", button_ghost),
@@ -597,16 +653,39 @@ mod tests {
             ("what plays now", button_player_active),
             ("the one that leads", button_play),
         ];
-        let sea = accent();
-        for chosen in [
-            Color::BLACK,
-            Color::from_rgb8(150, 12, 20),
-            Color::from_rgb8(27, 58, 107),
-            Color::from_rgb8(221, 0, 221),
-            Color::WHITE,
-            sea,
+        let whole = |seed, pairing, panels| {
+            Palette::from(Colors {
+                seed,
+                pairing,
+                panels,
+            })
+        };
+        let first = |rgb| Palette {
+            first: Rgb(rgb),
+            third: Rgb(rgb),
+            ..Palette::DRAWN
+        };
+        let rose = Seed::from(Rgb::hex(0xe3a0bc));
+        let violet = Seed {
+            strength: 100.0,
+            light: 30.0,
+            ..Seed::from(Rgb::hex(0xb9a7e8))
+        };
+        for palette in [
+            first([0, 0, 0]),
+            first([150, 12, 20]),
+            first([27, 58, 107]),
+            first([221, 0, 221]),
+            first([255, 255, 255]),
+            whole(rose, Pairing::Opposite, 100.0),
+            whole(rose, Pairing::Three, 0.0),
+            whole(violet, Pairing::Split, 200.0),
+            whole(violet, Pairing::Alone, 200.0),
+            Palette::DRAWN,
         ] {
-            set_accent(chosen);
+            use_palette(palette);
+            let panel =
+                on(container_settings_panel(theme).background, Color::BLACK);
             for (name, style) in styles {
                 for status in [Active, Hovered, Pressed, Disabled] {
                     let style = style(theme, status);
@@ -614,28 +693,33 @@ mod tests {
                     let contrast = style.text_color.relative_contrast(ground);
                     assert!(
                         contrast >= 4.5,
-                        "{name}, {status:?}, {chosen}: {contrast}"
+                        "{name}, {status:?}, {palette:?}: {contrast}"
                     );
                 }
             }
             let field = text_input_dark(theme, text_input::Status::Active);
             let ground = on(Some(field.background), panel);
             let marked = on(Some(field.selection.into()), ground);
-            assert!(field.value.relative_contrast(marked) >= 4.5, "{chosen}");
-            assert!(marked.relative_contrast(ground) >= 3.0, "{chosen}");
-            for ground in [panel, CURRENT] {
-                assert!(accent().relative_contrast(ground) >= 4.5, "{chosen}");
+            assert!(
+                field.value.relative_contrast(marked) >= 4.5,
+                "{palette:?}"
+            );
+            assert!(marked.relative_contrast(ground) >= 3.0, "{palette:?}");
+            for ground in [panel, current()] {
+                let contrast = accent().relative_contrast(ground);
+                assert!(contrast >= 4.5, "{palette:?}: {contrast}");
                 let rest = on(Some(REST.into()), ground);
-                let contrast = accent_hover().relative_contrast(rest);
-                assert!(contrast >= 1.4, "played, {chosen}: {contrast}");
+                let contrast = amount().relative_contrast(rest);
+                assert!(contrast >= 1.4, "played, {palette:?}: {contrast}");
+            }
+            let plate = on(container_subtle(theme).background, panel);
+            for words in [text_muted(theme), text_dim(theme)] {
+                let words = on(words.color.map(Background::Color), plate);
+                let contrast = words.relative_contrast(plate);
+                assert!(contrast >= 4.5, "words on a plate: {contrast}");
             }
         }
+        let sea = shown(Palette::DRAWN.first);
         assert_eq!(accent(), sea, "a light accent stays as it is");
-        let plate = on(container_subtle(theme).background, panel);
-        for words in [text_muted(theme), text_dim(theme)] {
-            let words = on(words.color.map(Background::Color), plate);
-            let contrast = words.relative_contrast(plate);
-            assert!(contrast >= 4.5, "words on a plate: {contrast}");
-        }
     }
 }

@@ -219,6 +219,7 @@ pub(crate) fn apply(
     };
     let ui = &mut state.domains.ui.state;
     ui.background_shader_state = origin.background;
+    ui.background_shader_state.take_palette();
     ui.carousel_focus = origin.carousel_focus;
     ui.carousel_focus.clear_hover();
     ui.hovered_media_id = None;

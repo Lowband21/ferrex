@@ -7,7 +7,17 @@ struct Globals {
     atlas_is_srgb: f32,
     target_is_srgb: f32,
     text_scale: f32,
-    _padding4: vec4<f32>,
+    // The colors of the app in linear light, see Globals in batch_state.rs.
+    lead: vec4<f32>,
+    amount: vec4<f32>,
+    words: vec4<f32>,
+    faded: vec4<f32>,
+    canvas: vec4<f32>,
+    panel: vec4<f32>,
+    hover: vec4<f32>,
+    selected: vec4<f32>,
+    pressed: vec4<f32>,
+    seam: vec4<f32>,
 }
 
 struct VertexInput {
@@ -341,10 +351,10 @@ fn poster_menu(input: VertexOutput, art: vec3<f32>) -> vec3<f32> {
     let controller = input.desktop < 0.5;
     // The chosen accent, which batch_state.rs makes light enough for the menu.
     let accent = input.progress_color;
-    let copper = vec3<f32>(0.4735, 0.1946, 0.0865);
-    let white = vec3<f32>(0.89, 0.90, 0.84);
-    let quiet = vec3<f32>(0.13, 0.17, 0.19);
-    let dark = vec3<f32>(0.0030, 0.0056, 0.0086);
+    let lead = globals.lead.rgb;
+    let words = globals.words.rgb;
+    let faded = globals.faded.rgb;
+    let dark = globals.canvas.rgb;
     let px = max(fwidth(pos.y), 0.0001);
     // The rows reach the edges of the card, with a line between them. The
     // first and the last one share its round corners.
@@ -353,30 +363,30 @@ fn poster_menu(input: VertexOutput, art: vec3<f32>) -> vec3<f32> {
         icon_box_sdf(local, vec2<f32>(0.5 * aspect, BUTTON_HEIGHT * 0.5), 0.0),
         rounded_rect_sdf_aspect(pos, input.corner_radius_normalized, aspect),
     );
-    var color = mix(vec3<f32>(0.005, 0.012, 0.016), art, 0.024);
-    // The tones of the square controls, in linear light. From the couch the
-    // row that the remote is on has to stand out more, so it is filled.
+    var color = mix(globals.panel.rgb, art, 0.024);
+    // These are the tones of the square controls. From the couch the row that
+    // the remote is on has to stand out more, so it is filled.
     let remote_focus = controller && selected;
     if remote_focus {
         color = accent;
     } else if pressed {
-        color = vec3<f32>(0.0242, 0.0648, 0.0844);
+        color = globals.pressed.rgb;
     } else if selected {
-        color = vec3<f32>(0.0144, 0.0356, 0.0467);
+        color = globals.selected.rgb;
     } else if hovered {
-        color = vec3<f32>(0.0110, 0.0262, 0.0369);
+        color = globals.hover.rgb;
     }
     let last = row == NUM_BUTTONS - 1;
     if !last && f32(row + 1) * BUTTON_HEIGHT - pos.y < px {
-        color = vec3<f32>(0.0159, 0.0319, 0.0437);
+        color = globals.seam.rgb;
     }
     if selected && !controller {
         let outline = 1.0 - smoothstep(1.5 * px, 2.5 * px, abs(edge));
         color = mix(color, accent, outline);
     }
-    let label_color = select(select(quiet, white, enabled), dark, remote_focus);
+    let label_color = select(select(faded, words, enabled), dark, remote_focus);
     let colored = enabled && !remote_focus && (row == BTN_PLAY || row == BTN_CONNECTIONS);
-    let icon_color = select(label_color, select(accent, copper, row == BTN_PLAY), colored);
+    let icon_color = select(label_color, select(accent, lead, row == BTN_PLAY), colored);
     let symbol = render_icon(pos, row, select(0.032, 0.037, controller), aspect);
     let label = render_atlas_label(pos, row, select(0.048, 0.055, controller), aspect);
     color = mix(color, icon_color, symbol);
@@ -423,7 +433,7 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
     // Border is centered on the edge (dist = 0), extending slightly in and out
     let border_alpha = smoothstep(border_thickness, 0.0, abs(card_dist)) * card_coverage;
     if border_alpha > 0.01 {
-        let border_rgb = select(input.progress_color, vec3<f32>(0.11, 0.16, 0.18), input.desktop > 0.5);
+        let border_rgb = select(input.progress_color, globals.faded.rgb, input.desktop > 0.5);
         let border_pm = vec4<f32>(border_rgb * border_alpha, border_alpha);
         final_color = over(border_pm, final_color);
     }

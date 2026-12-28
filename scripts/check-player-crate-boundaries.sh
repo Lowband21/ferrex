@@ -12,6 +12,7 @@ non_ui_crates=(
   ferrex-player-media
   ferrex-player-metadata
   ferrex-player-search
+  ferrex-player-settings
 )
 
 runtime_dependency_pattern='^[[:space:]]*(iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|ferrex-player-mpv|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*)[[:space:]]*='
@@ -96,30 +97,6 @@ for crate in "${non_ui_crates[@]}"; do
     "$crate imports the player binary, app or UI layer; lower crates must not depend upward"
 done
 
-settings_manifest="$repo_root/crates/ferrex-player-settings/Cargo.toml"
-settings_src_dir="$repo_root/crates/ferrex-player-settings/src"
-settings_iced_core_manifest_allow='^[[:digit:]]+:[[:space:]]*iced_core[[:space:]]*='
-settings_iced_core_source_allow='^[^:]+:[[:digit:]]+:[[:space:]]*((pub[[:space:]]+)?use[[:space:]]+iced_core\b|extern[[:space:]]+crate[[:space:]]+iced_core\b)|^[^:]+:[[:digit:]]+:.*\biced_core::'
-
-check_manifest_with_allowlist \
-  "$settings_manifest" \
-  "$runtime_dependency_pattern" \
-  "$settings_iced_core_manifest_allow" \
-  "ferrex-player-settings has a UI/video runtime dependency beyond the allowed iced_core color DTO boundary"
-check_manifest \
-  "$settings_manifest" \
-  "$app_layer_dependency_pattern" \
-  "ferrex-player-settings depends on the player binary, app or UI layer; lower crates must not depend upward"
-check_sources_with_allowlist \
-  "$settings_src_dir" \
-  "$runtime_source_pattern" \
-  "$settings_iced_core_source_allow" \
-  "ferrex-player-settings imports a UI/video runtime crate beyond the allowed iced_core color DTO boundary"
-check_sources \
-  "$settings_src_dir" \
-  "$app_layer_source_pattern" \
-  "ferrex-player-settings imports the player binary, app or UI layer; lower crates must not depend upward"
-
 check_manifest \
   "$repo_root/crates/ferrex-player-foundation/Cargo.toml" \
   "$foundation_dependency_pattern" \
@@ -137,17 +114,9 @@ for crate in "${non_ui_crates[@]}"; do
   fi
 done
 
-settings_tree="$(cd "$repo_root" && cargo tree -p ferrex-player-settings --edges normal --prefix none)"
-if printf '%s\n' "$settings_tree" \
-  | grep -E "$tree_runtime_pattern" \
-  | grep -vE '^[[:space:]]*iced_core[[:space:]]+v'; then
-  echo "ferrex-player-settings pulls in a UI or video runtime transitively beyond the allowed iced_core color DTO boundary" >&2
-  exit 1
-fi
-
 # The kit draws. It may use Iced and its icons, and no crate of this repository
-# except the shared design contracts, so that it builds quickly and every
-# surface can use it without pulling in the app.
+# except the one with the colors, so that it builds quickly and every surface
+# can use it without pulling in the app.
 kit_manifest="$repo_root/crates/ferrex-player-kit/Cargo.toml"
 kit_src_dir="$repo_root/crates/ferrex-player-kit/src"
 kit_dependency_pattern='^[[:space:]]*(ferrex-[[:alnum:]_-]*|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*)[[:space:]]*='

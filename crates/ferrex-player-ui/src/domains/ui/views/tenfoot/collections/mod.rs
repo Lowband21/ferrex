@@ -53,6 +53,7 @@ use ferrex_core::{
     },
     player_prelude::{MediaID, Priority},
 };
+use ferrex_player_kit::{tone, word};
 use iced::{
     Element, Length, Size,
     widget::{Space, column, container, mouse_area, row, scrollable},
@@ -307,16 +308,15 @@ fn directory_card<'a>(
             container(two_lines(
                 summary.title.clone(),
                 28.0,
-                components::PRIMARY,
+                word::text(),
                 Treatment::Label,
             ))
             .height(74.0 * scale),
-            label(presentation.item_count, 22.0 * scale)
-                .color(components::MUTED),
+            label(presentation.item_count, 22.0 * scale).color(word::soft()),
             container(two_lines(
                 description,
                 22.0,
-                components::MUTED,
+                word::soft(),
                 Treatment::Synopsis,
             ))
             .height(76.0 * scale),
@@ -341,7 +341,7 @@ fn directory_card<'a>(
     .width((geometry.card_width - 8.0 * scale).max(1.0))
     .height((geometry.card_height - 8.0 * scale).max(1.0))
     .style(|_| container::Style {
-        background: Some(components::INK.into()),
+        background: Some(tone::canvas().into()),
         ..Default::default()
     })
     .into();
@@ -814,7 +814,7 @@ fn member_card<'a>(
             },
             22.0 * scale,
         )
-        .color(components::MUTED)
+        .color(word::soft())
         .into()
     };
     let body = if mode == ViewMode::Wide {
@@ -987,7 +987,7 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
     if compact {
         heading = heading.push(container(label(
             crate::domains::ui::views::collections::collection_summary_row(&definition.summary).item_count,
-            22.0 * scale).color(components::MUTED))
+            22.0 * scale).color(word::soft()))
             .padding([0.0,browse::inset(state,content_width(state))]));
     }
     heading = heading.push(
@@ -1010,7 +1010,7 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
     }
     if let Some(context) = workspace.and_then(|w| w.context_text()) {
         heading = heading.push(
-            container(label(context, 22.0 * scale).color(components::MUTED))
+            container(label(context, 22.0 * scale).color(word::soft()))
                 .height(52.0 * scale)
                 .clip(true),
         );

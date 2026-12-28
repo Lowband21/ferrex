@@ -210,6 +210,7 @@ pub fn detail_foreground_surface_tokens(
     let intensity = surface_intensity(foreground.surface_intensity, surface)
         .clamp(0.0, 1.0);
     let accent = tone_accent_color(tone);
+    let shade = |strength: f32| tone::well().scale_alpha(strength);
     let text = match tone {
         DetailTone::Muted => word::soft(),
         _ => word::text(),
@@ -224,7 +225,7 @@ pub fn detail_foreground_surface_tokens(
         padding_scale,
     ) = match surface {
         DetailForegroundSurface::StageField => (
-            Color::from_rgba(0.010, 0.010, 0.018, 0.035 + intensity * 0.065),
+            shade(0.035 + intensity * 0.065),
             Color::TRANSPARENT,
             0.0,
             0.0,
@@ -232,23 +233,23 @@ pub fn detail_foreground_surface_tokens(
             1.00,
         ),
         DetailForegroundSurface::ProjectionShelf => (
-            Color::from_rgba(0.018, 0.016, 0.030, 0.26 + intensity * 0.24),
-            Color::from_rgba(accent.r, accent.g, accent.b, 0.08),
+            shade(0.26 + intensity * 0.24),
+            accent.scale_alpha(0.08),
             0.0,
             1.0,
             16.0 + intensity * 16.0,
             1.05,
         ),
         DetailForegroundSurface::ControlShelf => (
-            Color::from_rgba(0.034, 0.026, 0.046, 0.38 + intensity * 0.24),
-            Color::from_rgba(accent.r, accent.g, accent.b, 0.18),
+            shade(0.38 + intensity * 0.24),
+            accent.scale_alpha(0.18),
             0.0,
             0.0,
             12.0 + intensity * 12.0,
             0.82,
         ),
         DetailForegroundSurface::RailBand => (
-            Color::from_rgba(0.014, 0.014, 0.022, 0.22 + intensity * 0.24),
+            shade(0.22 + intensity * 0.24),
             Color::from_rgba(1.0, 1.0, 1.0, 0.06),
             0.0,
             0.0,
@@ -256,16 +257,16 @@ pub fn detail_foreground_surface_tokens(
             0.96,
         ),
         DetailForegroundSurface::CastBand => (
-            Color::from_rgba(0.020, 0.024, 0.030, 0.28 + intensity * 0.24),
-            Color::from_rgba(0.70, 0.82, 1.0, 0.08),
+            shade(0.28 + intensity * 0.24),
+            word::soft().scale_alpha(0.08),
             0.0,
             0.0,
             8.0 + intensity * 12.0,
             0.92,
         ),
         DetailForegroundSurface::FactRibbon => (
-            Color::from_rgba(0.050, 0.038, 0.064, 0.34 + intensity * 0.22),
-            Color::from_rgba(accent.r, accent.g, accent.b, 0.14),
+            shade(0.34 + intensity * 0.22),
+            accent.scale_alpha(0.14),
             0.0,
             2.0,
             7.0 + intensity * 9.0,
@@ -280,8 +281,8 @@ pub fn detail_foreground_surface_tokens(
             0.58,
         ),
         DetailForegroundSurface::TechnicalRibbon => (
-            Color::from_rgba(0.030, 0.050, 0.070, 0.34 + intensity * 0.22),
-            Color::from_rgba(0.36, 0.70, 1.0, 0.14),
+            shade(0.34 + intensity * 0.22),
+            accent.scale_alpha(0.14),
             0.0,
             2.0,
             7.0 + intensity * 9.0,
@@ -289,14 +290,14 @@ pub fn detail_foreground_surface_tokens(
         ),
         DetailForegroundSurface::NoticeSlab => (
             notice_background_color(tone, intensity),
-            Color::from_rgba(accent.r, accent.g, accent.b, 0.34),
+            accent.scale_alpha(0.34),
             1.0,
             1.0,
             10.0 + intensity * 12.0,
             0.90,
         ),
         DetailForegroundSurface::EmptyState => (
-            Color::from_rgba(0.026, 0.026, 0.034, 0.28 + intensity * 0.18),
+            shade(0.28 + intensity * 0.18),
             Color::from_rgba(1.0, 1.0, 1.0, 0.06),
             0.0,
             0.0,
@@ -3304,7 +3305,7 @@ fn media_rail_card_content(
             .style(|_| container::Style {
                 border: Border {
                     width: 2.0,
-                    color: Color::from_rgb(0.24, 0.75, 0.72),
+                    color: theme::design_accent(),
                     radius: 8.0.into(),
                 },
                 ..Default::default()
@@ -4026,9 +4027,7 @@ fn detail_panel_style(
         };
         container::Style {
             text_color: Some(word::text()),
-            background: Some(Background::Color(Color::from_rgba(
-                0.015, 0.014, 0.02, 0.58,
-            ))),
+            background: Some(tone::well().scale_alpha(0.58).into()),
             border: Border {
                 color: border_color,
                 width: 1.0,

@@ -15,7 +15,7 @@ use crate::{
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
-use ferrex_player_kit::picture;
+use ferrex_player_kit::{picture, tone, word};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Padding, Size,
     border::Radius,
@@ -25,12 +25,6 @@ use iced::{
         text, tooltip,
     },
 };
-
-const INK: Color = Color::from_rgb8(10, 17, 23);
-const READING: Color = Color::from_rgb8(20, 35, 42);
-const PRIMARY: Color = Color::from_rgb8(242, 242, 235);
-const MUTED: Color = Color::from_rgb8(179, 192, 194);
-const EDGE: Color = Color::from_rgb8(41, 60, 68);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -218,8 +212,8 @@ fn caption<'a>(
     sizes: &SizeProvider,
     surfaces: SurfaceTokens,
 ) -> Element<'a, UiMessage> {
-    let primary = surfaces.primary(PRIMARY);
-    let muted = surfaces.secondary(MUTED);
+    let primary = surfaces.primary(word::text());
+    let muted = surfaces.secondary(word::soft());
     let tv = layout == Layout::TenFoot;
     let title_size = sizes.scale_font(if tv { 21.0 } else { 22.0 });
     let main_size = sizes.scale_font(if tv { 18.0 } else { 16.0 });
@@ -317,7 +311,7 @@ pub fn view_continue<'a>(
 ) -> Element<'a, UiMessage> {
     let scale = sizes.scale;
     let corner = surfaces.card_radius(props.corner);
-    let ink = surfaces.background(INK);
+    let ink = surfaces.background(tone::canvas());
     let wide_height = (size.width * 0.41).clamp(130.0 * scale, 220.0 * scale);
     let body_height = (size.height - 48.0 * scale).max(1.0);
     let art_height = wide_height.min((body_height - 98.0 * scale).max(1.0));
@@ -334,8 +328,8 @@ pub fn view_continue<'a>(
     )
     .padding([4.0 * scale, 9.0 * scale])
     .style(move |_| container::Style {
-        background: Some(INK.scale_alpha(0.86).into()),
-        text_color: Some(PRIMARY),
+        background: Some(tone::canvas().scale_alpha(0.86).into()),
+        text_color: Some(word::text()),
         border: Border {
             radius: surfaces.control_radius(0.0).into(),
             ..Default::default()
@@ -611,7 +605,7 @@ fn frame<'a>(
 ) -> Element<'a, UiMessage> {
     let s = sizes.scale;
     let body_height = (size.height - 48.0 * s).max(1.0);
-    let primary = surfaces.primary(PRIMARY);
+    let primary = surfaces.primary(word::text());
     let focus = props.focus;
     let focus_color = surfaces.focus(theme::design_accent());
     let corner = surfaces.card_radius(props.corner);
@@ -662,13 +656,13 @@ fn frame<'a>(
         .height(size.height)
         .clip(true)
         .style(move |_| container::Style {
-            background: Some(surfaces.background(INK).into()),
+            background: Some(surfaces.background(tone::canvas()).into()),
             text_color: Some(primary),
             border: Border {
                 color: if focus == Focus::Body && !wide {
                     focus_color
                 } else {
-                    surfaces.surface(EDGE)
+                    surfaces.surface(tone::pressed())
                 },
                 width: if focus == Focus::Body && !wide {
                     2.5 * s
@@ -696,7 +690,7 @@ fn playback<'a>(
         return Space::new().height(height).into();
     };
     let scale = sizes.scale;
-    let primary = surfaces.primary(PRIMARY);
+    let primary = surfaces.primary(word::text());
     let focus_color = surfaces.focus(theme::design_accent());
     let selected_text = if focus_color.relative_luminance() > 0.179 {
         Color::BLACK
@@ -743,7 +737,7 @@ fn playback<'a>(
                 if selected {
                     focus_color
                 } else {
-                    surfaces.surface(READING)
+                    surfaces.surface(tone::raised())
                 }
                 .into(),
             ),
@@ -751,7 +745,7 @@ fn playback<'a>(
                 color: if selected {
                     focus_color
                 } else {
-                    surfaces.border(EDGE)
+                    surfaces.border(tone::seam_strong())
                 },
                 width: scale,
                 radius: surfaces.control_radius(0.0).into(),

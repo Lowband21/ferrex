@@ -2,18 +2,21 @@
 
 use super::stage::Stage;
 use super::{Gallery, Message, Page};
+use ferrex_design::palette::{Colors, Pairing, Seed};
 use ferrex_player_kit::focus;
 use iced::advanced::image::Renderer as _;
 use iced::advanced::widget::Id;
 use iced::keyboard::{Modifiers, key::Named};
 use std::path::Path;
 
-/// A picture to take: a page, a window, a text scale and what happens before.
+/// A picture to take: a page, a window, a text scale, colors and what happens
+/// before.
 struct Shot {
     name: &'static str,
     page: Page,
     size: (f32, f32),
     scale: f32,
+    colors: Colors,
     acts: &'static [Act],
 }
 
@@ -38,8 +41,32 @@ const fn shot(name: &'static str, page: Page, size: (f32, f32)) -> Shot {
         page,
         size,
         scale: 1.0,
+        colors: Colors {
+            seed: Seed::SEA,
+            pairing: Pairing::Opposite,
+            panels: 100.0,
+        },
         acts: &[],
     }
+}
+
+/// The same with another seed: its hue, strength and lightness.
+const fn dyed(
+    [hue, strength, light]: [f32; 3],
+    pairing: Pairing,
+    shot: Shot,
+) -> Shot {
+    let seed = Seed {
+        hue,
+        strength,
+        light,
+    };
+    let colors = Colors {
+        seed,
+        pairing,
+        ..shot.colors
+    };
+    Shot { colors, ..shot }
 }
 
 const fn at(scale: f32, shot: Shot) -> Shot {
@@ -74,6 +101,37 @@ const SHOTS: &[Shot] = &[
     shot("bars-900", Page::Bars, (900.0, 640.0)),
     shot("bars-430", Page::Bars, (430.0, 960.0)),
     at(1.5, shot("bars-text-150", Page::Bars, (645.0, 1440.0))),
+    // Other colors, and none.
+    dyed(
+        [292.0, 60.0, 77.0],
+        Pairing::Opposite,
+        shot("violet-overview", Page::Overview, LARGE),
+    ),
+    dyed(
+        [160.0, 45.0, 79.0],
+        Pairing::Opposite,
+        shot("leaf-activity", Page::Activity, LARGE),
+    ),
+    dyed(
+        [30.0, 60.0, 75.0],
+        Pairing::Opposite,
+        shot("coral-setting", Page::Libraries, LARGE),
+    ),
+    dyed(
+        [268.0, 65.0, 72.0],
+        Pairing::Three,
+        shot("indigo-review", Page::Review, LARGE),
+    ),
+    dyed(
+        [88.0, 50.0, 81.0],
+        Pairing::Split,
+        shot("sand-parts", Page::Parts, (1440.0, 1800.0)),
+    ),
+    dyed(
+        [225.0, 0.0, 80.0],
+        Pairing::Alone,
+        shot("gray-overview", Page::Overview, LARGE),
+    ),
     // What moves, opens or shows where the keyboard is.
     after(
         &[Act::Point("Machine"), Act::At(677.0, 530.0), Act::Press],
@@ -137,6 +195,7 @@ pub fn take(directory: &Path, only: Option<&str>) {
     for shot in SHOTS.iter().filter(wanted) {
         let size = iced::Size::new(shot.size.0, shot.size.1);
         let mut app = Gallery::new(shot.page, size, shot.scale);
+        let _ = app.update(Message::Colors(shot.colors));
         stage.reset(size);
         // Pictures are read in the background, which a still cannot wait for.
         let _held: Vec<_> = app

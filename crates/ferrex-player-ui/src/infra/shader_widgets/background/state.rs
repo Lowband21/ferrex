@@ -41,6 +41,9 @@ pub struct BackgroundShaderState {
     pub effect: BackgroundEffect,
     pub primary_color: iced::Color,
     pub secondary_color: iced::Color,
+    /// The ground of the app when this page was drawn. A title gives its page
+    /// a color of its own.
+    ground: iced::Color,
     pub backdrop_handle: Option<iced::widget::image::Handle>,
     pub backdrop_aspect_ratio: Option<f32>,
     pub backdrop_aspect_mode: BackdropAspectMode,
@@ -70,6 +73,7 @@ impl Default for BackgroundShaderState {
             effect: BackgroundEffect::Gradient,
             primary_color: primary,
             secondary_color: secondary,
+            ground: primary,
             backdrop_handle: None,
             backdrop_aspect_ratio: Some(
                 crate::infra::constants::layout::backdrop::SOURCE_ASPECT,
@@ -123,21 +127,15 @@ impl BackgroundShaderState {
         self.scroll_offset = offset.y;
     }
 
-    /// Desktop sign-in has no library header, rails or scroll position.
-    pub(crate) fn gradient(&self) -> BackgroundShader {
-        background_shader()
-            .program_id(self.program_id)
-            .start_time(self.start_time)
-            .colors(self.primary_color, self.secondary_color)
-            .gradient_center(self.gradient_center)
-    }
-
     /// Build a configured background shader instance for the provided view state.
     /// All shared properties (color, offsets, depth layout) are sourced from this persistent state
     /// so call sites do not need to manually wire them each frame.
     pub fn build_shader(&self, view: &ViewState) -> BackgroundShader {
-        let mut shader = self
-            .gradient()
+        let mut shader = background_shader()
+            .program_id(self.program_id)
+            .start_time(self.start_time)
+            .colors(self.primary_color, self.secondary_color)
+            .gradient_center(self.gradient_center)
             .scroll_offset(self.scroll_offset)
             .content_offset_px(self.content_offset_px)
             .backdrop_aspect_mode(self.backdrop_aspect_mode)
@@ -314,6 +312,19 @@ impl BackgroundShaderState {
                 }
             }
         }
+    }
+
+    /// Takes over new colors of the app at once, unless a title gave this page
+    /// a color of its own.
+    pub fn take_palette(&mut self) {
+        let (primary, secondary) = (tone::canvas(), tone::panel());
+        let before = std::mem::replace(&mut self.ground, primary);
+        if self.color_transitions.primary.to != before {
+            return;
+        }
+        self.primary_color = primary;
+        self.secondary_color = secondary;
+        self.color_transitions = ColorTransitionState::new(primary, secondary);
     }
 
     /// Reset colors to library view defaults with smooth transition

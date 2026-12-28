@@ -34,12 +34,13 @@ use crate::domains::{player, ui};
 use crate::infra::shader_widgets::background::{
     TheaterPlateGeometry, TheaterPlateScene,
 };
+use crate::infra::wallpaper;
 use crate::state::State;
 use ferrex_core::player_prelude::{
     EpisodeSize, ImageRequest, ImageSize, Media, MediaID, TheaterPlateColor,
     TheaterPlateViewport, theater_plate_backdrop_size_for_viewport,
 };
-use ferrex_player_kit::{Icon, action, bar, loading, tone};
+use ferrex_player_kit::{Icon, action, bar, loading};
 use iced::widget::{
     Column, Space, Stack, column, container, row, scrollable, text,
 };
@@ -193,20 +194,8 @@ fn view_content(
             view_auth(state)
         };
 
-        let ui = &state.domains.ui.state;
-        // Dark, so that the panel on it is the first thing to see.
-        let bg_shader = ui
-            .background_shader_state
-            .gradient()
-            .colors(tone::canvas(), tone::panel());
-
-        let bg_shader_element: Element<ui::messages::UiMessage> =
-            bg_shader.into();
-        let bg_shader_mapped: Element<DomainMessage> =
-            bg_shader_element.map(DomainMessage::from);
-
         return Stack::new()
-            .push(bg_shader_mapped)
+            .push(wallpaper::behind(state))
             .push(auth_content)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -461,20 +450,9 @@ fn view_content(
     };
 
     // Use ViewState helper methods for cleaner logic
-    let static_background = matches!(
-        state.domains.ui.state.view,
-        ui::types::ViewState::Library
-            | ui::types::ViewState::CollectionDetail { .. }
-            | ui::types::ViewState::Channels
-            | ui::types::ViewState::Search(_)
-            | ui::types::ViewState::UserSettings
-    );
-    let result = if static_background {
+    let result = if wallpaper::is_behind(&state.domains.ui.state.view) {
         Stack::new()
-            .push(crate::infra::background::view::layer::<DomainMessage>(
-                &state.background.selected,
-                false,
-            ))
+            .push(wallpaper::behind(state))
             .push(content_with_header)
             .width(Length::Fill)
             .height(Length::Fill)

@@ -7,7 +7,10 @@ struct Globals {
     atlas_is_srgb: f32,      // 4 bytes (1.0 if atlas texture is sRGB)
     target_is_srgb: f32,     // 4 bytes (1.0 if render target is sRGB)
     text_scale: f32,         // 4 bytes (UI text scale for poster titles)
-    _padding4: vec4<f32>,    // 16 bytes padding - total struct is 96 bytes
+    // The first two of the app's colors, all in linear light. The back and wide
+    // artwork read more.
+    lead: vec4<f32>,         // the leading action
+    amount: vec4<f32>,       // how far something has come
 }
 
 
@@ -238,8 +241,6 @@ const PLAY_SIGN: f32 = 0.047;
 // The ellipsis opens the poster menu. program.rs tests the same rectangle.
 const MENU_SIGN: vec2<f32> = vec2<f32>(0.85, 0.85);
 const SIGN_REACH: vec2<f32> = vec2<f32>(0.09, 0.06);
-// The copper of a leading action, in linear light like the colors below.
-const PLAY_LEAD: vec3<f32> = vec3<f32>(0.4735, 0.1946, 0.0865);
 // How strong the shadow behind a sign is. The signs have no plate, and this
 // keeps them readable on a white cover. The colors that they turn to under the
 // pointer are darker than white and need more of it.
@@ -272,12 +273,12 @@ fn signs_over_art(pos: vec2<f32>, mouse_pos: vec2<f32>, show_menu: bool, progres
     let shape = vec2<f32>(aspect_ratio, 1.0);
     let white = vec3<f32>(1.0);
 
-    // Playing is the leading action, so its sign turns to copper.
+    // Playing is the leading action, so its sign turns to that color.
     let middle = vec2<f32>(0.5);
     let plays = all(abs((mouse_pos - middle) * shape) < vec2<f32>(0.5 * PLAY_BUTTON_SIDE));
     let play = sign_over_art(
         play_distance((pos - middle) * shape, PLAY_SIGN),
-        select(white, PLAY_LEAD, plays),
+        select(white, globals.lead.rgb, plays),
         select(SHADE, SHADE_POINTED, plays),
         px,
     );
@@ -420,7 +421,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             if input.local_pos.y >= bar_start_y && dist < 0.0 {
                 if input.local_pos.x <= input.progress {
                     let a = 0.8;
-                    let bar_pm = vec4<f32>(input.progress_color * a, a);
+                    let bar_pm = vec4<f32>(globals.amount.rgb * a, a);
                     final_color = over(bar_pm, final_color);
                 } else {
                     let a = 0.4;
@@ -559,7 +560,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if input.local_pos.y >= bar_start_y && dist < 0.0 {
             let is_filled = input.local_pos.x <= input.progress;
             let bar_alpha = select(0.4, 0.8, is_filled);
-            let bar_rgb = select(vec3<f32>(0.0, 0.0, 0.0), input.progress_color, is_filled);
+            let bar_rgb = select(vec3<f32>(0.0, 0.0, 0.0), globals.amount.rgb, is_filled);
             let bar_pm = vec4<f32>(bar_rgb * bar_alpha, bar_alpha);
             final_color = over(bar_pm, final_color);
         }

@@ -10,7 +10,9 @@ use crate::{
         settings::{
             SettingsSection,
             messages::SettingsMessage,
-            persistence, story, subtitles,
+            persistence,
+            sections::theme::ThemeMessage,
+            story, subtitles,
             workspace::{self, Route},
         },
         ui::{
@@ -18,6 +20,7 @@ use crate::{
             settings_ui::SettingsUiMessage,
         },
     },
+    infra::wallpaper,
     state::State,
 };
 
@@ -215,13 +218,20 @@ pub fn update_settings_ui(
         }
 
         // Theme settings sub-router - routes to settings domain
-        SettingsUiMessage::Background(msg) => crate::domains::settings::sections::theme::background::update(state, msg),
+        SettingsUiMessage::Wallpaper(msg) => wallpaper::update(state, msg),
         SettingsUiMessage::Theme(msg) => {
+            state.domains.ui.state.color_typed = None;
+            if let ThemeMessage::Wallpaper(_) = msg {
+                state.wallpapers.hold(state.domains.settings.theme.wallpaper);
+            }
             crate::domains::settings::update::update_settings(state, SettingsMessage::Theme(msg))
         }
-        SettingsUiMessage::CopyAccent => {
-            let accent = state.domains.settings.theme.accent_color;
-            let value = accent.primary_color().to_string();
+        SettingsUiMessage::ColorTyped(code) => {
+            state.domains.ui.state.color_typed = Some(code);
+            DomainUpdateResult::task(Task::none())
+        }
+        SettingsUiMessage::CopyColor(color) => {
+            let value = color.to_string();
             let said = ToastNotification::success(format!("{value} is copied."));
             let said = FeedbackMessage::ShowToast(said);
             DomainUpdateResult::task(Task::batch([
@@ -272,6 +282,7 @@ fn select_section(state: &mut State, section: SettingsSection) {
         forget_secrets(state);
     }
     forget_size(state);
+    state.domains.ui.state.color_typed = None;
     state.domains.settings.current_section = section;
 }
 

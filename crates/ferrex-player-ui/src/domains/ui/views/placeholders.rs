@@ -375,9 +375,7 @@ impl<M> canvas::Program<M> for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        common::messages::DomainMessage, domains::ui::theme::MediaServerTheme,
-    };
+    use crate::domains::ui::theme::MediaServerTheme;
     use iced::{
         advanced::{Renderer as _, renderer},
         mouse,

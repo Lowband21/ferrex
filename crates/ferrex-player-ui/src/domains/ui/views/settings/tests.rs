@@ -76,7 +76,7 @@ async fn every_page_can_be_used_with_the_keyboard_alone() {
         (SettingsSection::Security, "Forget saved sign-ins"),
         (SettingsSection::Connection, "Another server"),
         (SettingsSection::Playback, "Subtitles"),
-        (SettingsSection::Theme, "Accent"),
+        (SettingsSection::Theme, "Surprise me"),
         (SettingsSection::Display, "Reduce poster motion"),
         (SettingsSection::Performance, "Show the fine tuning"),
     ];

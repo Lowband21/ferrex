@@ -303,10 +303,10 @@ fn render_journey() {
         },
     );
     state = stage(state, &[], &shot("07-review"), size);
-    // Compare with Ferrex's own full-window crop. Retaining the same
-    // selection alone misses an opaque page painted over the image.
-    let selected =
-        background_tests::render_pair(&state.background.selected, size);
+    // Compared with the wallpaper alone, a page that covers it stands out.
+    let painted = state.wallpapers.behind().unwrap();
+    let share = ferrex_player_ui::infra::wallpaper::share(&state);
+    let alone = wallpaper_tests::alone(painted, share, size);
     for name in [
         "01-channels",
         "02-builder",
@@ -323,8 +323,8 @@ fn render_journey() {
         let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut rgba).unwrap();
         assert_eq!(info.color_type, png::ColorType::Rgba);
-        assert_eq!(rgba.len(), selected.len());
-        background_tests::visible_background(&rgba, &selected, size, name);
+        assert_eq!(rgba.len(), alone.len());
+        wallpaper_tests::is_seen(&rgba, &alone, size, name);
     }
     let current = &state.domains.ui.state.channels.personal;
     assert!(current.forecast_error.is_none());

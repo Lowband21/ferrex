@@ -90,8 +90,7 @@ pub struct State {
     pub(crate) catalog: crate::domains::ui::catalog::Controller,
     pub(crate) story: crate::domains::player::story::Controller,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
-    pub background:
-        crate::domains::settings::sections::theme::background::Background,
+    pub wallpapers: crate::infra::wallpaper::Wallpapers,
     /// Opt-in development fixture session; absent in ordinary player startup.
     pub design_preview:
         Option<crate::infra::design_preview::DesignPreviewState>,
@@ -355,6 +354,7 @@ impl State {
             scaled_layout: ScaledLayout::default(),
             scale_slider_preview: None,
             scale_typed: None,
+            color_typed: None,
 
             expanded_shows: HashSet::new(),
             hovered_media_id: None,
@@ -448,7 +448,7 @@ impl State {
             playback_runtime: crate::playback_runtime::Runtime::new(
                 api_client.clone(),
             ),
-            background: Default::default(),
+            wallpapers: Default::default(),
             domains,
             focus: FocusManager::default(),
             tab_manager,

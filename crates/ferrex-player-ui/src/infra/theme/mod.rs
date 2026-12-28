@@ -18,7 +18,8 @@ pub mod media_theme_color;
 
 // Re-export primary types and functions
 pub use accent::{
-    DEFAULT_ACCENT, accent, reset_accent, set_accent, use_palette,
+    DEFAULT_ACCENT, accent, amount_on_slate, reset_accent, set_accent,
+    use_palette,
 };
 pub use ferrex_player_kit::{color::with_alpha, typeface};
 pub use media_theme_color::fallback_theme_color_for;

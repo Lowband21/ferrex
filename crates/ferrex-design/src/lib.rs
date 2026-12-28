@@ -13,6 +13,7 @@ pub mod background;
 pub mod codegen;
 pub mod palette;
 pub mod publication;
+pub mod wallpaper;
 pub use publication::{CurrentDesign, PublishedDesign, publish};
 
 pub const SCHEMA_VERSION: u32 = 1;

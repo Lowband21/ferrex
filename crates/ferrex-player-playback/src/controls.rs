@@ -95,7 +95,8 @@ impl Transport {
 }
 
 /// Keep the player menu recognizable when switching from mouse to remote.
-/// The one that leads is on copper, where thin dark words are hard to read.
+/// The one that leads has thicker words, because thin dark ones are hard to
+/// read on its color.
 pub fn story_choice<'a>(
     action: &StoryAction,
     title: String,
@@ -127,7 +128,7 @@ pub fn story_choice<'a>(
         StoryAction::Enable => Icon::Play,
         StoryAction::ConfirmErase
         | StoryAction::Edit(crate::story::EditAction::Confirm) => {
-            return label.color(theme::DELETES).into();
+            return label.color(theme::deletes()).into();
         }
         _ => return label.into(),
     };
@@ -187,7 +188,7 @@ pub fn lineup_entry<'a, Message: 'a>(
     scale: f32,
 ) -> Element<'a, Message, Theme> {
     use iced::{Border, Color};
-    let muted = Color::from_rgb8(184, 201, 206);
+    let muted = theme::quiet();
     let current = entry.is_current;
     let accent = theme::accent();
     let ordinal = format!("{ordinal:02}");
@@ -226,9 +227,9 @@ pub fn lineup_entry<'a, Message: 'a>(
     .style(move |_| container::Style {
         background: Some(
             if current {
-                theme::CURRENT
+                theme::current()
             } else {
-                Color::from_rgb8(20, 35, 42)
+                theme::raised()
             }
             .into(),
         ),
@@ -984,7 +985,7 @@ impl PlayerDomainState {
                 .on_press_maybe(
                     controls.can_play().then_some(PlayerMessage::PlayPause)
                 )
-                // Copper is for what can be pressed. The status cannot tell:
+                // Its color is for what can be pressed. The status cannot tell:
                 // a button that was just built counts as disabled.
                 .style(if controls.can_play() {
                     theme::button_play

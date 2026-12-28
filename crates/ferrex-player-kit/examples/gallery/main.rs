@@ -15,6 +15,7 @@ mod shots;
 #[path = "../../tests/stage/mod.rs"]
 mod stage;
 
+use ferrex_design::palette::Colors;
 use ferrex_player_kit::bar::{cell, foot, header};
 use ferrex_player_kit::field;
 use ferrex_player_kit::seam::{Change, Panes};
@@ -23,7 +24,7 @@ use ferrex_player_kit::workbench::{
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, focus, icon, label, over, prose, ruled,
-    scroll,
+    scroll, use_palette,
 };
 use fixtures::Art;
 use iced::keyboard::{self, Key, key::Named};
@@ -75,6 +76,7 @@ enum Message {
     AtOnce(u8),
     Picture(fixtures::Picture),
     Space(f32),
+    Colors(Colors),
     Genre,
     Pin(String),
     Secret(String),
@@ -112,6 +114,7 @@ struct Gallery {
     at_once: u8,
     picture: fixtures::Picture,
     space: f32,
+    colors: Colors,
     drama: bool,
     pin: String,
     secret: String,
@@ -149,6 +152,7 @@ impl Gallery {
             at_once: 0,
             picture: fixtures::Picture::Uhd,
             space: 34.0,
+            colors: Colors::default(),
             drama: true,
             pin: "402".into(),
             secret: "tmdb-3f8c1b22".into(),
@@ -208,6 +212,10 @@ impl Gallery {
             Message::AtOnce(films) => self.at_once = films,
             Message::Picture(picture) => self.picture = picture,
             Message::Space(space) => self.space = space,
+            Message::Colors(colors) => {
+                self.colors = colors;
+                use_palette(colors.into());
+            }
             Message::Genre => self.drama = !self.drama,
             Message::Pin(pin) => self.pin = pin,
             Message::Secret(secret) => self.secret = secret,

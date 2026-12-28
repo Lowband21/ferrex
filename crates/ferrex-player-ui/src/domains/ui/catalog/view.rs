@@ -165,7 +165,7 @@ fn card<'a>(
                 metadata,
                 if tv { 18.0 * scale } else { 14.0 * scale },
             )
-            .color(components::MUTED),
+            .color(word::soft()),
         );
     if wide && !tv {
         let mut actions = row![].spacing(8. * scale);

@@ -3,6 +3,7 @@ pub mod update;
 
 use ferrex_console::page::Page;
 use ferrex_core::player_prelude::UserScale;
+use ferrex_design::palette::Rgb;
 use ferrex_player_auth::messages::ServerRecoveryMessage;
 pub use update::update_settings_ui;
 
@@ -98,9 +99,11 @@ pub enum SettingsUiMessage {
 
     // Theme settings (sub-router)
     Theme(ThemeMessage),
-    /// Copies the accent as other programs write it.
-    CopyAccent,
-    Background(crate::domains::settings::sections::theme::background::Message),
+    /// Somebody types the code of a color.
+    ColorTyped(String),
+    /// Copies a color as other programs write it.
+    CopyColor(Rgb),
+    Wallpaper(crate::infra::wallpaper::Message),
 }
 
 impl From<SettingsUiMessage> for UiMessage {
@@ -176,8 +179,9 @@ impl SettingsUiMessage {
 
             // Theme settings sub-router
             Self::Theme(msg) => msg.name(),
-            Self::CopyAccent => "UI::CopyAccent",
-            Self::Background(_) => "UI::Background",
+            Self::ColorTyped(_) => "UI::ColorTyped",
+            Self::CopyColor(_) => "UI::CopyColor",
+            Self::Wallpaper(_) => "UI::Wallpaper",
         }
     }
 }
@@ -312,13 +316,18 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::Display(msg) => {
                 write!(f, "UI::Display({:?})", msg)
             }
-            SettingsUiMessage::Background(msg) => {
-                write!(f, "UI::Background({:?})", msg)
+            SettingsUiMessage::Wallpaper(msg) => {
+                write!(f, "UI::Wallpaper({:?})", msg)
             }
             SettingsUiMessage::Theme(msg) => {
                 write!(f, "UI::Theme({:?})", msg)
             }
-            SettingsUiMessage::CopyAccent => write!(f, "UI::CopyAccent"),
+            SettingsUiMessage::ColorTyped(code) => {
+                write!(f, "UI::ColorTyped({code})")
+            }
+            SettingsUiMessage::CopyColor(color) => {
+                write!(f, "UI::CopyColor({color})")
+            }
         }
     }
 }

@@ -30,6 +30,7 @@ pub fn ends<'a, Message: 'a>(
         height: Length::Shrink,
         folds: None,
         wraps: false,
+        leads: false,
     }
 }
 
@@ -43,6 +44,7 @@ pub struct Ends<'a, Message> {
     height: Length,
     folds: Option<f32>,
     wraps: bool,
+    leads: bool,
 }
 
 crate::opaque_debug!(Ends);
@@ -54,10 +56,20 @@ impl<'a, Message> Ends<'a, Message> {
         Self { gap, ..self }
     }
 
-    /// What the left one keeps even when the right one wants more.
+    /// What the one that gives way keeps even when the other one wants more.
     #[must_use]
     pub fn keep(self, keep: f32) -> Self {
         Self { keep, ..self }
+    }
+
+    /// Lets the left one take its room first, for a picture with words beside
+    /// it. The right one gets what remains.
+    #[must_use]
+    pub fn leads(self) -> Self {
+        Self {
+            leads: true,
+            ..self
+        }
     }
 
     /// The height of the line. By default it is as high as its content.
@@ -85,8 +97,8 @@ impl<'a, Message> Ends<'a, Message> {
         }
     }
 
-    /// Puts the right one below the left one where that would keep too little
-    /// room beside it, see [`Ends::keep`].
+    /// Puts the right one below the left one where the one that gives way
+    /// would keep too little room, see [`Ends::keep`].
     #[must_use]
     pub fn wraps(self) -> Self {
         Self {
@@ -142,29 +154,39 @@ impl<Message> Widget<Message, Theme, Renderer> for Ends<'_, Message> {
             );
         }
         let keep = self.keep.min(room.width);
+        // The one that takes its room first, and the one that gives way.
+        let [first, second] = if self.leads { [0, 1] } else { [1, 0] };
+        let in_order = |first: layout::Node, second: layout::Node| {
+            if self.leads {
+                (first, second)
+            } else {
+                (second, first)
+            }
+        };
         if self.wraps {
             // As wide as it would be with the line for itself.
-            let whole = place(1, room, true);
+            let whole = place(first, room, true);
             if room.width - whole.size().width - self.gap < keep {
-                let left = place(0, room, true);
+                let (left, right) = in_order(whole, place(second, room, true));
                 let down = left.size().height + self.gap;
-                let size = Size::new(room.width, down + whole.size().height);
-                let below = whole.move_to(Point::new(0.0, down));
+                let size = Size::new(room.width, down + right.size().height);
+                let below = right.move_to(Point::new(0.0, down));
                 let mut nodes = vec![left, below];
                 nodes.resize_with(self.children.len(), nothing);
                 return layout::Node::with_children(size, nodes);
             }
         }
         let size = Size::new(room.width - keep, room.height);
-        let mut right = place(1, size, hugs);
-        let wide = right.size().width;
+        let mut own = place(first, size, hugs);
+        let wide = own.size().width;
         let gap = if wide > 0.0 { self.gap } else { 0.0 };
         let size = Size::new(room.width - wide - gap, room.height);
-        let left = place(0, size, hugs);
+        let rest = place(second, size, hugs);
         if hugs {
-            let tall = left.size().height.max(right.size().height);
-            right = place(1, Size::new(wide, tall), false);
+            let tall = rest.size().height.max(own.size().height);
+            own = place(first, Size::new(wide, tall), false);
         }
+        let (left, right) = in_order(own, rest);
         let height = left.size().height.max(right.size().height);
         let size = limits.resolve(
             Length::Fill,

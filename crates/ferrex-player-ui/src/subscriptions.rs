@@ -32,9 +32,7 @@ pub fn subscription_with_controller(
         if state.playback_runtime.operations.is_some() {
             iced::time::every(std::time::Duration::from_millis(250)).map(|_| DomainMessage::CompanionReceiverTick)
         } else { Subscription::none() },
-        crate::domains::settings::sections::theme::background::subscription(
-            state,
-        ),
+        crate::infra::wallpaper::subscription(state),
         // The connection lifecycle's ticker and signals (D6)
         crate::connection::subscription(state),
         // Player domain subscriptions

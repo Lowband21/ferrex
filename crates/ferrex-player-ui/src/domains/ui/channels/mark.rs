@@ -1,6 +1,6 @@
 //! Local channel identity when no artwork has been chosen. Keep the same
 //! title-based colour assignment as Android and iOS, including non-ASCII titles.
-use ferrex_player_kit::Kit;
+use ferrex_player_kit::{Kit, tone};
 use iced::{
     Color, Element, Length, Point, Size, Theme,
     border::{self, Radius},
@@ -71,7 +71,7 @@ pub(crate) fn mark<'a, M: 'a>(
     let corners = corners.into();
     let ink = tint(title);
     let edge = width.min(height);
-    let base = Color::from_rgb8(17, 33, 42);
+    let base = tone::panel();
     let end = Color::from_rgb(
         base.r + ink.r * 0.23,
         base.g + ink.g * 0.23,

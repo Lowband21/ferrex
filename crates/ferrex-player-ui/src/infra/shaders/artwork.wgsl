@@ -1,14 +1,21 @@
 // One authorized atlas image, one draw, no derivative texture or readback.
 // Sharp artwork and the reflection use the SAME cover crop. Only the reflected
 // region runs the blur; text, focus and interactive posters are separate draws.
-// Out-of-image blur taps settle into source005 ink, never a repeated sky edge.
+// Out-of-image blur taps settle into the app's ground, never a repeated sky
+// edge.
 struct Globals {
     transform: mat4x4<f32>,
     scale_factor: f32,
     atlas_is_srgb: f32,
     target_is_srgb: f32,
     text_scale: f32,
-    padding: vec4<f32>,
+    // The first five of the app's colors in linear light, see Globals in
+    // batch_state.rs.
+    lead: vec4<f32>,
+    amount: vec4<f32>,
+    words: vec4<f32>,
+    faded: vec4<f32>,
+    canvas: vec4<f32>,
 }
 struct ArtworkInput {
     @builtin(vertex_index) vertex_index: u32,
@@ -167,7 +174,8 @@ fn fs_artwork(input: ArtworkOutput) -> @location(0) vec4<f32> {
                 vec2<f32>(2.8677268, 1.2166361)
             );
             let radius = input.artwork.z * min(art_size.x, art_size.y);
-            let ink = vec3<f32>(10.0, 17.0, 23.0) / 255.0;
+            // The ground of the app, whatever color somebody chose for it.
+            let ink = material_linear_to_srgb(globals.canvas.rgb);
             var blurred = vec3<f32>(0.0);
             if radius > 0.0 {
                 let factor = 1.0 / max(art_size, vec2<f32>(1.0));
@@ -203,10 +211,11 @@ fn fs_artwork(input: ArtworkOutput) -> @location(0) vec4<f32> {
             let veil = select(mix(0.64, 0.70, d / 0.52), mix(0.70, 0.88, (d - 0.52) / 0.48), d > 0.52);
             var display = mix(ink, blurred, 0.86 * (1.0 - veil));
             let edge_distance = select(pos.y - art_size.y, pos.x - art_size.x, horizontal);
-            display = mix(display, vec3<f32>(220.0, 232.0, 231.0) / 255.0, 0.12 * clamp(1.0 - edge_distance, 0.0, 1.0));
+            display = mix(display, material_linear_to_srgb(globals.words.rgb), 0.12 * clamp(1.0 - edge_distance, 0.0, 1.0));
             rgb = material_srgb_to_linear(display);
-            // Keep 4.5:1 against #b3c0c2 even over white skies and title
-            // cards. Preserve hue and leave the one-pixel highlight alone.
+            // Keep 4.5:1 against the soft words, which are as light with every
+            // color, even over white skies and title cards. Preserve hue and
+            // leave the one-pixel highlight alone.
             let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
             if edge_distance >= 1.0 && luminance > 0.070 {
                 rgb *= 0.070 / luminance;

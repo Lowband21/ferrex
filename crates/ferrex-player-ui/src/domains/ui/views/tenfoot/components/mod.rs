@@ -18,16 +18,17 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
-use ferrex_player_kit::picture;
+use ferrex_player_kit::{color::mix, picture, tone, word};
 use iced::{
     Border, Color, Element, Length, Size,
     widget::{button, column, container, text},
 };
 
-pub const INK: Color = Color::from_rgb8(10, 17, 23);
-pub const PRIMARY: Color = Color::from_rgb8(242, 242, 235);
-pub const MUTED: Color = Color::from_rgb8(179, 192, 194);
-pub const EDGE: Color = Color::from_rgb8(56, 80, 90);
+/// The line around a control. It is seen from across the room, so it is a
+/// little lighter than on a desk.
+pub fn edge() -> Color {
+    mix(tone::seam_strong(), word::dim(), 0.12)
+}
 
 /// Fallback until a couch route measures its own content viewport.
 pub fn content_height(state: &State) -> f32 {
@@ -72,7 +73,7 @@ fn poster_caption<'a>(
             label(metadata, 18.0 * scale)
                 .line_height(1.2)
                 .wrapping(iced::widget::text::Wrapping::None)
-                .color(MUTED)
+                .color(word::soft())
         )
         .width(width)
         .height(22.0 * scale)
@@ -107,7 +108,7 @@ fn natural_poster_caption<'a>(
                 label(metadata, 18.0 * scale)
                     .line_height(1.2)
                     .wrapping(iced::widget::text::Wrapping::None)
-                    .color(MUTED),
+                    .color(word::soft()),
             )
             .center_x(width)
             .clip(true),
@@ -123,7 +124,7 @@ pub fn label<'a>(
     text(value)
         .font(iced::Font::with_name("Inter"))
         .size(size)
-        .color(PRIMARY)
+        .color(word::text())
 }
 
 /// How round a [`frame`] around a cover of this size is.
@@ -144,7 +145,11 @@ pub fn frame<'a>(
         .padding(4.0 * scale)
         .style(move |_| container::Style {
             border: Border {
-                color: if focused { PRIMARY } else { Color::TRANSPARENT },
+                color: if focused {
+                    word::text()
+                } else {
+                    Color::TRANSPARENT
+                },
                 width: 3.0 * scale,
                 radius: corner.into(),
             },
@@ -170,7 +175,11 @@ pub fn artwork_action_overlay<'a>(
         .height(art.height)
         .style(move |_| container::Style {
             border: Border {
-                color: if focused { PRIMARY } else { Color::TRANSPARENT },
+                color: if focused {
+                    word::text()
+                } else {
+                    Color::TRANSPARENT
+                },
                 width: 3.0 * scale,
                 radius: corner.into(),
             },
@@ -248,7 +257,11 @@ fn command<'a>(
     focused: bool,
     scale: f32,
 ) -> Element<'a, UiMessage> {
-    let ink = if message.is_some() { PRIMARY } else { MUTED };
+    let ink = if message.is_some() {
+        word::text()
+    } else {
+        word::soft()
+    };
     let word = label(title, 22.0 * scale)
         .font(ControlRole::Quiet.font())
         .color(ink);
@@ -261,14 +274,14 @@ fn command<'a>(
                 button::Status::Hovered | button::Status::Pressed
             );
             let line = match rest {
-                _ if focused => PRIMARY,
-                Rest::Leading => EDGE,
+                _ if focused => word::text(),
+                Rest::Leading => edge(),
                 Rest::Bare | Rest::Chosen => Color::TRANSPARENT,
             };
             button::Style {
-                text_color: PRIMARY,
+                text_color: word::text(),
                 background: (rest != Rest::Bare || answers)
-                    .then(|| Color::from_rgb8(20, 35, 42).into()),
+                    .then(|| tone::raised().into()),
                 border: Border {
                     color: line,
                     width: if focused { 3.0 * scale } else { scale },
@@ -412,7 +425,7 @@ fn poster_presentation<'a>(
         })
         // Tight bounds govern layout, not whether shader captions draw. Leave
         // title/meta unset so they cannot spill into the native caption below.
-        .theme_color(INK)
+        .theme_color(tone::canvas())
         .face(face)
         .reduce_motion(state.domains.settings.display.reduce_poster_motion)
         .selected_menu_button(card.selected_menu.filter(|_| open))

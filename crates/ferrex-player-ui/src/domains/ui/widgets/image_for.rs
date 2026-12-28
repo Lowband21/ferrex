@@ -33,6 +33,8 @@ use ferrex_model::{
     EpisodeReference, ImageSize, MovieReference, SeasonReference, Series,
 };
 
+use ferrex_player_kit::{color::mix, tone, word};
+
 use iced::{Color, Element, Length, widget::image::Handle};
 
 use lucide_icons::Icon;
@@ -40,7 +42,7 @@ use rand::random;
 use std::{
     collections::HashSet,
     hash::{Hash, Hasher},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 use uuid::Uuid;
 
@@ -183,13 +185,8 @@ impl ImageFor {
         let icon = self.placeholder_icon;
         let show = self.face != Some(PosterFace::Back)
             && self.rotation_y.is_none_or(|angle| angle.abs() < 0.001);
-        // Share one texture across titles with no cover. The poster
-        // shader still handles progress, hover, Play and the flip menu.
-        static MISSING: LazyLock<Handle> = LazyLock::new(|| {
-            Handle::from_rgba(1, 2, vec![35, 51, 61, 255, 19, 33, 40, 255])
-        });
         let front = create_shader_from_cached(
-            MISSING.clone(),
+            missing_cover(),
             instance_hash_for(&self),
             None,
             AnimationBehavior::constant(PosterAnimationType::None),
@@ -215,7 +212,7 @@ impl ImageFor {
                 .size(size),
             None => crate::common::ui_utils::icon_text_with_size(icon, size),
         }
-        .color(Color::from_rgba8(218, 227, 224, 0.82));
+        .color(mix(word::soft(), word::text(), 0.6).scale_alpha(0.82));
         // Leave the middle of interactive posters free for the Play target.
         let mark = container(mark).center_x(width).center_y(if play {
             height * 0.58
@@ -855,6 +852,24 @@ fn planner_already_warned(hash: u64) -> bool {
 /// rebuild's copies. Sharing one id keeps a single resident atlas entry.
 static LOADING_PLACEHOLDER: LazyLock<Handle> =
     LazyLock::new(|| Handle::from_rgba(1, 1, vec![0, 0, 0, 0]));
+
+/// What stands in for a cover that a title does not have. All of them share one
+/// texture, until the app gets other colors. The poster shader still handles
+/// progress, hover, Play and the flip menu.
+fn missing_cover() -> Handle {
+    static LAST: Mutex<Option<(Vec<u8>, Handle)>> = Mutex::new(None);
+    let bottom = mix(tone::panel(), tone::raised(), 0.5);
+    let pixels = [tone::seam(), bottom].map(Color::into_rgba8).concat();
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((drawn, handle)) = &*last
+        && *drawn == pixels
+    {
+        return handle.clone();
+    }
+    let handle = Handle::from_rgba(1, 2, pixels.clone());
+    *last = Some((pixels, handle.clone()));
+    handle
+}
 
 fn loading_placeholder_handle() -> Handle {
     LOADING_PLACEHOLDER.clone()
