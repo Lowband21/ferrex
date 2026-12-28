@@ -29,7 +29,7 @@ Check the latest archive before updating. A migration can proceed even if the pr
 
 ## Restore
 
-A restore replaces the current database, accounts and settings. **Deleted accounts, previous passwords and revoked [API keys](/operator/connections/#keys) can work again.** Allow space for two copies of the database. If the archive comes from a newer server, update Ferrex first. Check the [password key](#use-the-same-password-key) before moving a backup between servers.
+A restore replaces the current database, accounts and settings. **Deleted accounts, previous passwords, old authenticators, unused recovery codes, provider links and revoked [API keys](/operator/connections/#keys) can work again.** A recovery code used after the backup may be usable again. Review links and replace recovery codes after a restore. Allow space for two copies of the database. If the archive comes from a newer server, update Ferrex first. Check the [password key](#use-the-same-password-key) before moving a backup between servers.
 
 1. Select the archive in **Backups**. For a downloaded archive, use **Bring one in** first.
 2. Choose **Restore** and confirm. Ferrex restarts and performs the restore before serving requests.
@@ -65,7 +65,7 @@ If the bundled database is damaged, first preserve the entire server folder and 
 
 ### Use the same password key
 
-Ferrex generated the password key unless you supplied `AUTH_PASSWORD_PEPPER`. Generated keys travel with a backup. If you set the environment variable, provide the same value on the new server. Ferrex refuses a restore when the key would leave you unable to sign in.
+Ferrex generated the password key unless you supplied `AUTH_PASSWORD_PEPPER`. The password key also protects authenticator secrets and recovery codes. Generated keys travel with a backup. Keep any external [OpenID Connect](/operator/auth-security/#openid-connect) client credentials with your deployment secrets. If you set the environment variable, provide the same value on the new server. Ferrex refuses a restore when the key would leave you unable to sign in.
 
 NixOS normally sets `AUTH_PASSWORD_PEPPER` in `/var/lib/ferrex/secrets.env` or your `secretsFile`. When moving from a server that generated its own key, use `password_pepper` from its `keys.toml`, also stored as `home/keys.toml` in the archive. Keep the value private.
 

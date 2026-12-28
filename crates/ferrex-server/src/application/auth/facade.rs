@@ -14,7 +14,7 @@ use ferrex_core::{
                 AuthEventContext, AuthenticationError, AuthenticationService,
                 DevicePasswordLoginError, DeviceTrustError, DeviceTrustService,
                 PasswordChangeActor, PasswordChangeRequest, PinManagementError,
-                PinManagementService, TokenBundle,
+                PinManagementService, SignIn, TokenBundle,
             },
             value_objects::{DeviceFingerprint, PinPolicy, RevocationReason},
         },
@@ -126,10 +126,9 @@ impl AuthApplicationFacade {
         Ok(salt)
     }
 
-    pub async fn device_password_login(
+    pub async fn device_sign_in(
         &self,
-        username: &str,
-        password: &str,
+        proof: SignIn<'_>,
         fingerprint: DeviceFingerprint,
         device_name: String,
         metadata: DeviceSessionClientMetadata,
@@ -137,9 +136,8 @@ impl AuthApplicationFacade {
         context: AuthEventContext,
     ) -> Result<(TokenBundle, DeviceSession), AuthFacadeError> {
         self.auth_service
-            .device_password_login(
-                username,
-                password,
+            .device_sign_in(
+                proof,
                 fingerprint,
                 device_name,
                 metadata,

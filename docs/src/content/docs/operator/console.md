@@ -6,7 +6,7 @@ sidebar:
   label: Server console
 ---
 
-Open the server's address in your browser, for example `http://nas:3000`, or choose **Server console** in desktop settings. Sign in with your password. A direct connection link works in the native app only.
+Open the server's address in your browser, for example `http://nas:3000`, or choose **Server console** in desktop settings. Sign in with your password and any required code, or use a [linked identity provider](/operator/auth-security/#openid-connect). A direct connection link works in the native app only.
 
 On iPhone and Android phones, **Server** shows status and checks for a web console before offering to open it. With a direct connection, the phone uses **Network → Web address**. [Set a reachable URL](/operator/configuration/#network-and-https) there for phones and [notification links](/operator/connections/#notifications). If the console is unreachable, try a browser on the server's network.
 
@@ -67,6 +67,6 @@ Open an alert on **Overview** to find the cause and suggested action. After fixi
 
 ## Who may open it
 
-Administrators and people with [delegated permissions](/operator/auth-security/#who-may-administer) see the pages and actions their account permits. A browser stays signed in for 30 days after its last visit. Use **Sign out** on a shared computer.
+Administrators and people with [delegated permissions](/operator/auth-security/#who-may-administer) see the pages and actions their account permits. In a browser, the lock in the header opens [Account security](/operator/auth-security/#two-factor-authentication). Viewers without console rights go straight to their own account settings. A browser stays signed in for 30 days after its last visit. Use **Sign out** on a shared computer.
 
 To close a session remotely, open **People**, select the account and sign out the device or browser. The list shows the 20 most recent browser and script sessions and counts the rest. The **Sign out** button below the list ends them all.

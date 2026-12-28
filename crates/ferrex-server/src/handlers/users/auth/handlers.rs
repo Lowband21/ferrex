@@ -14,7 +14,7 @@ use ferrex_core::{
         server_changes::Author,
         users::{
             auth::domain::{
-                services::{AuthenticationError, TokenBundle},
+                services::{AuthenticationError, SignIn, TokenBundle},
                 value_objects::SessionScope as CoreSessionScope,
             },
             user::{AuthError, AuthToken, LoginRequest, User},
@@ -39,8 +39,8 @@ use crate::infra::{
     fb_request_parsing::parse_json_or_flatbuffers,
 };
 
-/// Public self-registration is closed. First-run owner setup and authenticated
-/// administrator creation remain the only account provisioning entry points.
+/// Public self-registration is closed. A configured provider can create
+/// viewers only through its verified callback when provisioning is enabled.
 pub async fn register() -> AppResult<Json<ApiResponse<AuthToken>>> {
     Err(AppError::forbidden(
         "Accounts must be created by a server administrator",
@@ -62,7 +62,7 @@ pub(super) fn whoever(
 
 /// Notes who signed in or goes on, so that people recognise it among those
 /// who are signed in. A device has a name of its own.
-async fn noted(
+pub(super) async fn noted(
     state: &AppState,
     from: &Author,
     tokens: TokenBundle,
@@ -88,18 +88,36 @@ pub async fn login(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let request: LoginRequest =
+    #[derive(Deserialize)]
+    struct Credentials {
+        #[serde(flatten)]
+        login: LoginRequest,
+        two_factor_code: Option<String>,
+    }
+    let request: Credentials =
         parse_json_or_flatbuffers(&headers, body, |bytes| {
-            fb_auth::parse_login_request(bytes).map(|request| LoginRequest {
-                username: request.username,
-                password: request.password,
-                device_name: request.device_name,
+            fb_auth::parse_login_request(bytes).map(|request| Credentials {
+                login: LoginRequest {
+                    username: request.username,
+                    password: request.password,
+                    device_name: request.device_name,
+                },
+                two_factor_code: headers
+                    .get("x-ferrex-otp")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
             })
         })?;
 
     let from = whoever(&state, &headers, peer);
-    let (username, password) = (&request.username, &request.password);
-    let tokens = enter(&state, &from, username, password).await?;
+    let tokens = enter(
+        &state,
+        &from,
+        &request.login.username,
+        &request.login.password,
+        request.two_factor_code.as_deref(),
+    )
+    .await?;
     let auth_token = bundle_to_auth_token(tokens);
 
     Ok(json_or_flatbuffers(
@@ -115,9 +133,16 @@ pub(super) async fn enter(
     from: &Author,
     username: &str,
     password: &str,
+    code: Option<&str>,
 ) -> AppResult<TokenBundle> {
     let auth = state.auth_service();
-    let tokens = auth.authenticate_with_password(username, password).await;
+    let tokens = auth
+        .sign_in(SignIn::Password {
+            username,
+            password,
+            code,
+        })
+        .await;
     Ok(noted(state, from, tokens.map_err(map_auth_error)?).await)
 }
 
@@ -265,8 +290,12 @@ fn bundle_to_auth_token(bundle: TokenBundle) -> AuthToken {
     }
 }
 
-fn map_auth_error(err: AuthenticationError) -> AppError {
+pub(super) fn map_auth_error(err: AuthenticationError) -> AppError {
     match err {
+        AuthenticationError::SecondFactorRequired => AppError::new(
+            axum::http::StatusCode::PRECONDITION_REQUIRED,
+            "Enter an authenticator or recovery code",
+        ),
         AuthenticationError::InvalidCredentials
         | AuthenticationError::InvalidPin => {
             AppError::unauthorized(AuthError::InvalidCredentials.to_string())

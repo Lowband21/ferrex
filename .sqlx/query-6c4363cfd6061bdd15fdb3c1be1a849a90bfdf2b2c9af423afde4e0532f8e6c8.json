@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE user_credentials SET totp_secret = NULL, totp_last_step = NULL,\n         recovery_hashes = '{}' WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c4363cfd6061bdd15fdb3c1be1a849a90bfdf2b2c9af423afde4e0532f8e6c8"
+}

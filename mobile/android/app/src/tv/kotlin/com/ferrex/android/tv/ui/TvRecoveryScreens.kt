@@ -351,7 +351,7 @@ fun TvLoginScreen(
     setup: SetupStatus?,
     /** Why the host ended the session this flow replaces, shown first. */
     notice: String?,
-    onLogin: suspend (String, String) -> LoginResult,
+    onLogin: suspend (String, String, String, Boolean) -> LoginResult,
     proposedDeviceName: String = "Android TV",
     onDeviceNameChanged: (String) -> Unit = {},
     onRefreshSetup: () -> Unit,
@@ -365,7 +365,7 @@ fun TvLoginScreen(
     val scope = rememberCoroutineScope()
     var name by rememberSaveable(server) {mutableStateOf(proposedDeviceName)}
     var username by rememberSaveable(server) { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val form = remember(server, setup?.oidcPlayerUrl) { com.ferrex.android.ui.recovery.SignInForm(setup?.oidcPlayerUrl) }
     var message by remember(reason, notice) { mutableStateOf(notice ?: signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
     var loginFocusTarget by remember(reason, isFatal) {
@@ -389,12 +389,12 @@ fun TvLoginScreen(
     }
 
     fun login() {
-        if (busy) return
+        if (busy || !form.ready(username)) return
         scope.launch {
             busy = true
             message = null
             onDeviceNameChanged(name.trim().ifEmpty {proposedDeviceName})
-            val result = onLogin(username, password)
+            val result = form.submit(username, onLogin)
             when (result) {
                 is LoginResult.Success -> message = if (result.requiresPinSetup) {
                     "Signed in. PIN setup is required before PIN sign-in is available."
@@ -406,7 +406,7 @@ fun TvLoginScreen(
             // A failed sign-in returns focus to the first field still needed.
             loginFocusTarget = when {
                 result is LoginResult.Success -> null
-                username.isBlank() -> TvAuthFocusTarget.Username
+                !form.provider && !form.challenged && username.isBlank() -> TvAuthFocusTarget.Username
                 else -> TvAuthFocusTarget.Password
             }
             busy = false
@@ -416,14 +416,14 @@ fun TvLoginScreen(
     TvAccessScaffold {
         TvAccessTitle(if (isFatal) "Server action required" else "Sign in", "Current server: $server")
         Text(
-            text = if (isFatal) setupCopy(setup) else "Use your Ferrex username and password.",
+            text = if (isFatal) setupCopy(setup) else form.instruction,
             style = MaterialTheme.typography.bodyLarge,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         if (!isFatal) {
             OutlinedTextField(name,{name=it.take(128)},label={Text("Name this device")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth().tvFormTraversal())
             Spacer(Modifier.height(FerrexDesignTokens.Space.Lg))
-            OutlinedTextField(
+            if (!form.provider && !form.challenged) OutlinedTextField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(firstFocus)
@@ -449,12 +449,12 @@ fun TvLoginScreen(
                     .tvFormTraversal()
                     .tvSubmitOnEnter(
                         enabled = !busy,
-                        includeDpadCenter = username.isNotBlank() && password.isNotBlank(),
+                        includeDpadCenter = form.ready(username),
                         onSubmit = { login() },
                     ),
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
+                value = form.entry,
+                onValueChange = { form.entry = it },
+                label = { Text(form.label) },
                 singleLine = true,
                 enabled = !busy,
                 visualTransformation = PasswordVisualTransformation(),
@@ -464,7 +464,7 @@ fun TvLoginScreen(
             Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
             TvFocusableButton(
                 label = "Sign in",
-                enabled = !busy && username.isNotBlank() && password.isNotBlank(),
+                enabled = !busy && form.ready(username),
                 style = TvFocusableStyle.Primary,
                 onClick = { login() },
                 modifier = Modifier.fillMaxWidth(),
@@ -478,6 +478,14 @@ fun TvLoginScreen(
                     )
                 }
                 Text("Sign in", style = MaterialTheme.typography.titleMedium)
+            }
+            if (form.playerUrl != null || form.challenged) {
+                Spacer(Modifier.height(12.dp))
+                TvFocusableButton(form.switchLabel, enabled = !busy, onClick = {
+                    form.switchMethod()
+                    message = null
+                    loginFocusTarget = if (form.provider) TvAuthFocusTarget.Password else TvAuthFocusTarget.Username
+                }, modifier = Modifier.fillMaxWidth())
             }
         }
         onPhoneSignIn?.let { action ->

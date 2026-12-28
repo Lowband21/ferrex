@@ -188,6 +188,19 @@ impl SetupStep {
     }
 }
 
+/// The first factor is held only until the code step ends. A provider
+/// handoff has no local password, nor does it inherit a selected user.
+#[derive(Debug, Clone)]
+pub enum CodeKind {
+    Authenticator {
+        username: String,
+        password: SecureCredential,
+    },
+    Provider {
+        url: String,
+    },
+}
+
 /// The native login flow's state. Whether the connection is being restored,
 /// is unavailable or is signed in is the connection lifecycle's (D6); this
 /// holds the login screens and the signed-in identity they produce.
@@ -236,6 +249,15 @@ pub enum AuthenticationFlow {
         loading: bool,
     },
 
+    SignInCode {
+        kind: CodeKind,
+        input: SecureCredential,
+        show_password: bool,
+        remember_device: bool,
+        error: Option<String>,
+        loading: bool,
+    },
+
     /// User selection screen
     SelectingUser {
         users: Vec<UserListItemDto>,
@@ -257,9 +279,11 @@ pub enum AuthenticationFlow {
         loading: bool,
     },
 
-    /// Setting up PIN after first login
+    /// Verify an existing account PIN or create the first one after sign-in.
     SettingUpPin {
         user: User,
+        purpose: Option<ferrex_player_api::auth::EnrollmentPurpose>,
+        loading: bool,
         pin: SecureCredential,
         confirm_pin: SecureCredential,
         error: Option<String>,

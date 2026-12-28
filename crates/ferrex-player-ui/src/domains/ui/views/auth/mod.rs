@@ -69,6 +69,22 @@ fn step(state: &State) -> Element<'_, DomainMessage> {
             error.as_deref(),
             *loading,
         ),
+        Flow::SignInCode {
+            kind,
+            input,
+            show_password,
+            remember_device,
+            error,
+            loading,
+        } => sign_in::code(
+            state,
+            kind,
+            input,
+            *show_password,
+            *remember_device,
+            error.as_deref(),
+            *loading,
+        ),
         Flow::SelectingUser { users, error } => {
             sign_in::people(state, users, error.as_deref())
         }
@@ -96,9 +112,21 @@ fn step(state: &State) -> Element<'_, DomainMessage> {
             user,
             pin,
             confirm_pin,
+            purpose,
             error,
-            ..
-        } => sign_in::new_pin(state, user, pin, confirm_pin, error.as_deref()),
+            loading,
+        } => sign_in::enrollment(
+            state,
+            user,
+            pin,
+            confirm_pin,
+            error.as_deref(),
+            *loading,
+            *purpose
+                == Some(
+                    ferrex_player_api::auth::EnrollmentPurpose::VerifyExisting,
+                ),
+        ),
         // Whoever is signed in sees the app instead.
         Flow::LoadingUsers
         | Flow::CheckingDevice { .. }

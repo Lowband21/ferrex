@@ -62,6 +62,15 @@ pub const IGNORED_KEYS: &[&str] = &[
     "TMDB_REGION",
     "TLS_CERT_PATH",
     "TLS_KEY_PATH",
+    // Identity provider trust and credentials belong to the deployment.
+    "FERREX_OIDC_ISSUER",
+    "FERREX_OIDC_PUBLIC_URL",
+    "FERREX_OIDC_CLIENT_ID",
+    "FERREX_OIDC_NAME",
+    "FERREX_OIDC_CLIENT_SECRET_FILE",
+    "FERREX_OIDC_CLIENT_SECRET",
+    "FERREX_OIDC_AUTO_CREATE",
+    "FERREX_OIDC_ALL_LIBRARIES",
     // Direct remote access is an operator choice, never written by init.
     "FERREX_DIRECT_ENABLED",
     "FERREX_DIRECT_BIND",

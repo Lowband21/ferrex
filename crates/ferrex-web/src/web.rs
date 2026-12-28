@@ -87,6 +87,18 @@ pub fn allows_cookies() -> bool {
     allows().unwrap_or(false)
 }
 
+/// The canonical browser origin includes the port when one is needed.
+pub fn origin() -> String {
+    web_sys::window()
+        .and_then(|w| w.location().origin().ok())
+        .unwrap_or_default()
+}
+
+/// Leave this console for the configured identity provider.
+pub fn visit(url: &str) -> bool {
+    web_sys::window().is_some_and(|w| w.location().assign(url).is_ok())
+}
+
 /// The part of the address after `#`, which names a page.
 pub fn place() -> String {
     let hash = web_sys::window().map(|window| window.location().hash());

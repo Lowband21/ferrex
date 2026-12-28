@@ -470,7 +470,7 @@ async fn bring(api: Arc<dyn ApiService>, path: String) -> Option<Answer> {
 }
 
 /// Opens a page in the browser, unless there is none.
-async fn browse(address: &'static str) -> bool {
+pub(super) async fn browse(address: &str) -> bool {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {

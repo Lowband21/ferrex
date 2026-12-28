@@ -49,6 +49,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
                 u.locked_until,
                 u.last_login,
                 uc.password_hash,
+                uc.totp_secret IS NOT NULL AS "has_authenticator!",
                 uc.pin_hash,
                 uc.pin_client_salt,
                 uc.pin_updated_at
@@ -70,6 +71,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
                     row.id,
                     row.username,
                     row.password_hash,
+                    row.has_authenticator,
                     row.is_active,
                     row.is_locked,
                     failed_attempts,
@@ -104,6 +106,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
                 u.locked_until,
                 u.last_login,
                 uc.password_hash,
+                uc.totp_secret IS NOT NULL AS "has_authenticator!",
                 uc.pin_hash,
                 uc.pin_client_salt,
                 uc.pin_updated_at
@@ -125,6 +128,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
                     row.id,
                     row.username,
                     row.password_hash,
+                    row.has_authenticator,
                     row.is_active,
                     row.is_locked,
                     failed_attempts,

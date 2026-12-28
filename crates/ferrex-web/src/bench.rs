@@ -21,6 +21,10 @@ use ferrex_console::{
 pub struct Bench {
     /// Who is here.
     pub state: Signal<State>,
+    /// Self-service is available even without console permissions.
+    pub security: Signal<bool>,
+    /// A change is issuing one-time codes, or they still need to be saved.
+    pub keeping_codes: Signal<bool>,
     /// Which visit this is. Whoever comes or goes begins the next one.
     pub visit: Signal<u32>,
     /// What the server told, and what is open.
@@ -38,6 +42,8 @@ impl Bench {
     pub fn new() -> Self {
         Self {
             state: Signal::new(State::Unknown),
+            security: Signal::new(false),
+            keeping_codes: Signal::new(false),
             visit: Signal::new(0),
             desk: Signal::new(Desk::default()),
             panes: Signal::new(Panes::recall()),
@@ -67,6 +73,7 @@ impl Bench {
             return;
         }
         *self.visit.write() += 1;
+        self.keeping_codes.set(false);
         if let State::In(Person { name, access }) = &state {
             let place = Place {
                 server: web::host(),
@@ -75,15 +82,35 @@ impl Bench {
             let mut desk = Desk::new(place, access.clone());
             desk.console.open_log(*self.log.peek());
             self.desk.set(desk);
-            self.act(Message::Tick(web::now()));
-            self.follow();
+            self.security.set(web::place() == "security");
+            if access.looks_after() && !*self.security.peek() {
+                self.act(Message::Tick(web::now()));
+                self.follow();
+            }
         }
         self.state.set(state);
     }
 
     /// Opens the page that the address names. If it names none, it gets the
     /// open one, because the way back leads there as well.
-    pub fn follow(self) {
+    pub fn follow(mut self) {
+        let security = web::place() == "security";
+        // Following a different hash would unmount the only copy of the
+        // recovery codes, possibly returning to a desk we just signed out.
+        if *self.keeping_codes.peek() && !security {
+            web::rename("security");
+            return;
+        }
+        let returning = *self.security.peek() && !security;
+        self.security.set(security);
+        if security
+            || matches!(&*self.state.peek(), State::In(p) if !p.access.looks_after())
+        {
+            return;
+        }
+        if returning {
+            self.act(Message::Tick(web::now()));
+        }
         let open = self.desk.peek().page();
         match Page::named(&web::place()) {
             None => web::rename(open.name()),
@@ -109,7 +136,7 @@ impl Bench {
             let named = Page::named(&web::place());
             named.is_some_and(|named| named != page)
         };
-        if page != before || strayed {
+        if !*self.security.peek() && (page != before || strayed) {
             web::go(page.name());
         }
         if asks && !asked {
@@ -173,9 +200,16 @@ impl Bench {
             self.act(Message::Answered(request.ask, answer));
             return;
         }
+        // Keep completed replies for any desk the person comes back to.
+        // A stale refusal must not dismiss a one-time recovery-code display.
+        if *self.security.peek() {
+            return;
+        }
         // All accounts may be gone. Several requests may notice that at once,
         // and somebody may be back before the last one does.
-        if let Some(state) = self.wait(sign_in::nobody()).await {
+        if let Some(state) = self.wait(sign_in::nobody()).await
+            && !*self.security.peek()
+        {
             self.welcome(state);
         }
     }

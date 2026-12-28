@@ -68,6 +68,11 @@ pub enum AuthMessage {
     PreAuthTogglePasswordVisibility,
     PreAuthToggleRememberDevice,
     PreAuthSubmit,
+    RequireFactor,
+    UseProvider,
+    CopyProviderUrl,
+    OpenProviderUrl,
+    ProviderBrowserFailed(String),
 
     // Login results
     LoginSuccess(User, UserPermissions),
@@ -164,6 +169,13 @@ impl std::fmt::Debug for AuthMessage {
             }
             Self::PreAuthToggleRememberDevice => {
                 write!(f, "PreAuthToggleRememberDevice")
+            }
+            Self::RequireFactor => write!(f, "RequireFactor"),
+            Self::UseProvider => write!(f, "UseProvider"),
+            Self::CopyProviderUrl => write!(f, "CopyProviderUrl"),
+            Self::OpenProviderUrl => write!(f, "OpenProviderUrl"),
+            Self::ProviderBrowserFailed(_) => {
+                write!(f, "ProviderBrowserFailed")
             }
             Self::PreAuthSubmit => write!(f, "PreAuthSubmit"),
 
@@ -318,6 +330,11 @@ impl AuthMessage {
                 "Auth::PreAuthToggleRememberDevice"
             }
             Self::PreAuthSubmit => "Auth::PreAuthSubmit",
+            Self::RequireFactor => "Auth::RequireFactor",
+            Self::UseProvider => "Auth::UseProvider",
+            Self::CopyProviderUrl => "Auth::CopyProviderUrl",
+            Self::OpenProviderUrl => "Auth::OpenProviderUrl",
+            Self::ProviderBrowserFailed(_) => "Auth::ProviderBrowserFailed",
 
             // Login results
             Self::LoginSuccess(_, _) => "Auth::LoginSuccess",

@@ -126,6 +126,9 @@ struct SessionSignInView: View {
     @Bindable var model: SessionModel
     let server: ServerKey
     @State private var password = ""
+    @State private var code = ""
+    @State private var provider = false
+    @State private var challenged = false
     @State private var pin = ""
     @State private var usePIN = false
     @State private var attempt: Task<Void, Never>?
@@ -133,12 +136,12 @@ struct SessionSignInView: View {
     @FocusState private var field: Field?
     @Environment(\.openURL) private var openURL
 
-    enum Field: Hashable { case deviceName, username, password, pin }
+    enum Field: Hashable { case deviceName, username, password, pin, code }
 
     var body: some View {
         SessionPage {
             SessionHeader(symbol: "person.crop.circle", title: "Sign in",
-                          detail: pinSelected ? "Use your PIN on this phone." : "Use your Ferrex username and password.")
+                          detail: pinSelected ? "Use your PIN on this phone." : provider ? "Use your provider in a browser." : "Use your Ferrex username and password.")
             SessionServerLine(server: server)
                 .padding(.top, SessionPalette.gap)
             if let notice = model.signInNotice {
@@ -155,6 +158,8 @@ struct SessionSignInView: View {
                 .padding(.top, SessionPalette.gap)
                 .onChange(of: usePIN) { _, selected in
                     clearFields()
+                    provider = false
+                    challenged = false
                     model.chooseSignInMethod()
                     field = selected ? .pin : .username
                 }
@@ -182,8 +187,20 @@ struct SessionSignInView: View {
             .disabled(model.isSigningIn || model.isSigningOut)
             .padding(.top, SessionPalette.gapLarge)
             if let problem = model.signInProblem {
-                SessionProblemLine(message: problem.message)
+                SessionProblemLine(message: problem == .refused(status: 401) && (provider || challenged)
+                    ? "Sign-in failed. Try a new code." : problem.message)
                     .padding(.top, SessionPalette.gapSmall)
+            }
+            if !pinSelected, model.playerSignInURL != nil {
+                Button(provider ? "Use password" : "Use provider") {
+                    clearFields()
+                    provider.toggle()
+                    challenged = false
+                    model.chooseSignInMethod()
+                    field = provider ? .code : .username
+                }
+                .disabled(model.isBusy)
+                .padding(.top, SessionPalette.gap)
             }
             HStack {
                 Spacer()
@@ -209,13 +226,27 @@ struct SessionSignInView: View {
             .padding(.top, SessionPalette.gapXLarge)
         }
         .onChange(of: model.signInProblem) { _, problem in
+            if problem == .refused(status: 428), !provider {
+                challenged = true
+                field = password.isEmpty ? .password : .code
+            }
             if let problem { UIAccessibility.post(notification: .announcement, argument: problem.message) }
         }
         .onAppear { if field == nil { field = model.usernameDraft.isEmpty ? .username : .password } }
+        .onChange(of: model.usernameDraft) { _, _ in
+            // A challenge applies only to the password just verified.
+            if challenged && !model.isBusy {
+                clearFields()
+                challenged = false
+                model.chooseSignInMethod()
+            }
+        }
         .onChange(of: server) { _, _ in
             attempt?.cancel()
             clearFields()
             usePIN = false
+            provider = false
+            challenged = false
         }
         .onChange(of: model.pinProfile) { _, _ in
             clearFields()
@@ -246,6 +277,29 @@ struct SessionSignInView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, SessionPalette.gapSmall)
             }
+            if provider, let url = model.playerSignInURL {
+                Link("Open \(url.host ?? "server") in browser", destination: url)
+                    .padding(.vertical, SessionPalette.gap)
+                Text("Enter the player code here within two minutes.").font(.callout)
+            } else {
+                localFields
+            }
+            if provider || challenged {
+                SessionField(symbol: "number", focused: field == .code, invalid: model.signInProblem == .refused(status: 401)) {
+                    SecureField(provider ? "Player code" : "Authenticator or recovery code", text: $code)
+                        .textContentType(.oneTimeCode)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .focused($field, equals: .code)
+                        .onSubmit { signIn() }
+                }
+            }
+        }
+    }
+
+    private var localFields: some View {
+        VStack(spacing: 0) {
             SessionField(symbol: "person", focused: field == .username, invalid: false) {
                 TextField("Username", text: $model.usernameDraft)
                     .privacySensitive()
@@ -259,9 +313,9 @@ struct SessionSignInView: View {
             SessionField(symbol: "key", focused: field == .password, invalid: model.signInProblem != nil) {
                 SecureField("Password", text: $password)
                     .textContentType(.password)
-                    .submitLabel(.go)
+                    .submitLabel(challenged ? .next : .go)
                     .focused($field, equals: .password)
-                    .onSubmit { signIn() }
+                    .onSubmit { if challenged { field = .code } else { signIn() } }
             }
         }
     }
@@ -269,11 +323,14 @@ struct SessionSignInView: View {
     private var pinSelected: Bool { usePIN && model.pinProfile != nil }
     private var canSubmit: Bool {
         if pinSelected { return !pin.isEmpty }
+        if provider { return model.playerSignInURL != nil && !code.isEmpty }
+        if challenged && code.isEmpty { return false }
         return !model.usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
     }
 
     private func clearFields() {
         password = ""
+        code = ""
         pin = ""
     }
 
@@ -285,9 +342,19 @@ struct SessionSignInView: View {
             clearFields()
             attempt = model.submitSignIn(on: server) { await $0.signIn(pin: supplied, profile: profile) }
         } else {
-            let supplied = password
+            let supplied = provider ? "" : password
+            let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            let proof: NativeSignInCode? = provider ? .provider(value) : challenged ? .authenticator(value) : nil
             clearFields()
-            attempt = model.submitSignIn(on: server) { await $0.signIn(password: supplied) }
+            attempt = model.submitSignIn(on: server) { session in
+                await session.signIn(password: supplied, code: proof)
+                guard !Task.isCancelled, scenePhase == .active, !provider else { return }
+                if session.signInProblem == .refused(status: 428) ||
+                    (challenged && session.signInProblem == .refused(status: 401)) {
+                    password = supplied
+                    field = .code
+                }
+            }
         }
     }
 }

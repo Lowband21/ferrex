@@ -246,6 +246,7 @@ async fn password_login_with_remember_prompts_for_pin_setup() {
             user: user.clone(),
             permissions: make_permissions(user.id),
             device_has_pin: false,
+            pin_enrollment: None,
         }),
     );
 
@@ -291,6 +292,7 @@ async fn pin_login_success_completes_without_reprompting_for_pin_setup() {
             user: user.clone(),
             permissions: make_permissions(user.id),
             device_has_pin: true,
+            pin_enrollment: None,
         }),
     );
 
@@ -559,6 +561,7 @@ async fn failed_remember_persistence_keeps_login_and_warns_without_pin_setup() {
             user: user.clone(),
             permissions: make_permissions(user.id),
             device_has_pin: false,
+            pin_enrollment: None,
         }),
     );
     assert!(!state.domains.auth.state.auto_login_enabled);
@@ -597,6 +600,7 @@ async fn sign_in_with_a_pin_does_not_complain_that_it_was_not_saved() {
             permissions: make_permissions(user.id),
             user,
             device_has_pin: true,
+            pin_enrollment: None,
         }),
     );
     assert!(state.domains.ui.state.error_message.is_none());

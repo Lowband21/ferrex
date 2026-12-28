@@ -54,6 +54,9 @@ pub struct UserAuthentication {
     /// Password hash (Argon2id)
     password_hash: String,
 
+    /// Password-only entry points cannot issue sessions for this account.
+    has_authenticator: bool,
+
     /// Whether the account is active
     is_active: bool,
 
@@ -93,6 +96,7 @@ impl UserAuthentication {
         user_id: Uuid,
         username: String,
         password_hash: String,
+        has_authenticator: bool,
         is_active: bool,
         is_locked: bool,
         failed_login_attempts: u8,
@@ -107,6 +111,7 @@ impl UserAuthentication {
             user_id,
             username,
             password_hash,
+            has_authenticator,
             is_active,
             is_locked,
             failed_login_attempts,
@@ -129,6 +134,7 @@ impl UserAuthentication {
             user_id,
             username,
             password_hash,
+            has_authenticator: false,
             is_active: true,
             is_locked: false,
             failed_login_attempts: 0,
@@ -206,18 +212,25 @@ impl UserAuthentication {
         password: &str,
         crypto: &AuthCrypto,
     ) -> Result<(), UserAuthenticationError> {
-        use argon2::{Argon2, PasswordHash, PasswordVerifier};
+        let rehash = self.check_password(password, crypto)?;
+        if self.has_authenticator {
+            return Err(UserAuthenticationError::InvalidCredentials);
+        }
+        self.finish_password(password, crypto, rehash);
+        Ok(())
+    }
 
+    pub(crate) fn ensure_available(
+        &mut self,
+    ) -> Result<(), UserAuthenticationError> {
         // Check if account is active
         if !self.is_active {
             return Err(UserAuthenticationError::AccountInactive);
         }
 
         // Check if account is locked
-        if self.is_locked
-            && let Some(until) = self.locked_until
-        {
-            if Utc::now() < until {
+        if self.is_locked {
+            if self.locked_until.is_none_or(|until| Utc::now() < until) {
                 return Err(UserAuthenticationError::AccountLocked);
             } else {
                 // Unlock expired lock
@@ -227,7 +240,18 @@ impl UserAuthentication {
             }
         }
 
-        // Verify password
+        Ok(())
+    }
+
+    /// Verify only the first factor. Reset attempts and record success only
+    /// after all credentials have been checked in the same transaction.
+    pub(crate) fn check_password(
+        &mut self,
+        password: &str,
+        crypto: &AuthCrypto,
+    ) -> Result<bool, UserAuthenticationError> {
+        use argon2::{Argon2, PasswordHash, PasswordVerifier};
+        self.ensure_available()?;
         let mut verified = crypto
             .verify_password(password, &self.password_hash)
             .unwrap_or(false);
@@ -248,30 +272,42 @@ impl UserAuthentication {
         }
 
         if !verified {
-            self.failed_login_attempts += 1;
-
-            // Lock account after 5 failed attempts
-            if self.failed_login_attempts >= 5 {
-                self.is_locked = true;
-                self.locked_until = Some(Utc::now() + Duration::minutes(15));
-
-                self.add_event(AuthEvent::AccountLocked {
-                    user_id: self.user_id,
-                    locked_until: self.locked_until.unwrap(),
-                    timestamp: Utc::now(),
-                });
-            }
-
-            self.add_event(AuthEvent::AuthenticationFailed {
-                session_id: Uuid::nil(), // No session yet
-                user_id: self.user_id,
-                reason: "Invalid password".to_string(),
-                timestamp: Utc::now(),
-            });
-
+            self.failed_sign_in("Invalid password");
             return Err(UserAuthenticationError::InvalidCredentials);
         }
+        Ok(needs_rehash)
+    }
 
+    pub(crate) fn failed_sign_in(&mut self, reason: &str) {
+        self.failed_login_attempts =
+            self.failed_login_attempts.saturating_add(1);
+        if self.failed_login_attempts >= 5 {
+            self.lock_account(Duration::minutes(15));
+        }
+        self.add_event(AuthEvent::AuthenticationFailed {
+            session_id: Uuid::nil(),
+            user_id: self.user_id,
+            reason: reason.to_string(),
+            timestamp: Utc::now(),
+        });
+    }
+
+    #[cfg(feature = "database")]
+    pub(crate) fn provider_authenticated(&mut self) {
+        self.last_login = Some(Utc::now());
+    }
+
+    #[cfg(feature = "database")]
+    pub(crate) fn has_authenticator(&self) -> bool {
+        self.has_authenticator
+    }
+
+    pub(crate) fn finish_password(
+        &mut self,
+        password: &str,
+        crypto: &AuthCrypto,
+        needs_rehash: bool,
+    ) {
         // Reset failed attempts on success
         self.failed_login_attempts = 0;
         self.last_login = Some(Utc::now());
@@ -284,8 +320,6 @@ impl UserAuthentication {
             user_id: self.user_id,
             timestamp: Utc::now(),
         });
-
-        Ok(())
     }
 
     /// Register a new device or get existing

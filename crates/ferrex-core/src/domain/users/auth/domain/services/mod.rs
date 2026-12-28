@@ -11,7 +11,8 @@ pub(crate) use event_context::map_domain_events;
 
 pub use authentication_service::{
     AuthenticationError, AuthenticationService, DevicePasswordLoginError,
-    PasswordChangeActor, PasswordChangeRequest, TokenBundle, ValidatedSession,
+    PasswordChangeActor, PasswordChangeRequest, SignIn, TokenBundle,
+    ValidatedSession,
 };
 pub use device_trust_service::{DeviceTrustError, DeviceTrustService};
 pub use event_context::AuthEventContext;
@@ -57,7 +58,8 @@ pub use authentication_service::{
 
 #[cfg(feature = "database")]
 pub use authentication_service::{
-    DeviceAccessChange, EnrollmentActor, EnrollmentError,
+    AccountSecurity, DeviceAccessChange, EnrollmentActor, EnrollmentError,
+    OpenIdGrant, SecurityActor, SecurityChange,
 };
 
 mod revocations;

@@ -29,6 +29,8 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_api::auth::EnrollmentPurpose;
+use ferrex_player_auth::types::CodeKind;
 use iced::{
     Element, Length, Size, Task,
     widget::{
@@ -305,7 +307,8 @@ fn field_value(state: &State, field: Field) -> Option<&str> {
             Field::Credential,
         ) => Some(password.as_str()),
         (
-            AuthenticationFlow::EnteringCredentials { input, .. },
+            AuthenticationFlow::EnteringCredentials { input, .. }
+            | AuthenticationFlow::SignInCode { input, .. },
             Field::Credential,
         ) => Some(input.as_str()),
         (AuthenticationFlow::SettingUpPin { pin, .. }, Field::Pin) => {
@@ -329,9 +332,14 @@ fn fields(state: &State) -> Vec<Field> {
         AuthenticationFlow::PreAuthLogin { .. } => {
             vec![Field::Username, Field::Credential]
         }
-        AuthenticationFlow::EnteringCredentials { .. } => {
+        AuthenticationFlow::EnteringCredentials { .. }
+        | AuthenticationFlow::SignInCode { .. } => {
             vec![Field::Credential]
         }
+        AuthenticationFlow::SettingUpPin {
+            purpose: Some(EnrollmentPurpose::VerifyExisting),
+            ..
+        } => vec![Field::Pin],
         AuthenticationFlow::SettingUpPin { .. } => {
             vec![Field::Pin, Field::ConfirmPin]
         }
@@ -433,7 +441,45 @@ fn actions(state: &State) -> Vec<Action> {
     } else {
         Some(&state.domains.auth.state.auth_flow)
     };
+    if matches!(
+        flow,
+        Some(
+            AuthenticationFlow::SelectingUser { .. }
+                | AuthenticationFlow::PreAuthLogin { loading: false, .. }
+        )
+    ) && state.connection.player_sign_in_url().is_some()
+    {
+        push(
+            "provider".into(),
+            "Use provider".into(),
+            DomainMessage::Auth(AuthMessage::UseProvider),
+        );
+    }
     match flow {
+        Some(AuthenticationFlow::SignInCode {
+            loading: false,
+            remember_device,
+            ..
+        }) => {
+            push(
+                "remember".into(),
+                format!(
+                    "Remember this device · {}",
+                    if *remember_device { "On" } else { "Off" }
+                ),
+                DomainMessage::Auth(AuthMessage::ToggleRememberDevice),
+            );
+            push(
+                "sign-in".into(),
+                "Sign in".into(),
+                DomainMessage::Auth(AuthMessage::SubmitCredential),
+            );
+            push(
+                "back".into(),
+                "Back".into(),
+                DomainMessage::Auth(AuthMessage::Back),
+            );
+        }
         Some(AuthenticationFlow::SelectingUser { users, .. }) => {
             for user in users {
                 push(
@@ -503,10 +549,19 @@ fn actions(state: &State) -> Vec<Action> {
                 );
             }
         }
-        Some(AuthenticationFlow::SettingUpPin { .. }) => {
+        Some(AuthenticationFlow::SettingUpPin {
+            purpose,
+            loading: false,
+            ..
+        }) => {
             push(
                 "save-pin".into(),
-                "Save PIN".into(),
+                if *purpose == Some(EnrollmentPurpose::VerifyExisting) {
+                    "Verify PIN"
+                } else {
+                    "Save PIN"
+                }
+                .into(),
                 DomainMessage::Auth(AuthMessage::SubmitPin),
             );
             push(
@@ -1418,9 +1473,21 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             AuthenticationFlow::SelectingUser { .. } => {
                 "Who's watching?".to_owned()
             }
+            AuthenticationFlow::SignInCode { kind, .. } => match kind {
+                CodeKind::Authenticator { username, .. } => {
+                    format!("Verify sign-in for {username}")
+                }
+                CodeKind::Provider { .. } => {
+                    "Sign in with your provider".to_owned()
+                }
+            },
             AuthenticationFlow::EnteringCredentials { user, .. } => {
                 format!("Sign in as {}", user.display_name)
             }
+            AuthenticationFlow::SettingUpPin {
+                purpose: Some(EnrollmentPurpose::VerifyExisting),
+                ..
+            } => "Verify your PIN".to_owned(),
             AuthenticationFlow::SettingUpPin { .. } => {
                 "Set up a PIN".to_owned()
             }
@@ -1443,12 +1510,33 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             );
         }
     }
+    let mut credential = Field::Credential.name();
+    if !server_editing(state)
+        && lifecycle.is_none()
+        && let AuthenticationFlow::SignInCode { kind, .. } =
+            &state.domains.auth.state.auth_flow
+    {
+        let hint = match kind {
+            CodeKind::Authenticator { .. } => {
+                credential = "Authenticator or recovery code";
+                "Enter the six digits from your authenticator or a recovery code.".to_owned()
+            }
+            CodeKind::Provider { url } => {
+                credential = "Player code";
+                format!(
+                    "Open {url} in a browser and sign in. Enter the player code here within two minutes."
+                )
+            }
+        };
+        form = form.push(text(hint).size(sizes.scale_font(22.0)));
+    }
     let error = if server_editing(state) {
         state.endpoint.error.as_deref()
     } else {
         match &state.domains.auth.state.auth_flow {
             AuthenticationFlow::SelectingUser { error, .. }
             | AuthenticationFlow::PreAuthLogin { error, .. }
+            | AuthenticationFlow::SignInCode { error, .. }
             | AuthenticationFlow::EnteringCredentials { error, .. }
             | AuthenticationFlow::SettingUpPin { error, .. } => {
                 error.as_deref()
@@ -1465,26 +1553,33 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     for field in fields.iter().copied() {
         let value = field_value(state, field).unwrap_or("");
         let input = editable_input::editable(
-            text_input(field.name(), value)
-                .id(field.id(&state.domains.auth.state.auth_flow))
-                .on_input({
-                    let visit = server_visit(state);
-                    move |value| {
-                        message(if field == Field::Server {
-                            Message::ServerTyped {
-                                visit: visit.expect("visible server draft"),
-                                value,
-                            }
-                        } else {
-                            Message::Typed { field, value }
-                        })
-                    }
-                })
-                .secure(field != Field::Username && field != Field::Server)
-                .style(crate::domains::ui::theme::TextInput::style())
-                .padding(16.0 * scale)
-                .size(sizes.scale_font(26.0))
-                .width(Length::Fill),
+            text_input(
+                if field == Field::Credential {
+                    credential
+                } else {
+                    field.name()
+                },
+                value,
+            )
+            .id(field.id(&state.domains.auth.state.auth_flow))
+            .on_input({
+                let visit = server_visit(state);
+                move |value| {
+                    message(if field == Field::Server {
+                        Message::ServerTyped {
+                            visit: visit.expect("visible server draft"),
+                            value,
+                        }
+                    } else {
+                        Message::Typed { field, value }
+                    })
+                }
+            })
+            .secure(field != Field::Username && field != Field::Server)
+            .style(crate::domains::ui::theme::TextInput::style())
+            .padding(16.0 * scale)
+            .size(sizes.scale_font(26.0))
+            .width(Length::Fill),
             value,
             field.id(&state.domains.auth.state.auth_flow),
         );

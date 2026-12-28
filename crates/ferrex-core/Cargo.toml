@@ -101,6 +101,9 @@ argon2 = { workspace = true }
 zeroize.workspace = true
 base64.workspace = true
 hmac = "0.12"
+aes-gcm = { workspace = true, optional = true }
+data-encoding = { version = "2", optional = true }
+totp-rs = { version = "5.7", optional = true, default-features = false, features = ["zeroize"] }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 num_cpus = "1.17.0"
 constant_time_eq = { version = "0.4.2", default-features = false }
@@ -116,7 +119,7 @@ num-bigint = "0.4.6"
 [features]
 default = ["ffmpeg", "database", "compat", "scan-runtime", "rkyv"]
 ffmpeg = ["dep:ffmpeg-next", "dep:image"]
-database = ["dep:sqlx", "dep:ipnetwork", "dep:image", "dep:notify", "dep:fuzzy-matcher", "ferrex-model/sqlx", "ferrex-api-types/database"]
+database = ["dep:aes-gcm", "dep:data-encoding", "dep:totp-rs", "dep:sqlx", "dep:ipnetwork", "dep:image", "dep:notify", "dep:fuzzy-matcher", "ferrex-model/sqlx", "ferrex-api-types/database"]
 compat = []
 demo = []
 rkyv = ["ferrex-model/rkyv", "ferrex-contracts/rkyv", "ferrex-api-types/rkyv"]

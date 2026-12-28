@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                u.id,\n                u.username,\n                u.is_active,\n                u.is_locked,\n                u.failed_login_attempts,\n                u.locked_until,\n                u.last_login,\n                uc.password_hash,\n                uc.pin_hash,\n                uc.pin_client_salt,\n                uc.pin_updated_at\n            FROM users u\n            INNER JOIN user_credentials uc ON u.id = uc.user_id\n            WHERE u.username = $1\n            ",
+  "query": "\n            SELECT\n                u.id,\n                u.username,\n                u.is_active,\n                u.is_locked,\n                u.failed_login_attempts,\n                u.locked_until,\n                u.last_login,\n                uc.password_hash,\n                uc.totp_secret IS NOT NULL AS \"has_authenticator!\",\n                uc.pin_hash,\n                uc.pin_client_salt,\n                uc.pin_updated_at\n            FROM users u\n            INNER JOIN user_credentials uc ON u.id = uc.user_id\n            WHERE u.username = $1\n            ",
   "describe": {
     "columns": [
       {
@@ -50,16 +50,21 @@
       },
       {
         "ordinal": 8,
+        "name": "has_authenticator!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
         "name": "pin_hash",
         "type_info": "Text"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "pin_client_salt",
         "type_info": "Bytea"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "pin_updated_at",
         "type_info": "Timestamptz"
       }
@@ -83,10 +88,11 @@
       true,
       true,
       false,
+      null,
       true,
       false,
       true
     ]
   },
-  "hash": "c5ef5de330a0c177ce9888459ce0c94c0738d66278e2f604d6f78a914bf968f6"
+  "hash": "a0e37c9c5546d0d11f01e7699b712cd9836efb4367f1f93e0098d14072738786"
 }

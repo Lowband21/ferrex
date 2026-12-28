@@ -121,6 +121,8 @@ once_cell = { version = "1.21.3", default-features = false }
 
 # Authentication
 argon2.workspace = true
+openidconnect = { version = "4", default-features = false }
+data-encoding = "2"
 #axum-extra = { workspace = true, features = ["typed-header"] }
 
 # Cryptography
@@ -156,6 +158,8 @@ ferrex-model = { path = "../ferrex-model", features = ["serde"] }
 ferrex-transcode = { path = "../ferrex-transcode" }
 
 [dev-dependencies]
+ring = "0.17"
+totp-rs = { version = "5.7", default-features = false }
 # Classifies the server's own refusals with the clients' decoder.
 ferrex-client-core = { path = "../ferrex-client-core" }
 tokio-tungstenite.workspace = true

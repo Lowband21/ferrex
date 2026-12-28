@@ -233,6 +233,8 @@ class Server(ThreadingHTTPServer):
         # Without an account, and without a library or a setting.
         self.new = self.empty = new
         self.signed_in = not new
+        self.factor, self.provider = False, None
+        self.linking, self.linked = False, False
         # Whether the browser keeps what it gets when somebody signs in.
         self.keeps = True
         # Whether the sign-in has run out, and what comes of going on with it.
@@ -299,8 +301,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, file.read_bytes(), "image/jpeg")
         if path == STATUS:
             return self.tell({"needs_setup": self.server.new})
+        if path == "/api/v1/auth/oidc":
+            return self.tell({"provider": self.server.provider})
         if not self.server.signed_in or self.server.expired:
             return self.answer(401)
+        if path == "/api/v1/auth/security":
+            account = {
+                "has_password": True,
+                "two_factor": self.server.factor,
+                "recovery_codes_left": int(self.server.factor),
+                "linked_issuer": "https://identity.example" if self.server.linked else None,
+            }
+            return self.tell({"username": "anna", "account": account, "provider": self.server.provider,
+                              "pending_link": "anna-at-provider" if self.server.linking else None})
         parts = path.strip("/").split("/")
         found = list(self.server.samples.glob("/".join(parts) + "/answer.json"))
         if not found and parts[-1] == "coverage":
@@ -316,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
             apply(answer["data"], self.server.set)
         if path == CONNECTIONS:
             connected(answer["data"], self.server)
-        if path == "/api/v1/auth/browser/session" and self.server.rights:
+        if path == "/api/v1/auth/browser/session" and self.server.rights is not None:
             access = {"everything": False, "rights": self.server.rights}
             answer["data"]["access"] = access
         self.answer(200, json.dumps(answer).encode())
@@ -356,9 +369,48 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/auth/browser/login":
             if body["password"] != "right" or self.server.new:
                 return self.refuse(401, "Invalid username or password")
+            if self.server.factor:
+                if not body.get("two_factor_code"):
+                    return self.refuse(428, "Enter an authenticator or recovery code")
+                if body["two_factor_code"] != "ONE-TIME-CODE":
+                    return self.refuse(401, "Invalid credentials")
             self.server.signed_in = self.server.keeps
-            person = self.server.samples / "api/v1/auth/browser/session/answer.json"
-            return self.answer(200, person.read_bytes())
+            person = self.server.sample("api/v1/auth/browser/session")
+            if self.server.rights is not None:
+                person["access"] = {"everything": False, "rights": self.server.rights}
+            return self.tell(person)
+        if path == "/api/v1/auth/oidc/link":
+            assert self.server.signed_in and not self.server.linked
+            self.server.linking = True
+            # Mock a provider round trip with a fresh page on the same server.
+            return self.tell({"url": self.server.url + "?returned=link#security"})
+        if path == "/api/v1/auth/oidc/login":
+            assert self.server.linked and not self.server.signed_in
+            self.server.signed_in = True
+            return self.tell({"url": self.server.url + "?returned=login"})
+        if path == "/api/v1/auth/security/enroll":
+            assert self.server.signed_in
+            image = b64encode(b'<svg xmlns="http://www.w3.org/2000/svg"/>').decode()
+            return self.tell({"ticket": "enrollment", "secret": "EXAMPLE",
+                              "qr": f"data:image/svg+xml;base64,{image}"})
+        if path == "/api/v1/auth/security":
+            assert self.server.signed_in
+            if self.server.factor:
+                assert body["ticket"] is None and body["password"] == "right", body
+                assert body["two_factor_code"] == "123456", body
+                if body["action"] == "replace_codes":
+                    return self.tell({"recovery_codes": ["REPLACEMENT"], "signed_out": False})
+                if body["action"] == "link":
+                    assert self.server.linking and not self.server.linked
+                    self.server.linking, self.server.linked = False, True
+                    return self.tell({"recovery_codes": [], "signed_out": False})
+                assert body["action"] == "unlink" and self.server.linked
+                self.server.linked, self.server.signed_in = False, False
+                return self.tell({"recovery_codes": [], "signed_out": True})
+            assert body == {"action": "enable", "ticket": "enrollment",
+                            "password": "right", "two_factor_code": "012345"}, body
+            self.server.factor, self.server.signed_in = True, False
+            return self.tell({"recovery_codes": ["ONE-TIME-CODE"], "signed_out": True})
         if path.startswith(CONNECTIONS):
             return self.tell(self.connections(path, body))
         if path == "/api/v1/admin/settings":
@@ -473,7 +525,7 @@ def visitor(browser, server, picture, **device):
         context.close()
     # Some requests are refused on purpose, and nobody here has artwork. Everything else is
     # a fault.
-    known = ("401", "403", "404", "410", "503", OF_THE_TEST)
+    known = ("401", "403", "404", "410", "428", "503", OF_THE_TEST)
     faults = [line for line in said if not any(one in line for one in known)]
     assert not faults + server.missing, faults + server.missing
 
@@ -1373,6 +1425,76 @@ def late_answers(page, server, pictures, engine):
     arrive(late, STATUS)
 
 
+def account_security(page, server, pictures, engine):
+    """A viewer needs no console rights to protect their account."""
+    server.start()
+    server.rights = []
+    server.provider = {"name": "Example", "origin": server.url.rstrip("/"),
+                       "player_url": server.url + "api/v1/auth/oidc/player"}
+    page.goto(server.url)
+    expect(page.get_by_role("button", name="Link Example")).to_be_visible()
+    expect(page.get_by_label("Pages")).to_have_count(0)
+    page.get_by_role("button", name="Set up two-factor authentication").click()
+    expect(page.get_by_text("EXAMPLE", exact=True)).to_be_visible()
+    page.get_by_label("Ferrex password").fill("right")
+    page.get_by_label("Six-digit authenticator code").fill("012345")
+    page.get_by_role("button", name="Verify and turn on").click()
+    expect(page.get_by_text("ONE-TIME-CODE")).to_be_visible()
+    expect(page.get_by_text("EXAMPLE", exact=True)).to_have_count(0)
+    # An inadvertent change of page must not destroy the only copy.
+    page.evaluate("location.hash = 'people'")
+    page.wait_for_function("location.hash === '#security'")
+    expect(page.get_by_text("ONE-TIME-CODE")).to_be_visible()
+    page.get_by_role("button", name="I’ve saved my codes").click()
+    expect(page.get_by_text("ONE-TIME-CODE")).to_have_count(0)
+    expect(page.get_by_role("button", name="Continue with Example")).to_be_visible()
+    expect(page.get_by_role("link", name="Get a player sign-in code")).to_have_attribute(
+        "href", server.provider["player_url"])
+    page.get_by_label("Name").fill("anna")
+    page.get_by_label("Password").fill("right")
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    factor = page.get_by_label("Authenticator or recovery code")
+    expect(factor).to_be_focused()
+    expect(page.get_by_label("Password")).to_have_count(0)
+    factor.fill("999999")
+    factor.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("fresh code")
+    expect(factor).to_have_value("")
+    factor.fill("ONE-TIME-CODE")
+    factor.press("Enter")
+    expect(page.get_by_role("button", name="Replace recovery codes")).to_be_visible()
+    expect(page.get_by_role("button", name="Back to console")).to_have_count(0)
+
+    def confirm(command):
+        page.get_by_label("Ferrex password").fill("right")
+        page.get_by_label("Authenticator or recovery code").fill("123456")
+        page.get_by_role("button", name=command, exact=True).click()
+
+    page.get_by_role("button", name="Replace recovery codes").click()
+    confirm("Replace recovery codes")
+    expect(page.get_by_text("REPLACEMENT", exact=True)).to_be_visible()
+    page.get_by_role("button", name="I’ve saved my codes").click()
+    page.get_by_role("button", name="Link Example").click()
+    expect(page.get_by_text("anna-at-provider", exact=True)).to_be_visible()
+    confirm("Link this identity")
+    expect(page.get_by_role("button", name="Unlink identity")).to_be_visible()
+    page.get_by_role("button", name="Sign out").click()
+    page.get_by_role("button", name="Continue with Example").click()
+    # An already verified provider login goes straight to the account.
+    expect(page.get_by_label("Authenticator or recovery code")).to_have_count(0)
+    page.get_by_role("button", name="Unlink identity").click()
+    confirm("Unlink this identity")
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    assert server.factor and not server.linked and not server.signed_in
+
+    # People with a console can come back to it after visiting their account.
+    server.start()
+    page.goto(server.url)
+    page.get_by_role("button", name="Account security").click()
+    page.get_by_role("button", name="Back to console").click()
+    expect(page.get_by_label("Pages")).to_be_visible()
+
+
 def main(console, samples, pictures, artwork=None):
     pictures.mkdir(parents=True, exist_ok=True)
     expect.set_options(timeout=PATIENCE)
@@ -1381,7 +1503,7 @@ def main(console, samples, pictures, artwork=None):
     small = {"viewport": {"width": 1280, "height": 800}}
     usual = {"viewport": USUAL, "timezone_id": "Europe/Berlin"}
     large_text = {"viewport": LARGE_TEXT}
-    parts = [(first_day, large_text)]
+    parts = [(first_day, large_text), (account_security, {"viewport": PHONE})]
     parts += [(part, usual) for part in (visit, libraries, decide, everywhere, connect, beside)]
     parts += [(by_keyboard, large_text)]
     parts += [(part, small) for part in (bad_moments, other_form, no_cookies, late_answers)]

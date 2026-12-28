@@ -1,3 +1,4 @@
+import Foundation
 import FerrexFoundation
 import FerrexPresentationCore
 
@@ -77,7 +78,8 @@ public protocol SessionPhone: AnyObject {
     func enrollPIN(_ pin: String, confirmation: String, status: NativeEnrollmentStatus,
                    for grant: NativeDeviceGrant) async throws -> NativeEnrollmentStatus
     func enablePINSignIn(for grant: NativeDeviceGrant) async throws
-    func rememberDevice(password: String) async throws
+    var playerSignInURL: URL? { get }
+    func rememberDevice(password: String, code: NativeSignInCode?) async throws
 }
 
 extension NativeAuthorityOwner: SessionPhone {}
@@ -89,7 +91,8 @@ public protocol SessionDeviceSignIn: AnyObject {
     var proposedDeviceName: String { get }
     /// Signs in and registers this device as `deviceName`; refusals throw
     /// `SessionSignInProblem`, as `SessionRuntime.login` does.
-    func login(username: String, password: String, deviceName: String) async throws
+    var playerSignInURL: URL? { get }
+    func login(username: String, password: String, deviceName: String, code: NativeSignInCode?) async throws
 }
 
 /// Session features that wait on foundation work, each with the readiness

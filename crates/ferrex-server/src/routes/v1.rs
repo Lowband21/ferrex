@@ -90,6 +90,7 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
     // Combine all routes
     Router::new()
         .merge(auth::tv_authorization::public_routes())
+        .merge(auth::oidc::routes())
         // Public authentication endpoints
         .route(v1::auth::REGISTER, post(auth::handlers::register))
         .route(v1::auth::LOGIN, post(auth::handlers::login))
@@ -162,6 +163,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(crate::handlers::companion::routes(state.clone()))
         .merge(auth::tv_authorization::protected_routes())
+        .merge(auth::security::routes())
         // Auth endpoints
         .route(v1::auth::LOGOUT, post(auth::handlers::logout))
         .route(

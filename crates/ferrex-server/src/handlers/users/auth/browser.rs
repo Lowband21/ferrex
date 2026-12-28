@@ -53,9 +53,9 @@ fn named(name: &str, https: bool) -> String {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OverHttps(pub bool);
 
-type Https = Option<Extension<OverHttps>>;
+pub(super) type Https = Option<Extension<OverHttps>>;
 
-fn is_over(https: Https) -> bool {
+pub(super) fn is_over(https: Https) -> bool {
     https.is_some_and(|Extension(OverHttps(https))| https)
 }
 
@@ -70,7 +70,14 @@ pub async fn login(
     require_ours(&headers)?;
     let from = whoever(&state, &headers, peer);
     let (username, password) = (&login.username, &login.password);
-    let tokens = enter(&state, &from, username, password).await?;
+    let tokens = enter(
+        &state,
+        &from,
+        username,
+        password,
+        login.two_factor_code.as_deref(),
+    )
+    .await?;
     let person = known(&state, tokens.user_id).await?;
     Ok(welcome(signed_in(https, &tokens), person))
 }
@@ -80,6 +87,7 @@ pub async fn login(
 struct Renewed {
     at: Instant,
     account: Uuid,
+    session: Uuid,
     cookies: HeaderMap,
 }
 
@@ -115,7 +123,9 @@ pub async fn renew(
     let renewal = cookie(&headers, &named(RENEWAL, is_over(https)))
         .ok_or_else(|| AppError::unauthorized("Nobody is signed in"))?;
     let mut renewed = RENEWED.lock().await;
-    let one = match again(&mut renewed, &renewal, Instant::now()) {
+    let cached = again(&mut renewed, &renewal, Instant::now());
+    let repeated = cached.is_some();
+    let one = match cached {
         Some(one) => one,
         None => {
             // A refusal can arrive when somebody has signed in again. So it
@@ -125,6 +135,7 @@ pub async fn renew(
             let one = Renewed {
                 at: Instant::now(),
                 account: tokens.user_id,
+                session: tokens.session_record_id,
                 cookies: signed_in(https, &tokens),
             };
             renewed.insert(renewal, one.clone());
@@ -132,6 +143,20 @@ pub async fn renew(
         }
     };
     drop(renewed);
+    if repeated {
+        // A sign-out or change of factors also retires the short retry
+        // window. Never welcome the browser with a revoked session.
+        let session = state
+            .auth_service()
+            .find_session_by_id(one.session)
+            .await
+            .map_err(super::handlers::map_auth_error)?;
+        if !session.is_some_and(|s| {
+            s.user_id == one.account && !s.revoked && s.expires_at > Utc::now()
+        }) {
+            return Err(AppError::unauthorized("This sign-in has ended"));
+        }
+    }
     // Whatever goes wrong now, the browser needs the new cookies. The old
     // ones are used up.
     Ok(match known(&state, one.account).await {
@@ -185,7 +210,7 @@ async fn known(state: &AppState, id: Uuid) -> AppResult<Person> {
     Ok(person(&user, &rights))
 }
 
-fn signed_in(https: Https, tokens: &TokenBundle) -> HeaderMap {
+pub(super) fn signed_in(https: Https, tokens: &TokenBundle) -> HeaderMap {
     let left = |until: chrono::DateTime<Utc>| {
         (until - Utc::now()).num_seconds().max(0)
     };
@@ -236,14 +261,14 @@ pub(super) fn token(request: &Request) -> Option<String> {
     allowed.then(|| cookie(headers, &name)).flatten()
 }
 
-fn require_ours(headers: &HeaderMap) -> AppResult<()> {
+pub(super) fn require_ours(headers: &HeaderMap) -> AppResult<()> {
     if headers.contains_key(OURS) {
         return Ok(());
     }
     Err(AppError::forbidden(format!("The header {OURS} is missing")))
 }
 
-fn cookie(headers: &HeaderMap, wanted: &str) -> Option<String> {
+pub(super) fn cookie(headers: &HeaderMap, wanted: &str) -> Option<String> {
     let all = headers.get_all(COOKIE).iter();
     let mut all = all.filter_map(|one| one.to_str().ok());
     all.find_map(|line| {
@@ -288,6 +313,7 @@ mod tests {
         let one = Renewed {
             at,
             account: Uuid::nil(),
+            session: Uuid::nil(),
             cookies: HeaderMap::new(),
         };
         let mut renewed = HashMap::from([("old".to_owned(), one)]);

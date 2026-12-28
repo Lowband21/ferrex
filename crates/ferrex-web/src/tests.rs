@@ -62,6 +62,8 @@ fn stage() -> Element {
         }
         Bench {
             state: Signal::new(State::In(person)),
+            security: Signal::new(false),
+            keeping_codes: Signal::new(false),
             visit: Signal::new(0),
             desk: Signal::new(desk),
             panes: Signal::new(Panes::default()),
@@ -103,7 +105,10 @@ fn every_page_is_drawn_and_none_says_less_than_its_name() {
         }
     }
     let overview = draw(vec![]);
-    shows(&overview, &["Spirited Away", "Two things need you"]);
+    shows(
+        &overview,
+        &["Spirited Away", "Two things need you", "Account security"],
+    );
     shows(&overview, &["Storage", "/mnt/archive", "Last 24 hours"]);
     shows(&overview, &["Scanning, 25%"]);
 }

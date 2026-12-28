@@ -169,7 +169,7 @@ fun PhoneLoginScreen(
     setup: SetupStatus?,
     /** Why the host ended the session this flow replaces, shown first. */
     notice: String?,
-    onLogin: suspend (String, String) -> LoginResult,
+    onLogin: suspend (String, String, String, Boolean) -> LoginResult,
     proposedDeviceName: String = "Android phone",
     onDeviceNameChanged: (String) -> Unit = {},
     onRefreshSetup: () -> Unit,
@@ -179,19 +179,18 @@ fun PhoneLoginScreen(
     val scope = rememberCoroutineScope()
     var name by rememberSaveable(server) { mutableStateOf(proposedDeviceName) }
     var username by rememberSaveable(server) { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val form = remember(server, setup?.oidcPlayerUrl) { com.ferrex.android.ui.recovery.SignInForm(setup?.oidcPlayerUrl) }
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
     var message by remember(view.status, notice) { mutableStateOf(notice ?: signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
 
     fun login() {
-        if (busy || username.isBlank() || password.isEmpty()) return
+        if (busy || !form.ready(username)) return
         scope.launch {
             busy = true
             message = null
             onDeviceNameChanged(name.trim().ifEmpty { proposedDeviceName })
-            val submittedPassword = password
-            password = ""
-            when (val result = onLogin(username, submittedPassword)) {
+            when (val result = form.submit(username, onLogin)) {
                 is LoginResult.Success -> {
                     message = if (result.requiresPinSetup) {
                         "Signed in. This server requires PIN setup before PIN sign-in can be used."
@@ -218,12 +217,12 @@ fun PhoneLoginScreen(
         )
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Lg),
-            text = if (isFatal) setupCopy(setup) else "Use your Ferrex username and password.",
+            text = if (isFatal) setupCopy(setup) else form.instruction,
             style = MaterialTheme.typography.bodyLarge,
         )
         if (!isFatal) {
             OutlinedTextField(value=name,onValueChange={name=it.take(128)},label={Text("Name this device")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth().padding(top=16.dp))
-            OutlinedTextField(
+            if (!form.provider && !form.challenged) OutlinedTextField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = FerrexDesignTokens.Space.Xxxl),
@@ -238,9 +237,9 @@ fun PhoneLoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = FerrexDesignTokens.Space.Md),
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
+                value = form.entry,
+                onValueChange = { form.entry = it },
+                label = { Text(form.label) },
                 singleLine = true,
                 enabled = !busy,
                 visualTransformation = PasswordVisualTransformation(),
@@ -253,11 +252,19 @@ fun PhoneLoginScreen(
                     .fillMaxWidth()
                     .padding(top = FerrexDesignTokens.Space.Xl),
                 role = FerrexActionRole.Primary,
-                enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
+                enabled = !busy && form.ready(username),
                 onClick = { login() },
             ) {
                 if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = FerrexDesignTokens.Space.Md))
                 Text("Sign in")
+            }
+            if (form.provider) form.playerUrl?.let { url ->
+                TextButton(enabled = !busy, onClick = {
+                    runCatching { browser.openUri(url) }.onFailure { message = "Open the address above in a browser." }
+                }) { Text("Open browser") }
+            }
+            if (form.playerUrl != null || form.challenged) {
+                TextButton(enabled = !busy, onClick = { form.switchMethod(); message = null }) { Text(form.switchLabel) }
             }
         }
         message?.let {

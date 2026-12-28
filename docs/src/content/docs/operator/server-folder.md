@@ -22,7 +22,7 @@ If the database is missing, Ferrex first tries to [restore a backup](/operator/b
 | --- | --- |
 | `server.json` | Server identity used by paired devices |
 | `libraries.json` | Folders, scan settings and access to private libraries |
-| `people.json` | Accounts with their preferences, roles, permissions and the libraries they may see. Passwords and PINs are hashes |
+| `people.json` | Accounts, preferences, roles, permissions, library access and linked identities. Ferrex encrypts authenticator secrets and stores hashes of passwords, PINs and recovery codes |
 | `matches.json` | Manually chosen or confirmed title matches, ignored files and files kept as trailers |
 | `ferrex.toml` and `secrets.toml` | Settings and secret values saved in the console |
 | `connections.toml` | [API key hashes, notification credentials and connected programs](/operator/connections/) |
@@ -71,4 +71,4 @@ If the server identity does not match, direct remote access stays off. Its key b
 
 ## Back up
 
-Keep the server folder and a recent database archive together. Preserve any external `AUTH_PASSWORD_PEPPER`. If you use direct access, [check the archive for the key](/operator/backups/#keep-them-safe) and preserve it separately when copying files outside the server folder. Without the original pepper, restored accounts cannot use their old passwords. Follow [Backups and restore](/operator/backups/#move-to-another-machine) when moving servers.
+Keep the server folder and a recent database archive together. Preserve any external `AUTH_PASSWORD_PEPPER`. If you use direct access, [check the archive for the key](/operator/backups/#keep-them-safe) and preserve it separately when copying files outside the server folder. Without the original pepper, restored accounts cannot use their old passwords, authenticators or recovery codes. Follow [Backups and restore](/operator/backups/#move-to-another-machine) when moving servers.

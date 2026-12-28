@@ -22,6 +22,13 @@ pub use tv_authorization_proof::{
     tv_action_proof, tv_create_proof, tv_decimal, tv_decode, tv_device_bytes,
     tv_digest, tv_verify,
 };
+#[cfg(feature = "database")]
+#[path = "account_security.rs"]
+mod account_security;
+#[cfg(feature = "database")]
+pub use account_security::{
+    AccountSecurity, OpenIdGrant, SecurityActor, SecurityChange,
+};
 #[path = "device_password_login.rs"]
 mod device_password_login;
 pub use device_password_login::DevicePasswordLoginError;
@@ -38,8 +45,7 @@ use uuid::Uuid;
 use super::{AuthEventContext, map_domain_events};
 use crate::domain::users::auth::AuthCrypto;
 use crate::domain::users::auth::domain::aggregates::{
-    DeviceSession, DeviceSessionError, UserAuthentication,
-    UserAuthenticationError,
+    DeviceSession, DeviceSessionError, UserAuthenticationError,
 };
 use crate::domain::users::auth::domain::events::AuthEvent;
 use crate::domain::users::auth::domain::repositories::{
@@ -58,6 +64,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 pub enum AuthenticationError {
     #[error("Invalid credentials")]
     InvalidCredentials,
+    #[error("An authenticator or recovery code is required")]
+    SecondFactorRequired,
     #[error("User not found")]
     UserNotFound,
     #[error("Device not found")]
@@ -72,6 +80,26 @@ pub enum AuthenticationError {
     SessionExpired,
     #[error("Database error: {0}")]
     DatabaseError(#[from] anyhow::Error),
+}
+
+/// Credentials for one new sign-in. Only a server-verified identity may
+/// supply a provider grant. A client cannot choose an account by id.
+pub enum SignIn<'a> {
+    /// Password and, when configured, an authenticator or recovery code.
+    Password {
+        username: &'a str,
+        password: &'a str,
+        code: Option<&'a str>,
+    },
+    /// A single-use grant resolved by the OpenID Connect callback.
+    #[cfg(feature = "database")]
+    OpenId(OpenIdGrant),
+}
+
+impl fmt::Debug for SignIn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SignIn(..)")
+    }
 }
 
 pub struct AuthenticationService {
@@ -268,6 +296,9 @@ impl AuthenticationService {
         }
 
         if let Some(current) = current_password.as_ref() {
+            if user.password_hash() == "!" {
+                return Err(AuthenticationError::InvalidCredentials);
+            }
             let verified = self
                 .crypto
                 .verify_password(current, user.password_hash())
@@ -396,11 +427,19 @@ impl AuthenticationService {
         })
     }
 
-    pub async fn authenticate_user(
+    async fn password_only(
         &self,
-        username: &str,
-        password: &str,
-    ) -> Result<UserAuthentication, AuthenticationError> {
+        proof: SignIn<'_>,
+    ) -> Result<Uuid, AuthenticationError> {
+        let (username, password) = match proof {
+            SignIn::Password {
+                username, password, ..
+            } => (username, password),
+            #[cfg(feature = "database")]
+            SignIn::OpenId(_) => {
+                return Err(AuthenticationError::InvalidCredentials);
+            }
+        };
         let mut user = self
             .user_repo
             .find_by_username(username)
@@ -414,7 +453,7 @@ impl AuthenticationService {
             .await?;
 
         match result {
-            Ok(()) => Ok(user),
+            Ok(()) => Ok(user.user_id()),
             Err(err) => Err(map_user_auth_error(err)),
         }
     }
@@ -442,48 +481,35 @@ impl AuthenticationService {
         username: &str,
         password: &str,
     ) -> Result<TokenBundle, AuthenticationError> {
-        #[cfg(feature = "database")]
-        if self.transaction_pool.is_some() {
-            let user_id = self
-                .user_repo
-                .find_by_username(username)
-                .await?
-                .ok_or(AuthenticationError::InvalidCredentials)?
-                .user_id();
-            let (service, transaction) =
-                self.begin_user_transaction(user_id).await?;
-            let result = service
-                .authenticate_with_password_inner(username, password)
-                .await;
-            if result.is_ok()
-                || matches!(
-                    &result,
-                    Err(AuthenticationError::InvalidCredentials
-                        | AuthenticationError::TooManyFailedAttempts)
-                )
-            {
-                transaction
-                    .lock()
-                    .await
-                    .take()
-                    .expect("active auth transaction")
-                    .commit()
-                    .await
-                    .map_err(anyhow::Error::from)?;
-            }
-            return result;
-        }
-        self.authenticate_with_password_inner(username, password)
-            .await
+        self.sign_in(SignIn::Password {
+            username,
+            password,
+            code: None,
+        })
+        .await
     }
 
-    async fn authenticate_with_password_inner(
+    /// Browser and bearer sign-ins share the same credential check.
+    pub async fn sign_in(
         &self,
-        username: &str,
-        password: &str,
+        proof: SignIn<'_>,
     ) -> Result<TokenBundle, AuthenticationError> {
-        let user = self.authenticate_user(username, password).await?;
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let (service, transaction, user) =
+                self.begin_sign_in(proof).await?;
+            let result = service.issue_full_session(user).await?;
+            transaction::commit(transaction).await?;
+            return Ok(result);
+        }
+        let user = self.password_only(proof).await?;
+        self.issue_full_session(user).await
+    }
 
+    async fn issue_full_session(
+        &self,
+        user: Uuid,
+    ) -> Result<TokenBundle, AuthenticationError> {
         let session_token = SessionToken::generate(Duration::hours(24))
             .map_err(|_| {
                 AuthenticationError::DatabaseError(anyhow::anyhow!(
@@ -496,7 +522,7 @@ impl AuthenticationService {
         let session_record_id = self
             .session_store
             .insert_session(
-                user.user_id(),
+                user,
                 None,
                 session_scope,
                 &session_hash,
@@ -524,7 +550,7 @@ impl AuthenticationService {
             .refresh_repo
             .insert_refresh_token(
                 &refresh_hash,
-                user.user_id(),
+                user,
                 None,
                 Some(session_record_id),
                 refresh_token.issued_at(),
@@ -541,7 +567,7 @@ impl AuthenticationService {
             session_record_id,
             refresh_record_id,
             device_session_id: None,
-            user_id: user.user_id(),
+            user_id: user,
             scope: session_scope,
         })
     }

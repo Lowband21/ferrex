@@ -215,6 +215,69 @@ async fn setup_login_refresh_and_current_user_support_flatbuffers(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn flatbuffers_login_requires_and_consumes_the_same_second_factor(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_console::browser;
+    use totp_rs::{Algorithm, TOTP};
+
+    let (server, state, _folder) = build_server(pool).await?;
+    let (user, token) = create_test_account(&server, &state, "anna").await?;
+    let password = "Password#123";
+    let setup = server
+        .post(browser::ENROLL)
+        .add_header("Authorization", bearer(&token))
+        .await;
+    setup.assert_status_ok();
+    let setup = &setup.json::<Value>()["data"];
+    let secret = setup["secret"].as_str().context("missing setup key")?;
+    let authenticator = TOTP::new_unchecked(
+        Algorithm::SHA1,
+        6,
+        1,
+        30,
+        data_encoding::BASE32_NOPAD.decode(secret.as_bytes())?,
+    );
+    let enable = server
+        .post(browser::SECURITY)
+        .add_header("Authorization", bearer(&token))
+        .json(&json!({
+            "action": "enable",
+            "password": password,
+            "ticket": setup["ticket"],
+            "two_factor_code": authenticator.generate(chrono::Utc::now().timestamp() as u64),
+        }))
+        .await;
+    enable.assert_status_ok();
+    let codes = enable.json::<Value>();
+    let code = codes["data"]["recovery_codes"][0].as_str().unwrap();
+    let request = || {
+        server
+            .post(v1::auth::LOGIN)
+            .add_header("Accept", FLATBUFFERS_MIME)
+            .content_type(FLATBUFFERS_MIME)
+            .bytes(Bytes::from(fb_login_request("anna", password)))
+    };
+    request()
+        .await
+        .assert_status(StatusCode::PRECONDITION_REQUIRED);
+    let answer = request().add_header("X-Ferrex-OTP", code).await;
+    answer.assert_status_ok();
+    assert_content_type_starts_with(&answer, FLATBUFFERS_MIME)?;
+    let token =
+        flatbuffers::root::<fb::auth::AuthToken>(answer.as_bytes().as_ref())?;
+    assert_eq!(token.user_id().map(fb_to_uuid), Some(user));
+    server
+        .post(v1::auth::LOGIN)
+        .json(&json!({
+            "username": "anna", "password": password, "two_factor_code": code,
+        }))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn invalid_flatbuffers_login_body_returns_json_bad_request(
     pool: PgPool,
 ) -> Result<()> {

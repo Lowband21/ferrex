@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE user_credentials SET oidc_issuer = $2, oidc_subject = $3, oidc_link = $4\n                 WHERE user_id = $1 AND oidc_link IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a13a77c7ff5ef239627f82a85c8d56f002f26707d15087d8ddc02fe53b048fed"
+}

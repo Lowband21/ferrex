@@ -6,6 +6,8 @@ struct PINSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var password = ""
+    @State private var code = ""
+    @State private var provider = false
     @State private var pin = ""
     @State private var confirmation = ""
 
@@ -13,7 +15,7 @@ struct PINSetupView: View {
         Form {
             Section {
                 LabeledContent("Server", value: SessionServerLabel.text(for: model.grant.server))
-                Text("A PIN lets you sign in to watch on this phone. You’ll still need your password to manage the account and approve a TV.")
+                Text("A PIN lets you sign in to watch on this phone. Managing your account and approving a TV require a full sign-in.")
                     .font(.callout)
             }
             if let profile = model.profile {
@@ -33,14 +35,24 @@ struct PINSetupView: View {
                 ProgressView("Checking this phone…")
             case .password:
                 Section {
-                    SecureField("Current password", text: $password)
-                        .textContentType(.password)
+                    if let url = model.playerSignInURL {
+                        Toggle("Use provider", isOn: $provider)
+                            .onChange(of: provider) { _, _ in clear() }
+                        if provider { Link("Sign in as the same person in a browser", destination: url) }
+                    }
+                    if !provider {
+                        SecureField("Current password", text: $password).textContentType(.password)
+                    }
+                    SecureField(provider ? "Player code" : "Authenticator or recovery code, if enabled", text: $code)
+                        .textContentType(.oneTimeCode)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                         .submitLabel(.go)
                         .onSubmit(remember)
                     Button("Remember this phone", action: remember)
-                        .disabled(password.isEmpty)
+                        .disabled(provider ? code.isEmpty : password.isEmpty)
                 } header: {
-                    Text("Verify your password")
+                    Text("Verify your sign-in")
                 } footer: {
                     Text("This signs you in again with this phone’s public key. The server can then verify the phone for PIN sign-in and TV approval.")
                 }
@@ -124,14 +136,17 @@ struct PINSetupView: View {
     }
 
     private func remember() {
-        guard !password.isEmpty else { return }
-        let supplied = password
+        let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider ? !value.isEmpty : !password.isEmpty else { return }
+        let proof: NativeSignInCode? = provider ? .provider(value) : value.isEmpty ? nil : .authenticator(value)
+        let supplied = provider ? "" : password
         clear()
-        model.remember(password: supplied)
+        model.remember(password: supplied, code: proof)
     }
 
     private func clear() {
         password = ""
+        code = ""
         pin = ""
         confirmation = ""
     }

@@ -101,14 +101,57 @@ async fn every_step_can_be_used_with_the_keyboard_alone() {
                 loading: false,
             },
         ),
+        (
+            "Verify your sign-in",
+            Flow::SignInCode {
+                kind: ferrex_player_auth::types::CodeKind::Authenticator {
+                    username: "anna".into(),
+                    password: "hidden".into(),
+                },
+                input: "".into(),
+                show_password: false,
+                remember_device: false,
+                error: None,
+                loading: false,
+            },
+        ),
+        (
+            "Sign in with your provider",
+            Flow::SignInCode {
+                kind: ferrex_player_auth::types::CodeKind::Provider {
+                    url: "https://home.example.org/api/v1/auth/oidc/player"
+                        .into(),
+                },
+                input: "".into(),
+                show_password: false,
+                remember_device: false,
+                error: None,
+                loading: false,
+            },
+        ),
         ("Password", credentials(CredentialType::Password, None)),
         ("One attempt is left.", credentials(pin, wrong)),
         (
             "Choose a PIN",
             Flow::SettingUpPin {
+                purpose: None,
+                loading: false,
                 user: anna(),
                 pin: "2580".into(),
                 confirm_pin: "2580".into(),
+                error: None,
+            },
+        ),
+        (
+            "Verify your PIN",
+            Flow::SettingUpPin {
+                purpose: Some(
+                    ferrex_player_api::auth::EnrollmentPurpose::VerifyExisting,
+                ),
+                loading: false,
+                user: anna(),
+                pin: "2580".into(),
+                confirm_pin: "".into(),
                 error: None,
             },
         ),

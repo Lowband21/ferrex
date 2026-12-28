@@ -44,6 +44,7 @@ public final class LiveSessionRuntime: SessionRuntime, SessionDeviceSignIn {
         get { owner.onHostRequest }
         set { owner.onHostRequest = newValue }
     }
+    public var playerSignInURL: URL? { owner.playerSignInURL }
     public var deviceSignIn: (any SessionDeviceSignIn)? { self }
     public var phone: (any SessionPhone)? { owner }
     public var proposedDeviceName: String { owner.proposedDeviceName }
@@ -59,8 +60,8 @@ public final class LiveSessionRuntime: SessionRuntime, SessionDeviceSignIn {
     public func login(username: String, password: String) async throws {
         try await login(username: username, password: password, deviceName: proposedDeviceName)
     }
-    public func login(username: String, password: String, deviceName: String) async throws {
-        do { try await owner.login(username: username, password: password, deviceName: deviceName) }
+    public func login(username: String, password: String, deviceName: String, code: NativeSignInCode? = nil) async throws {
+        do { try await owner.login(username: username, password: password, deviceName: deviceName, code: code) }
         catch { throw SessionSignInProblem(signInError: error) }
     }
     public func rememberDevice(password: String) async throws {

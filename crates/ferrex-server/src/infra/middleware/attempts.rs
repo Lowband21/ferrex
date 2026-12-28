@@ -69,6 +69,11 @@ const fn requests(tries: usize, minutes: u64) -> Limit {
 fn limit(path: &str) -> Option<Limit> {
     Some(match path {
         auth::LOGIN | auth::device::LOGIN => failures(10, 5),
+        browser::ENROLL => requests(20, 5),
+        browser::OIDC_LOGIN
+        | browser::OIDC_LINK
+        | browser::OIDC_PLAYER
+        | browser::OIDC_CALLBACK => requests(40, 5),
         auth::device::PIN_LOGIN => failures(20, 5),
         auth::device::PIN_CHALLENGE => requests(120, 5),
         auth::REFRESH => failures(120, 5),
@@ -83,7 +88,7 @@ fn limit(path: &str) -> Option<Limit> {
 /// browser's.
 fn same_door(path: &str) -> &str {
     match path {
-        browser::LOGIN => auth::LOGIN,
+        browser::LOGIN | browser::SECURITY | auth::device::LOGIN => auth::LOGIN,
         browser::GO_ON => auth::REFRESH,
         path => path,
     }

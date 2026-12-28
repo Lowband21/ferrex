@@ -1,6 +1,6 @@
 #[cfg(feature = "database")]
 use super::device_management::DeviceRegistry;
-use super::{AuthenticationError, AuthenticationService, TokenBundle};
+use super::{AuthenticationError, AuthenticationService, SignIn, TokenBundle};
 use crate::domain::users::auth::domain::{
     aggregates::{DeviceSession, DeviceSessionClientMetadata},
     services::{AuthEventContext, DeviceTrustError, DeviceTrustService},
@@ -30,54 +30,54 @@ impl AuthenticationService {
         trust_duration: Duration,
         context: AuthEventContext,
     ) -> Result<(TokenBundle, DeviceSession), DevicePasswordLoginError> {
+        self.device_sign_in(
+            SignIn::Password {
+                username,
+                password,
+                code: None,
+            },
+            fingerprint,
+            device_name,
+            metadata,
+            trust_duration,
+            context,
+        )
+        .await
+    }
+
+    /// No device is registered or replaced until all factors are verified.
+    pub async fn device_sign_in(
+        &self,
+        proof: SignIn<'_>,
+        fingerprint: DeviceFingerprint,
+        device_name: String,
+        metadata: DeviceSessionClientMetadata,
+        trust_duration: Duration,
+        context: AuthEventContext,
+    ) -> Result<(TokenBundle, DeviceSession), DevicePasswordLoginError> {
         #[cfg(feature = "database")]
         if let Some(pool) = self.transaction_pool.as_ref() {
-            let user = self
-                .user_repo
-                .find_by_username(username)
-                .await
-                .map_err(AuthenticationError::from)?
-                .ok_or(AuthenticationError::InvalidCredentials)?;
-            let (service, transaction) =
-                self.begin_user_transaction(user.user_id()).await?;
+            let (service, transaction, user) =
+                self.begin_sign_in(proof).await?;
             let result = service
-                .device_password_login_inner(
+                .issue_device_login(
                     Some(DeviceRegistry::new(pool, &transaction, &service)),
-                    username,
-                    password,
+                    user,
                     fingerprint,
                     device_name,
                     metadata,
                     trust_duration,
                     context,
                 )
-                .await;
-            if result.is_ok()
-                || matches!(
-                    &result,
-                    Err(DevicePasswordLoginError::Authentication(
-                        AuthenticationError::InvalidCredentials
-                            | AuthenticationError::TooManyFailedAttempts
-                    ))
-                )
-            {
-                transaction
-                    .lock()
-                    .await
-                    .take()
-                    .expect("active auth transaction")
-                    .commit()
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .map_err(AuthenticationError::from)?;
-            }
-            return result;
+                .await?;
+            super::transaction::commit(transaction).await?;
+            return Ok(result);
         }
-        self.device_password_login_inner(
+        let user = self.password_only(proof).await?;
+        self.issue_device_login(
             #[cfg(feature = "database")]
             None,
-            username,
-            password,
+            user,
             fingerprint,
             device_name,
             metadata,
@@ -88,27 +88,20 @@ impl AuthenticationService {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn device_password_login_inner(
+    async fn issue_device_login(
         &self,
         #[cfg(feature = "database")] registry: Option<DeviceRegistry<'_>>,
-        username: &str,
-        password: &str,
+        user: uuid::Uuid,
         fingerprint: DeviceFingerprint,
         device_name: String,
         metadata: DeviceSessionClientMetadata,
         trust_duration: Duration,
         context: AuthEventContext,
     ) -> Result<(TokenBundle, DeviceSession), DevicePasswordLoginError> {
-        let user = self.authenticate_user(username, password).await?;
         #[cfg(feature = "database")]
         if let Some(registry) = registry {
             registry
-                .replace_matching(
-                    user.user_id(),
-                    &fingerprint,
-                    &device_name,
-                    &metadata,
-                )
+                .replace_matching(user, &fingerprint, &device_name, &metadata)
                 .await?;
         }
         let events = self.event_repo.clone().ok_or_else(|| {
@@ -125,7 +118,7 @@ impl AuthenticationService {
         );
         let device = trust
             .register_device_with_metadata(
-                user.user_id(),
+                user,
                 fingerprint,
                 device_name,
                 metadata,
@@ -133,11 +126,7 @@ impl AuthenticationService {
             )
             .await?;
         Ok(self
-            .issue_full_device_session_inner(
-                user.user_id(),
-                device.id(),
-                trust_duration,
-            )
+            .issue_full_device_session_inner(user, device.id(), trust_duration)
             .await?)
     }
 }

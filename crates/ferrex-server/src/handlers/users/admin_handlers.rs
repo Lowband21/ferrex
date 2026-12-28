@@ -333,6 +333,7 @@ fn map_facade_error(err: AuthFacadeError) -> AppError {
 fn map_auth_error(err: AuthenticationError) -> AppError {
     match err {
         AuthenticationError::InvalidCredentials
+        | AuthenticationError::SecondFactorRequired
         | AuthenticationError::InvalidPin => {
             AppError::forbidden("Invalid credentials".to_string())
         }

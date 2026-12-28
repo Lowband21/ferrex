@@ -88,6 +88,38 @@ fn binding(token: &str) -> Result<Option<(Uuid, Uuid)>, AuthenticationError> {
 }
 
 impl AuthenticationService {
+    /// Recheck the login under the same account lock as global sign-out.
+    /// A legacy URL ticket has no parent binding once issued, so a request
+    /// authorized before a security change must not mint one afterwards.
+    #[cfg(feature = "database")]
+    pub async fn issue_playback_ticket(
+        &self,
+        user_id: Uuid,
+        parent_id: Uuid,
+        lifetime: Duration,
+    ) -> Result<SessionToken, AuthenticationError> {
+        let (service, transaction) =
+            self.begin_user_transaction(user_id).await?;
+        let parent = service
+            .session_store
+            .find_by_id(parent_id)
+            .await?
+            .ok_or(AuthenticationError::SessionExpired)?;
+        if parent.user_id != user_id
+            || parent.revoked
+            || parent.expires_at <= Utc::now()
+            || (parent.scope != SessionScope::Full
+                && !parent.is_pin_authenticated())
+        {
+            return Err(AuthenticationError::SessionExpired);
+        }
+        let ticket = service
+            .issue_playback_session(user_id, parent.device_session_id, lifetime)
+            .await?;
+        super::transaction::commit(transaction).await?;
+        Ok(ticket)
+    }
+
     /// Media authority with a five-minute sliding window. Each renewal goes
     /// through the ticket endpoint, so it requires the currently authorized
     /// login (`login_token` must be the token of `parent_id`) and a fresh

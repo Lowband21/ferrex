@@ -14,6 +14,21 @@ pub const GO_ON: &str = "/api/v1/auth/browser/refresh";
 /// Tells the [`Person`] who is signed in. Deleting it signs them out.
 pub const SESSION: &str = "/api/v1/auth/browser/session";
 
+/// Current sign-in methods and changes to the signed-in account.
+pub const SECURITY: &str = "/api/v1/auth/security";
+/// Request a short-lived authenticator enrollment.
+pub const ENROLL: &str = "/api/v1/auth/security/enroll";
+/// Whether this server offers federated sign-in.
+pub const PROVIDER: &str = "/api/v1/auth/oidc";
+/// Start a browser sign-in.
+pub const OIDC_LOGIN: &str = "/api/v1/auth/oidc/login";
+/// Start linking the signed-in account.
+pub const OIDC_LINK: &str = "/api/v1/auth/oidc/link";
+/// Start a player sign-in in an external browser.
+pub const OIDC_PLAYER: &str = "/api/v1/auth/oidc/player";
+/// The exact return address registered with the provider.
+pub const OIDC_CALLBACK: &str = "/api/v1/auth/oidc/callback";
+
 /// The header of every request that our own pages make.
 ///
 /// Cookies are sent to all programs on the same machine, and along with
@@ -28,6 +43,9 @@ pub struct Login {
     pub username: String,
     /// Its password.
     pub password: String,
+    /// A current authenticator code or one unused recovery code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_factor_code: Option<String>,
 }
 
 impl std::fmt::Debug for Login {

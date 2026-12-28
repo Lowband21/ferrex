@@ -824,6 +824,20 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .alone .code-field { font-family: ui-monospace, monospace; letter-spacing: .08em; }
 .alone .action { height: 44px; }
 .alone .problem { display: flex; gap: 10px; color: var(--attention); }
+.alone .security { width: min(480px, 100%); overflow-wrap: anywhere; }
+.alone .methods { display: grid; gap: 12px; border-top: 1px solid var(--seam-strong); padding-top: 16px; }
+.security-fields { display: grid; gap: 14px; }
+.security-fields input, .security-fields label, .alone .sheet > * { min-width: 0; }
+.security-actions { display: flex; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
+.security .auth-qr { justify-self: center; width: min(240px, 100%); height: auto; }
+.security .auth-secret, .recovery-list {
+  background: var(--well); border: 1px solid var(--seam-strong); padding: 12px;
+  text-align: center; font: 14px/22px ui-monospace, monospace; user-select: all;
+}
+.security .auth-secret { letter-spacing: .04em; }
+.recovery-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 6px 10px; }
+.security .warn { color: var(--attention); }
+.security .action, .alone .methods .action { white-space: normal; height: auto; min-height: 44px; padding: 9px 12px; }
 
 /* Less room: the details lie over the work, then the sections become signs,
    then the panes follow each other. The desktop does the same. */

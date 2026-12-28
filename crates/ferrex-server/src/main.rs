@@ -173,6 +173,10 @@ enum Command {
     /// Copies of the database and the server's own files
     #[command(subcommand)]
     Backup(BackupCommand),
+    /// Recover an account after loss of its authenticator and recovery codes.
+    /// Signs out all devices and records the reset in People → Changes.
+    #[command(name = "reset-2fa")]
+    ResetAuthenticator { username: String },
     /// Ask the running server whether it is well. The exit code says it too
     Health,
 }
@@ -255,6 +259,9 @@ async fn run_command(
         Command::Db(DbCommand::Preflight) => run_db_preflight(serve).await,
         Command::Db(DbCommand::Migrate) => run_db_migrate(serve).await,
         Command::Backup(command) => run_backup_command(serve, command).await,
+        Command::ResetAuthenticator { username } => {
+            reset_authenticator(serve, &username).await
+        }
         Command::Health => ferrex_server::infra::health::ask(serve.port).await,
     }
 }
@@ -297,6 +304,45 @@ async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
     info!("Database migrations applied successfully");
     pg.pool().close().await;
     database.stop().await;
+    Ok(())
+}
+
+async fn reset_authenticator(
+    args: &ServeArgs,
+    username: &str,
+) -> anyhow::Result<()> {
+    use ferrex_core::domain::users::auth::domain::services::create_authentication_service;
+
+    let ConfigBootstrap {
+        config,
+        settings,
+        database,
+        ..
+    } = load_runtime_config(args, Who::Command).await?;
+    let pg =
+        PostgresDatabase::new(database.address(), None, pool_size(&config))
+            .await
+            .context("failed to connect to PostgreSQL")?;
+    let pool = pg.pool().clone();
+    let crypto =
+        ferrex_server::infra::keys::load(&pool, &config.auth, settings.home())
+            .await?;
+    let service = create_authentication_service(pool.clone(), Arc::new(crypto))
+        .with_event_repository(Arc::new(PostgresAuthEventRepository::new(
+            pool.clone(),
+        )));
+    let reset = service
+        .reset_authenticator_from_command_line(username)
+        .await;
+    pool.close().await;
+    database.stop().await;
+    if reset? {
+        println!(
+            "Two-factor authentication reset. All sessions and device trust revoked."
+        );
+    } else {
+        println!("This account has no authenticator. Nothing changed.");
+    }
     Ok(())
 }
 

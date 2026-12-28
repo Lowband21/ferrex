@@ -8,7 +8,7 @@ use axum::{
 use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ferrex_core::{
-    api::types::ApiResponse,
+    api::types::{ApiResponse, device_enrollment::EnrollmentPurpose},
     domain::users::{
         auth::{
             AuthError,
@@ -22,7 +22,7 @@ use ferrex_core::{
                 },
                 services::{
                     AuthEventContext, AuthenticationError, DeviceAccessChange,
-                    DeviceTrustError, PinManagementError, TokenBundle,
+                    DeviceTrustError, PinManagementError, SignIn, TokenBundle,
                 },
                 value_objects::{DeviceFingerprint, PinPolicy},
             },
@@ -53,10 +53,15 @@ use crate::{
 };
 use ferrex_core::domain::users::auth::domain::services::AuthenticationError as CoreAuthError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct DeviceLoginRequest {
+    #[serde(default)]
     pub username: String,
+    #[serde(default)]
     pub password: String,
+    pub two_factor_code: Option<String>,
+    pub oidc_code: Option<String>,
+    pub expected_user_id: Option<Uuid>,
     pub device_info: Option<DeviceInfo>,
     /// Whether to remember this device. When omitted, the persisted server
     /// device trust policy supplies the default.
@@ -68,6 +73,12 @@ pub struct DeviceLoginRequest {
     /// Optional algorithm for device public key (default: ed25519)
     #[serde(default)]
     pub device_key_alg: Option<String>,
+}
+
+impl std::fmt::Debug for DeviceLoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceLoginRequest(..)")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +106,9 @@ pub struct DeviceAuthToken {
         ferrex_core::domain::users::auth::domain::value_objects::SessionScope,
     pub device_registration: Option<DeviceRegistration>,
     pub requires_pin_setup: bool,
+    /// A hint for remembered logins. Enrollment rechecks the account under lock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin_enrollment: Option<EnrollmentPurpose>,
     pub pin_policy: PinPolicyResponse,
     pub device_trust_policy: DeviceTrustPolicyResponse,
 }
@@ -259,10 +273,40 @@ pub async fn device_login(
 
     let facade = state.auth_facade().clone();
 
+    let proof = match request.oidc_code {
+        Some(code)
+            if request.username.is_empty()
+                && request.password.is_empty()
+                && request.two_factor_code.is_none() =>
+        {
+            let grant = state.oidc.redeem(&code)?;
+            if request
+                .expected_user_id
+                .is_some_and(|id| !grant.matches_account(id))
+            {
+                return Err(AppError::unauthorized(
+                    "The provider account did not match",
+                ));
+            }
+            SignIn::OpenId(grant)
+        }
+        Some(_) => {
+            return Err(AppError::bad_request("Choose one sign-in method"));
+        }
+        None if request.expected_user_id.is_some() => {
+            return Err(AppError::bad_request(
+                "Expected account requires a provider code",
+            ));
+        }
+        None => SignIn::Password {
+            username: &request.username,
+            password: &request.password,
+            code: request.two_factor_code.as_deref(),
+        },
+    };
     let (bundle, session) = facade
-        .device_password_login(
-            &request.username,
-            &request.password,
+        .device_sign_in(
+            proof,
             fingerprint,
             device_info.device_name.clone(),
             metadata,
@@ -280,12 +324,22 @@ pub async fn device_login(
         "device login successful"
     );
 
-    let result = bundle_to_device_auth_token(
+    let mut result = bundle_to_device_auth_token(
         bundle,
         Some(device_session_to_device_registration(&session)),
         !session.has_pin(),
         &security_settings,
     );
+
+    // The legacy flags describe the account. A new device may still need
+    // to prove possession of that PIN before it can use playback sign-in.
+    if remember_device && (!session.is_trusted() || !session.has_pin()) {
+        result.pin_enrollment = Some(if session.has_pin() {
+            EnrollmentPurpose::VerifyExisting
+        } else {
+            EnrollmentPurpose::CreateIfAbsent
+        });
+    }
 
     Ok(Json(ApiResponse::success(result)))
 }
@@ -495,7 +549,11 @@ pub async fn check_device_status(
             } else {
                 let remaining =
                     max_attempts.saturating_sub(session.failed_attempts());
-                build_status(true, session.has_pin(), Some(remaining))
+                build_status(
+                    true,
+                    session.is_trusted() && session.has_pin(),
+                    Some(remaining),
+                )
             }
         }
         Ok(_) => build_status(false, false, Some(max_attempts)),
@@ -703,7 +761,9 @@ fn extract_device_info(
 
 fn map_core_auth_error(err: CoreAuthError) -> AppError {
     match err {
-        CoreAuthError::InvalidCredentials | CoreAuthError::InvalidPin => {
+        CoreAuthError::SecondFactorRequired
+        | CoreAuthError::InvalidCredentials
+        | CoreAuthError::InvalidPin => {
             AppError::unauthorized("Invalid authentication".to_string())
         }
         CoreAuthError::TooManyFailedAttempts => {
@@ -834,6 +894,7 @@ pub(super) fn bundle_to_device_auth_token(
         scope: bundle.scope,
         device_registration: registration,
         requires_pin_setup,
+        pin_enrollment: None,
         pin_policy: PinPolicyResponse::from(&security_settings.pin_policy),
         device_trust_policy: DeviceTrustPolicyResponse::from(
             &security_settings.device_trust_policy,
@@ -923,6 +984,10 @@ fn map_device_status(status: DeviceStatus) -> AuthDeviceStatus {
 
 fn map_authentication_error(err: AuthenticationError) -> AppError {
     match err {
+        AuthenticationError::SecondFactorRequired => AppError::new(
+            axum::http::StatusCode::PRECONDITION_REQUIRED,
+            "Enter an authenticator or recovery code",
+        ),
         AuthenticationError::InvalidCredentials
         | AuthenticationError::InvalidPin => {
             AppError::unauthorized(AuthError::InvalidCredentials.to_string())

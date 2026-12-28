@@ -76,6 +76,33 @@ class FerrexApiClientAuthTest {
         }
     }
 
+    @Test fun loginPostsOnlyTheChosenProofAndNeverPrintsIt() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val client = client(server)
+            val binding = AuthRequestBinding(server.url("/").toString().trimEnd('/'), 0L, 0L, null)
+            val local = DevicePasswordLoginRequest("anna", "secret", deviceInfo(), twoFactorCode = "012345")
+            val provider = DevicePasswordLoginRequest(null, null, deviceInfo(), true, "key", "ed25519",
+                oidcCode = "player-code", expectedUserId = "account")
+            for (request in listOf(local, provider)) {
+                server.enqueue(MockResponse().setResponseCode(401))
+                client.deviceLogin(request, binding)
+                val posted = server.takeRequest()
+                assertEquals("/api/v1/auth/device/login", posted.path)
+                val data = Json.parseToJsonElement(posted.body.readUtf8()).jsonObject
+                assertEquals("DeviceLogin(redacted)", request.toString())
+                if (request === local) {
+                    assertEquals("012345", data.getValue("two_factor_code").jsonPrimitive.content)
+                    assertTrue("oidc_code" !in data && "expected_user_id" !in data)
+                } else {
+                    assertEquals("account", data.getValue("expected_user_id").jsonPrimitive.content)
+                    assertEquals("player-code", data.getValue("oidc_code").jsonPrimitive.content)
+                    assertTrue("username" !in data && "password" !in data && "two_factor_code" !in data)
+                }
+            }
+        }
+    }
+
     @Test fun rememberedPasswordLoginSendsExplicitTrustAndPublicProof() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(200).setBody(

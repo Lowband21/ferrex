@@ -143,6 +143,7 @@ Open the [server console](https://docs.ferrexmedia.org/operator/console/) in a b
 | Playback | See why a stream needs conversion in **Activity → Now**. Play the original file or repackage it without re-encoding. |
 | Transcoding | Convert audio alone, adapt video to the connection or use [hardware acceleration and HDR-to-SDR tone mapping](https://docs.ferrexmedia.org/operator/conversion/). |
 | Libraries | [Resolve conflicting matches](https://docs.ferrexmedia.org/operator/libraries/), connect media importers and [announce new titles](https://docs.ferrexmedia.org/operator/connections/). |
+| Sign-in | Protect password sign-ins with [an authenticator app](https://docs.ferrexmedia.org/operator/auth-security/#two-factor-authentication) or connect an [OpenID provider](https://docs.ferrexmedia.org/operator/auth-security/#openid-connect). |
 | Accounts | [Set permissions](https://docs.ferrexmedia.org/operator/auth-security/) for each library and choose who can host or join a watch party. |
 | Recovery | Rebuild accounts, libraries and matches from the [server folder](https://docs.ferrexmedia.org/operator/server-folder/). Keep [backups](https://docs.ferrexmedia.org/operator/backups/) for history, collections and channels. |
 | Deployment | [Run Ferrex](https://docs.ferrexmedia.org/install/) in one container, on a NAS or as a NixOS service. |

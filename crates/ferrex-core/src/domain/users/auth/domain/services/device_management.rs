@@ -316,6 +316,36 @@ impl<'a> DeviceRegistry<'a> {
         Ok(())
     }
 
+    /// Release channel mode once for the whole account, including when
+    /// there is no longer a corresponding remembered device.
+    pub(super) async fn revoke_all(
+        &self,
+        account: Uuid,
+        reason: &str,
+    ) -> Result<(), AuthenticationError> {
+        let mut notices = Vec::new();
+        for device in self.service.session_repo.find_by_user_id(account).await?
+        {
+            if device.is_revoked() {
+                continue;
+            }
+            if let Some(client) = client_id(device.metadata()) {
+                notices.push(AuthDeviceRevocation { account, client });
+            }
+            self.service
+                .revoke_device_inner(device, Some(reason.into()), None)
+                .await?;
+        }
+        self.release(account, None).await?;
+        let mut guard = self.transaction.lock().await;
+        guard
+            .as_mut()
+            .expect("active auth transaction")
+            .notices
+            .extend(notices);
+        Ok(())
+    }
+
     pub(super) async fn revoke(
         &self,
         device: DeviceSession,

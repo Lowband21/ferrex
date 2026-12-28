@@ -95,6 +95,8 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
         panic!("authenticated fixture")
     };
     state.domains.auth.state.auth_flow = AuthenticationFlow::SettingUpPin {
+        purpose: None,
+        loading: false,
         user: user.clone(),
         pin: "1234".into(),
         confirm_pin: "".into(),

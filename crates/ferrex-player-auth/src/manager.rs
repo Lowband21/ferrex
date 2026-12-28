@@ -14,7 +14,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{DateTime, Utc};
 use directories::ProjectDirs;
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use ferrex_core::api::routes::v1;
+use ferrex_core::api::{
+    routes::v1,
+    types::device_enrollment::{EnrollmentChallenge, EnrollmentStatus},
+};
 use ferrex_core::domain::users::auth::device::{
     DeviceInfo, DeviceRegistration,
 };
@@ -39,9 +42,9 @@ use ferrex_player_api::ApiClient;
 use ferrex_player_api::admin::AdminSession;
 
 use ferrex_player_api::auth::{
-    AutoLoginScope, DeviceAuthStatus, DeviceLoginRequest,
-    DeviceTrustPolicyResponse, PinLoginRequest, PinPolicyResponse,
-    PlayerAuthResult, SetPinRequest,
+    AutoLoginScope, DeviceAuthStatus, DeviceLoginRequest, DeviceSignIn,
+    DeviceTrustPolicyResponse, EnrollmentPurpose, PinLoginRequest,
+    PinPolicyResponse, PlayerAuthResult, SetPinRequest,
 };
 
 enum LoginCredentials<'a> {
@@ -184,6 +187,8 @@ struct DeviceAuthResponse {
     device_registration: Option<DeviceRegistration>,
     #[serde(default)]
     requires_pin_setup: bool,
+    #[serde(default)]
+    pin_enrollment: Option<EnrollmentPurpose>,
 }
 
 #[derive(Debug, Serialize)]
@@ -792,20 +797,22 @@ impl AuthManager {
         }
     }
 
+    async fn pin_signing_key(&self) -> AuthResult<SigningKey> {
+        self.load_existing_device_signing_key()
+            .await?
+            .ok_or_else(|| {
+                AuthError::Storage(StorageError::InitFailed(
+                    "Device key unavailable. Sign in again to remember this device.".into(),
+                ))
+            })
+    }
+
     async fn request_signed_pin_challenge(
         &self,
         device_session_id: Uuid,
         user_id: Uuid,
     ) -> AuthResult<(PinChallengeResponse, Vec<u8>, String)> {
-        let signing_key = self
-            .load_existing_device_signing_key()
-            .await?
-            .ok_or_else(|| {
-                AuthError::Storage(StorageError::InitFailed(
-                    "device signing key unavailable; sign in with password to remember this device again"
-                        .to_string(),
-                ))
-            })?;
+        let signing_key = self.pin_signing_key().await?;
         let client_device_id = self.get_or_create_device_id().await?;
         let challenge: PinChallengeResponse = self
             .post_device_json(
@@ -818,29 +825,44 @@ impl AuthManager {
             )
             .await?;
 
-        let nonce =
-            BASE64.decode(challenge.nonce.as_bytes()).map_err(|_| {
-                AuthError::Storage(StorageError::InitFailed(
-                    "invalid nonce".to_string(),
-                ))
-            })?;
+        let (pin_salt, signature) = Self::sign_pin_challenge(
+            &signing_key,
+            user_id,
+            challenge.challenge_id,
+            &challenge.nonce,
+            &challenge.pin_salt,
+        )?;
+        Ok((challenge, pin_salt, signature))
+    }
+
+    fn sign_pin_challenge(
+        signing_key: &SigningKey,
+        user_id: Uuid,
+        challenge_id: Uuid,
+        nonce: &str,
+        pin_salt: &str,
+    ) -> AuthResult<(Vec<u8>, String)> {
+        let nonce = BASE64.decode(nonce.as_bytes()).map_err(|_| {
+            AuthError::Storage(StorageError::InitFailed(
+                "invalid nonce".to_string(),
+            ))
+        })?;
 
         // Build message v1: "Ferrex-PIN-v1" || challenge_id || nonce || user_id
         const CTX: &[u8] = b"Ferrex-PIN-v1";
         let mut msg = Vec::with_capacity(CTX.len() + 16 + nonce.len() + 16);
         msg.extend_from_slice(CTX);
-        msg.extend_from_slice(challenge.challenge_id.as_bytes());
+        msg.extend_from_slice(challenge_id.as_bytes());
         msg.extend_from_slice(&nonce);
         msg.extend_from_slice(user_id.as_bytes());
         let sig: Signature = signing_key.sign(&msg);
         let sig_b64 = BASE64.encode(sig.to_bytes());
 
-        let pin_salt =
-            BASE64.decode(challenge.pin_salt.as_bytes()).map_err(|_| {
-                AuthError::Internal("invalid PIN salt from server".to_string())
-            })?;
+        let pin_salt = BASE64.decode(pin_salt.as_bytes()).map_err(|_| {
+            AuthError::Internal("invalid PIN salt from server".to_string())
+        })?;
 
-        Ok((challenge, pin_salt, sig_b64))
+        Ok((pin_salt, sig_b64))
     }
 
     async fn complete_token_login(
@@ -1476,6 +1498,100 @@ impl AuthManager {
         Ok(())
     }
 
+    /// Only the server can convert this sign-in into a trusted PIN device.
+    /// Neither an account change nor a failure may turn verification into a reset.
+    pub async fn enroll_device_pin(
+        &self,
+        pin: String,
+        purpose: EnrollmentPurpose,
+    ) -> AuthResult<()> {
+        let epoch = self.session_epoch.load(Ordering::SeqCst);
+        let (user_id, session_id, device_id) = self
+            .auth_state
+            .with_state(|state| {
+                let token = state.token()?;
+                Some((
+                    state.user()?.id,
+                    token.session_id?,
+                    token.device_session_id?,
+                ))
+            })
+            .ok_or(AuthError::NotAuthenticated)?;
+        let key = self.pin_signing_key().await?;
+        let local_device = self.get_or_create_device_id().await?;
+        self.check_epoch(epoch)?;
+        let challenge: EnrollmentChallenge = self
+            .post_device_json(
+                v1::auth::device::ENROLLMENT_CHALLENGE,
+                &json!({"device_id":device_id, "purpose":purpose}),
+                true,
+                Some(local_device),
+            )
+            .await?;
+        let belongs_to_login = |status: &EnrollmentStatus| {
+            status.user_id == user_id
+                && status.session_id == session_id
+                && status.device_id == device_id
+                && status.server_id == challenge.status.server_id
+                && status.operation.as_ref().is_some_and(|op| {
+                    op.challenge_id == challenge.challenge_id
+                        && op.purpose == purpose
+                })
+        };
+        if !belongs_to_login(&challenge.status)
+            || challenge.status.account_has_pin
+                != (purpose == EnrollmentPurpose::VerifyExisting)
+            || challenge
+                .status
+                .operation
+                .as_ref()
+                .is_none_or(|op| op.state != "pending")
+        {
+            return Err(AuthError::NotAuthenticated);
+        }
+        if challenge.status.locked_until.is_some() {
+            return Err(AuthError::AccountLocked);
+        }
+        let (salt, device_signature) = Self::sign_pin_challenge(
+            &key,
+            user_id,
+            challenge.challenge_id,
+            &challenge.nonce,
+            &challenge.pin_salt,
+        )?;
+        let request = SetPinRequest {
+            device_id,
+            client_proof: Self::derive_client_pin_proof(&pin, &salt)?,
+            challenge_id: challenge.challenge_id,
+            device_signature,
+        };
+        self.check_epoch(epoch)?;
+        let status: EnrollmentStatus = self
+            .post_device_json(
+                v1::auth::device::ENROLLMENT,
+                &request,
+                true,
+                Some(local_device),
+            )
+            .await?;
+        let _commit = self.session_commit.lock().await;
+        self.check_epoch(epoch)?;
+        if !belongs_to_login(&status) {
+            return Err(AuthError::NotAuthenticated);
+        }
+        match status.operation.as_ref().map(|op| op.state.as_str()) {
+            Some("succeeded") if status.trusted && status.account_has_pin => {
+                self.cache_configured_pin(user_id).await;
+                Ok(())
+            }
+            Some("pin_invalid") => Err(AuthError::IncorrectPin),
+            Some("locked") => Err(AuthError::AccountLocked),
+            _ => Err(AuthError::Internal(
+                "PIN enrollment did not finish. Sign in again.".into(),
+            )),
+        }
+    }
+
     /// Set PIN for current remembered device session.
     pub async fn set_device_pin(&self, pin: String) -> AuthResult<()> {
         let user = self
@@ -1506,16 +1622,7 @@ impl AuthManager {
         )
         .await?;
 
-        self.cache_device_status(
-            user.id,
-            &DeviceAuthStatus {
-                device_registered: true,
-                has_pin: true,
-                remaining_attempts: None,
-                ..DeviceAuthStatus::default()
-            },
-        )
-        .await;
+        self.cache_configured_pin(user.id).await;
 
         Ok(())
     }
@@ -1568,16 +1675,7 @@ impl AuthManager {
         )
         .await?;
 
-        self.cache_device_status(
-            user.id,
-            &DeviceAuthStatus {
-                device_registered: true,
-                has_pin: true,
-                remaining_attempts: None,
-                ..DeviceAuthStatus::default()
-            },
-        )
-        .await;
+        self.cache_configured_pin(user.id).await;
 
         Ok(())
     }
@@ -1648,8 +1746,11 @@ impl AuthManager {
         remember_device: bool,
     ) -> AuthResult<PlayerAuthResult> {
         self.authenticate_device_named(
-            username,
-            password,
+            DeviceSignIn::Password {
+                username,
+                password,
+                two_factor_code: None,
+            },
             remember_device,
             None,
         )
@@ -1657,8 +1758,7 @@ impl AuthManager {
     }
     pub async fn authenticate_device_named(
         &self,
-        username: String,
-        password: String,
+        sign_in: DeviceSignIn,
         remember_device: bool,
         name: Option<String>,
     ) -> AuthResult<PlayerAuthResult> {
@@ -1690,8 +1790,7 @@ impl AuthManager {
 
         drop(setup);
         let request = DeviceLoginRequest {
-            username,
-            password,
+            sign_in,
             device_info: Some(device_info),
             remember_device,
             device_public_key,
@@ -1707,11 +1806,15 @@ impl AuthManager {
             )
             .await?;
 
-        let device_has_pin = response
-            .device_registration
-            .as_ref()
-            .map(|registration| registration.pin_configured)
-            .unwrap_or(!response.requires_pin_setup);
+        // An account can already have a PIN while this device still
+        // needs to verify it. Don't advertise playback until it succeeds.
+        let device_has_pin = remember_device
+            && response.pin_enrollment.is_none()
+            && response
+                .device_registration
+                .as_ref()
+                .map(|registration| registration.pin_configured)
+                .unwrap_or(!response.requires_pin_setup);
         let trust_expires_at = if remember_device {
             response
                 .device_registration
@@ -1754,6 +1857,7 @@ impl AuthManager {
             user,
             permissions,
             device_has_pin,
+            pin_enrollment: response.pin_enrollment,
         })
     }
 
@@ -1817,6 +1921,7 @@ impl AuthManager {
             user,
             permissions,
             device_has_pin: true,
+            pin_enrollment: None,
         })
     }
 
@@ -1952,6 +2057,18 @@ impl AuthManager {
             });
         }
         None
+    }
+
+    async fn cache_configured_pin(&self, user_id: Uuid) {
+        self.cache_device_status(
+            user_id,
+            &DeviceAuthStatus {
+                device_registered: true,
+                has_pin: true,
+                ..DeviceAuthStatus::default()
+            },
+        )
+        .await;
     }
 
     /// Cache device status by updating user summary
@@ -2533,6 +2650,8 @@ mod tests {
         challenge_nonce: Vec<u8>,
         pin_salt: Vec<u8>,
         login_pin_configured: bool,
+        requires_code: bool,
+        pin_enrollment: Option<EnrollmentPurpose>,
     }
 
     fn test_user(user_id: Uuid) -> User {
@@ -2667,8 +2786,33 @@ mod tests {
                 "revoked_by": null,
                 "revoked_at": null
             },
-            "requires_pin_setup": !mock.login_pin_configured
+            "requires_pin_setup": !mock.login_pin_configured,
+            "pin_enrollment": mock.pin_enrollment
         })
+    }
+
+    fn enrollment_status(
+        mock: &DeviceAuthMock,
+        trusted: bool,
+    ) -> EnrollmentStatus {
+        EnrollmentStatus {
+            server_id: Uuid::from_u128(7),
+            user_id: mock.user.id,
+            session_id: mock.session_id,
+            device_id: mock.device_session_id,
+            account_has_pin: mock.login_pin_configured || trusted,
+            trusted,
+            remaining_attempts: 3,
+            locked_until: None,
+            pin_policy: Default::default(),
+            device_trust_policy: Default::default(),
+            operation: Some(ferrex_core::api::types::device_enrollment::EnrollmentOperation {
+                challenge_id: mock.challenge_id,
+                purpose: mock.pin_enrollment.expect("expected PIN enrollment"),
+                state: if trusted { "succeeded" } else { "pending" }.into(),
+                expires_at: Utc::now() + chrono::Duration::minutes(2),
+            }),
+        }
     }
 
     async fn spawn_device_auth_mock(
@@ -2697,12 +2841,38 @@ mod tests {
                     .next()
                     .unwrap_or(request.path.as_str())
                     .to_string();
+                let challenge = mock.requires_code
+                    && path_without_query == v1::auth::device::LOGIN
+                    && request.body.get("two_factor_code").is_none();
                 captured_for_task.lock().await.push(request);
+                if challenge {
+                    write_json_response(
+                        &mut socket,
+                        "428 Precondition Required",
+                        json!({"status": "error", "error": "Enter a code"}),
+                    )
+                    .await;
+                    continue;
+                }
 
                 let body = match path_without_query.as_str() {
                     v1::auth::device::LOGIN => serde_json::json!({
                         "status": "success",
                         "data": device_auth_token_json(&mock)
+                    }),
+                    v1::auth::device::ENROLLMENT_CHALLENGE => json!({
+                        "status": "success",
+                        "data": {
+                            "challenge_id": mock.challenge_id,
+                            "nonce": BASE64.encode(&mock.challenge_nonce),
+                            "pin_salt": BASE64.encode(&mock.pin_salt),
+                            "expires_at": Utc::now() + chrono::Duration::minutes(2),
+                            "status": enrollment_status(&mock, false),
+                        }
+                    }),
+                    v1::auth::device::ENROLLMENT => json!({
+                        "status": "success",
+                        "data": enrollment_status(&mock, true),
                     }),
                     v1::auth::device::PIN_CHALLENGE => serde_json::json!({
                         "status": "success",
@@ -2824,6 +2994,8 @@ mod tests {
             challenge_nonce: vec![1, 2, 3, 4],
             pin_salt: vec![5; 16],
             login_pin_configured: true,
+            requires_code: false,
+            pin_enrollment: None,
         };
         let (base_url, captured, handle) =
             spawn_device_auth_mock(mock, 3).await;
@@ -2897,6 +3069,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_factor_challenge_saves_no_login_until_the_code_is_accepted() {
+        use crate::{adapter::AuthManagerAdapter, service::AuthService};
+        let user_id = Uuid::now_v7();
+        let mock = DeviceAuthMock {
+            user: test_user(user_id),
+            permissions: test_permissions(user_id),
+            session_id: Uuid::now_v7(),
+            device_session_id: Uuid::now_v7(),
+            challenge_id: Uuid::now_v7(),
+            challenge_nonce: vec![1, 2, 3, 4],
+            pin_salt: vec![5; 16],
+            login_pin_configured: false,
+            requires_code: true,
+            pin_enrollment: Some(EnrollmentPurpose::CreateIfAbsent),
+        };
+        let (base_url, captured, handle) =
+            spawn_device_auth_mock(mock, 6).await;
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join(AUTH_CACHE_FILE);
+        let manager = Arc::new(manager_with_temp_storage(
+            base_url,
+            AuthStorage::with_cache_path(path.clone()),
+            Uuid::now_v7(),
+        ));
+        let adapter = AuthManagerAdapter::new(manager.clone());
+        let login = |code| {
+            adapter.authenticate_device_named(
+                DeviceSignIn::Password {
+                    username: "alice".into(),
+                    password: "password".into(),
+                    two_factor_code: code,
+                },
+                true,
+                "Test desktop".into(),
+            )
+        };
+        assert!(login(None).await.unwrap().is_none());
+        assert!(!path.exists());
+        assert!(manager.get_current_user().await.is_none());
+        assert!(
+            manager
+                .stored_device_session_id_for_user(user_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let signed_in = login(Some("023456".into())).await.unwrap().unwrap();
+        assert_eq!(signed_in.user.id, user_id);
+        assert_eq!(
+            signed_in.pin_enrollment,
+            Some(EnrollmentPurpose::CreateIfAbsent)
+        );
+        adapter
+            .enroll_device_pin("2851".into(), signed_in.pin_enrollment.unwrap())
+            .await
+            .unwrap();
+        handle.await.unwrap();
+        let requests = captured.lock().await;
+        assert!(requests[0].body.get("two_factor_code").is_none());
+        assert_eq!(requests[1].body["two_factor_code"], "023456");
+        assert_eq!(
+            requests[1].body["device_public_key"],
+            requests[0].body["device_public_key"]
+        );
+        assert_eq!(requests[4].body["purpose"], "create_if_absent");
+        assert_eq!(requests[5].path, v1::auth::device::ENROLLMENT);
+    }
+
+    #[tokio::test]
+    async fn provider_login_binds_existing_pin_without_replacing_it() {
+        let user_id = Uuid::now_v7();
+        let device_session_id = Uuid::now_v7();
+        let challenge_id = Uuid::now_v7();
+        let mock = DeviceAuthMock {
+            user: test_user(user_id),
+            permissions: test_permissions(user_id),
+            session_id: Uuid::now_v7(),
+            device_session_id,
+            challenge_id,
+            challenge_nonce: vec![1, 2, 3, 4],
+            pin_salt: vec![5; 16],
+            login_pin_configured: true,
+            requires_code: false,
+            pin_enrollment: Some(EnrollmentPurpose::VerifyExisting),
+        };
+        let (base_url, captured, handle) =
+            spawn_device_auth_mock(mock, 5).await;
+        let tmp = TempDir::new().unwrap();
+        let manager = manager_with_temp_storage(
+            base_url,
+            AuthStorage::with_cache_path(tmp.path().join(AUTH_CACHE_FILE)),
+            Uuid::now_v7(),
+        );
+        let result = manager
+            .authenticate_device_named(
+                DeviceSignIn::Provider {
+                    oidc_code: "player-code".into(),
+                },
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!result.device_has_pin);
+        assert_eq!(
+            result.pin_enrollment,
+            Some(EnrollmentPurpose::VerifyExisting)
+        );
+        manager
+            .enroll_device_pin("2851".into(), result.pin_enrollment.unwrap())
+            .await
+            .unwrap();
+        handle.await.unwrap();
+        let requests = captured.lock().await;
+        assert_eq!(requests[0].body["oidc_code"], "player-code");
+        assert!(requests[0].body.get("password").is_none());
+        let challenge = &requests[3];
+        let enroll = &requests[4];
+        assert_eq!(challenge.path, v1::auth::device::ENROLLMENT_CHALLENGE);
+        assert_eq!(challenge.body["purpose"], "verify_existing");
+        assert_eq!(enroll.path, v1::auth::device::ENROLLMENT);
+        for request in [challenge, enroll] {
+            assert_eq!(request.headers["authorization"], "Bearer access-token");
+            assert_eq!(
+                request.body["device_id"],
+                device_session_id.to_string()
+            );
+        }
+        assert_eq!(enroll.body["challenge_id"], challenge_id.to_string());
+        assert!(enroll.body["device_signature"].is_string());
+        assert!(enroll.body.get("pin").is_none());
+        assert_eq!(
+            enroll.body["client_proof"],
+            AuthManager::derive_client_pin_proof("2851", &[5; 16]).unwrap()
+        );
+        assert!(
+            manager
+                .check_cached_device_status(user_id)
+                .await
+                .unwrap()
+                .has_pin
+        );
+    }
+
+    #[tokio::test]
     async fn remember_false_does_not_persist_auto_login_or_public_key() {
         let user_id = Uuid::now_v7();
         let client_device_id = Uuid::now_v7();
@@ -2908,7 +3226,9 @@ mod tests {
             challenge_id: Uuid::now_v7(),
             challenge_nonce: vec![1, 2, 3, 4],
             pin_salt: vec![5; 16],
-            login_pin_configured: false,
+            login_pin_configured: true,
+            requires_code: false,
+            pin_enrollment: None,
         };
         let (base_url, captured, handle) =
             spawn_device_auth_mock(mock, 3).await;
@@ -2918,7 +3238,7 @@ mod tests {
         let manager =
             manager_with_temp_storage(base_url, storage, client_device_id);
 
-        manager
+        let result = manager
             .authenticate_device(
                 "alice".to_string(),
                 "password".to_string(),
@@ -2926,6 +3246,7 @@ mod tests {
             )
             .await
             .expect("unremembered device login succeeds");
+        assert!(!result.device_has_pin);
         handle.await.expect("mock server completes");
 
         assert!(
@@ -2965,6 +3286,8 @@ mod tests {
             challenge_nonce: vec![9, 8, 7, 6],
             pin_salt: vec![0xAB; 16],
             login_pin_configured: true,
+            requires_code: false,
+            pin_enrollment: None,
         };
         let (base_url, captured, handle) =
             spawn_device_auth_mock(mock, 4).await;

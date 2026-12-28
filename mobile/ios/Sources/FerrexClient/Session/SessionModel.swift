@@ -199,6 +199,7 @@ public final class SessionModel {
 
     /// Sign-in asks for a device name (only when the runtime offers the seam).
     public var offersDeviceName: Bool { runtime.deviceSignIn != nil }
+    public var playerSignInURL: URL? { runtime.deviceSignIn?.playerSignInURL }
 
     /// The connection screen's line, as Android's `serverPickerCopy`: why no
     /// server is chosen, or what Change server does, in the lifecycle's copy.
@@ -355,10 +356,11 @@ public final class SessionModel {
 
     /// Device-bound password sign-in as `usernameDraft`. The caller clears its
     /// password field before awaiting this; the model never stores it.
-    public func signIn(password: String) async {
+    public func signIn(password: String, code: NativeSignInCode? = nil) async {
         guard !Task.isCancelled, activity == .idle, case .signIn(let server) = route else { return }
         let username = usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !username.isEmpty, !password.isEmpty else {
+        let playerCode = code?.playerCode
+        guard playerCode.map({ !$0.isEmpty && playerSignInURL != nil }) ?? (!username.isEmpty && !password.isEmpty) else {
             signInProblem = .missingCredentials
             return
         }
@@ -373,8 +375,9 @@ public final class SessionModel {
                     return
                 }
                 deviceNameDraft = label
-                try await device.login(username: username, password: password, deviceName: label)
+                try await device.login(username: username, password: password, deviceName: label, code: code)
             } else {
+                guard code == nil else { throw SessionSignInProblem.notCurrent }
                 try await runtime.login(username: username, password: password)
             }
         } catch {

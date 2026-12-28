@@ -7,10 +7,13 @@ use crate::{
     infra::services::auth::AuthService, state::State,
 };
 use ferrex_core::player_prelude as core;
-use ferrex_player_api::auth::DeviceAuthStatus;
+use ferrex_player_api::auth::{
+    DeviceAuthStatus, DeviceSignIn, EnrollmentPurpose,
+};
 use ferrex_player_auth::pin_policy::{
     PIN_MAX_LENGTH, PIN_MIN_LENGTH, PinPolicyRules, validate_pin_with_policy,
 };
+use ferrex_player_auth::types::CodeKind;
 use iced::Task;
 
 /// Handle loading users for user selection screen
@@ -561,7 +564,17 @@ pub fn handle_auth_flow_update_credential(
     });
 
     match &mut state.domains.auth.state.auth_flow {
+        AuthenticationFlow::SignInCode {
+            input: current,
+            error,
+            loading: false,
+            ..
+        } => {
+            *current = SecureCredential::new(input);
+            *error = None;
+        }
         AuthenticationFlow::EnteringCredentials {
+            loading: false,
             input: current_input,
             input_type,
             error,
@@ -590,7 +603,10 @@ pub fn handle_auth_flow_update_credential(
 
         // Allow PreAuthLogin password input to update via the same message
         AuthenticationFlow::PreAuthLogin {
-            password, error, ..
+            password,
+            error,
+            loading: false,
+            ..
         } => {
             *password = SecureCredential::new(input);
             *error = None;
@@ -608,6 +624,47 @@ pub fn handle_auth_flow_submit_credential(
     use crate::domains::auth::types::{AuthenticationFlow, CredentialType};
 
     let flow = state.domains.auth.state.auth_flow.clone();
+
+    if let AuthenticationFlow::SignInCode {
+        kind,
+        input,
+        remember_device,
+        loading,
+        ..
+    } = flow
+    {
+        if loading {
+            return Task::none();
+        }
+        let input = input.as_str().trim();
+        if input.is_empty() {
+            return Task::none();
+        }
+        let sign_in = match kind {
+            CodeKind::Authenticator { username, password } => {
+                DeviceSignIn::Password {
+                    username,
+                    password: password.as_str().to_owned(),
+                    two_factor_code: Some(input.to_owned()),
+                }
+            }
+            CodeKind::Provider { .. } => DeviceSignIn::Provider {
+                oidc_code: input.to_owned(),
+            },
+        };
+        if let AuthenticationFlow::SignInCode { loading, error, .. } =
+            &mut state.domains.auth.state.auth_flow
+        {
+            *loading = true;
+            *error = None;
+        }
+        return submit_sign_in(
+            state.domains.auth.state.auth_service.clone(),
+            sign_in,
+            remember_device,
+            state.remote.proposed_name().to_owned(),
+        );
+    }
 
     // Enter, the max-length PIN auto-submit and Retry still reach here while
     // a sign-in is in flight; a second login would retire the first one.
@@ -650,18 +707,15 @@ pub fn handle_auth_flow_submit_credential(
 
         match input_type {
             CredentialType::Password => {
-                return Task::perform(
-                    async move {
-                        svc.authenticate_device_named(
-                            user.username,
-                            input_clone.as_str().to_string(),
-                            remember_device,
-                            device_name,
-                        )
-                        .await
-                        .map_err(|e| e.to_string())
+                return submit_sign_in(
+                    svc,
+                    DeviceSignIn::Password {
+                        username: user.username,
+                        password: input_clone.as_str().to_owned(),
+                        two_factor_code: None,
                     },
-                    AuthMessage::AuthResult,
+                    remember_device,
+                    device_name,
                 );
             }
             CredentialType::Pin { .. } => {
@@ -689,7 +743,10 @@ pub fn handle_pre_auth_update_username(
 ) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
     if let AuthenticationFlow::PreAuthLogin {
-        username: u, error, ..
+        username: u,
+        error,
+        loading: false,
+        ..
     } = &mut state.domains.auth.state.auth_flow
     {
         *u = username;
@@ -762,20 +819,101 @@ pub fn handle_pre_auth_submit(state: &mut State) -> Task<AuthMessage> {
         let device_name = state.remote.proposed_name().to_owned();
         *loading = true;
 
-        return Task::perform(
-            async move {
-                svc.authenticate_device_named(
-                    username,
-                    password,
-                    remember,
-                    device_name,
-                )
-                .await
-                .map_err(|e| e.to_string())
+        return submit_sign_in(
+            svc,
+            DeviceSignIn::Password {
+                username,
+                password,
+                two_factor_code: None,
             },
-            AuthMessage::AuthResult,
+            remember,
+            device_name,
         );
     }
+    Task::none()
+}
+
+fn submit_sign_in(
+    svc: Arc<dyn AuthService>,
+    sign_in: DeviceSignIn,
+    remember: bool,
+    name: String,
+) -> Task<AuthMessage> {
+    Task::perform(
+        async move { svc.authenticate_device_named(sign_in, remember, name).await },
+        |reply| match reply {
+            Ok(Some(result)) => AuthMessage::AuthResult(Ok(result)),
+            Ok(None) => AuthMessage::RequireFactor,
+            Err(error) => AuthMessage::AuthResult(Err(error.to_string())),
+        },
+    )
+}
+
+/// A 428 challenges the submitted password. Never carry it over from
+/// another screen or let typing replace it during the first request.
+pub fn handle_sign_in_code(
+    state: &mut State,
+    provider: bool,
+) -> Task<AuthMessage> {
+    use ferrex_player_auth::types::CredentialType;
+    let auth = &mut state.domains.auth.state;
+    let (kind, remember_device) = if provider {
+        let Some(url) =
+            state.connection.player_sign_in_url().map(str::to_owned)
+        else {
+            return Task::none();
+        };
+        let remember = match &auth.auth_flow {
+            AuthenticationFlow::PreAuthLogin {
+                remember_device,
+                loading: false,
+                ..
+            } => *remember_device,
+            AuthenticationFlow::SelectingUser { .. } => auth.auto_login_enabled,
+            _ => return Task::none(),
+        };
+        (CodeKind::Provider { url }, remember)
+    } else {
+        let (username, password, remember) = match &auth.auth_flow {
+            AuthenticationFlow::PreAuthLogin {
+                username,
+                password,
+                remember_device,
+                loading: true,
+                ..
+            } => (username, password, remember_device),
+            AuthenticationFlow::EnteringCredentials {
+                user,
+                input_type: CredentialType::Password,
+                input,
+                remember_device,
+                loading: true,
+                ..
+            } => (&user.username, input, remember_device),
+            AuthenticationFlow::SignInCode { .. } => {
+                return handle_auth_flow_auth_result(
+                    state,
+                    Err("The server did not accept this code.".into()),
+                );
+            }
+            _ => return Task::none(),
+        };
+        (
+            CodeKind::Authenticator {
+                username: username.clone(),
+                password: password.clone(),
+            },
+            *remember,
+        )
+    };
+    auth.auth_flow = AuthenticationFlow::SignInCode {
+        kind,
+        input: SecureCredential::new(String::new()),
+        show_password: false,
+        remember_device,
+        error: None,
+        loading: false,
+    };
     Task::none()
 }
 
@@ -797,6 +935,9 @@ pub fn handle_auth_flow_auth_result(
                 AuthenticationFlow::PreAuthLogin {
                     remember_device: true,
                     ..
+                } | AuthenticationFlow::SignInCode {
+                    remember_device: true,
+                    ..
                 } | AuthenticationFlow::EnteringCredentials {
                     input_type: CredentialType::Password,
                     remember_device: true,
@@ -811,6 +952,9 @@ pub fn handle_auth_flow_auth_result(
             if let AuthenticationFlow::EnteringCredentials {
                 remember_device,
                 ..
+            }
+            | AuthenticationFlow::SignInCode {
+                remember_device, ..
             }
             | AuthenticationFlow::PreAuthLogin {
                 remember_device, ..
@@ -837,7 +981,10 @@ pub fn handle_auth_flow_auth_result(
                     remember_device: true,
                     ..
                 } => !auth_result.device_has_pin,
-                AuthenticationFlow::PreAuthLogin {
+                AuthenticationFlow::SignInCode {
+                    remember_device, ..
+                }
+                | AuthenticationFlow::PreAuthLogin {
                     remember_device, ..
                 } => *remember_device && !auth_result.device_has_pin,
                 _ => false,
@@ -847,6 +994,8 @@ pub fn handle_auth_flow_auth_result(
                 state.domains.auth.state.auth_flow =
                     AuthenticationFlow::SettingUpPin {
                         user: auth_result.user.clone(),
+                        purpose: auth_result.pin_enrollment,
+                        loading: false,
                         pin: SecureCredential::new(String::new()),
                         confirm_pin: SecureCredential::new(String::new()),
                         error: None,
@@ -873,6 +1022,21 @@ pub fn handle_auth_flow_auth_result(
             let auth = &mut state.domains.auth.state;
             let tries = auth.device_trust_policy.pin_max_attempts;
             match &mut auth.auth_flow {
+                AuthenticationFlow::SignInCode {
+                    kind,
+                    input,
+                    error: view_error,
+                    loading,
+                    ..
+                } => {
+                    *input = SecureCredential::new(String::new());
+                    *view_error = Some(match (refusal, kind) {
+                        (Refusal::Locked, _) => TOO_MANY.into(),
+                        (_, CodeKind::Provider {..}) => "Could not sign in. Get a new code from the browser and try again.".into(),
+                        _ => "Could not verify this code. Try a new authenticator or recovery code.".into(),
+                    });
+                    *loading = false;
+                }
                 AuthenticationFlow::EnteringCredentials {
                     input_type,
                     input,
@@ -926,31 +1090,48 @@ pub fn handle_auth_flow_submit_pin(state: &mut State) -> Task<AuthMessage> {
     let policy = (&state.domains.auth.state.pin_policy).into();
 
     if let AuthenticationFlow::SettingUpPin {
+        purpose,
+        loading,
         pin,
         confirm_pin,
         error,
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
-        if pin != confirm_pin {
-            *error = Some("The two PINs are not the same.".to_string());
+        if *loading {
             return Task::none();
         }
-
-        if let Err(message) = validate_pin_with_policy(pin.as_str(), policy) {
-            *error = Some(message);
-            return Task::none();
+        let purpose = *purpose;
+        if purpose == Some(EnrollmentPurpose::VerifyExisting) {
+            if pin.len() < PIN_MIN_LENGTH {
+                *error = Some("Enter your existing PIN.".into());
+                return Task::none();
+            }
+        } else {
+            if pin != confirm_pin {
+                *error = Some("The two PINs are not the same.".to_string());
+                return Task::none();
+            }
+            if let Err(message) = validate_pin_with_policy(pin.as_str(), policy)
+            {
+                *error = Some(message);
+                return Task::none();
+            }
         }
-
-        let auth_service = &state.domains.auth.state.auth_service;
-        let svc = std::sync::Arc::clone(auth_service);
+        *loading = true;
+        *error = None;
+        let svc = Arc::clone(&state.domains.auth.state.auth_service);
         let pin_value = pin.as_str().to_string();
 
         return Task::perform(
             async move {
-                svc.set_device_pin(pin_value)
-                    .await
-                    .map_err(|e| e.to_string())
+                match purpose {
+                    Some(purpose) => {
+                        svc.enroll_device_pin(pin_value, purpose).await
+                    }
+                    None => svc.set_device_pin(pin_value).await,
+                }
+                .map_err(|e| e.to_string())
             },
             AuthMessage::PinSet,
         );
@@ -1003,10 +1184,27 @@ pub fn handle_auth_flow_pin_set(
         }
         Err(error) => {
             if let AuthenticationFlow::SettingUpPin {
-                error: view_error, ..
+                error: view_error,
+                loading,
+                pin,
+                confirm_pin,
+                purpose,
+                ..
             } = &mut state.domains.auth.state.auth_flow
             {
-                *view_error = Some(error);
+                *loading = false;
+                if purpose.is_some() {
+                    *pin = SecureCredential::new(String::new());
+                    *confirm_pin = SecureCredential::new(String::new());
+                    *view_error = Some(match Refusal::of(&error) {
+                        Refusal::Locked => LOCKED_PIN,
+                        Refusal::Wrong => "Wrong PIN.",
+                        _ if error.contains("Incorrect PIN") => "Wrong PIN.",
+                        _ => "Could not remember this PIN. Try again or sign in again.",
+                    }.into());
+                } else {
+                    *view_error = Some(error);
+                }
             }
         }
     }
@@ -1019,7 +1217,8 @@ pub fn handle_auth_flow_toggle_password_visibility(
 ) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
 
-    if let AuthenticationFlow::EnteringCredentials { show_password, .. } =
+    if let AuthenticationFlow::EnteringCredentials { show_password, .. }
+    | AuthenticationFlow::SignInCode { show_password, .. } =
         &mut state.domains.auth.state.auth_flow
     {
         *show_password = !*show_password;
@@ -1035,6 +1234,11 @@ pub fn handle_auth_flow_toggle_remember_device(
 
     if let AuthenticationFlow::EnteringCredentials {
         remember_device, ..
+    }
+    | AuthenticationFlow::SignInCode {
+        remember_device,
+        loading: false,
+        ..
     } = &mut state.domains.auth.state.auth_flow
     {
         *remember_device = !*remember_device;
@@ -1094,6 +1298,8 @@ pub fn handle_auth_flow_setup_pin(state: &mut State) -> Task<AuthMessage> {
 
     if let Some(user) = user {
         state.domains.auth.state.auth_flow = AuthenticationFlow::SettingUpPin {
+            purpose: None,
+            loading: false,
             user,
             pin: SecureCredential::new(String::new()),
             confirm_pin: SecureCredential::new(String::new()),
@@ -1113,6 +1319,7 @@ pub fn handle_auth_flow_update_pin(
 
     match &mut state.domains.auth.state.auth_flow {
         AuthenticationFlow::SettingUpPin {
+            loading: false,
             pin,
             confirm_pin,
             error,
@@ -1151,7 +1358,10 @@ pub fn handle_auth_flow_update_confirm_pin(
 
     match &mut state.domains.auth.state.auth_flow {
         AuthenticationFlow::SettingUpPin {
-            confirm_pin, error, ..
+            loading: false,
+            confirm_pin,
+            error,
+            ..
         } => {
             *confirm_pin = SecureCredential::new(raw_value);
             *error = None;
@@ -1304,7 +1514,8 @@ pub fn handle_auth_flow_retry(state: &mut State) -> Task<AuthMessage> {
                 },
             )
         }
-        AuthenticationFlow::EnteringCredentials { .. } => {
+        AuthenticationFlow::EnteringCredentials { .. }
+        | AuthenticationFlow::SignInCode { .. } => {
             handle_auth_flow_submit_credential(state)
         }
         AuthenticationFlow::PreAuthLogin { .. } => {
@@ -1320,10 +1531,11 @@ pub fn handle_auth_flow_back(state: &mut State) -> Task<AuthMessage> {
 
     match state.domains.auth.state.auth_flow.clone() {
         AuthenticationFlow::EnteringCredentials { .. }
+        | AuthenticationFlow::SignInCode { loading: false, .. }
         | AuthenticationFlow::CheckingDevice { .. } => {
             handle_back_to_user_selection(state)
         }
-        AuthenticationFlow::SettingUpPin { .. } => {
+        AuthenticationFlow::SettingUpPin { loading: false, .. } => {
             handle_auth_flow_pin_set(state, Ok(()))
         }
         _ => Task::none(),
@@ -1339,6 +1551,115 @@ mod remembered_transition_tests {
         testing::TestApiService,
     };
     use futures::StreamExt;
+
+    #[tokio::test]
+    async fn player_sign_in_only_offers_the_configured_browser_page() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+            username: "viewer".into(),
+            password: "original".into(),
+            show_password: true,
+            remember_device: true,
+            error: None,
+            loading: false,
+        };
+        for address in [
+            "http://id.example/api/v1/auth/oidc/player",
+            "https://other@id.example/api/v1/auth/oidc/player",
+            "https://id.example/api/v1/auth/oidc/player?code=1",
+            "https://id.example/api/v1/auth/oidc/player#here",
+            "https://id.example/api/v1/auth/oidc/login",
+            "file:///api/v1/auth/oidc/player",
+        ] {
+            state.connection.setup =
+                Some(Box::new(ferrex_player_api::SetupStatus {
+                    oidc_player_url: Some(address.into()),
+                    ..Default::default()
+                }));
+            drop(handle_sign_in_code(&mut state, true));
+            assert!(matches!(
+                state.domains.auth.state.auth_flow,
+                AuthenticationFlow::PreAuthLogin { .. }
+            ));
+        }
+        let address = "https://home.example/api/v1/auth/oidc/player";
+        state.connection.setup =
+            Some(Box::new(ferrex_player_api::SetupStatus {
+                oidc_player_url: Some(address.into()),
+                ..Default::default()
+            }));
+        drop(handle_sign_in_code(&mut state, true));
+        let AuthenticationFlow::SignInCode {
+            kind: CodeKind::Provider { url },
+            input,
+            remember_device,
+            ..
+        } = &state.domains.auth.state.auth_flow
+        else {
+            panic!("expected a player code form");
+        };
+        assert_eq!(url, address);
+        assert!(*remember_device && input.is_empty());
+        drop(crate::domains::auth::update::update_auth(
+            &mut state,
+            AuthMessage::ProviderBrowserFailed(address.into()),
+        ));
+        assert!(
+            matches!(&state.domains.auth.state.auth_flow, AuthenticationFlow::SignInCode { error: Some(problem), .. } if problem.contains("Copy the address"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_factor_challenge_only_applies_to_the_submitted_password() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+            username: "viewer".into(),
+            password: "original".into(),
+            show_password: true,
+            remember_device: true,
+            error: None,
+            loading: true,
+        };
+        drop(handle_auth_flow_update_credential(
+            &mut state,
+            "replacement".into(),
+        ));
+        drop(handle_sign_in_code(&mut state, false));
+        drop(handle_auth_flow_update_credential(
+            &mut state,
+            "012345".into(),
+        ));
+        let login = &state.domains.auth.state.auth_flow;
+        let AuthenticationFlow::SignInCode {
+            kind: CodeKind::Authenticator { username, password },
+            input,
+            show_password,
+            remember_device,
+            ..
+        } = login
+        else {
+            panic!("expected challenge")
+        };
+        assert_eq!(username, "viewer");
+        assert_eq!(password.as_str(), "original");
+        assert_eq!(input.as_str(), "012345");
+        assert!(!show_password && *remember_device);
+        let debug = format!("{login:?}");
+        assert!(!debug.contains("original") && !debug.contains("012345"));
+        drop(handle_auth_flow_auth_result(
+            &mut state,
+            Err("Invalid credentials".into()),
+        ));
+        assert!(
+            matches!(&state.domains.auth.state.auth_flow, AuthenticationFlow::SignInCode {input, ..} if input.is_empty())
+        );
+        state.domains.auth.state.auth_flow = AuthenticationFlow::LoadingUsers;
+        drop(handle_sign_in_code(&mut state, false));
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::LoadingUsers
+        ));
+    }
 
     // Run in a dedicated process with all XDG directories below /tmp: State
     // constructs real local services even though this test performs no HTTP.
@@ -1376,6 +1697,7 @@ mod remembered_transition_tests {
                 user,
                 permissions,
                 device_has_pin: false,
+                pin_enrollment: Some(EnrollmentPurpose::VerifyExisting),
             }),
         );
         assert!(iced_runtime::task::into_stream(task).is_none());
@@ -1385,12 +1707,38 @@ mod remembered_transition_tests {
         );
         assert!(matches!(
             state.domains.auth.state.auth_flow,
-            AuthenticationFlow::SettingUpPin { .. }
+            AuthenticationFlow::SettingUpPin {
+                purpose: Some(EnrollmentPurpose::VerifyExisting),
+                ..
+            }
         ));
         assert!(
             crate::domains::library::startup::SessionScope::capture(&state)
                 .is_none()
         );
+        // An older PIN is verified once even if the creation policy has
+        // changed. Repeated Return must not spend multiple attempts.
+        state.domains.auth.state.pin_policy.min_length = 6;
+        drop(handle_auth_flow_update_pin(&mut state, "2851".into()));
+        let verify = handle_auth_flow_submit_pin(&mut state);
+        assert!(iced_runtime::task::into_stream(verify).is_some());
+        let duplicate = handle_auth_flow_submit_pin(&mut state);
+        assert!(iced_runtime::task::into_stream(duplicate).is_none());
+        drop(handle_auth_flow_back(&mut state));
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::SettingUpPin { loading: true, .. }
+        ));
+        drop(handle_auth_flow_pin_set(
+            &mut state,
+            Err("Incorrect PIN".into()),
+        ));
+        assert!(matches!(
+            &state.domains.auth.state.auth_flow,
+            AuthenticationFlow::SettingUpPin {
+                pin, loading: false, error: Some(problem), ..
+            } if pin.is_empty() && problem == "Wrong PIN."
+        ));
         let mut stream =
             iced_runtime::task::into_stream(handle_auth_flow_back(&mut state))
                 .unwrap();

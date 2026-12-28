@@ -14,6 +14,23 @@ All HTTP paths below start at `/api/v1`. This is a guide to common operations. F
 2. Use `POST /auth/device/login` for a native device session. Send the access token as `Authorization: Bearer <token>` on protected requests. See [device sign-in formats](/reference/mobile/device-auth-flatbuffers/) for PIN login and refresh.
 3. Use `GET /native-capabilities` for client features and `GET /users/me/permissions` for the account's permissions. The server checks access on each request.
 
+## Additional sign-in methods
+
+For `POST /auth/login`, `POST /auth/browser/login` and `POST /auth/device/login`, HTTP 428 after a correct password means a second factor is needed. No session has been issued. Resubmit the credentials with `two_factor_code` set to the current six-digit string or a recovery code. For a FlatBuffers `/auth/login` request, send the code as `X-Ferrex-OTP`. Never put a code in a URL or retry a consuming request automatically.
+
+A full session can inspect its own `GET /auth/security`. For cookie-authenticated writes, send `X-Ferrex-Console: 1`. PIN sessions and integration keys cannot manage sign-in methods. Treat enrollment and recovery responses as secrets. Avoid storing them in logs or browser storage.
+
+| Request | Use |
+| --- | --- |
+| `POST /auth/security/enroll` | Get the setup secret, QR image, authenticator URI and a ten-minute ticket bound to the session. |
+| `POST /auth/security` | Send `action`, `password` and, if enabled, `two_factor_code`. Actions are `enable` (also send the ticket and first code), `disable`, `replace_codes`, `link` and `unlink`. Check `signed_out` and display any new `recovery_codes` once. |
+| `GET /auth/oidc` | Check for a configured provider. The response contains `provider: null` when unavailable. |
+| `POST /auth/oidc/login` or `POST /auth/oidc/link` | With the console header, start browser sign-in or link a full session. Navigate to the returned URL in that browser. |
+| `GET /auth/oidc/callback` | Reserved for the provider. A linking callback still requires confirmation on the original full session. |
+| `GET /auth/oidc/player` | Open in a browser to obtain a [single-use player code](/reference/mobile/device-auth-flatbuffers/#additional-sign-in-methods). |
+
+See [account security](/operator/auth-security/) for the provider settings, device trust and recovery procedure.
+
 ## Browse and organize
 
 | Request | Use |
@@ -49,7 +66,7 @@ For external programs and webhooks, see [administrative connections](/reference/
 
 ## Administration
 
-Use a password session with the required permissions. The [console](/operator/console/) uses [shared console types](https://github.com/Lowband21/ferrex/tree/main/crates/ferrex-console/src) and [settings messages](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-settings/src/wire.rs).
+Use a full session with the required permissions. The [console](/operator/console/) uses [shared console types](https://github.com/Lowband21/ferrex/tree/main/crates/ferrex-console/src) and [settings messages](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-settings/src/wire.rs).
 
 | Request | Use |
 | --- | --- |
@@ -67,6 +84,6 @@ For example, `GET /api/v1/admin/changes?action=library.&limit=20` requests recen
 
 ## Connections
 
-Use an administrator's password session at `/api/v1/admin/connections` to manage keys, alerts and media importers. A program reporting files sends updates to its own `/api/v1/connections/{id}/events` URL.
+Use an administrator's full session at `/api/v1/admin/connections` to manage keys, alerts and media importers. A program reporting files sends updates to its own `/api/v1/connections/{id}/events` URL.
 
 [Set up a connection](/operator/connections/) or see [requests, webhook payloads and file formats](/reference/connections/).

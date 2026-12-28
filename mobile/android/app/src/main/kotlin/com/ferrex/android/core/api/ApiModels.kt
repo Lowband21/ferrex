@@ -20,6 +20,7 @@ data class SetupStatus(
     @SerialName("requires_setup_token") val requiresSetupToken: Boolean = false,
     @SerialName("pin_policy") val pinPolicy: PinPolicy = PinPolicy(),
     @SerialName("device_trust_policy") val deviceTrustPolicy: DeviceTrustPolicy = DeviceTrustPolicy(),
+    @SerialName("oidc_player_url") val oidcPlayerUrl: String? = null,
 ) {
     val canUsePasswordLogin: Boolean get() = hasAdmin && !needsSetup
 }
@@ -56,14 +57,23 @@ data class DeviceInfo(
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class DevicePasswordLoginRequest(
-    val username: String,
-    val password: String,
+    val username: String?,
+    val password: String?,
     @SerialName("device_info") val deviceInfo: DeviceInfo,
     // Always sent: an omitted field lets the server's remember-by-default policy decide.
     @EncodeDefault @SerialName("remember_device") val rememberDevice: Boolean = false,
     @SerialName("device_public_key") val devicePublicKey: String? = null,
     @SerialName("device_key_alg") val deviceKeyAlgorithm: String? = null,
-)
+    @SerialName("two_factor_code") val twoFactorCode: String? = null,
+    @SerialName("oidc_code") val oidcCode: String? = null,
+    @SerialName("expected_user_id") val expectedUserId: String? = null,
+) {
+    init {
+        require(if (oidcCode == null) username != null && password != null && expectedUserId == null
+            else username == null && password == null && twoFactorCode == null)
+    }
+    override fun toString() = "DeviceLogin(redacted)"
+}
 
 @Serializable
 data class KnownDeviceProfilesRequest(

@@ -206,7 +206,7 @@ internal fun TvFerrexNavGraph(
             server = current.state.serverOrNull.orEmpty(),
             setup = setup,
             notice = notice,
-            onLogin = authManager::loginWithPassword,
+            onLogin = authManager::signIn,
             proposedDeviceName = authManager.proposedDeviceName,
             onDeviceNameChanged = {authManager.proposedDeviceName=it},
             onRefreshSetup = connection::refreshSetup,

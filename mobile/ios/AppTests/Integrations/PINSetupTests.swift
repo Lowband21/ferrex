@@ -32,7 +32,8 @@ final class TestPhone: SessionPhone {
                           epoch: 2, policyRevision: 1)
     }
 
-    func rememberDevice(password: String) async throws {
+    var playerSignInURL: URL?
+    func rememberDevice(password: String, code: NativeSignInCode?) async throws {
         remembered += 1
         needsPassword = false
         deviceGrant = renewed

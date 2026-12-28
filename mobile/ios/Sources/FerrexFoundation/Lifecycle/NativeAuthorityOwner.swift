@@ -71,6 +71,11 @@ public final class NativeAuthorityOwner {
     private var ticket: SessionVault.Ticket?
     var candidate: SessionVault.Credentials?
     private var selected: Selection?
+    private var provider: (server: String, url: URL)?
+    public var playerSignInURL: URL? {
+        guard let provider, provider.server == selected?.server else { return nil }
+        return provider.url
+    }
     private var requestedInput: String?
     var operation = UUID()
     private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -1381,12 +1386,12 @@ public final class NativeAuthorityOwner {
     /// phone does (the device is not remembered and no key is sent; see
     /// `rememberDevice(password:)`). After a sign-out it reconnects first. A
     /// refusal throws `NativeSignInFailure`.
-    public func login(username: String, password: String, deviceName: String? = nil) async throws {
+    public func login(username: String, password: String, deviceName: String? = nil, code: NativeSignInCode? = nil) async throws {
         guard let name = NativeClientIdentity.displayName(deviceName ?? proposedDeviceName) else {
             throw NativeSignInFailure.invalidDeviceName
         }
         try await signIn { server, expected in
-            let login = try await self.deviceLogin(username: username, password: password, server: server,
+            let login = try await self.deviceLogin(username: username, password: password, code: code, server: server,
                                                    name: name, remember: false, expected: expected)
             self.selected?.deviceName = name
             return login
@@ -1446,13 +1451,13 @@ public final class NativeAuthorityOwner {
     ///   `authority.epoch`, and the old session's requests and sockets end.
     /// - Throws `NativeRequestError.notReady` without a ready session, and
     ///   `.stale` when the session ends or is replaced first.
-    public func rememberDevice(password: String) async throws {
-        guard let grant = deviceGrant, !password.isEmpty else { throw NativeRequestError.notReady }
+    public func rememberDevice(password: String, code: NativeSignInCode? = nil) async throws {
+        guard let grant = deviceGrant, !(code?.playerCode ?? password).isEmpty else { throw NativeRequestError.notReady }
         let username = try await deviceAccountName(for: grant)
         try requireDeviceGrant(grant)
         let login: NativeSessionCredential
         do {
-            login = try await deviceLogin(username: username, password: password, server: grant.server,
+            login = try await deviceLogin(username: username, password: password, code: code, server: grant.server,
                                           name: proposedDeviceName, remember: true, expected: grant.operation, grant: grant)
         } catch PlaybackTransportError.staleAuthority { throw NativeRequestError.stale }
         try requireDeviceGrant(grant)
@@ -1479,7 +1484,7 @@ public final class NativeAuthorityOwner {
     /// `POST api/v1/auth/device/login` as this device: its stable ID, name,
     /// platform and app version, plus its Ed25519 public key when `remember`
     /// is set. Refusals and unusable answers throw `NativeSignInFailure`.
-    private func deviceLogin(username: String, password: String, server: String, name: String, remember: Bool,
+    private func deviceLogin(username: String, password: String, code: NativeSignInCode?, server: String, name: String, remember: Bool,
                              expected: UUID, grant: NativeDeviceGrant? = nil) async throws -> NativeSessionCredential {
         guard let device = deviceID else { throw NativeRequestError.stale }
         let key = try await deviceSigner(server: server).loginKey(for: device, remember: remember)
@@ -1487,11 +1492,13 @@ public final class NativeAuthorityOwner {
         if let grant { try requireDeviceGrant(grant) }
         guard deviceID == device else { throw NativeRequestError.stale }
         let body = DeviceLoginWire(
-            username: username, password: password,
+            username: code?.playerCode == nil ? username : nil, password: code?.playerCode == nil ? password : nil,
             device_info: .init(device_id: device.uuidString.lowercased(), device_name: name,
                                platform: NativeDeviceLogin.platform, app_version: identity.appVersion),
             remember_device: remember, device_public_key: key,
-            device_key_alg: key == nil ? nil : NativeDeviceLogin.keyAlgorithm)
+            device_key_alg: key == nil ? nil : NativeDeviceLogin.keyAlgorithm,
+            two_factor_code: code?.localCode, oidc_code: code?.playerCode,
+            expected_user_id: code?.playerCode == nil ? nil : grant?.account.deviceWireID)
         let bytes: Data
         do { bytes = try await request(NativeDeviceLogin.path, method: "POST", body: body) }
         catch DirectConnectionHost.Failure.http(let status) {
@@ -1714,7 +1721,12 @@ public final class NativeAuthorityOwner {
                 }
                 await redial?.value
                 try require(expected)
-                _ = try await request("api/v1/setup/status")
+                let status = try await request("api/v1/setup/status")
+                try require(expected)
+                let methods = try? JSONDecoder().decode(NativeEnvelope<NativeSignInMethods>.self, from: status)
+                if let server = selected?.server, methods?.status == "success", let url = methods?.data.playerURL {
+                    provider = (server, url)
+                } else { provider = nil }
                 result = .reachable
             case .validateSession(let id, _, _, let account):
                 op = id

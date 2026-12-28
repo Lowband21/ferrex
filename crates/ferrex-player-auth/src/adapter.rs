@@ -11,7 +11,7 @@ use crate::service::AuthService;
 use crate::storage::StoredAuth;
 use ferrex_core::player_prelude::{AuthToken, User, UserPermissions};
 use ferrex_player_api::auth::{
-    AutoLoginScope, DeviceAuthStatus, PlayerAuthResult,
+    AutoLoginScope, DeviceAuthStatus, EnrollmentPurpose, PlayerAuthResult,
 };
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use log::{info, warn};
@@ -222,6 +222,17 @@ impl AuthService for AuthManagerAdapter {
         })
     }
 
+    async fn enroll_device_pin(
+        &self,
+        pin: String,
+        purpose: EnrollmentPurpose,
+    ) -> RepositoryResult<()> {
+        self.manager
+            .enroll_device_pin(pin, purpose)
+            .await
+            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+    }
+
     async fn set_device_pin(&self, pin: String) -> RepositoryResult<()> {
         self.manager.set_device_pin(pin).await.map_err(|e| {
             RepositoryError::QueryFailed(format!(
@@ -291,19 +302,25 @@ impl AuthService for AuthManagerAdapter {
 
     async fn authenticate_device_named(
         &self,
-        username: String,
-        password: String,
+        sign_in: ferrex_player_api::auth::DeviceSignIn,
         remember: bool,
         name: String,
-    ) -> RepositoryResult<PlayerAuthResult> {
-        self.manager
-            .authenticate_device_named(username, password, remember, Some(name))
+    ) -> RepositoryResult<Option<PlayerAuthResult>> {
+        use crate::errors::{AuthError, NetworkError};
+        match self
+            .manager
+            .authenticate_device_named(sign_in, remember, Some(name))
             .await
-            .map_err(|e| {
-                RepositoryError::QueryFailed(format!(
-                    "Device authentication failed: {e}"
-                ))
-            })
+        {
+            Ok(result) => Ok(Some(result)),
+            Err(AuthError::Network(NetworkError::Status {
+                status: 428,
+                ..
+            })) => Ok(None),
+            Err(e) => Err(RepositoryError::QueryFailed(format!(
+                "Device authentication failed: {e}"
+            ))),
+        }
     }
 
     async fn authenticate_device(

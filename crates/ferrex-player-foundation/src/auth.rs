@@ -186,6 +186,12 @@ impl Default for DeviceAuthStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SetupStatus {
+    /// The browser page for a single-use player sign-in code, when configured.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub oidc_player_url: Option<String>,
     /// Whether the server still needs first-run setup.
     #[cfg_attr(feature = "serde", serde(default))]
     pub needs_setup: bool,
@@ -224,6 +230,7 @@ pub struct SetupStatus {
 impl Default for SetupStatus {
     fn default() -> Self {
         Self {
+            oidc_player_url: None,
             needs_setup: false,
             has_admin: false,
             requires_setup_token: false,

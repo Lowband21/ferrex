@@ -18,14 +18,16 @@ pub fn App() -> Element {
     use_hook(web::follow_the_keyboard);
     use_hook(|| {
         web::ask_before_closing(move || {
-            is_here() && bench.desk.peek().has_drafts()
+            *bench.keeping_codes.peek()
+                || (is_here() && bench.desk.peek().has_drafts())
         });
     });
     use_future(move || bench.look());
     // Time goes on while somebody can see it.
     use_future(move || async move {
         loop {
-            if is_here() && web::is_visible() {
+            let at_desk = matches!(&*bench.state.peek(), State::In(person) if person.access.looks_after());
+            if at_desk && !*bench.security.peek() && web::is_visible() {
                 bench.act(Message::Tick(web::now()));
             }
             web::sleep(1_000).await;
@@ -46,16 +48,23 @@ pub fn App() -> Element {
     use_future(move || async move {
         loop {
             web::moved().await;
-            bench.follow();
+            if is_here() {
+                bench.follow();
+            }
         }
     });
     match bench.state.read().clone() {
         State::Unknown => rsx! {
             main { class: "alone", {loading("Asking the server")} }
         },
-        State::In(person) if person.access.looks_after() => {
+        State::In(person)
+            if person.access.looks_after() && !*bench.security.read() =>
+        {
             rsx! { Frame {} }
         }
+        State::In(person) => rsx! {
+            crate::security::Account { name: person.name, console: person.access.looks_after() }
+        },
         away => rsx! { SignIn { away } },
     }
 }

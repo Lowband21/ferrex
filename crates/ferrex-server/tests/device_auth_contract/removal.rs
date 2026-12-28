@@ -38,7 +38,7 @@ async fn change(
         .assert_status(expected);
 }
 
-async fn signed_out(server: &TestServer, login: &Value) {
+pub(super) async fn signed_out(server: &TestServer, login: &Value) {
     server
         .get(v1::users::CURRENT)
         .add_header(

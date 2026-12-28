@@ -107,7 +107,8 @@ final class FakeDeviceSignIn: SessionDeviceSignIn {
     let proposedDeviceName = "Living Room iPhone"
     private(set) var logins: [(username: String, deviceName: String)] = []
 
-    func login(username: String, password: String, deviceName: String) async throws {
+    var playerSignInURL: URL?
+    func login(username: String, password: String, deviceName: String, code: NativeSignInCode?) async throws {
         logins.append((username, deviceName))
     }
 }

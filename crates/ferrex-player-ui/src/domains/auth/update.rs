@@ -16,6 +16,38 @@ macro_rules! wrap_task {
     };
 }
 
+/// Only open the validated address that the player is currently showing.
+fn provider_address(state: &State, open: bool) -> Task<DomainMessage> {
+    use ferrex_player_auth::types::{AuthenticationFlow, CodeKind};
+    let AuthenticationFlow::SignInCode {
+        kind: CodeKind::Provider { url },
+        loading: false,
+        ..
+    } = &state.domains.auth.state.auth_flow
+    else {
+        return Task::none();
+    };
+    if state.connection.player_sign_in_url() != Some(url.as_str()) {
+        return Task::none();
+    }
+    if !open {
+        return iced::clipboard::write(url.clone());
+    }
+    let address = url.clone();
+    Task::perform(
+        async move {
+            let opened = crate::domains::console::browse(&address).await;
+            (!opened).then_some(address)
+        },
+        |failed| match failed {
+            Some(url) => DomainMessage::Auth(
+                auth::AuthMessage::ProviderBrowserFailed(url),
+            ),
+            None => DomainMessage::NoOp,
+        },
+    )
+}
+
 fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
     use crate::domains::auth::types::{
         AuthenticationFlow, CredentialType, SetupStep,
@@ -31,12 +63,18 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
         AuthenticationFlow::PreAuthLogin { .. } => {
             Some(FocusArea::AuthPreAuthLogin)
         }
-        AuthenticationFlow::EnteringCredentials {
+        AuthenticationFlow::SignInCode { .. }
+        | AuthenticationFlow::EnteringCredentials {
             input_type: CredentialType::Password,
             ..
         } => Some(FocusArea::AuthPasswordEntry),
         AuthenticationFlow::EnteringCredentials {
             input_type: CredentialType::Pin { .. },
+            ..
+        } => Some(FocusArea::AuthPinEntry),
+        AuthenticationFlow::SettingUpPin {
+            purpose:
+                Some(ferrex_player_api::auth::EnrollmentPurpose::VerifyExisting),
             ..
         } => Some(FocusArea::AuthPinEntry),
         AuthenticationFlow::SettingUpPin { .. } => {
@@ -118,6 +156,18 @@ fn auth_result_focus_task(state: &State) -> Task<DomainMessage> {
         } if input.is_empty() && !state.interface_mode.is_tenfoot() => {
             input_focus::main(ids::auth_pin_entry())
         }
+        AuthenticationFlow::SignInCode { .. }
+            if !state.interface_mode.is_tenfoot() =>
+        {
+            input_focus::main(ids::auth_password_entry())
+        }
+        AuthenticationFlow::SettingUpPin {
+            purpose:
+                Some(ferrex_player_api::auth::EnrollmentPurpose::VerifyExisting),
+            ..
+        } => Task::done(DomainMessage::Focus(FocusMessage::Activate(
+            FocusArea::AuthPinEntry,
+        ))),
         AuthenticationFlow::SettingUpPin { .. } => {
             Task::done(DomainMessage::Focus(FocusMessage::Activate(
                 FocusArea::AuthPinSetup,
@@ -356,6 +406,29 @@ pub fn update_auth(
             ]))
         }
 
+        auth::AuthMessage::RequireFactor | auth::AuthMessage::UseProvider => {
+            let provider = matches!(message, auth::AuthMessage::UseProvider);
+            let task = handle_sign_in_code(state, provider);
+            auth_task_with_current_focus(task, state)
+        }
+        auth::AuthMessage::CopyProviderUrl | auth::AuthMessage::OpenProviderUrl => {
+            let open = matches!(message, auth::AuthMessage::OpenProviderUrl);
+            DomainUpdateResult::task(provider_address(state, open))
+        }
+        auth::AuthMessage::ProviderBrowserFailed(address) => {
+            use ferrex_player_auth::types::{AuthenticationFlow, CodeKind};
+            if let AuthenticationFlow::SignInCode {
+                kind: CodeKind::Provider { url },
+                error,
+                loading: false,
+                ..
+            } = &mut state.domains.auth.state.auth_flow
+                && *url == address && error.is_none()
+            {
+                *error = Some("Couldn’t open the browser. Copy the address and open it on another device.".into());
+            }
+            DomainUpdateResult::task(Task::none())
+        }
         auth::AuthMessage::UsePasswordLogin => {
             let task = handle_auth_flow_use_password_login(state);
             auth_task_with_current_focus(task, state)

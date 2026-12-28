@@ -215,6 +215,7 @@ impl InnerAuthState {
             user: user.clone(),
             permissions,
             device_has_pin: status.has_pin,
+            pin_enrollment: None,
         })
     }
 }

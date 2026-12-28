@@ -17,6 +17,34 @@ enum NativeDeviceLogin {
     static let userAgent = "FerrexIOS/1"
 }
 
+/// A short-lived sign-in proof. Never save it with a server selection.
+public enum NativeSignInCode: Sendable, SensitiveSessionValue {
+    case authenticator(String)
+    case provider(String)
+    public var playerCode: String? {
+        if case .provider(let code) = self { return code }
+        return nil
+    }
+    var localCode: String? {
+        if case .authenticator(let code) = self { return code }
+        return nil
+    }
+}
+
+/// Only offer a browser link on the server's canonical player route.
+struct NativeSignInMethods: Decodable {
+    let oidc_player_url: String?
+
+    var playerURL: URL? {
+        guard let address = oidc_player_url,
+              let url = URL(string: address), let host = url.host, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, url.path == "/api/v1/auth/oidc/player",
+              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host))
+        else { return nil }
+        return url
+    }
+}
+
 /// POST api/v1/auth/device/login. `remember_device` is always sent: when it
 /// is omitted the server's remember-by-default policy decides, and a
 /// remembered device without a key is refused.
@@ -28,13 +56,16 @@ struct DeviceLoginWire: Encodable {
         let platform: String
         let app_version: String
     }
-    let username: String
-    let password: String
+    let username: String?
+    let password: String?
     let device_info: DeviceInfo
     let remember_device: Bool
     /// Base64 Ed25519 public key, only when remembering this device.
     let device_public_key: String?
     let device_key_alg: String?
+    var two_factor_code: String?
+    var oidc_code: String?
+    var expected_user_id: String?
 }
 
 struct RefreshWire: Encodable {

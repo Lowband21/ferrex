@@ -7,6 +7,7 @@ mod controls;
 mod frame;
 mod pages;
 mod seam;
+mod security;
 mod sign_in;
 mod signs;
 mod table;

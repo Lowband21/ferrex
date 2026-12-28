@@ -356,6 +356,7 @@
                   || (playerDesignSourceFilter path type)
                   || (backgroundSourceFilter path type)
                   || (labAssetFilter path type)
+                  || toString path == "${sourceRoot}/crates/ferrex-server/src/handlers/users/auth/oidc/sign-in.css"
                   || (craneLib.filterCargoSources path type)
                 );
             };

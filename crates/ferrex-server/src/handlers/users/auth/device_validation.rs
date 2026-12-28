@@ -273,6 +273,7 @@ fn map_facade_error(err: AuthFacadeError) -> AppError {
 fn map_authentication_error(err: AuthenticationError) -> AppError {
     match err {
         AuthenticationError::InvalidCredentials
+        | AuthenticationError::SecondFactorRequired
         | AuthenticationError::InvalidPin => {
             AppError::unauthorized(AuthError::InvalidCredentials.to_string())
         }

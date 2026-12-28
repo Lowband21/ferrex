@@ -64,15 +64,17 @@ final class PINSetupModel: Identifiable {
         return true
     }
 
-    func remember(password: String) {
-        guard current, step == .password, !password.isEmpty else { return }
+    var playerSignInURL: URL? { phone.playerSignInURL }
+
+    func remember(password: String, code: NativeSignInCode? = nil) {
+        guard current, step == .password, !(code?.playerCode ?? password).isEmpty else { return }
         begin()
         step = .remembering
         task = Task { [weak self, phone, grant] in
             do {
                 try Task.checkCancellation()
                 guard phone.deviceGrant == grant else { throw NativePINFailure.stale }
-                try await phone.rememberDevice(password: password)
+                try await phone.rememberDevice(password: password, code: code)
                 guard let self, !self.cancelled, !Task.isCancelled else { return }
                 self.busy = false
                 self.step = .verifyingLogin

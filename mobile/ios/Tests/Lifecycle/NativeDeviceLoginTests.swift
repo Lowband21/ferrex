@@ -17,6 +17,42 @@ final class NativeDeviceLoginTests: XCTestCase {
                                                 deviceName: " Test iPhone ", capabilities: NativeClientIdentity.phoneCapabilities,
                                                 appVersion: " 1.2.3 ")
 
+    func testAdditionalProofsAreSeparateAndRememberingBindsTheSelectedAccount() async throws {
+        let fixture = SessionAPIFixture()
+        let address = "https://one.example/api/v1/auth/oidc/player"
+        fixture.playerURL = address
+        let owner = try started(fixture, store: MemorySecretStore())
+        defer { owner.stop() }
+        try await owner.connect(input: "https://one.example")
+        try await eventually { owner.playerSignInURL?.absoluteString == address }
+        fixture.loginStatus = 428
+        do {
+            try await owner.login(username: "alice", password: "fixture")
+            XCTFail("password alone opened a session")
+        } catch { XCTAssertEqual(error as? NativeSignInFailure, .refused(status: 428)) }
+        XCTAssertNil(owner.session.state.identity)
+        fixture.loginStatus = nil
+        try await owner.login(username: "alice", password: "fixture", code: .authenticator("012345"))
+        try await eventually { owner.session.state.identity != nil }
+        let password = try XCTUnwrap(fixture.logins.last)
+        XCTAssertEqual(password.two_factor_code, "012345")
+        XCTAssertNil(password.oidc_code)
+        fixture.loginAnswersFor = "alice"
+        try await owner.rememberDevice(password: "", code: .provider("player-code"))
+        try await eventually { owner.session.state.identity != nil }
+        let federated = try XCTUnwrap(fixture.logins.last)
+        XCTAssertNil(federated.username)
+        XCTAssertNil(federated.password)
+        XCTAssertNil(federated.two_factor_code)
+        XCTAssertEqual(federated.oidc_code, "player-code")
+        XCTAssertEqual(federated.expected_user_id, alice)
+        XCTAssertNotNil(federated.device_public_key)
+        XCTAssertFalse(String(reflecting: NativeSignInCode.provider("private-code")).contains("private-code"))
+        for bad in ["file:///api/v1/auth/oidc/player", "https://one.example/elsewhere", address + "#fragment"] {
+            XCTAssertNil(NativeSignInMethods(oidc_player_url: bad).playerURL)
+        }
+    }
+
     func testSignInIsADeviceLoginAsThisDeviceAndSurvivesRelaunch() async throws {
         let fixture = SessionAPIFixture()
         let store = MemorySecretStore()

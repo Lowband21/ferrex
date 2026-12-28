@@ -126,6 +126,14 @@ fn Top() -> Element {
                 span { "{desk.place.person}" }
                 button {
                     class: "action quiet square",
+                    r#type: "button",
+                    title: "Account security",
+                    "aria-label": "Account security",
+                    onclick: move |_| web::go("security"),
+                    {sign("lock")}
+                }
+                button {
+                    class: "action quiet square",
                     class: if leaving() { "busy" },
                     r#type: "button",
                     title: "Sign out",

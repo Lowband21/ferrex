@@ -149,6 +149,9 @@ fn get_rate_limiter() -> &'static SetupRateLimiter {
 /// Response for setup status check
 #[derive(Debug, Clone, Serialize)]
 pub struct SetupStatus {
+    /// Where a player can get a single-use sign-in code, after initial setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_player_url: Option<String>,
     /// Whether the server needs initial setup
     pub needs_setup: bool,
     /// Whether an admin user exists
@@ -477,6 +480,11 @@ async fn check_setup_status_internal(
     let chosen = chosen_setup_token(state).is_some();
 
     Ok(SetupStatus {
+        oidc_player_url: if needs_setup {
+            None
+        } else {
+            state.oidc.player_url()
+        },
         needs_setup,
         has_admin: !needs_setup,
         requires_setup_token: needs_setup || chosen,
@@ -558,6 +566,7 @@ fn usize_to_u32(value: usize) -> u32 {
 fn auth_error_to_app(err: AuthenticationError) -> AppError {
     match err {
         AuthenticationError::InvalidCredentials
+        | AuthenticationError::SecondFactorRequired
         | AuthenticationError::InvalidPin => {
             AppError::unauthorized("Invalid credentials".to_string())
         }

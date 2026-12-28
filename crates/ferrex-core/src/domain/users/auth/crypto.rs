@@ -1,3 +1,6 @@
+#[cfg(feature = "database")]
+mod factor;
+
 use argon2::{
     Algorithm, Argon2, Params, ParamsBuilder, Version,
     password_hash::{
@@ -19,11 +22,16 @@ use zeroize::Zeroizing;
 ///
 /// Keeping these in one place guarantees consistent parameter choices and
 /// makes it easier to rotate peppers/keys in the future.
-#[derive(Debug)]
 pub struct AuthCrypto {
     argon2: Argon2<'static>,
     password_pepper: Zeroizing<Vec<u8>>,
     token_hmac_key: Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for AuthCrypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthCrypto").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Error)]

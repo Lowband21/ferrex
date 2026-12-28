@@ -11,6 +11,7 @@ final class SessionRecoveryTests: XCTestCase {
     func testSignInErrorsMapToTypedProblemsWithCopy() {
         let refusals: [(Int, String)] = [
             (401, "The username or password was not accepted."),
+            (428, "Enter your authenticator or recovery code."),
             (403, "This device is not eligible for authentication on that server."),
             (404, "That account is not available on this server."),
             (429, "Too many sign-in attempts. Wait a moment, then try again."),

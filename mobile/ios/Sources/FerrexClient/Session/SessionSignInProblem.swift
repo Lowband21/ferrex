@@ -68,6 +68,7 @@ public enum SessionSignInProblem: Error, Equatable, Sendable {
         case .refused(401): return "The username or password was not accepted."
         case .refused(403): return "This device is not eligible for authentication on that server."
         case .refused(404): return "That account is not available on this server."
+        case .refused(428): return "Enter your authenticator or recovery code."
         case .refused(429): return "Too many sign-in attempts. Wait a moment, then try again."
         case .refused: return "Sign in failed."
         case .unreachable: return "The server did not answer. Check your connection, then try again."

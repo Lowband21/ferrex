@@ -51,7 +51,7 @@ async fn ask(
     answer.ok_or_else(Trouble::unreachable)
 }
 
-async fn send<T: for<'a> Deserialize<'a>>(
+pub(crate) async fn send<T: for<'a> Deserialize<'a>>(
     method: &str,
     path: &str,
     body: Option<serde_json::Value>,
@@ -100,10 +100,15 @@ pub async fn nobody() -> State {
     }
 }
 
-async fn enter(name: &str, password: &str) -> Result<Person, Trouble> {
+async fn enter(
+    name: &str,
+    password: &str,
+    factor: Option<String>,
+) -> Result<Person, Trouble> {
     let login = Login {
         username: name.trim().into(),
         password: password.into(),
+        two_factor_code: factor,
     };
     let login = serde_json::to_value(login).ok();
     let person = send("POST", LOGIN, login).await?;
@@ -166,11 +171,12 @@ async fn come_in(
     code: &str,
     name: &str,
     password: &str,
+    factor: Option<String>,
 ) -> Result<Person, (State, Trouble)> {
     if new && let Err(trouble) = create(code, name, password).await {
         return Err(fitting(new, trouble).await);
     }
-    match enter(name, password).await {
+    match enter(name, password, factor).await {
         Ok(person) => Ok(person),
         Err(mut trouble) if new => {
             trouble.message =
@@ -210,6 +216,8 @@ pub fn SignIn(away: State) -> Element {
     let mut name = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut code = use_signal(String::new);
+    let mut factor = use_signal(String::new);
+    let mut challenge = use_signal(|| false);
     let mut wrong = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
     let new = away == State::New;
@@ -231,7 +239,9 @@ pub fn SignIn(away: State) -> Element {
         wrong.set(None);
         let (name, given) = (name.peek().clone(), password.peek().clone());
         let code = code.peek().clone();
-        let answer = come_in(new, &code, &name, &given).await;
+        let second =
+            (*challenge.peek()).then(|| factor.peek().trim().to_owned());
+        let answer = come_in(new, &code, &name, &given, second).await;
         busy.set(false);
         match answer {
             Ok(person) => {
@@ -243,6 +253,23 @@ pub fn SignIn(away: State) -> Element {
                 bench.welcome(State::In(person));
             }
             Err((fits, trouble)) => {
+                if fits == State::Out
+                    && (trouble.status == Some(428) || *challenge.peek())
+                {
+                    challenge.set(true);
+                    factor.set(String::new());
+                    if trouble.status != Some(428) {
+                        let why = if trouble.status == Some(401) {
+                            "That code was not accepted. Use a fresh code or a recovery code".into()
+                        } else {
+                            trouble.message
+                        };
+                        wrong.set(Some(why));
+                    }
+                    web::focus_soon("auth-code").await;
+                    return;
+                }
+                challenge.set(false);
                 // The keyboard goes to what is probably missing.
                 let code = fits == State::New && trouble.is_denied();
                 let field = if code { "setup-code" } else { "password" };
@@ -253,37 +280,15 @@ pub fn SignIn(away: State) -> Element {
         }
     };
     let host = web::host();
-    let words = match &away {
-        State::In(person) => Some(format!(
-            "{} may watch here, but not look after the server.",
-            person.name
-        )),
-        State::Lost => Some("The server does not answer.".into()),
-        _ => None,
-    };
-    if let Some(words) = words {
-        let lost = away == State::Lost;
+    if away == State::Lost {
         return rsx! {
             main { class: "alone",
                 div { class: "sheet",
-                    h1 { "{words}" }
-                    if !lost {
-                        p {
-                            "An administrator can change that on the page \
-                             People."
-                        }
-                    }
+                    h1 { "The server does not answer." }
                     button {
-                        class: "action lead",
-                        r#type: "button",
-                        onclick: move |_| async move {
-                            if !lost {
-                                // What did not work shows in the next look.
-                                let _ = leave().await;
-                            }
-                            bench.look().await;
-                        },
-                        if lost { "Try again" } else { "Sign in as somebody else" }
+                        class: "action lead", r#type: "button",
+                        onclick: move |_| async move { bench.look().await; },
+                        "Try again"
                     }
                 }
             }
@@ -296,6 +301,19 @@ pub fn SignIn(away: State) -> Element {
                     b { "Ferrex" }
                     span { "{host}" }
                 }
+                if challenge() && !new {
+                    h1 { "Two-factor authentication" }
+                    p { "Enter the six-digit code for {name} or use a recovery code." }
+                    label {
+                        "Authenticator or recovery code"
+                        input {
+                            id: "auth-code", class: "code-field", required: true,
+                            autocomplete: "one-time-code", autocapitalize: "none", spellcheck: "false",
+                            maxlength: "32", value: "{factor}",
+                            oninput: move |event| factor.set(event.value()),
+                        }
+                    }
+                } else {
                 if new {
                     h1 { "This server is new" }
                     p {
@@ -336,6 +354,7 @@ pub fn SignIn(away: State) -> Element {
                         oninput: move |event| password.set(event.value()),
                     }
                 }
+                }
                 if let Some(wrong) = wrong() {
                     p { class: "problem", role: "alert",
                         {sign("triangle-alert")}
@@ -347,7 +366,22 @@ pub fn SignIn(away: State) -> Element {
                     class: if busy() { "busy" },
                     r#type: "submit",
                     "aria-disabled": if busy() { "true" },
-                    if new { "Create account" } else { "Sign in" }
+                    if new { "Create account" } else if challenge() { "Verify and sign in" } else { "Sign in" }
+                }
+                if !new && challenge() {
+                    button {
+                        class: "action quiet", r#type: "button", disabled: busy(),
+                        onclick: move |_| {
+                            challenge.set(false);
+                            password.set(String::new());
+                            factor.set(String::new());
+                            wrong.set(None);
+                            spawn(web::focus_soon("password"));
+                        },
+                        "Back to sign-in"
+                    }
+                } else if !new {
+                    crate::security::ProviderLogin {}
                 }
             }
         }

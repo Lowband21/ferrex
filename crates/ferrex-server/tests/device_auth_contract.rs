@@ -21,6 +21,8 @@ use uuid::Uuid;
 mod common;
 #[path = "device_auth_contract/removal.rs"]
 mod removal;
+#[path = "device_auth_contract/security.rs"]
+mod security;
 #[path = "device_auth_contract/story.rs"]
 mod story;
 use common::build_test_app_with_hooks;

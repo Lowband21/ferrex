@@ -10,7 +10,7 @@ use crate::database::repositories::{
 };
 use crate::domain::content_access::LibraryAccess;
 use crate::domain::users::auth::domain::services::{
-    PasswordChangeActor, PasswordChangeRequest,
+    OpenIdGrant, PasswordChangeActor, PasswordChangeRequest,
 };
 use crate::domain::users::auth::domain::value_objects::RevocationReason;
 use crate::domain::users::auth::infrastructure::repositories::connection::{
@@ -208,6 +208,115 @@ impl UserAdministrationService {
         }
         Self::commit(tx).await?;
         Ok(record)
+    }
+
+    /// Resolve a verified issuer/subject pair. Only the server's explicit
+    /// policy may create an account. Provider names are display hints, never
+    /// a lookup key, a role or evidence that a local account is theirs.
+    pub async fn open_id_account(
+        &self,
+        issuer: &str,
+        subject: &str,
+        name: Option<&str>,
+        new_accounts: Option<LibraryAccess>,
+    ) -> Result<OpenIdGrant, UserAdminError> {
+        let (service, tx) = self.begin_operation(None).await?;
+        // An empty server must still be claimed locally. Serialize this with
+        // account creation and deletion, including two concurrent callbacks.
+        if !service
+            .rbac
+            .another_administrator_can_sign_in(Uuid::nil())
+            .await?
+        {
+            return Err(UserAdminError::PermissionDenied(
+                "Set up an administrator first".into(),
+            ));
+        }
+        let found =
+            {
+                let mut guard = tx.lock().await;
+                let db = guard.as_mut().expect("active account transaction");
+                sqlx::query!(
+                r#"SELECT user_id, oidc_link AS "link!" FROM user_credentials
+                   WHERE oidc_issuer = $1 AND oidc_subject = $2"#,
+                issuer, subject
+            ).fetch_optional(&mut **db).await.map_err(MediaError::from)?
+            };
+        if let Some(row) = found {
+            Self::commit(tx).await?;
+            return Ok(OpenIdGrant {
+                account: row.user_id,
+                link: row.link,
+            });
+        }
+        let access = new_accounts.ok_or_else(|| {
+            UserAdminError::PermissionDenied(
+                "Link this identity from your Ferrex account".into(),
+            )
+        })?;
+        let role =
+            service
+                .find_role_by_name(roles::USER)
+                .await?
+                .ok_or_else(|| {
+                    UserAdminError::Internal("Viewer role is missing".into())
+                })?;
+        let id = Uuid::now_v7();
+        let link = Uuid::new_v4();
+        let username =
+            format!("oidc-{}", &Uuid::new_v4().simple().to_string()[..20]);
+        let display = name
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 100
+                    && !s.chars().any(char::is_control)
+            })
+            .unwrap_or(&username)
+            .to_owned();
+        let now = Utc::now();
+        let user = User {
+            id,
+            username,
+            display_name: display,
+            avatar_url: None,
+            created_at: now,
+            updated_at: now,
+            last_login: None,
+            is_active: true,
+            email: None,
+            preferences: Default::default(),
+        };
+        // An impossible PHC hash leaves local login closed until an
+        // administrator explicitly sets a password.
+        service.users.create_user_with_password(&user, "!").await?;
+        service.rbac.assign_user_role(id, role.id, id).await?;
+        // Set either policy explicitly, independent of the schema's
+        // default for locally created accounts.
+        Self::see(&tx, id, id, &access).await?;
+        {
+            let mut guard = tx.lock().await;
+            let db = guard.as_mut().expect("active account transaction");
+            sqlx::query!(
+                "UPDATE user_credentials SET oidc_issuer = $2, oidc_subject = $3, oidc_link = $4
+                 WHERE user_id = $1 AND oidc_link IS NULL",
+                id, issuer, subject, link
+            ).execute(&mut **db).await.map_err(MediaError::from)?;
+        }
+        let mut after = account(&user, &[role]);
+        after["all_libraries"] = (access == LibraryAccess::Everything).into();
+        let change = Change::new(
+            "user.oidc_create",
+            Target::user(id, &user.username),
+            format!(
+                "Created the viewer account {} through OpenID Connect",
+                user.username
+            ),
+        )
+        .after(after);
+        Self::record(&tx, &self.author, change).await?;
+        Self::commit(tx).await?;
+        Ok(OpenIdGrant { account: id, link })
     }
 
     /// Creates the first account. Nobody can sign in before it exists, so the
@@ -1268,6 +1377,7 @@ impl From<AuthenticationError> for UserAdminError {
     fn from(err: AuthenticationError) -> Self {
         match err {
             AuthenticationError::InvalidCredentials
+            | AuthenticationError::SecondFactorRequired
             | AuthenticationError::InvalidPin
             | AuthenticationError::DeviceNotTrusted
             | AuthenticationError::TooManyFailedAttempts

@@ -11,7 +11,7 @@ use axum::{
 use axum_test::TestResponse;
 use console::{Console, data};
 use ferrex_console::{
-    browser::{GO_ON, LOGIN, OURS, Person, SESSION},
+    browser::{ENROLL, GO_ON, LOGIN, OURS, Person, SESSION},
     health,
 };
 use ferrex_core::api::routes::v1;
@@ -63,6 +63,15 @@ async fn a_browser_signs_in_goes_on_and_leaves(pool: PgPool) -> Result<()> {
     answer.assert_status_ok();
     assert!(!answer.text().contains("token"), "no script may see it");
     let first = cookies(&answer);
+    let foreign = server.post(ENROLL).add_header("cookie", &first).await;
+    foreign.assert_status(StatusCode::UNAUTHORIZED);
+    let ours_only = server
+        .post(ENROLL)
+        .add_header("cookie", &first)
+        .add_header(OURS, &ours)
+        .await;
+    ours_only.assert_status_ok();
+    assert_eq!(ours_only.headers()["cache-control"], "no-store");
     let anna = data::<Person>(answer.json());
     assert_eq!(anna.name, "Anna");
     assert!(anna.access.is_administrator());
@@ -101,6 +110,11 @@ async fn a_browser_signs_in_goes_on_and_leaves(pool: PgPool) -> Result<()> {
     assert_eq!(cookies(&leave), "ferrex_session=; ferrex_renewal=");
     let who = server.get(SESSION).add_header("cookie", &second).await;
     assert_eq!(who.status_code(), StatusCode::UNAUTHORIZED);
+    // An in-flight retry using the original cookie cannot revive the
+    // sign-in, even during the window for concurrent renewals.
+    let stale = renew().await;
+    stale.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(cookies(&stale), "");
     // By the time this refusal arrives the browser may have new cookies.
     let late = server.post(GO_ON).add_header("cookie", &second);
     let late = late.add_header(OURS, &ours).await;

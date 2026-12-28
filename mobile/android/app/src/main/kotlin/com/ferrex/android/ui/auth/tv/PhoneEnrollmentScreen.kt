@@ -16,11 +16,14 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 @Composable internal fun PhoneEnrollmentScreen(
     state: EnrollmentState, account: String, server: String, remembering: Boolean, rememberError: String?,
-    onPassword: (String) -> Unit, onPin: (CharArray, CharArray) -> Unit,
+    playerUrl: String?, onPassword: (String, String, Boolean) -> Unit, onPin: (CharArray, CharArray) -> Unit,
     onRefresh: (Boolean) -> Unit, onFinished: () -> Unit, onNewCode: () -> Unit, onBack: () -> Unit,
 ) {
     // Intentionally not saveable: secrets never enter saved-state/recovery records.
-    var password by remember(state.stage) { mutableStateOf("") }
+    var password by remember(state.stage, account, server) { mutableStateOf("") }
+    var code by remember(state.stage, account, server) { mutableStateOf("") }
+    val form = remember(state.stage, account, server, playerUrl) { com.ferrex.android.ui.recovery.SignInForm(playerUrl) }
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
     var pin by remember(state.stage) { mutableStateOf("") }
     var confirm by remember(state.stage) { mutableStateOf("") }
     var consent by remember { mutableStateOf(false) }
@@ -48,16 +51,34 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
             rememberError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             when (state.stage) {
                 EnrollmentStage.Password -> {
-                    Text("Verify your password to register this phone. Next, your account PIN will enroll it so it can approve TVs. No TV is approved by this step.")
-                    OutlinedTextField(password, { password = it }, label = { Text("Password") }, enabled = !busy,
+                    Text("Sign in again as the same user to register this phone. Next, use your account PIN to enroll it for TV approval.")
+                    if (form.provider) {
+                        Text(form.instruction)
+                        form.playerUrl?.let { url ->
+                            TextButton(enabled = !busy, onClick = { runCatching { browser.openUri(url) } }) { Text("Open browser") }
+                        }
+                    } else OutlinedTextField(password, { password = it }, label = { Text("Password") }, enabled = !busy,
                         visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(code, { code = it }, label = { Text(if (form.provider) "Player code" else "Authenticator or recovery code, if enabled") },
+                        enabled = !busy, visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (form.playerUrl != null) TextButton(enabled = !busy, onClick = {
+                        password = ""
+                        code = ""
+                        form.switchMethod()
+                    }) { Text(form.switchLabel) }
                     Row {
                         Checkbox(consent, { consent = it }, enabled = !busy)
                         Text("Remember this phone for TV approval", modifier = Modifier.padding(top = 12.dp))
                     }
-                    Button(onClick = { val value = password; password = ""; onPassword(value) }, enabled = !busy && consent && password.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                        Text(if (remembering) "Verifying password…" else "Verify password")
+                    Button(onClick = {
+                        onPassword(password, code, form.provider)
+                        password = ""
+                        code = ""
+                    }, enabled = !busy && consent && (if (form.provider) code.isNotBlank() else password.isNotEmpty()), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (remembering) "Verifying…" else "Verify sign-in")
                     }
                 }
                 EnrollmentStage.Ready -> {

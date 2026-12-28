@@ -571,8 +571,11 @@ final class SessionAPIFixture: NativeConnectionPort {
             let platform: String
             let app_version: String
         }
-        let username: String
-        let password: String
+        let username: String?
+        let password: String?
+        let two_factor_code: String?
+        let oidc_code: String?
+        let expected_user_id: String?
         let device_info: Device
         let remember_device: Bool
         let device_public_key: String?
@@ -606,6 +609,7 @@ final class SessionAPIFixture: NativeConnectionPort {
     var limits: [Int] = []
     var deviceNames: [String] = []
     var logins: [DeviceLogin] = []
+    var playerURL: String?
     var rejected: Set<String> = []
     var refreshStatus: Int?
     /// Refuse device logins with this status.
@@ -660,14 +664,20 @@ final class SessionAPIFixture: NativeConnectionPort {
         lifecycle.append(Sent(path: path, method: method, query: query, headers: headers, body: body))
         switch path {
         case "api/v1/setup/status":
-            return (try json(["status": "success", "data": [String: String]()]), 200)
+            let methods = playerURL.map { ["oidc_player_url": $0] } ?? [:]
+            return (try json(["status": "success", "data": methods]), 200)
         case "api/v1/auth/device/login":
             let login = try JSONDecoder().decode(DeviceLogin.self, from: XCTUnwrap(body))
             logins.append(login)
             deviceNames.append(login.device_info.device_name)
             if delayLogin { await withCheckedContinuation { loginGate = $0 } }
             if let loginStatus { return (Data(), loginStatus) }
-            let name = loginAnswersFor ?? login.username
+            if login.oidc_code == nil {
+                guard login.username != nil && login.password != nil else { return (Data(), 400) }
+            } else if login.username != nil || login.password != nil || login.two_factor_code != nil {
+                return (Data(), 400)
+            }
+            let name = try XCTUnwrap(loginAnswersFor ?? login.username)
             pinUsers.remove(name)
             let next = (issued[name] ?? 0) + 1
             issued[name] = next

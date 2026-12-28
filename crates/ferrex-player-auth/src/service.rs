@@ -10,7 +10,8 @@ use ferrex_player_foundation::repository::RepositoryResult;
 
 use ferrex_core::player_prelude::{AuthToken, User, UserPermissions};
 use ferrex_player_api::auth::{
-    AutoLoginScope, DeviceAuthStatus, PlayerAuthResult,
+    AutoLoginScope, DeviceAuthStatus, DeviceSignIn, EnrollmentPurpose,
+    PlayerAuthResult,
 };
 
 use async_trait::async_trait;
@@ -128,6 +129,19 @@ pub trait AuthService: Send + Sync {
         user_id: Uuid,
     ) -> RepositoryResult<DeviceAuthStatus>;
 
+    /// Bind a device without ever replacing an existing account PIN.
+    async fn enroll_device_pin(
+        &self,
+        _pin: String,
+        _purpose: EnrollmentPurpose,
+    ) -> RepositoryResult<()> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "This client cannot enroll a device PIN".into(),
+            ),
+        )
+    }
+
     /// Set PIN for current device
     async fn set_device_pin(&self, pin: String) -> RepositoryResult<()>;
 
@@ -161,15 +175,27 @@ pub trait AuthService: Send + Sync {
         remember_device: bool,
     ) -> RepositoryResult<PlayerAuthResult>;
 
-    /// Proposed display name for this password sign-in; existing server names win.
+    /// Proposed display name for this sign-in. Existing server names win.
+    /// A missing result means a local password needs a second factor.
     async fn authenticate_device_named(
         &self,
-        username: String,
-        password: String,
+        sign_in: DeviceSignIn,
         remember: bool,
         _name: String,
-    ) -> RepositoryResult<PlayerAuthResult> {
-        self.authenticate_device(username, password, remember).await
+    ) -> RepositoryResult<Option<PlayerAuthResult>> {
+        let DeviceSignIn::Password {
+            username,
+            password,
+            two_factor_code: None,
+        } = sign_in
+        else {
+            return Err(ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "This adapter cannot verify a sign-in code".into(),
+            ));
+        };
+        self.authenticate_device(username, password, remember)
+            .await
+            .map(Some)
     }
 
     /// Authenticate with PIN

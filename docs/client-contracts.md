@@ -15,7 +15,7 @@ Native adapters own authenticated transport, credential storage, suspend-inclusi
 | Endpoint | Format and purpose | Authority |
 | --- | --- | --- |
 | `GET /api/v1/setup/status` | Setup status, auth FlatBuffers table where negotiated | Public setup only; never grants content access |
-| `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>`; native password sign-in | Password and the client's stable device identity; see device-bound sessions below |
+| `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>` for native sign-in | Full sign-in proof and the client's stable device identity |
 | `POST /api/v1/auth/refresh` | Rotating session refresh, JSON (FlatBuffers `AuthToken` where negotiated) | Original refresh credential; keeps the login's device session; lifecycle owns single flight and durable publication. If the answer gets lost, send the same credential again. Once the new session or refresh credential has been used, the old one ends the login |
 | `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>`; its Home part is decoded by `ferrex-client-core` (client data layer) | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
@@ -25,7 +25,26 @@ Native adapters own authenticated transport, credential storage, suspend-inclusi
 | `DELETE /api/v1/stream/{id}/playback/{playback}` | The viewer has left; the server ends its work | Session that opened it |
 | `GET /api/v1/remote` | WebSocket JSON, `ClientFrame` / `ServerFrame` | A device-bound session's device identity, not client-supplied account claims; other sessions get 403 |
 
-Native password sign-in is device login (PIN login and TV authorization also
+Use the JSON response from `GET /api/v1/setup/status` to discover the
+optional `oidc_player_url`. Keep that URL with the selected server. Device
+login accepts one of two proofs.
+
+- Send `username` and `password`. If the server replies with HTTP 428,
+  ask for an authenticator or recovery code. Resubmit the credentials
+  with `two_factor_code` as a string. The first response grants no access.
+- Open the server's `oidc_player_url` in a browser and submit the resulting
+  short-lived `oidc_code` alone with the device fields. The provider handles
+  MFA. To remember a device for an already selected account, send that
+  account's Ferrex UUID as `expected_user_id` so a different provider
+  account cannot register a trusted device in its place.
+
+Never log, persist or automatically retry either code. Discard pending
+credentials when the person backs out or changes servers. A remembered
+login may include `pin_enrollment`. Honor `verify_existing` by asking once
+for the current PIN. Ask for a new PIN twice only for `create_if_absent`.
+Confirm the purpose on the server and stop if the account state changed.
+
+Native sign-in uses device login (PIN login and TV authorization also
 issue device sessions), so every native session is bound to a server device
 session (`device_session_id`, which enrolment and PIN
 endpoints call `device_id`). The request carries `device_info` with the
@@ -37,9 +56,9 @@ with `remember_device: true` and the device's Ed25519 `device_public_key`;
 enrolment requires that key on the device session. The server derives the
 device record from the User-Agent, platform, hardware id and `device_id`, so a
 client keeps all of them constant. Device login replaces the device's earlier
-sessions, and refresh keeps the device session; a password-only
-`/api/v1/auth/login` session has none and is refused by the remote channel and
-enrolment.
+sessions, and refresh keeps the device session. A plain
+`/api/v1/auth/login` session has no device binding. The remote channel
+and enrolment refuse it.
 
 The route constants live in `ferrex-api-types/src/api/routes.rs`; the remote upgrade
 is registered in the server's v1 router. What a device says about itself and
@@ -93,9 +112,9 @@ to `/api/v1/auth/`. Check both the HTTP result and the response envelope.
 
 | Method and path | Purpose | Binding |
 | --- | --- | --- |
-| `GET device/enrollment` | Read trust, PIN policy, remaining attempts and optional operation status | Verified password login, `device_id` and optional `challenge_id` |
+| `GET device/enrollment` | Read trust, PIN policy, remaining attempts and optional operation status | Full device login, `device_id` and optional `challenge_id` |
 | `POST device/enrollment/challenge` | Choose `create_if_absent` or `verify_existing` | Same login, same device and unchanged PIN state |
-| `POST device/enrollment` | Submit a single proof for that challenge | Remembered key and current password session |
+| `POST device/enrollment` | Submit a single proof for that challenge | Remembered key and current full session |
 | `POST device/pin/challenge` | Ask for a fresh sign-in challenge | Previously enrolled server device ID |
 | `POST device/pin` | Authenticate for viewing | Same device, account, key and challenge |
 | `GET tv/capabilities` | Check server identity, availability and proof version | Public information only |

@@ -5,7 +5,9 @@ pub mod device_validation;
 pub mod handlers;
 mod key;
 pub mod middleware;
+pub mod oidc;
 mod pin_session_policy;
+pub mod security;
 pub mod tls;
 pub mod user_preferences;
 

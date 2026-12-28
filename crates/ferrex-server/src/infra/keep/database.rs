@@ -133,6 +133,9 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
                c.password_hash AS "password_hash?", c.pin_hash,
                encode(c.pin_client_salt, 'hex') AS pin_client_salt,
                c.pin_updated_at,
+               encode(c.totp_secret, 'hex') AS totp_secret,
+               c.totp_last_step, c.recovery_hashes AS "recovery_hashes?",
+               c.oidc_issuer, c.oidc_subject, c.oidc_link,
                (
                    SELECT COALESCE(jsonb_agg(jsonb_build_object(
                        'name', r.name, 'granted_by', ur.granted_by,
@@ -183,6 +186,12 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
                 pin_hash: row.pin_hash,
                 pin_client_salt: row.pin_client_salt.unwrap_or_default(),
                 pin_updated_at: row.pin_updated_at,
+                totp_secret: row.totp_secret,
+                totp_last_step: row.totp_last_step,
+                recovery_hashes: row.recovery_hashes.unwrap_or_default(),
+                oidc_issuer: row.oidc_issuer,
+                oidc_subject: row.oidc_subject,
+                oidc_link: row.oidc_link,
             }),
             roles: row.roles.0,
             permissions: row.permissions.0,
@@ -383,13 +392,21 @@ async fn put_account_back(
         sqlx::query!(
             "INSERT INTO ferrex.user_credentials
                  (user_id, password_hash, pin_hash, pin_client_salt,
-                  pin_updated_at)
-             VALUES ($1, $2, $3, decode($4, 'hex'), $5)",
+                  pin_updated_at, totp_secret, totp_last_step, recovery_hashes,
+                  oidc_issuer, oidc_subject, oidc_link)
+             VALUES ($1, $2, $3, decode($4, 'hex'), $5, decode($6, 'hex'),
+                     $7, $8, $9, $10, $11)",
             account.id,
             credentials.password_hash,
             credentials.pin_hash,
             credentials.pin_client_salt,
             credentials.pin_updated_at,
+            credentials.totp_secret,
+            credentials.totp_last_step,
+            &credentials.recovery_hashes,
+            credentials.oidc_issuer,
+            credentials.oidc_subject,
+            credentials.oidc_link,
         )
         .execute(connection)
         .await?;

@@ -56,6 +56,15 @@ pub(super) fn people<'a>(
                 .id("auth-people-again")
                 .on_press(auth(AuthMessage::Retry)),
         );
+    let step = if state.connection.player_sign_in_url().is_some() {
+        step.action(
+            action(&kit, "Use provider")
+                .id("people-provider")
+                .on_press(auth(AuthMessage::UseProvider)),
+        )
+    } else {
+        step
+    };
     match first {
         Some(first) => step.starts_on(first).into(),
         None => step.into(),
@@ -122,15 +131,26 @@ pub(super) fn by_name<'a>(
         AuthMessage::PreAuthToggleRememberDevice,
         "login-remember-device",
     );
-    panel(&kit, "Sign in to Ferrex", brand(&kit))
+    let step = panel(&kit, "Sign in to Ferrex", brand(&kit))
         .note(state.connection_label())
         .corner(elsewhere(state, &kit, loading))
         .push(field::named(&kit, "User name", name))
         .push(field::named(&kit, "Password", password))
         .push(device(state, &kit))
         .push(stays)
-        .problem(error)
-        .action(forget(&kit))
+        .problem(error);
+    let step = if state.connection.player_sign_in_url().is_some() {
+        step.action(
+            action(&kit, "Use provider")
+                .id("login-provider")
+                .on_press_maybe(
+                    (!loading).then(|| auth(AuthMessage::UseProvider)),
+                ),
+        )
+    } else {
+        step
+    };
+    step.action(forget(&kit))
         .action(
             action(&kit, "Sign in")
                 .lead()
@@ -139,6 +159,86 @@ pub(super) fn by_name<'a>(
                 .on_press(auth(AuthMessage::PreAuthSubmit)),
         )
         .starts_on(ids::auth_pre_auth_username())
+        .into()
+}
+
+pub(super) fn code<'a>(
+    state: &'a State,
+    kind: &'a ferrex_player_auth::types::CodeKind,
+    input: &'a SecureCredential,
+    shown: bool,
+    remembers: bool,
+    error: Option<&'a str>,
+    loading: bool,
+) -> Element<'a, DomainMessage> {
+    use ferrex_player_auth::types::CodeKind;
+    let kit = kit(state);
+    let (form, label) = match kind {
+        CodeKind::Authenticator { username, .. } => (
+            panel(&kit, "Verify your sign-in", brand(&kit))
+                .say(format!("Enter the six digits from your authenticator for {username}, or a recovery code.")),
+            "Authenticator or recovery code",
+        ),
+        CodeKind::Provider { url } => {
+            let links = Row::new()
+                .spacing(kit.px(space::GAP))
+                .push(
+                    action(&kit, "Open browser")
+                        .id("open-provider-url")
+                        .on_press_maybe(
+                            (!loading).then(|| auth(AuthMessage::OpenProviderUrl)),
+                        ),
+                )
+                .push(
+                    action(&kit, "Copy address")
+                        .id("copy-provider-url")
+                        .on_press_maybe(
+                            (!loading).then(|| auth(AuthMessage::CopyProviderUrl)),
+                        ),
+                )
+                .wrap()
+                .vertical_spacing(kit.px(space::GAP));
+            let step = panel(&kit, "Sign in with your provider", brand(&kit))
+                .say("Sign in at this address in a browser. Enter the player code here within two minutes.")
+                .say(url.as_str())
+                .push(links)
+                .push(device(state, &kit));
+            (step, "Player code")
+        }
+    };
+    let typed = field::secret(
+        &kit,
+        input.as_str(),
+        shown,
+        auth(AuthMessage::TogglePasswordVisibility),
+    )
+    .id(ids::auth_password_entry())
+    .on_input(|value| auth(AuthMessage::UpdateCredential(value)))
+    .on_submit(auth(AuthMessage::SubmitCredential));
+    form.push(field::named(&kit, label, typed))
+        .push(stays(
+            &kit,
+            remembers,
+            AuthMessage::ToggleRememberDevice,
+            "code-remember-device",
+        ))
+        .problem(error)
+        .action(
+            action(&kit, "Back")
+                .id("auth-back")
+                .on_press_maybe((!loading).then(|| auth(AuthMessage::Back))),
+        )
+        .action(
+            action(&kit, "Sign in")
+                .lead()
+                .busy(loading)
+                .id("auth-submit-credential")
+                .on_press_maybe(
+                    (!loading && !input.is_empty())
+                        .then(|| auth(AuthMessage::SubmitCredential)),
+                ),
+        )
+        .starts_on(ids::auth_password_entry())
         .into()
 }
 
@@ -237,44 +337,75 @@ pub(super) fn credentials<'a>(
     .into()
 }
 
-/// A PIN for the next time, right after signing in with the password.
-pub(super) fn new_pin<'a>(
+/// Only a first PIN needs confirmation and the current creation policy.
+pub(super) fn enrollment<'a>(
     state: &'a State,
     user: &'a User,
     chosen: &'a SecureCredential,
     again: &'a SecureCredential,
     error: Option<&'a str>,
+    loading: bool,
+    verify: bool,
 ) -> Element<'a, DomainMessage> {
     let kit = kit(state);
     let rules = (&state.domains.auth.state.pin_policy).into();
-    let ready =
-        pin_pair_satisfies_policy(chosen.as_str(), again.as_str(), rules);
-    let first = ids::auth_pin_setup_pin();
-    let inputs = twice(
-        &kit,
-        rules,
-        [chosen, again],
-        [first.clone(), ids::auth_pin_setup_confirm_pin()],
-        auth(AuthMessage::SubmitPin),
-    );
+    let (first, inputs, ready) = if verify {
+        let first = ids::auth_pin_entry();
+        let cells =
+            pin(&kit, chosen.as_str(), PIN_MIN_LENGTH..=PIN_LONGEST_ANYWHERE)
+                .letters(true)
+                .id(first.clone())
+                .on_input(|typed| auth(AuthMessage::UpdatePin(typed)))
+                .on_submit(auth(AuthMessage::SubmitPin));
+        (
+            first,
+            field::named(&kit, "PIN", cells),
+            chosen.len() >= PIN_MIN_LENGTH,
+        )
+    } else {
+        let first = ids::auth_pin_setup_pin();
+        let inputs = twice(
+            &kit,
+            rules,
+            [chosen, again],
+            [first.clone(), ids::auth_pin_setup_confirm_pin()],
+            auth(AuthMessage::SubmitPin),
+        );
+        (
+            first,
+            inputs,
+            pin_pair_satisfies_policy(chosen.as_str(), again.as_str(), rules),
+        )
+    };
     panel(
         &kit,
-        "Choose a PIN",
+        if verify {
+            "Verify your PIN"
+        } else {
+            "Choose a PIN"
+        },
         person(&kit, &user.display_name, &user.username),
     )
-    .say("With a PIN you sign in on this device without your password.")
+    .say(if verify {
+        "Enter your existing PIN to use it for playback on this device."
+    } else {
+        "With a PIN you sign in on this device without your password."
+    })
     .push(inputs)
     .problem(error)
     .action(
         action(&kit, "Not now")
             .id("pin-skip")
-            .on_press(auth(AuthMessage::Back)),
+            .on_press_maybe((!loading).then(|| auth(AuthMessage::Back))),
     )
     .action(
-        action(&kit, "Set PIN")
+        action(&kit, if verify { "Verify PIN" } else { "Set PIN" })
             .lead()
+            .busy(loading)
             .id("pin-submit")
-            .on_press_maybe(ready.then(|| auth(AuthMessage::SubmitPin))),
+            .on_press_maybe(
+                (ready && !loading).then(|| auth(AuthMessage::SubmitPin)),
+            ),
     )
     .starts_on(first)
     .into()

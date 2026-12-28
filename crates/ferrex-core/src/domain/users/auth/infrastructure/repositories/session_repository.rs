@@ -88,7 +88,20 @@ impl PostgresAuthSessionRepository {
             RevokeTarget::TokenHash(hash) => {
                 revoke_where!("session_token_hash=$1", hash)
             }
-            RevokeTarget::User(user_id) => revoke_where!("user_id=$1", user_id),
+            RevokeTarget::User(user_id) => {
+                // A provider sign-in code may be in transit when the account
+                // signs out everywhere. Keep the identity but retire those
+                // unredeemed grants along with the sessions.
+                sqlx::query!(
+                    "UPDATE user_credentials SET oidc_link = $2
+                         WHERE user_id = $1 AND oidc_link IS NOT NULL",
+                    user_id,
+                    Uuid::new_v4()
+                )
+                .execute(&mut *connection)
+                .await?;
+                revoke_where!("user_id=$1", user_id)
+            }
             RevokeTarget::Device(device_session_id) => revoke_where!(
                 "device_session_id=$1 AND ($2 <> 'replaced_by_new_token' OR scope='full')",
                 device_session_id

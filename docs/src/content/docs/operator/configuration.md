@@ -25,6 +25,8 @@ If an edit is invalid, check the console for the line number. Ferrex keeps the l
 
 A normal [Compose installation](/install/compose/) needs no generated `.env`. The repository's [development stack](/developer/#development-stack) uses one. For a variable ending in `_FILE`, supply the path to a nonempty secret file the service can read. In a container use the path inside the container.
 
+For a single sign-on provider, follow [OpenID Connect](/operator/auth-security/#openid-connect). These service environment variables are read at startup.
+
 ## Scanning
 
 The default **Automatic** mode listens for filesystem changes on local disks and checks network folders on a timer. On Linux this includes CIFS, SMB3, NFS, Ceph, GlusterFS and SSHFS. If a container or virtual machine hides changes on the host, try timer mode. The following `ferrex.toml` example checks every two minutes.

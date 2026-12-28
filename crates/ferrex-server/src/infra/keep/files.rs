@@ -246,6 +246,20 @@ pub(super) struct Credentials {
     /// In hexadecimal digits.
     pub pin_client_salt: String,
     pub pin_updated_at: Option<DateTime<Utc>>,
+    /// The sealed authenticator seed, in hexadecimal digits. Absent on
+    /// servers that predate enrollment, as are the identity fields below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totp_secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totp_last_step: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_hashes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_issuer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_link: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]

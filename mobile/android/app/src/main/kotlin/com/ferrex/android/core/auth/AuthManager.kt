@@ -6,6 +6,7 @@ import com.ferrex.android.core.api.AuthRequestBinding
 import com.ferrex.android.core.api.AuthTokens
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.api.DeviceInfo
+import com.ferrex.android.core.api.DevicePasswordLoginRequest
 import com.ferrex.android.core.api.FerrexApi
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
@@ -441,20 +442,21 @@ class AuthManager(
         }
     }
 
-    suspend fun loginWithPassword(username: String, password: String): LoginResult {
-        if (username.isBlank() || password.isEmpty()) return LoginResult.Error("Enter a username and password.")
-        return authCommand { intent -> passwordLoginCommand(username, password, intent) }
-    }
+    suspend fun loginWithPassword(username: String, password: String): LoginResult =
+        signIn(username, password, "", false)
 
-    /** Explicit consent only; a stale approval page cannot remember a different account or server. */
-    suspend fun rememberDeviceWithPassword(password: String, expected: SignedInSession): LoginResult {
-        if (password.isBlank()) return LoginResult.Error("Enter your password.")
-        return authCommand { intent -> passwordLoginCommand(expected.user.username, password, intent, expected) }
-    }
+    suspend fun signIn(username: String, password: String, code: String, provider: Boolean): LoginResult =
+        authCommand { intent -> signInCommand(username, password, intent, null, code.trim(), provider) }
 
-    private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent,
-        rememberExpected: SignedInSession? = null): LoginResult {
-        if (username.isBlank() || password.isEmpty()) return LoginResult.Error("Enter a username and password.")
+    /** Explicit consent only. A stale approval page cannot remember a different account or server. */
+    suspend fun rememberDeviceWithPassword(password: String, expected: SignedInSession,
+        code: String = "", provider: Boolean = false): LoginResult =
+        authCommand { intent -> signInCommand(expected.user.username, password, intent, expected, code.trim(), provider) }
+
+    private suspend fun signInCommand(username: String, password: String, intent: CommandIntent,
+        rememberExpected: SignedInSession?, code: String, provider: Boolean): LoginResult {
+        if (provider && code.isEmpty()) return LoginResult.Error("Enter a player code.")
+        if (!provider && (username.isBlank() || password.isEmpty())) return LoginResult.Error("Enter a username and password.")
         if (!finishPendingClear()) return LoginResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
             if (!current(intent)) return LoginResult.Error("Sign-in request is no longer current.")
@@ -498,14 +500,27 @@ class AuthManager(
                 ?: return LoginResult.Error("This phone’s secure device key could not be opened. Try again.")
         } else null
         if (!synchronized(lock) { current(a) }) return LoginResult.Error("Sign-in request is no longer current.")
-        val result = if (proof != null) api.rememberedDevicePasswordLogin(username.trim(), password, device,
-            proof.signer.publicKeyBase64, binding)
-        else api.devicePasswordLogin(username.trim(), password, device, false, binding)
+        val result = api.deviceLogin(DevicePasswordLoginRequest(
+            username = username.trim().takeUnless { provider },
+            password = password.takeUnless { provider },
+            deviceInfo = device,
+            rememberDevice = proof != null,
+            devicePublicKey = proof?.signer?.publicKeyBase64,
+            deviceKeyAlgorithm = if (proof == null) null else "ed25519",
+            twoFactorCode = code.takeIf { !provider && it.isNotEmpty() },
+            oidcCode = code.takeIf { provider },
+            expectedUserId = if (provider) rememberExpected?.user?.id else null,
+        ), binding)
         synchronized(lock) {
             if (!current(a)) return LoginResult.Error("Sign-in request is no longer current.")
             if (result !is ApiResult.Success) {
                 val message = if (result is ApiResult.HttpError) when (result.code) {
-                    401 -> "The username or password was not accepted."
+                    428 -> return LoginResult.Error("Enter your authenticator or recovery code.", requiresCode = !provider)
+                    401 -> when {
+                        provider -> "The player code was not accepted. Use the same account and get a new code."
+                        code.isNotEmpty() -> "Verification failed. Try a new authenticator or recovery code."
+                        else -> "The username or password was not accepted."
+                    }
                     403 -> "This device is not eligible for authentication on that server."
                     404 -> "That account is not available on this server."
                     else -> result.messageOrFallback("Sign in failed.")
@@ -649,5 +664,5 @@ sealed interface ConnectResult {
 
 sealed interface LoginResult {
     data class Success(val requiresPinSetup: Boolean) : LoginResult
-    data class Error(val message: String) : LoginResult
+    data class Error(val message: String, val requiresCode: Boolean = false) : LoginResult
 }

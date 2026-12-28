@@ -19,6 +19,20 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// Publish deferred device notices only when the database commits.
+pub(super) async fn commit(
+    tx: AuthTransaction,
+) -> Result<(), AuthenticationError> {
+    tx.lock()
+        .await
+        .take()
+        .expect("active auth transaction")
+        .commit()
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(())
+}
+
 /// Records what an administrator does to somebody's sign-ins, together with
 /// it. `change` gets the account by the name it has.
 pub(super) async fn record(

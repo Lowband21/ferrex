@@ -1,0 +1,158 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT u.id, u.username::text AS \"username!\", u.display_name, u.email,\n               u.avatar_url, u.is_active, u.created_at, u.preferences,\n               c.password_hash AS \"password_hash?\", c.pin_hash,\n               encode(c.pin_client_salt, 'hex') AS pin_client_salt,\n               c.pin_updated_at,\n               encode(c.totp_secret, 'hex') AS totp_secret,\n               c.totp_last_step, c.recovery_hashes AS \"recovery_hashes?\",\n               c.oidc_issuer, c.oidc_subject, c.oidc_link,\n               (\n                   SELECT COALESCE(jsonb_agg(jsonb_build_object(\n                       'name', r.name, 'granted_by', ur.granted_by,\n                       'granted_at', ur.granted_at\n                   ) ORDER BY r.name), '[]')\n                   FROM ferrex.user_roles ur\n                   JOIN ferrex.roles r ON r.id = ur.role_id\n                   WHERE ur.user_id = u.id\n               ) AS \"roles!: Json<Vec<AccountRole>>\",\n               (\n                   SELECT COALESCE(jsonb_agg(jsonb_build_object(\n                       'name', p.name, 'granted', up.granted,\n                       'granted_by', up.granted_by,\n                       'granted_at', up.granted_at, 'reason', up.reason\n                   ) ORDER BY p.name), '[]')\n                   FROM ferrex.user_permissions up\n                   JOIN ferrex.permissions p ON p.id = up.permission_id\n                   WHERE up.user_id = u.id\n               ) AS \"permissions!: Json<Vec<AccountPermission>>\",\n               COALESCE(a.all_libraries, false) AS \"all_libraries!\",\n               ARRAY(\n                   SELECT g.library_id FROM ferrex.account_library_grants g\n                   WHERE g.account_id = u.id ORDER BY g.library_id\n               ) AS \"libraries!\",\n               a.updated_at AS \"access_updated_at?\",\n               a.updated_by AS access_updated_by\n        FROM ferrex.users u\n        LEFT JOIN ferrex.user_credentials c ON c.user_id = u.id\n        LEFT JOIN ferrex.account_content_policies a ON a.account_id = u.id\n        ORDER BY u.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "username!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "email",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "avatar_url",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "preferences",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 8,
+        "name": "password_hash?",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 9,
+        "name": "pin_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "pin_client_salt",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "pin_updated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "totp_secret",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "totp_last_step",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 14,
+        "name": "recovery_hashes?",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 15,
+        "name": "oidc_issuer",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "oidc_subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "oidc_link",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 18,
+        "name": "roles!: Json<Vec<AccountRole>>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 19,
+        "name": "permissions!: Json<Vec<AccountPermission>>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 20,
+        "name": "all_libraries!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 21,
+        "name": "libraries!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 22,
+        "name": "access_updated_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 23,
+        "name": "access_updated_by",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      null,
+      true,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "7b2fc0694efb9474e385b596f250df8dc4e4a64421ba49d779921eb617cac8ad"
+}

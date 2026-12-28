@@ -212,8 +212,8 @@ internal class TvAuthorizationCoordinator(
         if (currentPhone(binding) && entry == phoneEntry && !phoneMutable.value.differentServer &&
             (saved.isFailure || saved.getOrNull() != null)) beginEnrollment(phoneMutable.value)
     }
-    fun rememberPhone(frame: PhoneTvAuthorizationRootState, password: String) {
-        if (password.isBlank()) return
+    fun rememberPhone(frame: PhoneTvAuthorizationRootState, password: String, code: String = "", provider: Boolean = false) {
+        if (if (provider) code.isBlank() else password.isEmpty()) return
         scope.launch {
             if (!currentPhoneFrame(frame) || frame.differentServer || phoneMutable.value.remembering ||
                 !(frame.enrollmentActive && frame.enrollment.stage == EnrollmentStage.Password ||
@@ -221,7 +221,7 @@ internal class TvAuthorizationCoordinator(
             val expected = sessions.value ?: return@launch
             val request = ++rememberRequest
             phoneMutable.value = phoneMutable.value.copy(remembering = true, rememberError = null)
-            val result = auth.rememberDeviceWithPassword(password, expected)
+            val result = auth.rememberDeviceWithPassword(password, expected, code, provider)
             if (closed.get() || request != rememberRequest) return@launch
             // The new login is the lifecycle's to verify: wait for the session it binds.
             val active = if (result !is com.ferrex.android.core.auth.LoginResult.Success) sessions.value

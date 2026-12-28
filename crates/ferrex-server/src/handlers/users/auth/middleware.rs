@@ -385,6 +385,7 @@ fn session_token(request: &Request) -> Result<String, StatusCode> {
 fn map_authentication_error_to_status(err: AuthenticationError) -> StatusCode {
     match err {
         AuthenticationError::InvalidCredentials
+        | AuthenticationError::SecondFactorRequired
         | AuthenticationError::InvalidPin
         | AuthenticationError::TooManyFailedAttempts
         | AuthenticationError::DeviceNotFound

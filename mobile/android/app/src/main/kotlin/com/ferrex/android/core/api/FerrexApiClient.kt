@@ -41,6 +41,14 @@ interface FerrexApi {
         username: String, password: String, deviceInfo: DeviceInfo, publicKey: String,
         binding: AuthRequestBinding,
     ): ApiResult<AuthTokens> = ApiResult.ServerError("Remembered sign-in is unavailable.")
+    suspend fun deviceLogin(request: DevicePasswordLoginRequest, binding: AuthRequestBinding): ApiResult<AuthTokens> {
+        if (request.twoFactorCode != null || request.oidcCode != null) return ApiResult.ServerError("Sign-in codes are unavailable.")
+        return if (request.devicePublicKey != null)
+            rememberedDevicePasswordLogin(requireNotNull(request.username), requireNotNull(request.password),
+                request.deviceInfo, request.devicePublicKey, binding)
+        else devicePasswordLogin(requireNotNull(request.username), requireNotNull(request.password),
+            request.deviceInfo, request.rememberDevice, binding)
+    }
     suspend fun requestPinChallenge(deviceId: String): ApiResult<PinChallengeResponse>
     suspend fun pinLogin(request: PinLoginRequest): ApiResult<AuthTokens>
     suspend fun refreshToken(refreshToken: String, binding: AuthRequestBinding): ApiResult<AuthTokens>
@@ -101,6 +109,9 @@ class FerrexApiClient(
     ): ApiResult<AuthTokens> = post(binding.baseUrl, Routes.DEVICE_LOGIN,
         DevicePasswordLoginRequest(username, password, deviceInfo, rememberDevice = true,
             devicePublicKey = publicKey, deviceKeyAlgorithm = "ed25519"), binding)
+
+    override suspend fun deviceLogin(request: DevicePasswordLoginRequest, binding: AuthRequestBinding): ApiResult<AuthTokens> =
+        post(binding.baseUrl, Routes.DEVICE_LOGIN, request, binding)
 
     override suspend fun requestPinChallenge(deviceId: String): ApiResult<PinChallengeResponse> =
         post(serverConfig.requireUrl(), Routes.PIN_CHALLENGE, PinChallengeRequest(deviceId))

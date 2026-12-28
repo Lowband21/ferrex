@@ -210,6 +210,7 @@ impl IntoResponse for PlaybackHttpError {
 fn stream_auth_error(err: AuthenticationError) -> PlaybackHttpError {
     match err {
         AuthenticationError::InvalidCredentials
+        | AuthenticationError::SecondFactorRequired
         | AuthenticationError::InvalidPin
         | AuthenticationError::TooManyFailedAttempts
         | AuthenticationError::DeviceNotFound
@@ -660,7 +661,6 @@ pub async fn playback_ticket_handler(
     Extension(permissions): Extension<UserPermissions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
-    Extension(device_session_id): Extension<Option<Uuid>>,
     Extension(auth): Extension<
         crate::handlers::users::auth::middleware::ValidatedAuthSessionContext,
     >,
@@ -706,9 +706,9 @@ pub async fn playback_ticket_handler(
         // Preserve the existing Android/desktop ticket lifetime and rotation behavior.
         let token = state
             .auth_service()
-            .issue_playback_session(
+            .issue_playback_ticket(
                 user.id,
-                device_session_id,
+                auth.session_id,
                 chrono::Duration::hours(6),
             )
             .await

@@ -82,7 +82,7 @@ impl<'a> UserService<'a> {
         self
     }
 
-    fn admin(&self) -> &UserAdministrationService {
+    pub(crate) fn admin(&self) -> &UserAdministrationService {
         &self.admin
     }
 

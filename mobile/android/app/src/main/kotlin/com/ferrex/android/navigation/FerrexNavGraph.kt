@@ -153,7 +153,7 @@ internal fun FerrexNavGraph(
     }
 
     if (!pictureOnly && tvAuthorization != null && session != null && phoneTvState.visible && tvAuthorization.phoneVisibleForCurrentSession()) {
-        PhoneTvAuthorizationHost(tvAuthorization, phoneTvState)
+        PhoneTvAuthorizationHost(tvAuthorization, phoneTvState, setup?.oidcPlayerUrl)
         return
     }
 
@@ -181,7 +181,7 @@ internal fun FerrexNavGraph(
                     server = server,
                     setup = setup,
                     notice = notice,
-                    onLogin = authManager::loginWithPassword,
+                    onLogin = authManager::signIn,
                     proposedDeviceName = authManager.proposedDeviceName,
                     onDeviceNameChanged = { authManager.proposedDeviceName=it },
                     onRefreshSetup = connection::refreshSetup,

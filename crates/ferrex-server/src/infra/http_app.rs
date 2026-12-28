@@ -151,7 +151,11 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
         // 1. CORS (outermost)
         .layer(cors_layer)
         // 2. Tracing
-        .layer(TraceLayer::new_for_http())
+        // An OIDC callback URL contains a short-lived authorization code.
+        // Keep query strings out of request spans, even at debug level.
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &Request<Body>| {
+            tracing::debug_span!("request", method = %req.method(), path = req.uri().path())
+        }))
         // 3. HSTS header for HTTPS responses only
         .layer(hsts_layer)
         // 3. HTTPS enforcement (redirects before processing) when requested

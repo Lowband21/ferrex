@@ -251,6 +251,23 @@ impl ConnectionHost {
         self.setup.as_deref()
     }
 
+    /// Only offer the browser handoff on the documented Ferrex endpoint.
+    pub(crate) fn player_sign_in_url(&self) -> Option<&str> {
+        let address = self.setup_status()?.oidc_player_url.as_deref()?;
+        let url = url::Url::parse(address).ok()?;
+        let local =
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        (url.as_str() == address
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/api/v1/auth/oidc/player"
+            && (url.scheme() == "https" || local && url.scheme() == "http"))
+            .then_some(address)
+    }
+
     /// A server picker opened by the lifecycle is waiting for a choice.
     pub fn picker_open(&self) -> bool {
         self.picker.is_some()

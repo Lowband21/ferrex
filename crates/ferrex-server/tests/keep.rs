@@ -43,6 +43,8 @@ mod common;
 mod console;
 #[path = "fixtures/scanned.rs"]
 mod scanned;
+#[path = "keep/sign_in.rs"]
+mod sign_in_security;
 #[path = "fixtures/tmdb.rs"]
 mod tmdb;
 
@@ -245,12 +247,20 @@ impl Installed {
 
     /// Fails if the server does not come up by itself.
     async fn start(&self) -> Result<Running> {
+        self.start_with(|_, _| ()).await
+    }
+
+    async fn start_with(
+        &self,
+        configure: impl FnOnce(&mut Command, &str),
+    ) -> Result<Running> {
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let log = self.work.join("server.log");
         let output = fs::File::create(&log)?;
+        let mut command = self.command();
+        configure(&mut command, &format!("http://127.0.0.1:{port}"));
         let mut running = Running {
-            child: self
-                .command()
+            child: command
                 .args(["--host", "127.0.0.1", "--port", &port.to_string()])
                 .stdin(Stdio::null())
                 .stdout(output.try_clone()?)
@@ -1355,7 +1365,8 @@ const COLUMNS: [(&str, &str, &str); 13] = [
     ),
     (
         "user_credentials",
-        "user_id password_hash pin_hash pin_client_salt pin_updated_at",
+        "user_id password_hash pin_hash pin_client_salt pin_updated_at \
+         totp_secret totp_last_step recovery_hashes oidc_issuer oidc_subject oidc_link",
         "updated_at",
     ),
     ("user_roles", "user_id role_id granted_by granted_at", ""),
