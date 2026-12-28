@@ -2075,6 +2075,37 @@ mod scene_tests {
             "Down reaches the title grid"
         );
     }
+
+    /// One press leads one row further, past the title and the other command
+    /// of the card in between.
+    #[tokio::test]
+    async fn down_from_play_is_play_on_the_wide_card_below() {
+        use crate::common::focus::SpatialDirection;
+
+        let (mut state, id) = fixture().await;
+        let movies = (0..12).map(|n| movie(id, n)).collect::<Vec<_>>();
+        install_scoped(&mut state, id, movies.clone());
+        library_surface::retained_mut(&mut state)
+            .preferences
+            .libraries
+            .insert(id, ViewMode::Wide);
+        resize(&mut state, 1440.0, 900.0, 1.0);
+        let columns =
+            geometry(&state, ViewMode::Wide, content_width(&state)).columns;
+        let nodes = scene(&state).targets.into_iter().map(|t| t.node).collect();
+        let nav = &mut state.domains.ui.state.tenfoot_library.focus;
+        nav.register(format!("browse:{id}"), nodes);
+        nav.focus(media_focus(movies[0], "play"));
+        for row in 1..4 {
+            let down = SpatialAction::Move(SpatialDirection::Down);
+            drop(input(&mut state, down));
+            assert_eq!(
+                state.domains.ui.state.tenfoot_library.focus.focused(),
+                Some(&media_focus(movies[row * columns], "play"))
+            );
+        }
+    }
+
     #[tokio::test]
     async fn browse_dpad_keeps_whole_rows_and_returns_to_the_grid_start() {
         use crate::common::focus::SpatialDirection;

@@ -361,7 +361,7 @@ struct Local {
 impl Local {
     fn move_focus(&mut self, direction: SpatialDirection) {
         let Some(current) = self.focus.focused() else {
-            self.focus.move_focus(direction);
+            self.focus.move_focus_stopping(direction);
             return;
         };
         let Some((row, index)) =
@@ -375,7 +375,7 @@ impl Local {
                         .map(|i| (row, i))
                 })
         else {
-            self.focus.move_focus(direction);
+            self.focus.move_focus_stopping(direction);
             return;
         };
         let actions = &self.panel_rows[row];

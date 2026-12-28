@@ -586,6 +586,94 @@ where
 
         self.focused.as_ref()
     }
+
+    /// Moves like [`Self::move_focus`], but stops at what lies in the way
+    /// there. Pages whose cards stand in even columns do not use it, so that
+    /// Down leads from "Play" straight to "Play" on the card below.
+    pub fn move_focus_stopping(
+        &mut self,
+        direction: SpatialDirection,
+    ) -> Option<&Id> {
+        let before = self.focused.clone();
+        self.move_focus(direction);
+        let stop = before.and_then(|from| self.first_passed(&from, direction));
+        if stop.is_some() {
+            self.focused = stop;
+        }
+        self.focused.as_ref()
+    }
+
+    /// The first of what the focus went past, coming from `from`.
+    fn first_passed(
+        &self,
+        from: &Id,
+        direction: SpatialDirection,
+    ) -> Option<Id> {
+        let place = |id: &Id| {
+            let mut all = self.focusables.iter();
+            all.find(|one| one.enabled && one.id == *id)
+                .map(|one| one.rect)
+        };
+        let (from, to) = (place(from)?, place(self.focused.as_ref()?)?);
+        let passed = self
+            .focusables
+            .iter()
+            .filter(|one| one.enabled)
+            .filter(|one| in_the_way(from, to, one.rect, direction))
+            .collect::<Vec<_>>();
+        let away = |rect: FocusRect| (rect.center_y() - from.center_y()).abs();
+        let row = passed
+            .iter()
+            .map(|one| one.rect)
+            .min_by(|a, b| away(*a).total_cmp(&away(*b)))?;
+        // Buttons of one row can differ a little in height, so the row comes
+        // first and then the best one in it.
+        passed
+            .into_iter()
+            .filter(|one| {
+                one.rect.y + SLACK < row.y + row.height
+                    && row.y + SLACK < one.rect.y + one.rect.height
+            })
+            .filter_map(|one| {
+                directional_score(from, one.rect, direction)
+                    .map(|score| (one, score))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(one, _)| one.id.clone())
+    }
+}
+
+/// What touches may overlap by a fraction, once it is laid out.
+const SLACK: f32 = 1.0;
+
+/// Whether `other` lies between the two, right below or above `from` or on the
+/// line between their middles. What is wide has its middle far off to the
+/// side, so by their middles alone the focus would pass a whole list to reach
+/// the button behind it, or the buttons below a field to reach something
+/// further down.
+fn in_the_way(
+    from: FocusRect,
+    to: FocusRect,
+    other: FocusRect,
+    direction: SpatialDirection,
+) -> bool {
+    let (upper, lower) = match direction {
+        SpatialDirection::Down => (from, to),
+        SpatialDirection::Up => (to, from),
+        SpatialDirection::Left | SpatialDirection::Right => return false,
+    };
+    if other.y + SLACK < upper.y + upper.height
+        || other.y + other.height > lower.y + SLACK
+    {
+        return false;
+    }
+    let right = other.x + other.width;
+    let facing =
+        other.x + SLACK < from.x + from.width && from.x + SLACK < right;
+    let part = (other.center_y() - from.center_y())
+        / (to.center_y() - from.center_y());
+    let x = from.center_x() + part * (to.center_x() - from.center_x());
+    facing || (other.x..=right).contains(&x)
 }
 
 fn directional_score(
@@ -1043,6 +1131,88 @@ mod spatial_tests {
                 .map(SpatialFocusId::as_str),
             Some("up_aligned")
         );
+    }
+
+    fn wide(id: &'static str, x: f32, y: f32, width: f32) -> SpatialFocusable {
+        SpatialFocusable::new(id, FocusRect::new(x, y, width, 50.0))
+    }
+
+    #[track_caller]
+    fn walk(
+        state: &mut SpatialFocusState,
+        direction: SpatialDirection,
+        expected: &[&str],
+    ) {
+        for id in expected {
+            let reached = state.move_focus_stopping(direction);
+            assert_eq!(reached.map(SpatialFocusId::as_str), Some(*id));
+        }
+    }
+
+    #[test]
+    fn spatial_up_down_enter_a_list_before_what_is_behind_it() {
+        let mut state = SpatialFocusState::default();
+        state.set_focusables(vec![
+            wide("back", 0.0, 0.0, 120.0),
+            wide("one", 0.0, 100.0, 1600.0),
+            wide("two", 0.0, 160.0, 1600.0),
+            wide("three", 0.0, 220.0, 1600.0),
+            wide("more", 0.0, 280.0, 120.0),
+        ]);
+
+        assert!(state.focus("back"));
+        let down = ["one", "two", "three", "more"];
+        walk(&mut state, SpatialDirection::Down, &down);
+        walk(&mut state, SpatialDirection::Up, &["three", "two", "one"]);
+    }
+
+    #[test]
+    fn spatial_up_down_do_not_jump_over_a_long_entry() {
+        let mut state = SpatialFocusState::default();
+        state.set_focusables(vec![
+            wide("short", 0.0, 0.0, 180.0),
+            wide("long", 0.0, 60.0, 1100.0),
+            wide("last", 0.0, 120.0, 120.0),
+        ]);
+
+        assert!(state.focus("short"));
+        walk(&mut state, SpatialDirection::Down, &["long", "last"]);
+        walk(&mut state, SpatialDirection::Up, &["long", "short"]);
+    }
+
+    #[test]
+    fn spatial_down_from_a_wide_field_stops_at_the_buttons_below_it() {
+        let button = |id, x, width, height| {
+            SpatialFocusable::new(id, FocusRect::new(x, 80.0, width, height))
+        };
+        let mut state = SpatialFocusState::default();
+        state.set_focusables(vec![
+            wide("field", 160.0, 0.0, 1740.0),
+            button("search", 24.0, 116.0, 50.0),
+            button("edit", 152.0, 190.0, 52.0),
+            button("history", 354.0, 226.0, 54.0),
+            wide("entry", 40.0, 240.0, 850.0),
+            wide("delete", 905.0, 240.0, 135.0),
+        ]);
+
+        assert!(state.focus("field"));
+        walk(&mut state, SpatialDirection::Down, &["history", "entry"]);
+        walk(&mut state, SpatialDirection::Up, &["history"]);
+    }
+
+    #[test]
+    fn spatial_up_down_pass_what_is_only_beside_the_way() {
+        let mut state = SpatialFocusState::default();
+        state.set_focusables(vec![
+            wide("above", 900.0, 0.0, 120.0),
+            wide("aside", 0.0, 100.0, 600.0),
+            wide("off", 600.0, 100.0, 600.0).disabled(),
+            wide("below", 900.0, 200.0, 120.0),
+        ]);
+
+        assert!(state.focus("above"));
+        walk(&mut state, SpatialDirection::Down, &["below"]);
+        walk(&mut state, SpatialDirection::Up, &["above"]);
     }
 
     #[test]

@@ -18,6 +18,8 @@ use iced::{Font, Pixels, advanced::renderer::Headless, widget::container};
 
 #[path = "controller_tests/detail.rs"]
 mod detail;
+#[path = "controller_tests/lists.rs"]
+mod lists;
 #[cfg(feature = "mpv")]
 #[path = "player_activity_tests.rs"]
 mod player_activity_tests;

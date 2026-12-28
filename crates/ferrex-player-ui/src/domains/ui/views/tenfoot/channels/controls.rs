@@ -6,8 +6,8 @@ use crate::{
             authoring::personal::{self, Message, PresentationContext},
         },
         views::components::primitives::{
-            ControlRole, ControlState, ControlStyle, couch_choice, couch_entry,
-            couch_helper,
+            COUCH_LIST, ControlRole, ControlState, ControlStyle, couch_choice,
+            couch_entry, couch_helper,
         },
         widgets::keyboard_action::couch_action_with_ring,
     },
@@ -63,7 +63,7 @@ pub(super) fn tab<'a>(
         .padding([c.scale(12.0), c.scale(18.0)])
         .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look));
     let control = couch_choice(control, shown, sizes.scale);
-    reached(c, id, control, Some(action))
+    reached(c, id, control, Some(action), Length::Shrink)
 }
 
 /// One entry of a list, over what else there is to know about it. Only the
@@ -78,7 +78,8 @@ pub(super) fn entry<'a>(
 ) -> Element<'a, DomainMessage> {
     let sizes = &c.root.domains.ui.state.size_provider;
     let control = couch_entry(sizes, title, detail, action.clone(), current);
-    reached(c, id, control, action)
+    let entry = reached(c, id, control, action, Length::Fill);
+    container(entry).max_width(c.scale(COUCH_LIST)).into()
 }
 
 /// A command that only helps beside what the page shows, or stands in every
@@ -104,7 +105,7 @@ pub(super) fn domain_helper<'a>(
     let sizes = &c.root.domains.ui.state.size_provider;
     let control = couch_helper(sizes, sign, label.into(), c.reading(24.0))
         .on_press_maybe(action.clone());
-    reached(c, id, control, action)
+    reached(c, id, control, action, Length::Shrink)
 }
 
 /// Keep a busy playback opener in the native focus tree. Its disabled button
@@ -148,7 +149,7 @@ pub(super) fn retained_domain_action<'a>(
             ..Default::default()
         });
     let kept = || retain_disabled_focus.then_some(DomainMessage::NoOp);
-    reached(c, id, control, action.or_else(kept))
+    reached(c, id, control, action.or_else(kept), Length::Shrink)
 }
 
 /// Selection and remote focus are independent. The accent marks a selected
@@ -159,8 +160,9 @@ fn reached<'a>(
     id: iced::widget::Id,
     control: impl Into<Element<'a, DomainMessage>>,
     action: Option<DomainMessage>,
+    width: Length,
 ) -> Element<'a, DomainMessage> {
-    let control = container(control).id(id.clone()).width(Length::Shrink);
+    let control = container(control).id(id.clone()).width(width);
     let ring = c.palette.ink;
     match action {
         Some(action) => {

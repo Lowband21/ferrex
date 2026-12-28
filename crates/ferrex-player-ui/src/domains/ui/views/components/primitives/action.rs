@@ -74,10 +74,14 @@ pub(crate) fn couch_helper<'a, M: Clone + 'a>(
     .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look))
 }
 
+/// How wide a list on television is at most. Its middle stays near the
+/// commands above it then, and what stands at the end of a row near its words.
+pub(crate) const COUCH_LIST: f32 = 1000.0;
+
 /// One entry of a list on television: what it is called, over what else there
 /// is to know. The list says what belongs together, so an entry has no ground
-/// of its own, except the one that is current. It is only as wide as its words,
-/// because the remote goes to the nearest middle.
+/// of its own, except the one that is current. All entries of a list are
+/// equally wide, because the remote goes to the nearest middle.
 pub(crate) fn couch_entry<'a, M: Clone + 'a>(
     sizes: &SizeProvider,
     title: impl text::IntoFragment<'a>,
@@ -96,12 +100,15 @@ pub(crate) fn couch_entry<'a, M: Clone + 'a>(
         .size(sizes.scale_font(24.0))
         .font(ControlRole::Quiet.font())
         .color(ink);
-    let detail = text(detail).size(sizes.scale_font(20.0)).color(soft);
+    // The soft ink is too faint on the ground of the current one.
+    let aside = if current { ink } else { soft };
+    let detail = text(detail).size(sizes.scale_font(20.0)).color(aside);
     let look = ControlState {
         selected: current,
         ..Default::default()
     };
     button(column![title, detail].spacing(sizes.scale(4.0)))
+        .width(Length::Fill)
         .padding([sizes.scale(8.0), sizes.scale(14.0)])
         .on_press_maybe(message)
         .style(ControlStyle::couch(sizes).button(ControlRole::Quiet, look))

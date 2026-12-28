@@ -9,7 +9,7 @@ use ferrex_model::{
 };
 use uuid::Uuid;
 
-fn state() -> PersonalState {
+pub(crate) fn state() -> PersonalState {
     let mut state = PersonalState::default();
     state.authority = Some(Authority {
         epoch: Uuid::new_v4(),
@@ -36,7 +36,7 @@ fn state() -> PersonalState {
 
 /// Explicit multi-item committed turn. Titles/numbers mirror real projection
 /// roles; this synthetic input does not assert a playable catalogue or watches.
-fn board() -> Board {
+pub(crate) fn board() -> Board {
     Board {
         channel_id: Uuid::new_v4(),
         definition_revision: 2,

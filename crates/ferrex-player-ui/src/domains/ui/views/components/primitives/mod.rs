@@ -7,7 +7,8 @@ pub use ferrex_player_kit::pinned::PinnedPanel;
 
 mod action;
 pub(crate) use action::{
-    couch_button, couch_choice, couch_entry, couch_helper, text_action,
+    COUCH_LIST, couch_button, couch_choice, couch_entry, couch_helper,
+    text_action,
 };
 
 mod form;

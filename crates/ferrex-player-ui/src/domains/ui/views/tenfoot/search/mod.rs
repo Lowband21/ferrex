@@ -13,7 +13,7 @@ use crate::{
             shell_ui::search_keyboard,
             theme,
             types::ViewState,
-            views::tenfoot::discovery,
+            views::{components::primitives::COUCH_LIST, tenfoot::discovery},
             windows::focus::SEARCH_WINDOW_INPUT_ID,
         },
     },
@@ -84,7 +84,7 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         Some(history::message(Session::Back)),
     );
     let heading: Element<'_, DomainMessage> = if full_history {
-        row![
+        let start = row![
             back,
             controls::action(
                 state,
@@ -93,19 +93,24 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 Some(history::message(Session::New)),
                 false
             ),
-            controls::helper(
-                state,
-                Focus::Clear.id(),
-                Icon::Trash2,
-                "Clear history",
-                sessions
-                    .can_clear()
-                    .then(|| history::message(Session::AskClear))
-            )
         ]
         .spacing(sizes.scale(16.0))
-        .wrap()
-        .into()
+        .wrap();
+        // Above the column that deletes single entries, so that Up from the
+        // list leads to a new search and not here.
+        let clear = controls::helper(
+            state,
+            Focus::Clear.id(),
+            Icon::Trash2,
+            "Clear history",
+            sessions
+                .can_clear()
+                .then(|| history::message(Session::AskClear)),
+        );
+        let list = sizes.scale(COUCH_LIST + 16.0);
+        container(row![container(start).width(Length::Fill), clear])
+            .max_width(list)
+            .into()
     } else {
         let action = if builder {
             let (label, command) = discovery::primary_action(state);

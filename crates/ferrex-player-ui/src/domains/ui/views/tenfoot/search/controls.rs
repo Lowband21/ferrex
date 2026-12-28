@@ -82,7 +82,22 @@ pub(super) fn entry<'a>(
     let sizes = &state.domains.ui.state.size_provider;
     let action = Some(message);
     let control = couch_entry(sizes, title, detail, action.clone(), false);
-    reached(state, id, control, action, Length::Shrink)
+    reached(state, id, control, action, Length::Fill)
+}
+
+/// One of a list of examples, behind its sign and as wide as the others.
+pub(super) fn example<'a>(
+    state: &State,
+    id: impl Into<iced::widget::Id>,
+    title: &'static str,
+    message: DomainMessage,
+) -> Element<'a, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let action = Some(message);
+    let control = couch_helper(sizes, Icon::ArrowUpLeft, title, 24.0)
+        .width(Length::Fill)
+        .on_press_maybe(action.clone());
+    reached(state, id, control, action, Length::Fill)
 }
 
 /// A command that only helps beside the results, behind its sign.

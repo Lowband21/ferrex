@@ -90,4 +90,4 @@ pub fn view_with_editor<'a>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

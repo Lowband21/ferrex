@@ -6,6 +6,7 @@ use crate::{
         messages::UiMessage,
         search_sessions::{Focus, Message, PAGE_SIZE, Route},
         types::ViewState,
+        views::components::primitives::COUCH_LIST,
     },
     state::State,
 };
@@ -80,20 +81,21 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         && state.domains.search.state.query.is_empty()
     {
         for (index, idea) in crate::domains::ui::search_sessions::view::IDEAS
-            .iter()
+            .into_iter()
             .enumerate()
         {
-            content = content.push(controls::helper(
+            let example = controls::example(
                 state,
                 Focus::Example(index).id(),
-                Icon::ArrowUpLeft,
-                *idea,
-                Some(DomainMessage::Search(
+                idea,
+                DomainMessage::Search(
                     crate::domains::search::SearchMessage::UpdateQuery(
-                        (*idea).into(),
+                        idea.into(),
                     ),
-                )),
-            ));
+                ),
+            );
+            content = content
+                .push(container(example).max_width(sizes.scale(COUCH_LIST)));
         }
     }
     if !full && sessions.row_count() > 0 {
@@ -136,21 +138,20 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             format!("{kind} · {date}"),
             message(Message::Resume(entry.id)),
         );
-        content = content.push(
-            row![
-                container(entry_content).width(Length::Fill),
-                controls::helper(
-                    state,
-                    delete.id(),
-                    Icon::X,
-                    "Delete",
-                    (!entry.pending())
-                        .then(|| message(Message::Delete(entry.id)))
-                ),
-            ]
-            .spacing(sizes.scale(16.0))
-            .align_y(Alignment::Center),
-        );
+        let line = row![
+            entry_content,
+            controls::helper(
+                state,
+                delete.id(),
+                Icon::X,
+                "Delete",
+                (!entry.pending()).then(|| message(Message::Delete(entry.id)))
+            ),
+        ]
+        .spacing(sizes.scale(16.0))
+        .align_y(Alignment::Center);
+        content =
+            content.push(container(line).max_width(sizes.scale(COUCH_LIST)));
     }
     if full {
         let pages = sessions.row_count().div_ceil(PAGE_SIZE).max(1);
