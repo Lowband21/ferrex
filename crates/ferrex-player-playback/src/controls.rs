@@ -15,7 +15,7 @@ use crate::{
     constants::player_controls,
     contract::{ChapterId, EditionId, TrackId},
     messages::{PlayerMessage, subscriptions::shortcuts},
-    state::PlayerDomainState,
+    state::{PlayerDomainState, SeriesEpisodes},
     story::Action as StoryAction,
     ui_support::{icon_text, lucide_font},
 };
@@ -855,6 +855,14 @@ impl PlayerDomainState {
                 .is_some_and(|q| q.facts.source != QueueSource::OneOff),
             _ => controls.can_previous(self) || controls.can_next(self),
         };
+        // The arrows of an episode stay in place while its series loads.
+        let episode = |label: &str| match self.series_episodes {
+            SeriesEpisodes::Known => label.to_owned(),
+            SeriesEpisodes::Loading => "Loading episodes…".to_owned(),
+            SeriesEpisodes::Failed => {
+                "The other episodes did not load".to_owned()
+            }
+        };
         let play_size = player_controls::CONTROL_BUTTONS_HEIGHT * scale;
         let transport = row![
             if neighbors {
@@ -867,11 +875,10 @@ impl PlayerDomainState {
                     channel.map_or_else(
                         || {
                             if controls == Transport::Local {
-                                "Previous episode"
+                                episode("Previous episode")
                             } else {
-                                "Previous title"
+                                "Previous title".to_owned()
                             }
-                            .to_owned()
                         },
                         |queue| {
                             if queue.can_previous {
@@ -947,11 +954,10 @@ impl PlayerDomainState {
                     channel.map_or_else(
                         || {
                             if controls == Transport::Local {
-                                "Next episode"
+                                episode("Next episode")
                             } else {
-                                "Next title"
+                                "Next title".to_owned()
                             }
-                            .to_owned()
                         },
                         |queue| {
                             queue

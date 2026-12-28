@@ -304,11 +304,11 @@ fn local_intent_fences_before_async_work_while_passive_ticks_do_not() {
         }
     }
     impl PlaybackEpisodeNavigator for Shell {
-        fn next_episode(&self, _: EpisodeID) -> Option<EpisodeID> {
-            None
+        fn next_episode(&self, _: EpisodeID) -> Neighbor {
+            Neighbor::End
         }
-        fn previous_episode(&self, _: EpisodeID) -> Option<EpisodeID> {
-            None
+        fn previous_episode(&self, _: EpisodeID) -> Neighbor {
+            Neighbor::End
         }
     }
     struct Port;

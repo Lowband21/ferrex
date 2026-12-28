@@ -1209,15 +1209,25 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
     let pending = state.remote.pending.as_mut().unwrap();
     pending.previous_native = previous_native;
     pending.prepared = true;
-    let result = crate::domains::ui::playback_ui::update::update_playback_ui(
+    let result = crate::domains::ui::playback_ui::update::start(
         state,
         PlaybackMessage::PlayMediaWithOptions {
             id,
             position,
             start_paused,
         },
+        crate::domains::ui::playback_ui::Starter::Device,
     );
     Task::batch([result.task])
+}
+
+/// Whether another device still waits for this screen to open `id`.
+pub(crate) fn opening(state: &State, id: MediaID) -> bool {
+    state.remote.pending.as_ref().is_some_and(|p| {
+        p.prepared
+            && matches!(&p.command.body, CommandBody::Load { item, .. }
+                if item.id == *id.as_uuid())
+    })
 }
 fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
     crate::domains::player::story::release_for_control(state);

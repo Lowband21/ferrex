@@ -1,9 +1,14 @@
 //! Factual queue adapter for the existing playback and channel owners.
 
-use crate::state::State;
-use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike};
-use ferrex_model::Media;
-use ferrex_player_playback::state::ChannelLineupAction;
+use crate::{
+    domains::library::series::{self, SeriesStatus},
+    state::State,
+};
+use ferrex_core::player_prelude::{
+    EpisodeID, MediaID, MediaIDLike, UserWatchState,
+};
+use ferrex_model::{EpisodeReference, Media};
+use ferrex_player_playback::state::{ChannelLineupAction, SeriesEpisodes};
 use ferrex_presentation::{
     play_intent::{EpisodeWatch, MediaKey, ms_from_seconds},
     queue::{
@@ -109,6 +114,14 @@ pub(crate) fn refresh(state: &mut State) {
         state.domains.player.state.last_queue_episode = None;
     }
     let key = current.to_uuid().to_string();
+    let series = series::playing(state);
+    state.domains.player.state.series_episodes = match series {
+        Some(SeriesStatus::Loading | SeriesStatus::NotLoaded) => {
+            SeriesEpisodes::Loading
+        }
+        Some(SeriesStatus::Failed) => SeriesEpisodes::Failed,
+        Some(SeriesStatus::Loaded) | None => SeriesEpisodes::Known,
+    };
     let catalogue_generation = state
         .domains
         .ui
@@ -137,9 +150,12 @@ pub(crate) fn refresh(state: &mut State) {
         state, current,
     )
     .unwrap_or_else(|| "Now Playing".into());
-    if let MediaID::Episode(episode_id) = current
-        && let Ok(Media::Episode(episode)) =
-            repo.get(&MediaID::Episode(episode_id))
+    let episode = match repo.get(&current) {
+        Ok(Media::Episode(episode)) => Some(episode),
+        _ => None,
+    };
+    if let Some(episode) = episode.as_ref()
+        && series == Some(SeriesStatus::Loaded)
     {
         if let Ok(Media::Series(series)) =
             repo.get(&MediaID::Series(episode.series_id))
@@ -159,44 +175,25 @@ pub(crate) fn refresh(state: &mut State) {
             else {
                 continue;
             };
-            let progress = watch
-                .as_ref()
-                .and_then(|watch| watch.in_progress.get(&id.to_uuid()));
-            items.push(QueueItem {
-                key: id.to_uuid().to_string(),
-                media_id: Some(row.media),
-                title: entry.details.name.clone(),
-                subtitle: format!(
-                    "S{:02} E{:02}",
-                    entry.season_number.value(),
-                    entry.episode_number.value()
-                ),
-                poster: entry
-                    .details
-                    .primary_still_iid
-                    .map(|iid| iid.to_string()),
-                duration_ms: entry
-                    .file
-                    .media_file_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.duration)
-                    .and_then(ms_from_seconds)
-                    .filter(|duration| *duration > 0),
-                position_ms: progress
-                    .and_then(|progress| {
-                        ms_from_seconds(f64::from(progress.position))
-                    })
-                    .unwrap_or(0),
-                played: row.watch == EpisodeWatch::Completed,
-                needs_attention: false,
-                available: true,
-            });
+            items.push(episode_item(
+                &entry,
+                watch.as_ref(),
+                row.watch == EpisodeWatch::Completed,
+            ));
         }
         if items.iter().any(|item| item.key == key) {
             source = QueueSource::Series;
         } else {
             items.clear();
         }
+    }
+    if let Some(episode) = episode.as_ref()
+        && matches!(series, Some(status) if status != SeriesStatus::Loaded)
+    {
+        // An episode is never a single film. Its neighbours follow when the
+        // series arrives, which changes the catalogue generation.
+        source = QueueSource::Series;
+        items.push(episode_item(episode, watch.as_ref(), false));
     }
     if items.is_empty() {
         items.push(QueueItem {
@@ -237,6 +234,39 @@ pub(crate) fn refresh(state: &mut State) {
     player.queue_items = items;
     player.queue_catalogue_generation = catalogue_generation;
     patch_progress(state);
+}
+
+fn episode_item(
+    episode: &EpisodeReference,
+    watch: Option<&UserWatchState>,
+    played: bool,
+) -> QueueItem {
+    let id = episode.id.to_uuid();
+    QueueItem {
+        key: id.to_string(),
+        media_id: Some(MediaKey(id)),
+        title: episode.details.name.clone(),
+        subtitle: format!(
+            "S{:02} E{:02}",
+            episode.season_number.value(),
+            episode.episode_number.value()
+        ),
+        poster: episode.details.primary_still_iid.map(|iid| iid.to_string()),
+        duration_ms: episode
+            .file
+            .media_file_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration)
+            .and_then(ms_from_seconds)
+            .filter(|duration| *duration > 0),
+        position_ms: watch
+            .and_then(|watch| watch.in_progress.get(&id))
+            .and_then(|progress| ms_from_seconds(f64::from(progress.position)))
+            .unwrap_or(0),
+        played,
+        needs_attention: false,
+        available: true,
+    }
 }
 
 fn channel_queue(

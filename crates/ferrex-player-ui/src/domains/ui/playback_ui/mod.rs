@@ -9,6 +9,7 @@ use crate::domains::ui::messages::UiMessage;
 use ferrex_core::player_prelude::{MediaID, SeriesID};
 
 pub(crate) use ordinary::take_catch_up;
+pub(crate) use update::Starter;
 pub use update::update_playback_ui;
 
 #[derive(Clone)]
@@ -40,6 +41,11 @@ pub enum PlaybackMessage {
     /// Resume the exact episode at the offset presented by the action.
     PlayMediaWithIdAt(MediaID, f32),
     PlaySeriesNextEpisode(SeriesID),
+    /// A start that waited for a personal channel to close, for whoever asked.
+    AfterChannel {
+        starter: Starter,
+        start: Box<PlaybackMessage>,
+    },
 }
 
 impl From<PlaybackMessage> for UiMessage {
@@ -62,6 +68,7 @@ impl PlaybackMessage {
             Self::PlayMediaWithIdAt(_, _) => "UI::PlayMediaWithIdAt",
             Self::PlayMediaWithIdFromStart(_) => "UI::PlayMediaWithIdFromStart",
             Self::PlaySeriesNextEpisode(_) => "UI::PlaySeriesNextEpisode",
+            Self::AfterChannel { .. } => "UI::PlayAfterChannel",
         }
     }
 }
@@ -105,6 +112,9 @@ impl std::fmt::Debug for PlaybackMessage {
             }
             Self::PlaySeriesNextEpisode(series) => {
                 write!(f, "UI::PlaySeriesNextEpisode({:?})", series)
+            }
+            Self::AfterChannel { starter, start } => {
+                write!(f, "UI::PlayAfterChannel({starter:?}, {start:?})")
             }
         }
     }

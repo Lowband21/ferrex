@@ -327,6 +327,7 @@ impl State {
             home_rows: Default::default(),
             channels: Default::default(),
             bulk_watch: Default::default(),
+            series_loads: Default::default(),
             connections: Default::default(),
             artwork: Default::default(),
             sharing: None,

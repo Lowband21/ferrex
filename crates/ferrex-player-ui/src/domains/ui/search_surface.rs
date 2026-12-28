@@ -442,4 +442,4 @@ pub fn close(state: &mut State) -> DomainUpdateResult {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

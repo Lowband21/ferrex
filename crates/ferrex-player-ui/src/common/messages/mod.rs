@@ -112,6 +112,9 @@ pub enum DomainMessage {
     /// Startup completions settle at their owner before payload authority checks.
     LibraryStartup(crate::domains::library::startup::Message),
 
+    /// The loader of whole series, which fences its own results.
+    LibrarySeries(crate::domains::library::series::Message),
+
     /// Media playback domain
     Media(media::messages::MediaMessage),
 
@@ -215,6 +218,7 @@ impl DomainMessage {
         matches!(
             self,
             Self::LibraryStartup(_)
+                | Self::LibrarySeries(_)
                 // The connection lifecycle fences its own results (I2).
                 | Self::Connection(_)
                 | Self::CompanionReceiver(_)
@@ -254,6 +258,7 @@ impl DomainMessage {
             Self::Auth(msg) => msg.name(),
             Self::Library(msg) => msg.name(),
             Self::LibraryStartup(_) => "LibraryStartup",
+            Self::LibrarySeries(_) => "LibrarySeries",
             Self::Media(msg) => msg.name(),
             Self::Player(_) => "Player", // PlayerMessage doesn't have name() method yet
             Self::Ui(msg) => msg.name(),
@@ -307,6 +312,9 @@ impl std::fmt::Debug for DomainMessage {
             }
             Self::LibraryStartup(msg) => {
                 f.debug_tuple("LibraryStartup").field(msg).finish()
+            }
+            Self::LibrarySeries(msg) => {
+                f.debug_tuple("LibrarySeries").field(msg).finish()
             }
             Self::Media(msg) => write!(f, "DomainMessage::Media({:?})", msg),
             Self::Player(msg) => write!(f, "DomainMessage::Player({:?})", msg),

@@ -132,40 +132,8 @@ fn failure(state: &mut State) -> DomainUpdateResult {
         Some("Could not load this title.".into());
     DomainUpdateResult::task(Task::none())
 }
-pub(crate) fn validate_bundle_owner(
-    library: ferrex_core::player_prelude::LibraryId,
-    series: ferrex_core::player_prelude::SeriesID,
-    bytes: &rkyv::util::AlignedVec,
-) -> Result<(), String> {
-    let bundle = rkyv::access::<
-        rkyv::Archived<SeriesBundleResponse>,
-        rkyv::rancor::Error,
-    >(bytes)
-    .map_err(|e| e.to_string())?;
-    let library = library.0;
-    let seasons = bundle
-        .seasons
-        .iter()
-        .map(|s| s.id.to_uuid())
-        .collect::<std::collections::HashSet<_>>();
-    if bundle.library_id.as_uuid() != library
-        || bundle.series_id.to_uuid() != series.0
-        || bundle.series.library_id.as_uuid() != library
-        || bundle.series.id.to_uuid() != series.0
-        || bundle.seasons.iter().any(|s| {
-            s.library_id.as_uuid() != library
-                || s.series_id.to_uuid() != series.0
-        })
-        || bundle.episodes.iter().any(|e| {
-            e.library_id.as_uuid() != library
-                || e.series_id.to_uuid() != series.0
-                || !seasons.contains(&e.season_id.to_uuid())
-        })
-    {
-        return Err("Series ownership changed".into());
-    }
-    Ok(())
-}
+pub(crate) use crate::domains::library::series::validate_bundle_owner;
+
 pub fn update(state: &mut State, value: Message) -> DomainUpdateResult {
     match value {
         Message::StartLayout(selection) => {

@@ -114,23 +114,9 @@ pub fn update(
         | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack))) {
         return crate::remote::update(state,crate::remote::controller::back_message(state));
     }
-    if let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
-        playback,
-    )) = &message
-        && let Some(task) =
-            crate::remote::party::offer_playback(state, playback)
-    {
-        return task;
-    }
     let local_start = if let DomainMessage::Player(input @ crate::domains::player::messages::PlayerMessage::PlaybackEnded { .. }) = &message {
         crate::remote::party::terminal(state,input)
-    } else if matches!(&message, DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
-        crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithId(_)
-        | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdAt(..)
-        | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdFromStart(_)
-        | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithOptions { .. }
-        | crate::domains::ui::playback_ui::PlaybackMessage::PlaySeriesNextEpisode(_)
-    ))) || matches!(&message, DomainMessage::Player(crate::domains::player::messages::PlayerMessage::Stop | crate::domains::player::messages::PlayerMessage::StopForNavigation | crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)) { crate::remote::local_start(state) } else { Task::none() };
+    } else if matches!(&message, DomainMessage::Player(crate::domains::player::messages::PlayerMessage::Stop | crate::domains::player::messages::PlayerMessage::StopForNavigation | crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)) { crate::remote::local_start(state) } else { Task::none() };
     let collection_before = match &state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::CollectionDetail {
             collection_id,
@@ -226,6 +212,10 @@ pub fn update(
 
         DomainMessage::LibraryStartup(message) => DomainUpdateResult::task(
             crate::domains::library::startup::update(state, message),
+        ),
+
+        DomainMessage::LibrarySeries(message) => DomainUpdateResult::task(
+            crate::domains::library::series::update(state, message),
         ),
 
         // Route media messages to the media domain handler
@@ -529,6 +519,7 @@ pub fn update(
 
     crate::domains::ui::settings_ui::update::reconcile(state);
     tasks.push(crate::domains::library::startup::reconcile(state));
+    tasks.push(crate::domains::library::series::reconcile(state));
     tasks.push(crate::domains::ui::channels::personal_root::synchronize(
         state,
     ));

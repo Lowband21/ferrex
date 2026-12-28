@@ -1,6 +1,7 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::{
+        library::series::{self, SeriesStatus},
         media::MediaDomainState,
         player::messages::PlayerMessage,
         ui::{UIDomainState, playback_ui::PlaybackMessage, types::ViewState},
@@ -10,7 +11,7 @@ use crate::{
 use ferrex_core::player_prelude::{EpisodeID, MediaID};
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_playback::update::{
-    PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
+    Neighbor, PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
     PlaybackUpdatePort, PlaybackWatchProgressPort, PlaybackWindowEvent,
 };
 use std::sync::Arc;
@@ -50,25 +51,47 @@ impl PlaybackWatchProgressPort for PlayerWatchProgress<'_> {
     }
 }
 
+type Library = ferrex_player_repository::accessor::Accessor<
+    ferrex_player_repository::accessor::ReadOnly,
+>;
+
 struct PlayerEpisodeNavigator {
-    accessor: ferrex_player_repository::accessor::Accessor<
-        ferrex_player_repository::accessor::ReadOnly,
-    >,
+    accessor: Library,
     auto_play_next: bool,
+    /// Whether the library holds the whole series of the current episode.
+    known: bool,
+    /// An episode whose series could not be loaded by the time it ended.
+    unknown_end: Option<EpisodeID>,
+}
+
+impl PlayerEpisodeNavigator {
+    fn beside(
+        &self,
+        current: EpisodeID,
+        find: fn(&Library, EpisodeID) -> Option<EpisodeID>,
+    ) -> Neighbor {
+        if self.known {
+            find(&self.accessor, current).into()
+        } else if self.unknown_end == Some(current) {
+            Neighbor::End
+        } else {
+            Neighbor::Unknown
+        }
+    }
 }
 
 impl PlaybackEpisodeNavigator for PlayerEpisodeNavigator {
-    fn next_episode(&self, current: EpisodeID) -> Option<EpisodeID> {
-        crate::domains::media::selectors::next_episode_by_order_with_repo(
-            &self.accessor,
+    fn next_episode(&self, current: EpisodeID) -> Neighbor {
+        self.beside(
             current,
+            crate::domains::media::selectors::next_episode_by_order_with_repo,
         )
     }
 
-    fn previous_episode(&self, current: EpisodeID) -> Option<EpisodeID> {
-        crate::domains::media::selectors::previous_episode_by_order_with_repo(
-            &self.accessor,
+    fn previous_episode(&self, current: EpisodeID) -> Neighbor {
+        self.beside(
             current,
+            crate::domains::media::selectors::previous_episode_by_order_with_repo,
         )
     }
 
@@ -163,6 +186,13 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
         DomainMessage::Ui(
             crate::domains::ui::shell_ui::UiShellMessage::NavigateHome.into(),
         )
+    }
+
+    fn await_series(episode: EpisodeID, attempt: u64) -> Self::AppMessage {
+        DomainMessage::LibrarySeries(series::Message::Ended {
+            episode,
+            attempt,
+        })
     }
 
     fn continue_media(media_id: MediaID, attempt: u64) -> Self::AppMessage {
@@ -312,6 +342,8 @@ pub fn update_player(
         accessor: state.domains.ui.state.repo_accessor.clone(),
         auto_play_next: state.domains.settings.playback.auto_play_next
             && !crate::remote::party::active(state),
+        known: series::playing(state) == Some(SeriesStatus::Loaded),
+        unknown_end: series::unknown_end(state),
     };
 
     let api_service: Arc<dyn ApiService> = Arc::clone(&state.api_service);

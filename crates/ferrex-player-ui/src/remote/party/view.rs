@@ -41,6 +41,38 @@ pub(super) fn health(health: PartyHealth) -> &'static str {
     }
 }
 
+/// A party only knows that a screen browses. This screen also knows whether it
+/// plays something of its own meanwhile.
+fn elsewhere(state: &State, member: &PartyMember) -> bool {
+    member.yours
+        && member.health == PartyHealth::Browsing
+        && state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_some_and(|snapshot| snapshot.has_active_session())
+}
+
+pub(super) fn standing(state: &State, member: &PartyMember) -> &'static str {
+    if elsewhere(state, member) {
+        "Watching something else"
+    } else {
+        health(member.health)
+    }
+}
+
+pub(super) fn standing_detail(
+    state: &State,
+    member: &PartyMember,
+) -> &'static str {
+    if elsewhere(state, member) {
+        "This screen plays on its own. The other screens do not follow it."
+    } else {
+        status_detail(member.health)
+    }
+}
+
 pub(super) fn status_detail(health: PartyHealth) -> &'static str {
     match health {
         PartyHealth::Browsing => {
@@ -743,7 +775,7 @@ fn in_room<'a>(
         )]
         .spacing(gap);
         if let Some(me) = room.members.iter().find(|m| m.yours) {
-            controls = controls.push(style.detail(health(me.health)));
+            controls = controls.push(style.detail(standing(state, me)));
         }
         body = body.push(controls.align_y(Alignment::Center).wrap());
     }
@@ -773,7 +805,7 @@ fn in_room<'a>(
                     "{} {}  ·  {}",
                     m.platform.as_str(),
                     index + 1,
-                    health(m.health)
+                    standing(state, m)
                 ))
             ]
             .spacing(3)
@@ -815,7 +847,7 @@ fn in_room<'a>(
             .align_y(Alignment::Center);
             let mut content = column![line].spacing(gap);
             if expanded {
-                content = content.push(style.detail(status_detail(m.health)));
+                content = content.push(style.detail(standing_detail(state, m)));
             }
             let message = msg(Input::Details(m.id));
             let row = button(style.card(content, Length::Fill, m.yours))

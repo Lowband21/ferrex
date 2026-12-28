@@ -86,6 +86,7 @@ pub struct UIDomainState {
     pub library_surfaces: views::library_surface::LibrarySurfaces,
     pub channels: channels::ChannelsState,
     pub bulk_watch: bulk_watch::BulkWatchState,
+    pub series_loads: crate::domains::library::series::SeriesLoads,
     pub connections: connections::Connections,
     pub artwork: artwork::ArtworkState,
     pub sharing: Option<sharing::Editor>,

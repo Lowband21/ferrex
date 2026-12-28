@@ -107,14 +107,34 @@ pub use typography::{
     DetailTextStyle, DetailTypography, DetailTypographyInput,
 };
 
-pub(crate) fn unavailable(
+/// The page of a title that this device does not hold. `heading` is for one
+/// that is gone, which nobody can say of an episode before its series is here.
+pub(crate) fn absent(
     state: &crate::state::State,
+    series: Option<ferrex_model::SeriesID>,
     heading: &'static str,
 ) -> iced::Element<'static, crate::domains::ui::messages::UiMessage> {
-    use ferrex_player_kit::{Icon, action, empty};
+    use crate::domains::library::series::{self, SeriesStatus};
+    use ferrex_player_kit::{Icon, action, empty, failed, loading};
     let kit = &state.domains.ui.state.size_provider.kit();
-    let words = "It may turn up again once your library is refreshed.";
-    let page = empty(kit, Icon::Film, heading, words);
+    let page = match series.map(|series| series::status(state, series)) {
+        Some(SeriesStatus::Loading | SeriesStatus::NotLoaded) => loading(
+            kit,
+            "Loading the series…",
+            "This page opens as soon as it arrives.",
+        ),
+        Some(SeriesStatus::Failed) => failed(
+            kit,
+            "The series did not load",
+            "Ferrex keeps trying while this page is open.",
+        ),
+        Some(SeriesStatus::Loaded) | None => empty(
+            kit,
+            Icon::Film,
+            heading,
+            "It may turn up again once your library is refreshed.",
+        ),
+    };
     page::recovery_actions()
         .into_iter()
         .fold(page, |page, way| {
@@ -125,4 +145,11 @@ pub(crate) fn unavailable(
             )
         })
         .into()
+}
+
+pub(crate) fn unavailable(
+    state: &crate::state::State,
+    heading: &'static str,
+) -> iced::Element<'static, crate::domains::ui::messages::UiMessage> {
+    absent(state, None, heading)
 }

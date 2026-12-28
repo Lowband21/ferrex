@@ -10,8 +10,9 @@ use ferrex_player_playback::{
     messages::PlayerMessage,
     state::PlayerDomainState,
     update::{
-        PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
-        PlaybackUpdatePort, PlaybackWatchProgressPort, update_player,
+        Neighbor, PlaybackEpisodeNavigator, PlaybackUiShell,
+        PlaybackUpdateContext, PlaybackUpdatePort, PlaybackWatchProgressPort,
+        update_player,
     },
 };
 use futures::StreamExt;
@@ -88,12 +89,12 @@ struct Episodes {
     next_calls: Cell<usize>,
 }
 impl PlaybackEpisodeNavigator for Episodes {
-    fn next_episode(&self, _: EpisodeID) -> Option<EpisodeID> {
+    fn next_episode(&self, _: EpisodeID) -> Neighbor {
         self.next_calls.set(self.next_calls.get() + 1);
-        Some(EpisodeID::new_uuid())
+        Neighbor::Episode(EpisodeID::new_uuid())
     }
-    fn previous_episode(&self, _: EpisodeID) -> Option<EpisodeID> {
-        None
+    fn previous_episode(&self, _: EpisodeID) -> Neighbor {
+        Neighbor::End
     }
 }
 struct Fixture {

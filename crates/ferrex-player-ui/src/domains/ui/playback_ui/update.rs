@@ -1,6 +1,9 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
-    domains::ui::{playback_ui::PlaybackMessage, shell_ui::UiShellMessage},
+    domains::{
+        library::series::{self, SeriesStatus},
+        ui::{playback_ui::PlaybackMessage, shell_ui::UiShellMessage},
+    },
     state::State,
 };
 use ferrex_core::player_prelude::{EpisodeLike, Media, MediaID, MovieLike};
@@ -58,10 +61,56 @@ fn play_media_with_position(
     }
 }
 
+/// Who asked for a start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Starter {
+    /// Somebody at this screen. In a party their choice is the party's to
+    /// make, and otherwise it takes this screen from any other device.
+    Person,
+    /// The watch party opens its title on this screen.
+    Party,
+    /// Another device of the account sent its playback here.
+    Device,
+}
+
+/// Whatever a person starts comes through here, from any screen or menu.
 pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    start(state, message, Starter::Person)
+}
+
+/// The one way into playback. What a start owes the watch party, the other
+/// devices and a running channel is settled here, not by its caller.
+pub(crate) fn start(
+    state: &mut State,
+    message: PlaybackMessage,
+    starter: Starter,
+) -> DomainUpdateResult {
+    let (message, starter) = match message {
+        PlaybackMessage::AfterChannel { starter, start } => {
+            if !still_asked(state, &start, starter) {
+                return DomainUpdateResult::task(nothing_follows(state));
+            }
+            (*start, starter)
+        }
+        message => (message, starter),
+    };
+    if starter == Starter::Person
+        && let Some(offer) =
+            crate::remote::party::offer_playback(state, &message)
+    {
+        return DomainUpdateResult::task(offer);
+    }
+    // A personal channel closes first, and then this start comes again. It has
+    // to come whole: a title that another device sends waits for that device.
+    let asked =
+        super::super::channels::playback_bridge::personal::retained_ticket(
+            state,
+        )
+        .is_some()
+        .then(|| message.clone());
     let (message, start_paused, catch_up) = match message {
         PlaybackMessage::CatchUp(request) => {
             let Some(start) = request.activation(state) else {
@@ -143,27 +192,24 @@ pub fn update_playback_ui(
             | PlaybackMessage::PlayMediaWithIdFromStart(_)
             | PlaybackMessage::PlaySeriesNextEpisode(_)
     );
-    if ordinary
-        && super::super::channels::playback_bridge::personal::retained_ticket(
-            state,
-        )
-        .is_some()
+    // This screen now plays for itself. The gate above has passed, so nothing
+    // leaves a party or another device for a start that was refused.
+    let local = if starter == Starter::Person
+        && (ordinary || catch_up.is_some())
     {
-        // The personal channel path owns this start; abandon the controller's.
-        super::intent::back(state);
-        return DomainUpdateResult::task(
-            super::super::channels::personal_playback::start_ordinary(
-                state, message,
-            ),
-        );
-    }
-    // A catch-up is local only. Retire the previous remote template after
-    // checking the captured detail target and the shared launch gate.
-    let local = if catch_up.is_some() {
         crate::remote::local_start(state)
     } else {
         Task::none()
     };
+    if ordinary && let Some(asked) = asked {
+        // The personal channel path owns this start; abandon the controller's.
+        super::intent::back(state);
+        let start =
+            super::super::channels::personal_playback::start_ordinary(
+                state, asked, starter,
+            );
+        return DomainUpdateResult::task(Task::batch([local, start]));
+    }
     let reconcile = if ordinary {
         super::super::channels::ordinary_transition::begin(state)
     } else {
@@ -199,6 +245,9 @@ pub fn update_playback_ui(
         {
             super::intent::back(state);
             return DomainUpdateResult::task(Task::none());
+        }
+        if starter == Starter::Party {
+            crate::remote::party::started(state);
         }
     }
     let replay =
@@ -237,6 +286,40 @@ pub fn update_playback_ui(
     };
     result.task = Task::batch([result.task, reconcile, local]);
     result
+}
+
+/// A channel closed for a start that nobody wants any more. Leave its player,
+/// unless something else has begun there.
+pub(crate) fn nothing_follows(state: &State) -> Task<DomainMessage> {
+    let finished = state.domains.player.state.last_finished_attempt;
+    finished.map_or_else(Task::none, |attempt| {
+        let leave = PlaybackMessage::NavigateAfterPlayback {
+            attempt,
+            home: false,
+        };
+        Task::done(DomainMessage::Ui(leave.into()))
+    })
+}
+
+/// Another device can choose something else while a channel closes.
+fn still_asked(
+    state: &State,
+    message: &PlaybackMessage,
+    starter: Starter,
+) -> bool {
+    let id = match message {
+        PlaybackMessage::PlayMediaWithId(id)
+        | PlaybackMessage::PlayMediaWithIdAt(id, _)
+        | PlaybackMessage::PlayMediaWithIdFromStart(id)
+        | PlaybackMessage::PlayMediaWithOptions { id, .. } => *id,
+        _ => return starter == Starter::Person,
+    };
+    match starter {
+        Starter::Person => true,
+        // The party closes a channel before it looks for its title.
+        Starter::Party => false,
+        Starter::Device => crate::remote::opening(state, id),
+    }
 }
 
 // Fence even the queued kickoff: cancelling before its next event-loop turn
@@ -321,6 +404,9 @@ fn update_playback_ui_inner(
         PlaybackMessage::Intent { .. } => {
             unreachable!("delivered to the play-intent controller")
         }
+        PlaybackMessage::AfterChannel { .. } => {
+            unreachable!("unwrapped before the start")
+        }
         PlaybackMessage::ContinueMedia { media_id, attempt } => {
             if state.domains.player.state.playback_attempt != attempt
                 || !state.is_authenticated
@@ -373,6 +459,9 @@ fn update_playback_ui_inner(
             if let Some(origin) = state.domains.player.state.last_queue_episode
                 && origin.attempt == attempt
                 && origin.layer.is_some()
+                // Never return to a page that has nothing to show.
+                && series::status_of_episode(state, origin.episode)
+                    == SeriesStatus::Loaded
             {
                 return DomainUpdateResult::task(
                     navigation::return_to_series_from(

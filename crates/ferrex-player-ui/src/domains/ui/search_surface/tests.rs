@@ -295,7 +295,9 @@ fn stub_series_details(id: u64, name: &str) -> EnhancedSeriesDetails {
     }
 }
 
-fn nested_bundle_fixture(library_id: LibraryId) -> SeriesBundleResponse {
+pub(crate) fn nested_bundle_fixture(
+    library_id: LibraryId,
+) -> SeriesBundleResponse {
     use ferrex_core::player_prelude::*;
     use ferrex_model::{
         numbers::{EpisodeNumber, SeasonNumber},

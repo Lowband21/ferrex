@@ -1,5 +1,6 @@
 //! Desktop library updates and Iced subscriptions.
 
+pub mod series;
 pub mod startup;
 pub mod subscriptions;
 pub mod update;

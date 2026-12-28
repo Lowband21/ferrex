@@ -224,6 +224,8 @@ pub struct PlayerDomainState {
     pub queue_open: bool,
     pub queue_offset: u32,
     pub queue_catalogue_generation: Option<u64>,
+    /// Whether the episodes beside the current one are known.
+    pub series_episodes: SeriesEpisodes,
     pub last_queue_episode: Option<SeriesQueueReturnOrigin>,
     pub show_diagnostics: bool,
 
@@ -267,6 +269,16 @@ pub struct PlayerDomainState {
     /// Snapshot fixture for reducer and UI tests without a native session.
     #[cfg(any(test, feature = "test-support"))]
     pub test_snapshot: Option<PlaybackSnapshot>,
+}
+
+/// What the host holds of the series that the current episode belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SeriesEpisodes {
+    /// All of them, or the title belongs to no series.
+    #[default]
+    Known,
+    Loading,
+    Failed,
 }
 
 /// Existing playback/navigation identities captured before asynchronous completion.
@@ -442,6 +454,7 @@ impl Default for PlayerDomainState {
             queue_open: false,
             queue_offset: 0,
             queue_catalogue_generation: None,
+            series_episodes: SeriesEpisodes::Known,
             last_queue_episode: None,
             show_diagnostics: false,
             last_click_time: None,

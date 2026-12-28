@@ -115,7 +115,10 @@ fn bounded_request(
     }
 }
 fn respond(stream: &mut std::net::TcpStream, body: &[u8]) {
-    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+    respond_as(stream, "application/json", body);
+}
+fn respond_as(stream: &mut std::net::TcpStream, kind: &str, body: &[u8]) {
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
     stream.write_all(body).unwrap();
 }
 
@@ -249,7 +252,14 @@ async fn fixture_before_home_read(
         drop(stream);
         for route in routes {
             let (mut stream, request) = bounded_request(&listener);
-            respond(&mut stream, &route(request));
+            let line = request.split(|b| *b == b'\r').next().unwrap();
+            // Whole series travel in the archive format, not as JSON.
+            let kind = if line.windows(16).any(|w| w == b"/series-bundles/") {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            };
+            respond_as(&mut stream, kind, &route(request));
         }
     });
     let client = Arc::new(ApiClient::new(url.clone()));
@@ -961,19 +971,15 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
             }
         } else {
             assert!(state.domains.ui.state.repo_accessor.get(&episode).is_ok());
-            assert!(
-                state
-                    .domains
-                    .ui
-                    .state
-                    .repo_accessor
-                    .get(&MediaID::Series(
-                        ferrex_core::player_prelude::SeriesID(Uuid::from_u128(
-                            20
-                        ))
-                    ))
-                    .is_err()
-            );
+            // Home reads one title and starts at once. The series that the
+            // player needs beside it follows from what plays.
+            let series =
+                ferrex_core::player_prelude::SeriesID(Uuid::from_u128(20));
+            use crate::domains::library::series::{self, SeriesStatus};
+            state.domains.player.state.current_media_id = Some(episode);
+            drop(series::reconcile(&mut state));
+            assert_eq!(series::status(&state, series), SeriesStatus::Loading);
+            state.domains.player.state.current_media_id = None;
             assert!(state.domains.ui.state.navigation.playing());
             assert_eq!(
                 state.domains.media.state.pending_resume_position,
@@ -2041,4 +2047,222 @@ async fn home_rows_view_build_timing() {
         "FIRST_DISPLAY home_controls settled={settled} refresh={refresh} returning={returning} resident={retained}/{}",
         images.len()
     );
+}
+
+/// The two episodes of the series that Home resumes in these tests.
+pub(crate) fn series_bundle()
+-> ferrex_core::player_prelude::SeriesBundleResponse {
+    use ferrex_core::player_prelude::{EpisodeID, Media, SeasonID, SeriesID};
+    let series = SeriesID(Uuid::from_u128(20));
+    let mut bundle =
+        crate::domains::ui::search_surface::tests::nested_bundle_fixture(
+            LibraryId(Uuid::from_u128(5)),
+        );
+    bundle.series_id = series;
+    bundle.series.id = series;
+    bundle.seasons[0].id = SeasonID(Uuid::from_u128(23));
+    bundle.seasons[0].series_id = series;
+    let Media::Episode(first) = episode_reference(20) else {
+        unreachable!()
+    };
+    let mut second = (*first).clone();
+    second.id = EpisodeID(Uuid::from_u128(24));
+    second.episode_number = 2.into();
+    second.file.id = Uuid::from_u128(240);
+    second.file.media_id = MediaID::Episode(second.id);
+    bundle.episodes = vec![*first, second];
+    bundle
+}
+
+/// Answers the request for that series, or fails it when `found` is false.
+pub(crate) fn series_route(found: bool) -> ResponseRoute {
+    Box::new(move |request| {
+        let line = String::from_utf8_lossy(&request)
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
+        let (library, series) = (Uuid::from_u128(5), Uuid::from_u128(20));
+        assert!(
+            line.starts_with("GET ")
+                && line
+                    .contains(&format!("/{library}/series-bundles/{series} ")),
+            "the player asks for its series, not {line}"
+        );
+        if found {
+            rkyv::to_bytes::<rkyv::rancor::Error>(&series_bundle())
+                .unwrap()
+                .to_vec()
+        } else {
+            b"not a series".to_vec()
+        }
+    })
+}
+
+/// Resuming from Home on the desktop, up to the point where the player reports
+/// the episode as playing. No decoder runs.
+async fn resumed_from_home(
+    routes: Vec<ResponseRoute>,
+) -> (Box<State>, std::thread::JoinHandle<()>, u64) {
+    use crate::domains::ui::{
+        shell_ui::navigation, tabs::TabId, windows::WindowKind,
+    };
+    use ferrex_core::{
+        api::types::discovery::{DiscoveryWatchState, DiscoveryWatchSummary},
+        player_prelude::EpisodeID,
+    };
+    let episode = MediaID::Episode(EpisodeID(Uuid::from_u128(21)));
+    let mut all = vec![reference_route(episode, episode_reference(20))];
+    all.extend(routes);
+    let (mut state, server) = fixture_before_home_read(
+        |wire| {
+            let item = &mut wire.rows[0].items[2];
+            item.playback.as_mut().unwrap().hint =
+                DiscoveryPlaybackHint::Resume;
+            item.watch = Some(DiscoveryWatchSummary {
+                state: DiscoveryWatchState::InProgress,
+                progress: Some(0.25),
+                position_seconds: Some(45.0),
+                duration_seconds: Some(180.0),
+                last_watched_epoch_seconds: None,
+            });
+        },
+        all,
+        |state| {
+            state
+                .windows
+                .set(WindowKind::Main, iced::window::Id::unique());
+            state.window_size = iced::Size::new(1920., 1080.);
+            state.interface_mode = crate::state::InterfaceMode::Desktop;
+            state.tab_manager.get_or_create_tab(TabId::Home);
+            state.tab_manager.set_active_tab(TabId::Home);
+            navigation::stack(state, &[ViewState::Library]);
+        },
+    )
+    .await;
+    let key = snapshot(&state)
+        .unwrap()
+        .occurrences(&snapshot(&state).unwrap().wire().rows[0])
+        .nth(2)
+        .unwrap()
+        .0;
+    let here = visit(&state);
+    let click = actions::layout_message(
+        &state,
+        here,
+        key.clone(),
+        poster_key(here, &key),
+        Action::Play,
+    )
+    .expect("Home offers Play");
+    let task = crate::domains::ui::update::update_ui(&mut state, click).task;
+    drop(finish_hydration(&mut state, task).await);
+    assert!(state.domains.ui.state.navigation.playing());
+    state.domains.player.state.current_media_id = Some(episode);
+    state.domains.ui.state.view = ViewState::Player;
+    crate::domains::player::queue::refresh(&mut state);
+    let attempt = state.domains.player.state.playback_attempt;
+    (state, server, attempt)
+}
+
+/// Runs the loader until its request is answered and the answer is applied.
+async fn load_series(state: &mut State) {
+    use crate::domains::library::series;
+    let task = series::reconcile(state);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let Some(iced_runtime::Action::Output(DomainMessage::LibrarySeries(
+        answer @ series::Message::Loaded { .. },
+    ))) = stream.next().await
+    else {
+        panic!("the player asks for the series of what it plays")
+    };
+    drop(series::update(state, answer));
+}
+
+fn end_of_episode(state: &mut State, attempt: u64) {
+    use crate::domains::ui::playback_ui::{
+        PlaybackMessage, update_playback_ui,
+    };
+    state.domains.player.state.current_media_id = None;
+    state.domains.player.state.last_finished_attempt = Some(attempt);
+    drop(update_playback_ui(
+        state,
+        PlaybackMessage::NavigateAfterPlayback {
+            attempt,
+            home: false,
+        },
+    ));
+}
+
+#[tokio::test]
+async fn an_episode_resumed_from_home_gets_its_neighbours_beside_the_picture() {
+    use ferrex_core::player_prelude::{EpisodeID, SeriesID};
+    use ferrex_player_playback::state::SeriesEpisodes;
+    use ferrex_presentation::queue::QueueSource;
+    let (mut state, server, attempt) =
+        resumed_from_home(vec![series_route(true)]).await;
+    let player = &state.domains.player.state;
+    let queue = player.queue.as_ref().unwrap();
+    assert_eq!(queue.facts.source, QueueSource::Series, "never a film");
+    assert!(!queue.can_next && !queue.can_previous);
+    assert_eq!(player.series_episodes, SeriesEpisodes::Loading);
+
+    // The arrival alone brings the arrows, with no input to the player.
+    load_series(&mut state).await;
+    server.join().unwrap();
+    let player = &state.domains.player.state;
+    let queue = player.queue.as_ref().unwrap();
+    assert!(queue.can_next && !queue.can_previous);
+    assert_eq!(player.series_episodes, SeriesEpisodes::Known);
+    let next = queue.facts.next.as_ref().unwrap().media_id.unwrap();
+    assert_eq!(EpisodeID(next.0), EpisodeID(Uuid::from_u128(24)));
+
+    end_of_episode(&mut state, attempt);
+    let series_id = SeriesID(Uuid::from_u128(20));
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::SeriesDetail { series_id: shown } if shown == series_id
+    ));
+    let repo = &state.domains.ui.state.repo_accessor;
+    assert!(repo.get_series_yoke(&MediaID::Series(series_id)).is_ok());
+}
+
+#[tokio::test]
+async fn an_episode_whose_series_never_arrives_returns_to_where_it_began() {
+    use crate::domains::library::series::{self, SeriesStatus};
+    use ferrex_core::player_prelude::{EpisodeID, SeriesID};
+    use ferrex_player_playback::{
+        messages::PlayerMessage, state::SeriesEpisodes,
+    };
+    let (mut state, server, attempt) =
+        resumed_from_home(vec![series_route(false), series_route(false)]).await;
+    load_series(&mut state).await;
+    let series_id = SeriesID(Uuid::from_u128(20));
+    assert_eq!(series::status(&state, series_id), SeriesStatus::Failed);
+    let player = &state.domains.player.state;
+    assert_eq!(player.series_episodes, SeriesEpisodes::Failed);
+    assert!(player.queue.as_ref().is_some_and(|queue| !queue.can_next));
+
+    // The end asks once more, without waiting out the pause between attempts.
+    let episode = EpisodeID(Uuid::from_u128(21));
+    drop(series::update(
+        &mut state,
+        series::Message::Ended { episode, attempt },
+    ));
+    load_series(&mut state).await;
+    server.join().unwrap();
+    assert!(series::unknown_end(&state).is_none());
+    let task = series::reconcile(&mut state);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(iced_runtime::Action::Output(DomainMessage::Player(
+            PlayerMessage::EndOfStream
+        )))
+    ));
+    assert_eq!(series::unknown_end(&state), Some(episode));
+
+    end_of_episode(&mut state, attempt);
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    assert_eq!(state.domains.ui.state.scope, Scope::Home);
 }

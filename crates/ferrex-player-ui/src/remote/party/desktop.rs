@@ -1,7 +1,7 @@
 //! A watch party on the desktop. It says and offers the same as on the
 //! television.
 use super::view::{
-    hosting, member_name, others, own_rooms, platform, state_of, status_detail,
+    hosting, member_name, others, own_rooms, platform, state_of,
 };
 use super::*;
 use crate::remote::surface::{apart, fact, group, line, over, remark, stage};
@@ -398,7 +398,8 @@ fn people<'a>(
     };
     if connected && room.media.is_some() && party.bound.is_some() {
         let me = room.members.iter().find(|member| member.yours);
-        let me = me.map_or("Opening…", |member| view::health(member.health));
+        let me =
+            me.map_or("Opening…", |member| view::standing(state, member));
         let resync = step(kit, "Resync here", Input::Resync, "party-resync");
         let resync = resync.icon(Icon::RefreshCw);
         page = page.push(fact(kit, "This screen", me, resync));
@@ -458,10 +459,15 @@ fn screen<'a>(
         "{} {} · {}",
         member.platform.as_str(),
         index + 1,
-        view::health(member.health)
+        view::standing(state, member)
     );
     let more = (chosen && !transfer).then(|| {
-        prose(kit, status_detail(member.health), Type::Small, Ink::Soft)
+        prose(
+            kit,
+            view::standing_detail(state, member),
+            Type::Small,
+            Ink::Soft,
+        )
     });
     let words = Column::new()
         .push(label(kit, name).strong().fill())

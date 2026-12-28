@@ -88,8 +88,9 @@ pub fn view_series_detail(
                     series_uuid,
                     error
                 );
-                return crate::domains::ui::views::detail::unavailable(
+                return crate::domains::ui::views::detail::absent(
                     state,
+                    Some(series_id),
                     "Series unavailable",
                 );
             }
@@ -349,8 +350,9 @@ pub fn view_season_detail(
                     season_uuid,
                     error
                 );
-                return crate::domains::ui::views::detail::unavailable(
+                return crate::domains::ui::views::detail::absent(
                     state,
+                    Some(*series_id),
                     "Season unavailable",
                 );
             }
@@ -510,8 +512,9 @@ pub fn view_episode_detail(
                     episode_uuid,
                     error
                 );
-                return crate::domains::ui::views::detail::unavailable(
+                return crate::domains::ui::views::detail::absent(
                     state,
+                    None,
                     "Episode unavailable",
                 );
             }

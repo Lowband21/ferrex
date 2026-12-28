@@ -48,7 +48,10 @@ enum Transition {
         receiver: bool,
     },
     Finite(ChannelCommand, Option<Uuid>),
-    Ordinary(crate::domains::ui::playback_ui::PlaybackMessage),
+    Ordinary(
+        crate::domains::ui::playback_ui::PlaybackMessage,
+        crate::domains::ui::playback_ui::Starter,
+    ),
     Party(Uuid),
 }
 #[derive(Debug, Clone)]
@@ -873,8 +876,9 @@ fn enqueue(state: &mut State, queued: Queued) -> Task<DomainMessage> {
 pub(crate) fn start_ordinary(
     state: &mut State,
     message: crate::domains::ui::playback_ui::PlaybackMessage,
+    starter: crate::domains::ui::playback_ui::Starter,
 ) -> Task<DomainMessage> {
-    continue_after_exit(state, Transition::Ordinary(message))
+    continue_after_exit(state, Transition::Ordinary(message, starter))
 }
 
 pub(crate) fn exit_for_party(
@@ -1996,13 +2000,26 @@ fn complete(
                             .into(),
                         ))
                     }
-                    Some(Transition::Ordinary(message)) => {
-                        Some(DomainMessage::Ui(message.into()))
+                    Some(Transition::Ordinary(start, starter)) => {
+                        use crate::domains::ui::playback_ui::PlaybackMessage;
+                        // It is still the start of whoever asked for it.
+                        Some(DomainMessage::Ui(
+                            PlaybackMessage::AfterChannel {
+                                starter,
+                                start: Box::new(start),
+                            }
+                            .into(),
+                        ))
                     }
                     Some(Transition::Party(token)) => {
-                        tasks.push(crate::remote::party::resume_after_channel(
+                        use crate::remote::party;
+                        tasks.push(party::resume_after_channel(
                             state, token, true,
                         ));
+                        // The party can end or change its mind meanwhile.
+                        if !party::opening(state) {
+                            tasks.push(super::super::playback_ui::update::nothing_follows(state));
+                        }
                         None
                     }
                     transition => {

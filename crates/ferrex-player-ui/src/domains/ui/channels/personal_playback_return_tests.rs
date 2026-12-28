@@ -444,6 +444,112 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
     }
 }
 
+/// A start that waits for the channel to close is still the start of whoever
+/// asked. The party's title must not be offered back to the party, and the
+/// title that another device sends must not cancel that device's request.
+#[tokio::test]
+async fn a_start_behind_a_closing_channel_keeps_who_asked_for_it() {
+    use crate::domains::ui::playback_ui::{
+        PlaybackMessage, Starter, update_playback_ui,
+    };
+    let title = MediaID::Movie(ferrex_model::MovieID::new_uuid());
+    for starter in [Starter::Person, Starter::Party, Starter::Device] {
+        let (mut state, completion, _) = pending(Case::Continuation).await;
+        state.domains.ui.state.channels.personal_playback.transition =
+            Some(Transition::Ordinary(
+                PlaybackMessage::PlayMediaWithId(title),
+                starter,
+            ));
+        let task = update(&mut state, Message::Completed(completion));
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Playback(start),
+        ))) = stream.next().await
+        else {
+            panic!("{starter:?}: the start follows the channel")
+        };
+        assert!(
+            matches!(&start, PlaybackMessage::AfterChannel { starter: asked, .. }
+                if *asked == starter),
+            "{starter:?}: {start:?}"
+        );
+        if starter != Starter::Person {
+            // Neither the party nor a device waits for this title any more.
+            let before = state.domains.player.state.playback_attempt;
+            drop(update_playback_ui(&mut state, start));
+            assert_eq!(state.domains.player.state.playback_attempt, before);
+        }
+    }
+}
+
+/// A title that another device sends waits for that device's word to play.
+#[tokio::test]
+async fn a_start_behind_a_closing_channel_comes_back_as_it_was_asked() {
+    use crate::domains::ui::playback_ui::{
+        PlaybackMessage, Starter, update::start,
+    };
+    // Nothing else waits for this channel to close.
+    let (mut state, _, _) = pending(Case::Exit).await;
+    let sent = PlaybackMessage::PlayMediaWithOptions {
+        id: MediaID::Movie(ferrex_model::MovieID::new_uuid()),
+        position: 45.0,
+        start_paused: true,
+    };
+    drop(start(&mut state, sent, Starter::Device));
+    let waiting = &state.domains.ui.state.channels.personal_playback.transition;
+    assert!(
+        matches!(
+            waiting,
+            Some(Transition::Ordinary(
+                PlaybackMessage::PlayMediaWithOptions {
+                    start_paused: true,
+                    ..
+                },
+                Starter::Device,
+            ))
+        ),
+        "{waiting:?}"
+    );
+}
+
+/// Whatever a channel closed for can be withdrawn before it has closed. The
+/// empty player does not stay on screen then.
+#[tokio::test]
+async fn a_channel_that_closed_for_nothing_leaves_the_player() {
+    use crate::domains::ui::playback_ui::{PlaybackMessage, Starter};
+    let title = MediaID::Movie(ferrex_model::MovieID::new_uuid());
+    for withdrawn in [
+        Transition::Ordinary(
+            PlaybackMessage::PlayMediaWithId(title),
+            Starter::Device,
+        ),
+        Transition::Party(Uuid::new_v4()),
+    ] {
+        let what = format!("{withdrawn:?}");
+        let (mut state, completion, _) = pending(Case::Continuation).await;
+        state.domains.ui.state.channels.personal_playback.transition =
+            Some(withdrawn);
+        let mut tasks =
+            vec![update(&mut state, Message::Completed(completion))];
+        while let Some(task) = tasks.pop() {
+            let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            while let Some(action) = stream.next().await {
+                if let iced_runtime::Action::Output(message) = action {
+                    tasks.push(crate::update::update(&mut state, message));
+                }
+            }
+        }
+        assert!(!state.domains.ui.state.navigation.playing(), "{what}");
+        assert!(
+            matches!(state.domains.ui.state.view, ViewState::Channels),
+            "{what}: {:?}",
+            state.domains.ui.state.view
+        );
+    }
+}
+
 #[tokio::test]
 async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_failure()
  {

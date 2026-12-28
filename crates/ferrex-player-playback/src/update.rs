@@ -63,10 +63,36 @@ pub trait PlaybackWatchProgressPort {
     fn take_pending_resume_position(&mut self) -> Option<f32>;
 }
 
+/// The episode beside the current one, as far as this device knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Neighbor {
+    Episode(EpisodeID),
+    /// The series is loaded and has no episode there.
+    End,
+    /// The series is not loaded, so nothing can be said yet.
+    Unknown,
+}
+
+impl Neighbor {
+    pub fn episode(self) -> Option<EpisodeID> {
+        match self {
+            Self::Episode(id) => Some(id),
+            Self::End | Self::Unknown => None,
+        }
+    }
+}
+
+impl From<Option<EpisodeID>> for Neighbor {
+    /// The answer of a loaded series.
+    fn from(known: Option<EpisodeID>) -> Self {
+        known.map_or(Self::End, Self::Episode)
+    }
+}
+
 /// Episode navigation queries needed by next/previous playback controls.
 pub trait PlaybackEpisodeNavigator {
-    fn next_episode(&self, current: EpisodeID) -> Option<EpisodeID>;
-    fn previous_episode(&self, current: EpisodeID) -> Option<EpisodeID>;
+    fn next_episode(&self, current: EpisodeID) -> Neighbor;
+    fn previous_episode(&self, current: EpisodeID) -> Neighbor;
     /// Whether a natural end of stream continues into the next episode.
     /// Manual next/previous controls are not gated by this.
     fn auto_advance_enabled(&self) -> bool {
@@ -132,6 +158,11 @@ pub trait PlaybackUpdatePort {
     }
     fn navigate_home_after_stop(_attempt: u64) -> Self::AppMessage {
         Self::navigate_home()
+    }
+    /// The episode ended before its series was loaded. The shell finishes the
+    /// load and then delivers the end of the stream again.
+    fn await_series(_episode: EpisodeID, attempt: u64) -> Self::AppMessage {
+        Self::navigate_back_after_stop(attempt)
     }
     fn continue_media(media_id: MediaID, _attempt: u64) -> Self::AppMessage {
         Self::play_media_with_id(media_id)
@@ -1546,9 +1577,15 @@ where
                 if let MediaID::Episode(current_ep) = media_id
                     && context.episodes.auto_advance_enabled()
                 {
-                    let next_opt = context.episodes.next_episode(current_ep);
+                    let next = context.episodes.next_episode(current_ep);
+                    if next == Neighbor::Unknown {
+                        // Neither the last episode nor one with a successor.
+                        return DomainUpdateResult::task(Task::done(
+                            P::await_series(current_ep, state.playback_attempt),
+                        ));
+                    }
 
-                    if let Some(next_ep) = next_opt {
+                    if let Neighbor::Episode(next_ep) = next {
                         // Persist final progress before starting the next episode.
                         let tasks = sequence_tasks([
                             reported_progress_task::<P>(
@@ -2051,9 +2088,9 @@ where
             let (pos, dur) = current_playback_progress(state);
 
             // Resolve next strictly by ordering using repo accessor
-            let next_opt = context.episodes.next_episode(current_episode_id);
+            let next = context.episodes.next_episode(current_episode_id);
 
-            if let Some(next_ep_id) = next_opt {
+            if let Neighbor::Episode(next_ep_id) = next {
                 let progress_task = if let Some(mid) = mid_opt {
                     reported_progress_task::<P>(mid, pos, dur, state)
                 } else {
@@ -2077,7 +2114,8 @@ where
             let Some(MediaID::Episode(current)) = state.current_media_id else {
                 return DomainUpdateResult::task(Task::none());
             };
-            let Some(previous) = context.episodes.previous_episode(current)
+            let Neighbor::Episode(previous) =
+                context.episodes.previous_episode(current)
             else {
                 return DomainUpdateResult::task(Task::none());
             };
@@ -3144,12 +3182,12 @@ mod tests {
     struct NoopEpisodes;
 
     impl PlaybackEpisodeNavigator for NoopEpisodes {
-        fn next_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
-            None
+        fn next_episode(&self, _current: EpisodeID) -> Neighbor {
+            Neighbor::End
         }
 
-        fn previous_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
-            None
+        fn previous_episode(&self, _current: EpisodeID) -> Neighbor {
+            Neighbor::End
         }
     }
 
@@ -3159,12 +3197,12 @@ mod tests {
     }
 
     impl PlaybackEpisodeNavigator for TestEpisodes {
-        fn next_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
-            Some(self.next)
+        fn next_episode(&self, _current: EpisodeID) -> Neighbor {
+            Neighbor::Episode(self.next)
         }
 
-        fn previous_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
-            Some(self.previous)
+        fn previous_episode(&self, _current: EpisodeID) -> Neighbor {
+            Neighbor::Episode(self.previous)
         }
     }
 
@@ -4267,12 +4305,12 @@ mod tests {
     }
 
     impl PlaybackEpisodeNavigator for ManualOnlyEpisodes {
-        fn next_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
-            Some(self.next)
+        fn next_episode(&self, _current: EpisodeID) -> Neighbor {
+            Neighbor::Episode(self.next)
         }
 
-        fn previous_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
-            None
+        fn previous_episode(&self, _current: EpisodeID) -> Neighbor {
+            Neighbor::End
         }
 
         fn auto_advance_enabled(&self) -> bool {

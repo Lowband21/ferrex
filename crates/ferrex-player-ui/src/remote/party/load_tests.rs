@@ -295,3 +295,138 @@ async fn watch_party_cold_guest_uses_the_live_grant_and_only_the_new_player() {
         assert_ne!(start.attempt, state.domains.player.state.playback_attempt);
     }
 }
+
+/// An open party decides what its screens play, whichever page Play is on.
+#[tokio::test]
+async fn play_from_home_and_from_details_is_the_partys_to_decide() {
+    use crate::domains::ui::{
+        home_rows::{
+            actions::{self, Action},
+            runtime::layout::{
+                self,
+                tests::{episode_reference, reference_route},
+            },
+        },
+        library_ui::LibraryUiMessage,
+    };
+    let episode = MediaID::Episode(EpisodeID(Uuid::from_u128(21)));
+    for home in [false, true] {
+        let routes = if home {
+            vec![reference_route(episode, episode_reference(20))]
+        } else {
+            vec![]
+        };
+        let (mut state, server) =
+            Box::pin(fixture_transport(|_| {}, routes)).await;
+        let (boot, room) = (Uuid::new_v4(), Uuid::new_v4());
+        state.remote.linked = true;
+        let client = &mut state.remote.party.client;
+        client.step(
+            PartyInput::Welcome {
+                boot,
+                version: Some(PARTY_VERSION),
+            },
+            0,
+        );
+        let admission = client.step(
+            PartyInput::Request {
+                request: PartyRequest::Open { shared: true },
+            },
+            1,
+        );
+        let ClientFrame::Intent { id: request, .. } = admission.outgoing[0]
+        else {
+            panic!()
+        };
+        drop(receive(
+            &mut state,
+            PartyEvent::Joined {
+                request,
+                snapshot: PartySnapshot {
+                    room,
+                    code: Some(Text::new("ABC234").unwrap()),
+                    shared: true,
+                    waiting: false,
+                    revision: 3,
+                    sequence: 6,
+                    programme: Some(PartyProgramme {
+                        live: None,
+                        occurrence: None,
+                        channel: None,
+                        queue_revision: 1,
+                        queue: vec![],
+                        blocked: false,
+                    }),
+                    media: None,
+                    timeline: PlaybackTimeline {
+                        clock_id: boot,
+                        anchor_us: 0,
+                        position_us: 0,
+                        rate_ppm: 0,
+                    },
+                    members: vec![PartyMember {
+                        id: Uuid::new_v4(),
+                        host: true,
+                        yours: true,
+                        can_host: false,
+                        name: Text::new("Viewer").unwrap(),
+                        platform: Text::new("Desktop").unwrap(),
+                        health: PartyHealth::Browsing,
+                    }],
+                },
+            },
+        ));
+        assert!(continuous(&state) && view(&state).browsing);
+        state.remote.party.page = Page::People;
+        let before = state.domains.player.state.playback_attempt;
+        let message = if home {
+            let here = layout::visit(&state);
+            let key = {
+                let shown = layout::snapshot(&state).unwrap();
+                shown.occurrences(&shown.wire().rows[0]).nth(2).unwrap().0
+            };
+            let click = actions::layout_message(
+                &state,
+                here,
+                key.clone(),
+                layout::poster_key(here, &key),
+                Action::Play,
+            )
+            .expect("Home offers Play");
+            let task =
+                crate::domains::ui::update::update_ui(&mut state, click).task;
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            loop {
+                match stream.next().await {
+                    Some(iced_runtime::Action::Output(
+                        message @ DomainMessage::Ui(UiMessage::Library(
+                            LibraryUiMessage::HomeAction(
+                                actions::Message::LayoutLoaded(..),
+                            ),
+                        )),
+                    )) => break message,
+                    Some(_) => {}
+                    None => panic!("Home never answered its Play"),
+                }
+            }
+        } else {
+            // Details has the episode loaded and sends the message itself.
+            state
+                .domains
+                .library
+                .state
+                .repo_accessor
+                .upsert(episode_reference(20), &LibraryId(Uuid::from_u128(5)))
+                .unwrap();
+            DomainMessage::Ui(PlaybackMessage::PlayMediaWithId(episode).into())
+        };
+        server.join().unwrap();
+        drop(crate::update::update(&mut state, message));
+        tick(&mut state, &mut vec![]);
+        let offered = matches!(state.remote.party.page, Page::Selection(_));
+        let solo = state.domains.player.state.playback_attempt != before
+            && state.domains.ui.state.navigation.playing();
+        assert!(active(&state) && view(&state).browsing);
+        assert!(offered && !solo, "from_home={home}");
+    }
+}

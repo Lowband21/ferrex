@@ -1079,25 +1079,35 @@ fn launch(
         return fail_load(state);
     }
     let before = state.domains.player.state.playback_attempt;
-    let result = crate::domains::ui::playback_ui::update::update_playback_ui(
+    let result = crate::domains::ui::playback_ui::update::start(
         state,
         PlaybackMessage::PlayMediaWithOptions {
             id,
             position,
             start_paused: true,
         },
+        crate::domains::ui::playback_ui::Starter::Party,
     );
-    let attempt = state.domains.player.state.playback_attempt;
-    if before == attempt {
+    if before == state.domains.player.state.playback_attempt {
         return fail_load(state);
-    }
-    if let Some(load) = &mut state.remote.party.loading {
-        load.attempt = Some(attempt);
     }
     state.remote.party.open = false;
     state.remote.party.page = Page::People;
     state.remote.controller.open = false;
     result.task
+}
+
+/// Whether this screen still opens the party's title.
+pub(crate) fn opening(state: &State) -> bool {
+    state.remote.party.loading.is_some()
+}
+
+/// The attempt that just began opens the party's title.
+pub(crate) fn started(state: &mut State) {
+    let attempt = state.domains.player.state.playback_attempt;
+    if let Some(load) = &mut state.remote.party.loading {
+        load.attempt = Some(attempt);
+    }
 }
 
 // A renderer's actual sample stays separate from both the timeline estimate
