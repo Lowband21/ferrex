@@ -7,6 +7,8 @@ struct DetailChoice {
     var person: Int64?
     var reveal: BrowseDetailRoute?
     var revision: UUID?
+    var section: SectionKind?
+    var portrait: String?
 }
 
 /// One visit of the title and one selection from its visible credits.
@@ -24,7 +26,12 @@ struct DetailCreditSource {
     let frame: FrameId
     let item: ItemKey
     let key: Key
-    let personName: String?
+    let selectedCredit: DetailRailItem?
+    var personName: String? { selectedCredit?.title }
+    /// Keep a selected actor and their films together even when that person
+    /// also appears in Crew. Never use a printed name to choose the row.
+    let section: SectionKind?
+    let selectedItem: String?
     let reveal: BrowseDetailRoute?
 
     init?(_ shell: PhoneShellModel?, _ store: BrowseStore?, item: ItemKey, rails: [DetailRail]) {
@@ -34,10 +41,19 @@ struct DetailCreditSource {
         self.item = item
         frame = entry.shell.view.top.id
         let choice = entry.features.detailChoices[entry.shell.view.top.id] ?? DetailChoice()
-        let credit = choice.person.flatMap { id in
-            rails.lazy.filter { $0.card == .profile }.flatMap(\.items).first { $0.personID == id }
+        let profiles = rails.filter { $0.card == .profile && !$0.items.isEmpty }
+        let chosen: DetailRail? = choice.person.flatMap { id in
+            let candidates = profiles.filter { rail in rail.items.contains { $0.personID == id } }
+            return candidates.first { $0.kind == choice.section } ?? candidates.first
         }
-        personName = credit?.title
+        // Guests can appear once per episode, even within the same rail.
+        let appearances = chosen?.items.filter { $0.personID == choice.person }
+        let credit = appearances?.first { $0.id == choice.portrait } ?? appearances?.first
+        // A suggestion from the title stays near the watch controls. Only an
+        // explicit selection joins its own portrait row.
+        section = chosen?.kind
+        selectedItem = credit?.id
+        selectedCredit = credit
         key = Key(caller: entry.caller, session: entry.session, origin: origin, person: credit?.personID,
                   revision: choice.revision)
         reveal = choice.person == key.person ? choice.reveal : nil
@@ -47,20 +63,28 @@ struct DetailCreditSource {
         entry.current && entry.features.detailChoices[frame]?.revision == key.revision
     }
 
-    func choose(_ person: Int64?) {
+    func choose(_ person: Int64?, in rail: SectionKind? = nil, portrait: String? = nil) {
         guard current, entry.posterIsCurrent(item), person.map({ $0 > 0 }) ?? true else { return }
-        entry.features.detailChoices.set(frame, DetailChoice(person: person, revision: UUID()))
+        let retry = person != nil && person == key.person && rail == nil
+        let choice = DetailChoice(person: person, revision: UUID(),
+                                  section: retry ? section : rail,
+                                  portrait: retry ? selectedItem : portrait)
+        entry.features.detailChoices.set(frame, choice)
     }
 
     func open(_ film: DetailMatches.Film, using target: ConnectionEntry) {
         guard current, target.posterIsCurrent(film.route.item),
               target.shell.open(.detail(item: film.route.item), caller: key.caller, title: film.title) else { return }
-        entry.features.detailChoices.set(frame, DetailChoice(person: key.person, reveal: film.route, revision: key.revision))
+        let choice = DetailChoice(person: key.person, reveal: film.route, revision: key.revision,
+                                  section: section, portrait: selectedItem)
+        entry.features.detailChoices.set(frame, choice)
     }
 
     func restored() {
         guard current, reveal != nil else { return }
-        entry.features.detailChoices.set(frame, DetailChoice(person: key.person, revision: key.revision))
+        let choice = DetailChoice(person: key.person, revision: key.revision,
+                                  section: section, portrait: selectedItem)
+        entry.features.detailChoices.set(frame, choice)
     }
 }
 
@@ -91,6 +115,7 @@ struct DetailMatches {
 
     let lead: String
     let title: String
+    let team: MediaConnections.Evidence?
     let films: [Film]
 
     init?(_ page: MediaConnections.Page, for origin: MediaConnections.Node, person: Int64?) {
@@ -136,6 +161,7 @@ struct DetailMatches {
                     lead = heading.0
                 }
                 title = heading.1
+                team = person == nil && (group.primary?.facts.count ?? 0) > 1 ? group.primary : nil
                 films = visible
                 return
             }
@@ -157,6 +183,12 @@ final class DetailCredits {
     private var key: DetailCreditSource.Key?
     private var request = UUID()
     private var result: Result = .loading
+    private var person: MediaConnections.Profile?
+
+    func profile(_ source: DetailCreditSource) -> MediaConnections.Profile? {
+        guard key == source.key, source.current, person?.id == source.key.person else { return nil }
+        return person
+    }
 
     func visible(_ source: DetailCreditSource) -> Result? {
         guard source.current else { return nil }
@@ -172,6 +204,7 @@ final class DetailCredits {
         let ticket = UUID()
         request = ticket
         key = source?.key
+        person = nil
         result = .loading
         guard let source, source.current else { return }
         let origin = source.key.origin
@@ -183,6 +216,7 @@ final class DetailCredits {
             guard !Task.isCancelled, request == ticket, source.current else { return }
             let page = try await source.entry.features.connections(.init(source: node), in: source.entry.session)
             guard !Task.isCancelled, request == ticket, source.current else { return }
+            person = page.profile
             result = DetailMatches(page, for: origin, person: source.key.person).map(Result.matches) ?? .empty
         } catch {
             guard !Task.isCancelled, request == ticket, source.current else { return }

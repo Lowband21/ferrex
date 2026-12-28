@@ -29,9 +29,14 @@ enum ConnectionCopy {
             return ("Same subject", group.title)
         }
         guard group.kind == "credits", group.detail == "Shared credit" else { return nil }
-        for (role, lead) in [("Director", "Also directed by"), ("Cast", "Also in the cast"),
-                             ("Writer", "Also written by"), ("Screenplay", "Screenplay by"),
-                             ("Editor", "Also edited by"), ("Director of Photography", "Cinematography by")] {
+        let roles = [("Director", "Also directed by"), ("Cast", "Also in the cast"),
+                     ("Writer", "Also written by"), ("Screenplay", "Screenplay by"),
+                     ("Editor", "Also edited by"), ("Director of Photography", "Cinematography by")]
+        if let facts = group.primary?.facts, !facts.isEmpty {
+            guard facts.count == 1, let fact = facts.first else { return nil }
+            return (roles.first { $0.0 == fact.label }?.1 ?? fact.label, fact.value)
+        }
+        for (role, lead) in roles {
             let suffix = " · " + role
             guard group.title.hasSuffix(suffix) else { continue }
             let name = String(group.title.dropLast(suffix.count))

@@ -145,6 +145,38 @@ enum MediaConnections {
         let movies, moviesWithCredits, episodes, episodesWithCredits, episodesWithGuests, series, seriesWithCredits: Int
     }
 
+    struct Profile: Decodable, Sendable {
+        let id: Int64
+        let titleCount: Int
+        let department: String?
+        let birthplace: String?
+        let born: String?
+        let died: String?
+        let age: Int?
+        let biography: String?
+        let about: Query?
+
+        var count: String {
+            titleCount == 1 ? "1 title in your library" : "\(titleCount) titles in your library"
+        }
+
+        var summary: String {
+            let years = age.map { died == nil ? "Age \($0)" : "Died aged \($0)" }
+            if years == nil, let birthplace { return "Born in \(birthplace)" }
+            let facts = [years, birthplace].compactMap { $0 }
+            return (facts.isEmpty ? [department, count].compactMap { $0 } : facts)
+                .joined(separator: " · ")
+        }
+
+        /// Never attach another person's dates or request to this portrait.
+        func belongs(to query: Query) -> Bool {
+            let person = Node(person: id)
+            guard id > 0, query.source == person, query.other == nil, titleCount >= 0 else { return false }
+            if query.view == "profile" { return about == nil }
+            return about?.source == person && about?.view == "profile" && about?.other == nil
+        }
+    }
+
     struct Page: Decodable, Sendable {
         let title: String
         let detail: String
@@ -154,6 +186,7 @@ enum MediaConnections {
         let notice: String?
         let coverage: Coverage
         let authority: Grant
+        var profile: Profile? = nil
     }
 
     struct Envelope<Value: Decodable & Sendable>: Decodable, Sendable {
@@ -252,6 +285,8 @@ extension LiveFeatureData {
         input.expected = grant
         let page: MediaConnections.Page = try await connectionRequest(input, writing: false, session: session)
         guard page.authority == grant else { throw NativeRequestError.stale }
+        if let person = page.profile, !person.belongs(to: input) { throw ResponseError.Malformed }
+        if input.view == "profile" && page.profile == nil { throw ResponseError.Malformed }
         for group in page.groups {
             if let change = group.interest, change.expected != grant { throw NativeRequestError.stale }
             for card in group.items {

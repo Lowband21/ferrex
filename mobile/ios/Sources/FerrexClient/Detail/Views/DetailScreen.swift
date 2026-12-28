@@ -213,15 +213,26 @@ struct DetailScreen: View {
                                open: { model.open($0, in: rail) }, play: { model.play($0) })
             }
         }
-        if let source, let store, let result = credits.visible(source) {
+        let result = source.flatMap { credits.visible($0) }
+        if let source, source.section == nil, let store, let result {
             DetailCreditRow(source: source, credits: credits, result: result,
-                            images: store.images, page: page, viewport: viewport)
+                            images: store.images, page: page, viewport: viewport,
+                            detailImages: images, work: content.title)
         }
         ForEach(rails.dropFirst(episodeSections.count)) { rail in
-            DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
-                           launchBlocked: model.launchBlocked,
-                           open: { model.open($0, in: rail) }, play: { model.play($0) },
-                           creditSource: source)
+            let attached = rail.kind == source?.section && result != nil
+            VStack(alignment: .leading, spacing: 0) {
+                DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
+                               launchBlocked: model.launchBlocked,
+                               open: { model.open($0, in: rail) }, play: { model.play($0) },
+                               creditSource: source, attached: attached)
+                    .zIndex(1)
+                if attached, let source, let store, let result {
+                    DetailCreditRow(source: source, credits: credits, result: result,
+                                    images: store.images, page: page, viewport: viewport,
+                                    detailImages: images, work: content.title)
+                }
+            }
         }
         let shown = model.actions
         DetailDisclosure(facts: content.facts, quietRails: quietRails(), recovery: model.recovery) { action in

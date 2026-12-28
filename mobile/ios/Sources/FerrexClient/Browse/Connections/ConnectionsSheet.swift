@@ -170,6 +170,11 @@ private struct ConnectionsVisit: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
+            if let person = page.profile {
+                ConnectionAbout(name: page.title, profile: person, features: features, session: session,
+                                current: { current })
+                    .id(person.id)
+            }
             if let notice = page.notice { Text(notice).foregroundStyle(ShellPalette.accent) }
             if let message { Text(message).foregroundStyle(ShellPalette.accent) }
             if let hint = page.searchHint {

@@ -200,6 +200,14 @@ struct DetailEpisodeList: View {
     }
 }
 
+private struct DetailPortraitBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
 /// A horizontal rail: sibling episodes (stills), credits (profiles) or
 /// related titles (text cards, DET-05). Bounded by the planner (DET-04).
 struct DetailRailView: View {
@@ -211,6 +219,7 @@ struct DetailRailView: View {
     let open: (DetailRailItem) -> Void
     let play: (DetailRailItem) -> Void
     var creditSource: DetailCreditSource? = nil
+    var attached = false
     @ScaledMetric(relativeTo: .body) private var profileSize: CGFloat = 64
     @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -226,21 +235,54 @@ struct DetailRailView: View {
                                 .id(item.id)
                         }
                     }
+                    .scrollTargetLayout(isEnabled: rail.card == .profile)
                 }
+                .fixedSize(horizontal: false, vertical: rail.card == .profile)
+                .scrollTargetBehavior(.viewAligned)
                 // The selected episode is scrolled into view (Rust's
                 // SeriesSelection.episode: "highlighted and scrolled into view").
                 .onAppear { reveal(selectedID, proxy, animated: false) }
                 .onChange(of: selectedID) { _, id in reveal(id, proxy, animated: true) }
             }
         }
+        .padding(.bottom, attached ? 16 : 0)
+        .overlayPreferenceValue(DetailPortraitBounds.self) { bounds in
+            if attached, let bounds { connector(bounds) }
+        }
     }
 
-    private var selectedID: String? { rail.items.first(where: \.selected)?.id }
+    // Resolve the actual layout after horizontal scrolling and text wrapping.
+    // A person outside the visible row cannot point at someone else's films.
+    private func connector(_ bounds: Anchor<CGRect>) -> some View {
+        GeometryReader { proxy in
+            let item = proxy[bounds]
+            let end = proxy.size.height
+            if item.midX >= 4 && item.midX <= proxy.size.width - 4 && end > item.maxY {
+                Path { line in
+                    line.move(to: CGPoint(x: item.midX, y: item.maxY + 3))
+                    line.addLine(to: CGPoint(x: item.midX, y: end))
+                }
+                .stroke(DetailPalette.accent, lineWidth: 2)
+                Circle().fill(DetailPalette.accent)
+                    .frame(width: 7, height: 7)
+                    .position(x: item.midX, y: end)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var selectedID: String? {
+        if rail.card == .profile, creditSource?.section == rail.kind {
+            return creditSource?.selectedItem
+        }
+        return rail.items.first(where: \.selected)?.id
+    }
 
     private func reveal(_ id: String?, _ proxy: ScrollViewProxy, animated: Bool) {
         guard let id else { return }
         withAnimation(animated && !reduceMotion ? .easeOut(duration: 0.2) : nil) {
-            proxy.scrollTo(id, anchor: .center)
+            proxy.scrollTo(id, anchor: rail.card == .profile ? nil : .center)
         }
     }
 
@@ -248,7 +290,8 @@ struct DetailRailView: View {
     private func card(_ item: DetailRailItem) -> some View {
         switch rail.card {
         case .profile:
-            let selected = item.personID != nil && item.personID == creditSource?.key.person
+            let selected = item.personID != nil && item.id == selectedID
+            let diameter = profileSize
             let profile = VStack(spacing: 6) {
                 DetailArtwork(ref: item.art, label: nil, placeholder: "person.fill", images: images,
                               initials: ConnectionStyle.initials(item.title))
@@ -257,6 +300,7 @@ struct DetailRailView: View {
                     .overlay { if selected { Circle().strokeBorder(DetailPalette.accent, lineWidth: 2) } }
                 Text(item.title)
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(selected ? DetailPalette.accent : DetailPalette.text)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                 if let subtitle = item.subtitle {
@@ -267,14 +311,26 @@ struct DetailRailView: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            .frame(width: profileSize + 24, alignment: .top)
+            // Fit whole portraits within the visible row at the current text size.
+            .containerRelativeFrame(.horizontal, alignment: .top) { available, _ in
+                let spacing: CGFloat = 14
+                let count = max(1, floor((available + spacing) / (diameter + 12 + spacing)))
+                return min(diameter + 36, (available + spacing) / count - spacing)
+            }
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             if let source = creditSource, let id = item.personID, id > 0 {
-                Button { source.choose(selected ? nil : id) } label: { profile }
+                Button {
+                    if selected {
+                        source.choose(nil)
+                    } else {
+                        source.choose(id, in: rail.kind, portrait: item.id)
+                    }
+                } label: { profile }
                     .buttonStyle(.plain)
+                    .anchorPreference(key: DetailPortraitBounds.self, value: .bounds) { selected ? $0 : nil }
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityHint(selected ? "Clear selected credit" : "Show other titles in your library")
+                    .accessibilityHint(selected ? "Clear selected credit" : "Show credits and details for this person")
             } else {
                 profile
             }

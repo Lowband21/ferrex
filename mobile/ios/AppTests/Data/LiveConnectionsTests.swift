@@ -3,6 +3,7 @@ import XCTest
 import SwiftUI
 import UIKit
 import FerrexFoundation
+import FerrexConnectFfi
 import FerrexPresentationCore
 @testable import FerrexClient
 
@@ -200,6 +201,11 @@ final class LiveConnectionsTests: XCTestCase {
         let direction = ConnectionCopy.heading(credit("Lisa Cholodenko · Director", "Shared credit"))
         XCTAssertEqual(direction?.lead, "Also directed by")
         XCTAssertEqual(direction?.title, "Lisa Cholodenko")
+        var structured = credit("Ari · Director", "Shared credit")
+        structured.shared = [.init(scope: "Shared with The Evening", facts: [
+            .init(label: "Editor", value: "Ari · Jr. + Co.")])]
+        XCTAssertEqual(ConnectionCopy.heading(structured)?.lead, "Also edited by")
+        XCTAssertEqual(ConnectionCopy.heading(structured)?.title, "Ari · Jr. + Co.")
         XCTAssertNil(ConnectionCopy.heading(credit("Lisa Cholodenko · Director", "Two of four titles")))
         XCTAssertNil(ConnectionCopy.heading(credit("Unfamiliar job", "Shared credit")))
         let work = ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101)))]
@@ -438,6 +444,17 @@ final class LiveConnectionsTests: XCTestCase {
         XCTAssertEqual(primary.facts.map(\.label), ["Director", "Cast"])
         XCTAssertEqual(primary.facts.map(\.value), ["Alex · Jr. + Co.", "Devi Shore"])
         XCTAssertFalse(group.hasExplanation)
+        let page = MediaConnections.Page(title: "The Signal", detail: "", actions: [], groups: [group],
+            searchHint: nil, notice: nil,
+            coverage: .init(movies: 3, moviesWithCredits: 3, episodes: 0, episodesWithCredits: 0,
+                            episodesWithGuests: 0, series: 0, seriesWithCredits: 0),
+            authority: MediaConnections.Grant(LibraryScope(CorpusSession.identity()).grant))
+        let origin = MediaConnections.Node(work: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x103)))])
+        let inline = try XCTUnwrap(DetailMatches(page, for: origin, person: nil))
+        XCTAssertEqual(inline.team?.facts.map(\.label), ["Director", "Cast"])
+        XCTAssertEqual(inline.team?.facts.map(\.value), ["Alex · Jr. + Co.", "Devi Shore"])
+        XCTAssertEqual(inline.films.count, 2)
+        XCTAssertNil(DetailMatches(page, for: origin, person: 42)?.team)
         let second = try XCTUnwrap(group.items.last)
         XCTAssertNil(second.evidence)
         XCTAssertEqual(second.fallbackReasons(hasSharedFacts: false), ["Devi Shore · Cast"])
@@ -499,6 +516,74 @@ final class LiveConnectionsTests: XCTestCase {
         """.utf8))
     }
 
+    @MainActor
+    func testAboutIsExplicitEvenWhenThereAreNoOtherTitles() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.features = fixture.data.features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        let credit = DetailRailItem(id: "voice", title: "Ari Shore", subtitle: "Narrator", personID: 42)
+        let cast = DetailRail(kind: .cast, title: "Cast", card: .profile, state: .available, items: [
+            credit, DetailRailItem(id: "other", title: "Ari Shore", personID: 17)])
+        func visit() throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: [cast]))
+        }
+        func answer(_ fields: String) -> NativeResponse {
+            NativeResponse(status: 200, body: Data("""
+            {"status":"success","data":{"title":"Ari Shore","detail":"","actions":[],
+              "profile":{"title_count":1,\(fields)},
+              "groups":[{"kind":"credits","title":"","detail":"","items":[
+                  {"title":"Here","subtitle":"","reasons":[],"actions":[],
+                   "open":{"media_id":{"Movie":"\(item.media)"},"library_id":"\(CorpusSession.movies)"}}
+              ],"actions":[]}],
+              "coverage":{"movies":1,"movies_with_credits":1,"episodes":0,"episodes_with_credits":0,
+                  "episodes_with_guests":0,"series":0,"series_with_credits":0},"authority":\(grantJSON)}}
+            """.utf8))
+        }
+        let preview = answer(#""id":42,"about":{"source":{"person":42},"view":"profile"}"#)
+        let full = answer("""
+            "id":42,"department":"Acting","born":"May 2, 1960","died":"April 15, 2008",
+            "age":47,"birthplace":"Somewhere, United Kingdom","biography":"Ari was a narrator."
+            """)
+        let state = DetailCredits()
+        try visit().choose(42, in: .cast, portrait: credit.id)
+        let source = try visit()
+        fixture.json.answer(pagePath, preview, full, answer(#""id":17"#))
+        await state.read(source)
+        guard case .empty = state.visible(source) else { return XCTFail("Only the starting film should be excluded") }
+        let person = try XCTUnwrap(state.profile(source))
+        XCTAssertEqual(person.summary, "1 title in your library")
+        XCTAssertEqual(source.selectedCredit, credit)
+        let button = ConnectionAbout(name: credit.title, profile: person, features: source.entry.features,
+                                     session: source.entry.session, current: { source.current }, credit: credit)
+        let compact = await hostedImage(button.environment(\.dynamicTypeSize, .accessibility1), width: 288)
+        XCTAssertLessThanOrEqual(compact.size.width, 289)
+        XCTAssertEqual(fixture.json.requests.count, 1)
+        let query = try XCTUnwrap(person.about)
+        let page = try await source.entry.features.connections(query, in: source.entry.session)
+        XCTAssertEqual(fixture.json.requests.count, 2)
+        let details = try XCTUnwrap(page.profile)
+        XCTAssertEqual(details.summary, "Died aged 47 · Somewhere, United Kingdom")
+        XCTAssertEqual(details.biography, "Ari was a narrator.")
+        XCTAssertNil(details.about)
+        XCTAssertEqual(page.profileTitles, ["Here"])
+        let body = ConnectionProfileContent(name: credit.title, profile: details, titles: page.profileTitles,
+                                            credit: credit, work: "Here")
+        let rendered = await hostedImage(body.environment(\.dynamicTypeSize, .accessibility2), width: 288)
+        XCTAssertLessThanOrEqual(rendered.size.width, 289)
+        XCTAssertGreaterThan(rendered.size.height, 400)
+        do {
+            _ = try await source.entry.features.connections(query, in: source.entry.session)
+            XCTFail("A namesake must not supply another person's biography")
+        } catch ResponseError.Malformed {}
+        source.choose(17, in: .cast)
+        XCTAssertNil(state.profile(source))
+        XCTAssertNil(state.profile(try visit()))
+    }
+
     func testOnlyAPersonsOwnCreditCanDescribeTheFilm() {
         var card = MediaConnections.Card(title: "The Evening", subtitle: "", reasons: ["Editor"], open: nil, actions: [])
         XCTAssertEqual(card.detailRole(for: "Ari Shore", hasSharedFacts: false), "Editor")
@@ -509,6 +594,70 @@ final class LiveConnectionsTests: XCTestCase {
         card.evidence = [.init(scope: "", facts: [.init(label: "Director", value: "Jo Bell"), role])]
         XCTAssertEqual(card.detailRole(for: "Ari Shore", hasSharedFacts: false), "Cast")
         XCTAssertNil(card.detailRole(for: "Elsewhere", hasSharedFacts: false))
+    }
+
+    @MainActor
+    func testFilmSuggestionsFollowTheSelectedCreditBelowItsOwnRow() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.features = fixture.data.features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        let cast = DetailRail(kind: .cast, title: "Cast", card: .profile, state: .available, items: [
+            DetailRailItem(id: "other", title: "Ari Shore", personID: 41),
+            DetailRailItem(id: "actor", title: "Ari Shore", personID: 42)])
+        let crew = DetailRail(kind: .crew, title: "Crew", card: .profile, state: .available, items: [
+            DetailRailItem(id: "director", title: "Ari Shore", personID: 42),
+            DetailRailItem(id: "editor", title: "Ari Shore", personID: 42)])
+        func visit(_ rails: [DetailRail]) throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: rails))
+        }
+        let initial = try visit([cast, crew])
+        XCTAssertNil(initial.section)
+        XCTAssertNil(initial.selectedItem)
+        initial.choose(42, in: .cast)
+        let actor = try visit([cast, crew])
+        XCTAssertEqual(actor.section, .cast)
+        XCTAssertEqual(actor.selectedItem, "actor")
+        actor.choose(42, in: .crew, portrait: "editor")
+        let editor = try visit([cast, crew])
+        XCTAssertFalse(actor.current)
+        XCTAssertEqual(editor.section, .crew)
+        XCTAssertEqual(editor.selectedItem, "editor")
+        let credits = DetailCredits()
+        fixture.json.answer(pagePath, detailAnswer())
+        await credits.read(editor)
+        guard case .matches(let row) = credits.visible(editor) else { return XCTFail("No credits") }
+        let film = try XCTUnwrap(row.films.first)
+        let target = try XCTUnwrap(credits.poster(film, for: editor))
+        let attached = ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
+                DetailRailView(rail: crew, images: nil, canLaunch: true, open: { _ in }, play: { _ in },
+                               creditSource: editor, attached: true)
+                DetailCreditRow(source: editor, credits: credits, result: .matches(row),
+                                images: store.images, page: proxy, viewport: CGSize(width: 390, height: 844))
+            }
+            .padding(.horizontal, 16)
+            .environment(\.dynamicTypeSize, .large)
+        }
+        let view = await hostedImage(attached, width: 390)
+        XCTAssertLessThanOrEqual(view.size.width, 391)
+        XCTAssertGreaterThan(view.size.height, 260)
+        XCTAssertLessThan(view.size.height, 520, "A horizontal rail must fit its credits in a tall page")
+        editor.open(film, using: target)
+        shell.back(.system)
+        let restored = try visit([cast, crew])
+        XCTAssertEqual(restored.section, .crew)
+        XCTAssertEqual(restored.selectedItem, "editor")
+        XCTAssertEqual(restored.reveal, film.route)
+        restored.restored()
+        XCTAssertEqual(try visit([cast, crew]).section, .crew)
+        try visit([cast, crew]).choose(nil)
+        XCTAssertNil(try visit([cast, crew]).section)
+        XCTAssertNil(try visit([crew]).section)
+        XCTAssertNil(try visit([]).section)
     }
 
     @MainActor
