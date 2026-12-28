@@ -52,10 +52,7 @@ pub(super) fn keyboard<'a>(
     let text = if query.is_empty() { placeholder } else { query }.to_owned();
     let view = column![c.muted(context, 21.), c.label(text, 32.), keyboard]
         .spacing(c.scale(18.));
-    container(scrollable(view).id("tenfoot-channels-find"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(c.scale(24.))
+    controls::scrolled("tenfoot-channels-find", c.scale(24.), view)
         .style(move |_| c.palette.panel(c.palette.background))
         .into()
 }

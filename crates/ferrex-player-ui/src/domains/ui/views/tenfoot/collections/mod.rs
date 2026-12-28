@@ -37,6 +37,7 @@ use crate::{
             library_surface::{
                 self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry,
                 SurfaceId, ViewMode,
+                card_text::{self, Treatment},
             },
             tenfoot::EditorTarget,
         },
@@ -296,25 +297,29 @@ fn directory_card<'a>(
         ]
         .width(Length::Fill)
     } else {
+        // Both end with a whole line, and dots say that there is more.
+        let two_lines = |words: String, size: f32, color, treatment| {
+            let cache = Some(card_text::cache(state));
+            card_text::styled(cache, words, size * scale, 2, color, treatment)
+        };
+        let description = summary.description.clone().unwrap_or_default();
         column![
-            container(
-                label(summary.title.clone(), 28.0 * scale)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            )
-            .height(74.0 * scale)
-            .clip(true),
+            container(two_lines(
+                summary.title.clone(),
+                28.0,
+                components::PRIMARY,
+                Treatment::Label,
+            ))
+            .height(74.0 * scale),
             label(presentation.item_count, 22.0 * scale)
                 .color(components::MUTED),
-            container(
-                label(
-                    summary.description.clone().unwrap_or_default(),
-                    22.0 * scale
-                )
-                .color(components::MUTED)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            )
-            .height(76.0 * scale)
-            .clip(true),
+            container(two_lines(
+                description,
+                22.0,
+                components::MUTED,
+                Treatment::Synopsis,
+            ))
+            .height(76.0 * scale),
             action(
                 "Open collection",
                 format!("collection-open-button-{}", summary.identity.id),

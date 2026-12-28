@@ -7,7 +7,7 @@ use crate::{
 };
 use ferrex_player_kit::Icon;
 use iced::{
-    Alignment, Border, Element, Length,
+    Alignment, Border, Element, Length, Padding,
     widget::{column, container, responsive, row, scrollable},
 };
 use uuid::Uuid;
@@ -556,10 +556,11 @@ fn board_page<'a>(
     id: Uuid,
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
+    let gutter = c.scale(32.0);
     container(
         scrollable(
             container(content)
-                .padding([c.scale(32.0), 0.0])
+                .padding(Padding::from([gutter, 0.0]).right(gutter))
                 .width(Length::Fill),
         )
         .id(iced::widget::Id::from(format!("personal-board:{id}")))
@@ -571,7 +572,8 @@ fn board_page<'a>(
     )
     // Keep the same initial gutter and absolute content offsets. Vertical
     // breathing room scrolls away so a scaled action and its ring can fit.
-    .padding([0.0, c.scale(32.0)])
+    // The bar lies in the gutter at the right and not on the rows.
+    .padding(Padding::ZERO.left(gutter))
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| c.palette.panel(c.palette.background))

@@ -6,7 +6,7 @@ use crate::domains::ui::channels::{
 };
 use iced::{
     Alignment,
-    widget::{column, responsive},
+    widget::{column, responsive, scrollable},
 };
 
 fn available(s: &ChannelsState, draft: &UpcomingDraft) -> bool {

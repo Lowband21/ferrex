@@ -19,8 +19,8 @@ use ferrex_presentation::{
     play_intent::Readiness,
 };
 use iced::{
-    Element, Length,
-    widget::{column, container, row, scrollable},
+    Element,
+    widget::{column, row},
 };
 
 /// One watch action of the shared detail page (D11), as the ten-foot shows
@@ -248,10 +248,7 @@ pub(super) fn view<'a>(
             Message::Back,
             true,
         ));
-    container(scrollable(content))
-        .padding(c.scale(32.0))
-        .width(Length::Fill)
-        .height(Length::Fill)
+    controls::scrolled("tenfoot-watch-record", c.scale(32.0), content)
         .style(move |_| c.palette.panel(c.palette.background))
         .into()
 }

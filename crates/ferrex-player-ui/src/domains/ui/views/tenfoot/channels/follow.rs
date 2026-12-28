@@ -22,7 +22,7 @@ pub(super) fn picker<'a>(
     };
     use iced::{
         Alignment, Length,
-        widget::{container, row, scrollable},
+        widget::{container, row},
     };
     let gap = c.scale(16.);
     let mut content = column![].spacing(gap);
@@ -80,10 +80,8 @@ pub(super) fn picker<'a>(
                 )
                 .push(back);
         }
-        return container(scrollable(content).id("tenfoot-confirm-follow"))
-            .padding(c.scale(32.))
-            .width(Length::Fill)
-            .height(Length::Fill)
+        let room = c.scale(32.);
+        return controls::scrolled("tenfoot-confirm-follow", room, content)
             .into();
     }
     let page = state.picker_page();
@@ -245,9 +243,5 @@ pub(super) fn picker<'a>(
             !busy && !pending,
         ));
     }
-    container(scrollable(content).id("tenfoot-follow-series"))
-        .padding(c.scale(24.))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    controls::scrolled("tenfoot-follow-series", c.scale(24.), content).into()
 }

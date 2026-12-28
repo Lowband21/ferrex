@@ -12,7 +12,7 @@ use crate::{
 };
 use iced::{
     Element, Length,
-    widget::{Id, column, container, row, scrollable},
+    widget::{Id, column, container, row},
 };
 use uuid::Uuid;
 
@@ -127,10 +127,7 @@ pub(in crate::domains::ui) fn view<'a>(
         }
         body = body.push(keyboard).push(symbols.wrap());
     }
-    container(scrollable(body).id("channel-entry-scroll"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(c.scale(24.))
+    controls::scrolled("channel-entry-scroll", c.scale(24.), body)
         .style(move |_| c.palette.panel(c.palette.background))
         .into()
 }

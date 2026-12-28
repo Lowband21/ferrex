@@ -14,9 +14,23 @@ use crate::{
 };
 use ferrex_player_kit::Icon;
 use iced::{
-    Border, Element, Length,
-    widget::{button, container},
+    Border, Element, Length, Padding,
+    widget::{Container, Id, button, container, scrollable},
 };
+
+/// A page that scrolls, with this much room around what it shows. The bar lies
+/// in the room at the right and not on the edge of the rows.
+pub(in crate::domains::ui) fn scrolled<'a>(
+    id: impl Into<Id>,
+    room: f32,
+    content: impl Into<Element<'a, DomainMessage>>,
+) -> Container<'a, DomainMessage> {
+    let content = container(content).padding(Padding::ZERO.right(room));
+    container(scrollable(content).id(id))
+        .padding(Padding::from(room).right(0.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+}
 
 pub(super) fn message(message: Message) -> DomainMessage {
     DomainMessage::Ui(ChannelsMessage::Personal(message).into())

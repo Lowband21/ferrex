@@ -11,7 +11,10 @@ use crate::{
             authoring, lineup, selected_session, tuning,
         },
         messages::UiMessage,
-        views::components::primitives::couch_helper,
+        views::{
+            components::primitives::couch_helper,
+            tenfoot::channels::controls::scrolled,
+        },
         widgets::keyboard_action::couch_action,
     },
     state::State,
@@ -19,7 +22,7 @@ use crate::{
 use ferrex_player_kit::Icon;
 use iced::{
     Border, Element, Length,
-    widget::{Id, button, column, container, row, scrollable},
+    widget::{Id, button, column, container, row},
 };
 use uuid::Uuid;
 
@@ -627,19 +630,14 @@ pub fn finite_tenfoot_view<'a>(
             26.0,
         ));
     }
-    container(scrollable(content).id(id(
-        s.selected,
-        if reviewing {
-            "updated-scroll"
-        } else {
-            "scroll"
-        },
-    )))
-    .padding(sizes.scale(32.0))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_| p.panel(p.background))
-    .into()
+    let scroll = if reviewing {
+        "updated-scroll"
+    } else {
+        "scroll"
+    };
+    scrolled(id(s.selected, scroll), sizes.scale(32.0), content)
+        .style(move |_| p.panel(p.background))
+        .into()
 }
 
 #[cfg(test)]
