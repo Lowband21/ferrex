@@ -75,6 +75,7 @@ h1 { letter-spacing: -.055em; font-size: clamp(3.45rem, 6.4vw, 6.9rem); }
 h2 { font-size: clamp(2.25rem, 3.85vw, 4rem); letter-spacing: -.046em; }
 h3 { font-size: 1.38rem; letter-spacing: -.037em; }
 h1 span { color: var(--sky); }
+.opening h1 { font-size: clamp(3rem, 5.95vw, 6.36rem); }
 p { color: var(--body); font-size: clamp(1.06rem, 1.3vw, 1.25rem); line-height: 1.55; }
 p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
 .small, .screens-note, .closing p { color: var(--quiet); font-size: .94rem; }
@@ -300,10 +301,125 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
 }
 .first:checked ~ .views .capture + .capture,
 .second:checked ~ .views .capture:first-child { display: none; }
+/* Keep the controls with the example, before the guide in reading order. */
+.learn { max-width: 57ch; }
+@media (min-width: 1001px) {
+  #connections { row-gap: 1.2rem; }
+  #connections .copy { align-self: end; }
+  .picks { grid-column: 2; grid-row: 1 / 3; }
+  .learn { align-self: start; max-width: 44ch; }
+}
+/* The credits example reflows into a two-line key on a phone. */
+.picks {
+  container-type: inline-size;
+  grid-template-columns: repeat(3, minmax(0, max-content)) minmax(3.5rem, 1fr);
+}
+.examples { display: grid; }
+.examples > div { grid-area: 1 / 1; }
+.by-theme { visibility: hidden; }
+#connections:has(.first:checked, .second:checked) .by-theme { visibility: visible; }
+#connections:has(.first:checked, .second:checked) .by-credit { visibility: hidden; }
+.picks .views { display: grid; align-items: center; }
+.picks .capture { position: static; }
+.picks .expand { top: auto; bottom: 0; }
+.credits:checked ~ .views .capture,
+.credits:not(:checked) ~ .views .credit-map { display: none; }
+.credit-map {
+  display: grid;
+  grid-template-columns: 19fr 17fr 23fr 17fr 19fr;
+  align-items: center;
+  justify-items: center;
+  text-align: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 2% 3.2% 0;
+  background:
+    radial-gradient(ellipse 45% 80% at 48% 30%, #2b535c, transparent),
+    linear-gradient(125deg, #271c32, #10252c 55%, #342232);
+  box-shadow: inset 0 0 0 1px #ffffff14;
+  border-radius: 9px;
+}
+.pick {
+  font-weight: 570;
+  font-size: clamp(.92rem, 2.46cqi, 1.26rem);
+  line-height: 1.22;
+  text-wrap: balance;
+  width: 100%;
+}
+.cover {
+  display: block;
+  width: 87%;
+  aspect-ratio: 2 / 3;
+  background: url("picks.svg") 0% 50% / 300% 100% no-repeat;
+  border-radius: 4%;
+  box-shadow: 0 1rem 1.9rem -.4rem #0007, inset 0 0 0 1px #ffffff28;
+  margin: 0 auto 1.65cqi;
+}
+.result { font-size: clamp(1.18rem, 3.45cqi, 1.96rem); }
+.result .cover { background-position-x: 50%; }
+.result small { display: block; color: #c5dadd; font-size: .7em; font-weight: 450; margin-top: .14em; }
+.fairytale .cover { background-position-x: 100%; }
+.credit {
+  font-size: clamp(.85rem, 2.1cqi, 1.125rem);
+  line-height: 1.28;
+  color: var(--paper);
+  font-weight: 540;
+  position: relative;
+  top: -10%;
+  width: 100%;
+  text-wrap: balance;
+}
+.credit span {
+  color: var(--sky);
+  display: block;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  font-size: .75em;
+  margin-bottom: .36rem;
+}
+.actor span { color: var(--accent); }
+.credit::after {
+  content: "";
+  display: block;
+  background: linear-gradient(90deg, #8ae4e455, var(--sky));
+  height: 2px;
+  margin-top: 1.5cqi;
+}
+.actor::after { background: linear-gradient(90deg, var(--accent), #f4a97055); }
+@container (max-width: 535px) {
+  .picks .views { min-height: 228px; }
+  .credit-map {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-rows: 1fr auto;
+    padding: 3.2% 2% 4%;
+    min-height: 228px;
+    aspect-ratio: auto;
+    row-gap: .8rem;
+  }
+  .pick { grid-row: 1; grid-column: span 2; font-size: clamp(.8rem, 3.5cqi, 1rem); }
+  .cover { width: 59%; }
+  .result { font-size: clamp(1rem, 4.5cqi, 1.28rem); }
+  .result .cover { width: 71%; }
+  .credit { grid-column: span 3; grid-row: 2; top: 0; font-size: clamp(.8rem, 3.4cqi, 1rem); }
+  .credit span { margin-bottom: .12rem; }
+  .credit::after { display: none; }
+  .credit::before {
+    content: "";
+    display: block;
+    margin: 0 auto .44rem;
+    height: 1px;
+    width: 67%;
+    background: #8ae4e492;
+  }
+  .actor::before { background: #f4a97099; }
+  .picks label { font-size: .87rem; }
+}
+.path-diagram img, .console img { border-radius: 9px; box-shadow: 0 0 0 1px #ffffff21; }
+.console { cursor: zoom-in; }
 .screens-note { text-align: center; margin-top: -1.6rem; padding-bottom: 3rem; }
 .invite {
   text-align: center;
-  padding-block: clamp(5rem, 9.2vw, 10.5rem);
+  padding: clamp(4rem, 7.2vw, 8.25rem) 0 clamp(4.5rem, 6vw, 6.5rem);
   background: radial-gradient(ellipse 70% 100% at 50% 110%, #19434a, transparent), #09131a;
   border-top: 1px solid var(--line);
 }
@@ -311,14 +427,39 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
 @media (min-width: 1581px) {
   .invite { max-width: 1580px; margin-inline: auto; }
 }
-.invite h2 { font-size: clamp(2.75rem, 5vw, 5.5rem); }
+.invite h2 { max-width: 21ch; margin-inline: auto; font-size: clamp(2.75rem, 5vw, 5.5rem); }
 .invite .eyeline, .setup-top .eyeline { justify-content: center; }
-.invite p:not(.eyeline, .small, .platforms) { max-width: 48ch; margin: 1.32rem auto 1.95rem; text-wrap: balance; }
+.invite p:not(.eyeline, .small, .platforms) { max-width: 48ch; margin: 1.32rem auto 1.3rem; text-wrap: balance; }
 .party-film {
   width: min(100%, 1580px);
   margin: 0 auto;
   mask-image: linear-gradient(transparent, #000 22%, #000 72%, transparent);
 }
+.invite .text-link { margin-top: 0; }
+.invite .timing { max-width: 44rem; margin-top: -3vw; position: relative; }
+.timing h3 { line-height: 1.18; font-size: clamp(1.6rem, 3.32vw, 2.6rem); }
+.timing summary {
+  display: inline-block;
+  color: var(--sky);
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 570;
+  padding: .8rem .25rem;
+}
+.timing summary::-webkit-details-marker { display: none; }
+.timing summary::after { content: "+"; margin-left: .7rem; }
+.timing details[open] > summary::after { content: "−"; }
+.invite .timing p { font-size: clamp(1rem, 1.32vw, 1.2rem); margin: 1rem auto .65rem; }
+.start {
+  text-align: center;
+  padding: clamp(4rem, 7.5vw, 8.6rem) 0;
+  background: radial-gradient(ellipse 65% 85% at 50% 85%, #143139, transparent), #091219;
+  border-top: 1px solid var(--line);
+}
+.start h2 { font-size: clamp(2.8rem, 5.7vw, 5.75rem); }
+.start .eyeline, .start .actions { justify-content: center; }
+.start h2 + p { max-width: 52ch; margin: 1.4rem auto; text-wrap: balance; }
+.start .platforms { margin-top: 3rem; }
 .platforms { margin: 0 0 .6rem; color: var(--paper); font-size: 1.05rem; text-wrap: balance; }
 .closing { min-height: 145px; justify-content: space-between; gap: 1.8rem; flex-wrap: wrap; padding-block: 2rem; }
 .closing nav { gap: clamp(1rem, 2.4vw, 2.2rem); flex-wrap: wrap; }
@@ -404,13 +545,14 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
   .top-action { min-height: 42px; padding: .5rem .85rem; }
   .brand img { width: 112px; }
   .opening { padding-top: 3rem; }
-  .opening h1 { font-size: 8.35vw; }
+  .opening h1 { font-size: 6.18vw; }
   .opening p, .setup-top p:not(.eyeline) { font-size: 1.12rem; }
   .closing nav { margin: 0; width: 100%; }
 }
 @media (max-width: 620px) {
   .opening { padding-top: clamp(1.35rem, 5.4vw, 2.1rem); }
-  .opening h1 { font-size: 11.9vw; }
+  .opening h1 { font-size: 10.2vw; }
+  .mast .server-link { display: none; }
   .opening h1 span { display: block; }
   .opening p, .setup-top p:not(.eyeline) { max-width: 37ch; margin-top: 1.15rem; font-size: clamp(1rem, 4.05vw, 1.22rem); }
   .actions { gap: 1.25rem; margin-top: 1.45rem; }
@@ -428,8 +570,10 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
   .cinema figcaption .phone-tag { padding-bottom: 8.9%; }
   .scene, .scene:nth-child(even), .setup-row { gap: 1.9rem; padding-block: 3.6rem; }
   .copy p:not(.eyeline), .setup-row p { margin-top: 1rem; }
-  .copy .text-link { margin-top: .55rem; }
+  .copy .text-link, .learn .text-link { margin-top: .55rem; }
+  .invite .timing { margin-top: 0; }
   .pair label { padding-inline: .55rem; }
+  .picks label { padding-inline: .35rem; }
   .screens-note { margin-top: 0; }
   .setup-top h1 { font-size: 12vw; }
   .setup-top { padding-block: 3rem; }

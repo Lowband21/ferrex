@@ -269,6 +269,25 @@ def exercise(browser, base, width, height, out=None):
         pair = page.locator("fieldset").filter(has=page.locator(f"#{name}-first"))
         first = pair.locator("input.first")
         second = pair.locator("input.second")
+        if name == "match":
+            credits = pair.locator("#match-credits")
+            expect(credits).to_be_checked()
+            expect(pair.locator(".credit-map")).to_be_visible()
+            expect(pair.locator(".capture:visible")).to_have_count(0)
+            expect(page.locator(".by-credit")).to_be_visible()
+            expect(page.locator(".by-theme")).to_be_hidden()
+            if width < 700:
+                controls = pair.bounding_box()
+                guide = page.locator("#connections .learn").bounding_box()
+                assert controls["y"] + controls["height"] <= guide["y"]
+            capture(page, out, "credits" + suffix, "#connections")
+            credits.focus()
+            page.keyboard.press("ArrowRight")
+            expect(pair.locator(".credit-map")).to_be_hidden()
+            expect(page.locator(".by-theme")).to_be_visible()
+            expect(page.locator(".by-credit")).to_be_hidden()
+            expect(pair.locator(".capture:visible")).to_have_attribute("href", "/assets/connections-4k.webp")
+            capture(page, out, "themes" + suffix, "#connections")
         expect(first).to_be_checked()
         first.focus()
         page.keyboard.press("ArrowRight")
@@ -279,19 +298,44 @@ def exercise(browser, base, width, height, out=None):
             capture(page, out, "both" + suffix, "#devices")
         if name == "match":
             capture(page, out, "detail" + suffix, "#connections")
-        pair.locator("label").first.click()
+        pair.locator(f"label[for={name}-first]").click()
         expect(first).to_be_checked()
         expect(pair.locator(".capture:visible")).to_have_count(1)
+    page.locator("label[for=match-credits]").click()
+    expect(page.locator(".by-credit")).to_be_visible()
+    expect(page.locator("#connections .credit-map")).to_be_visible()
+    details = page.locator("#watch-party details")
+    details.locator("summary").focus()
+    page.keyboard.press("Enter")
+    expect(details.locator("p").first).to_be_visible()
+    bounds(page)
+    capture(page, out, "timing" + suffix, ".timing")
+    page.keyboard.press("Enter")
+    expect(details.locator("p").first).to_be_hidden()
+    capture(page, out, "party" + suffix, ".party-film")
+    capture(page, out, "direct" + suffix, "#away")
+    if width > 620:
+        page.locator(".mast .server-link").click()
+        assert page.url == base + "#server"
+        expect(page.locator("#server")).to_be_in_viewport()
+    expect(page.locator("#server .console")).to_have_attribute("href", "/assets/console.webp")
+    capture(page, out, "console" + suffix, "#server")
     page.locator(".opening .button").click()
     assert page.url == base + "get-started/"
     bounds(page)
     capture(page, out, "setup" + suffix)
-    for action, fragment in [(".button", "host"), (".tour", "connect")]:
+    for action, fragment in [(".button", "host"), (".tour", "players")]:
         page.locator(".setup-top " + action).click()
         assert page.url.endswith("/get-started/#" + fragment)
         expect(page.locator("#" + fragment)).to_be_in_viewport()
-        if fragment == "connect":
-            capture(page, out, "join" + suffix, "#connect")
+        if fragment == "host":
+            expect(page.locator("#host li")).to_have_count(4)
+            expect(page.locator("#host")).to_contain_text(":/media:ro")
+            capture(page, out, "host" + suffix, "#host")
+    page.locator("#players a[href='#connect']").click()
+    assert page.url == base + "get-started/#connect"
+    expect(page.locator("#connect")).to_be_in_viewport()
+    capture(page, out, "join" + suffix, "#connect")
     page.locator(".mast .brand").click()
     assert page.url == base
     page.locator(".mast nav a[href='/get-started/#players']").click()
@@ -323,7 +367,10 @@ def check(browser, base, out):
             bounds(page, scripts=False)
         if not path:
             assert page.locator(".play-scene").get_attribute("href").endswith("-wide.mp4")
+            expect(page.locator("#connections .credit-map")).to_be_visible()
             page.locator("label[for=match-second]").click()
+            expect(page.locator(".by-theme")).to_be_visible()
+            expect(page.locator(".credit-map")).to_be_hidden()
             expect(page.locator("#connections .capture:visible")).to_have_attribute("href", "/assets/harbour-4k.webp")
             page.locator(".opening .button").click()
             assert page.url == base + "get-started/"

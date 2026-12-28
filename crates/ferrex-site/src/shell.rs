@@ -18,8 +18,8 @@ pub(super) enum Page {
 pub(super) fn Site(page: Page) -> Element {
     let (title, description, url) = match page {
         Page::Home => (
-            "Ferrex · Your library, in every room",
-            "An open-source media server with native players for your TV, phone and desktop. Stream your own movies and shows, make personal channels and watch together.",
+            "Ferrex · Your library, down to the scene",
+            "Ferrex is a self-hosted media server with native players for desktop, phone and TV. Find a film between two picks, revisit a scene and watch together.",
             "https://ferrexmedia.org/",
         ),
         Page::Setup => (
@@ -77,6 +77,7 @@ pub(super) fn Site(page: Page) -> Element {
                 Brand {}
                 nav { "aria-label": "Main navigation",
                     a { class: "features-link", href: "/#features", "Features" }
+                    a { class: "server-link", href: "/#server", "Server" }
                     a { href: "/get-started/#players", "Players" }
                     a { class: "docs-link", href: DOCS, "Docs" }
                     a { class: "repo-link", href: REPO, "GitHub" Arrow { outward: true } }

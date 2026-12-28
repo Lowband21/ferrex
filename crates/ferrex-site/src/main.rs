@@ -15,8 +15,11 @@ use shell::{Page, Site};
 
 const BRAND: &[&str] =
     &["ferrex-dark.svg", "ferrex-mark.svg", "ferrex-mark-dark.svg"];
+// Use the project's own illustrations and sample console in both tours.
+const README_ART: &[&str] = &["console.webp", "direct.svg"];
 const ASSETS: &[&str] = &[
     "site.css",
+    "picks.svg",
     "scene.js",
     "inter.woff2",
     "OFL.txt",
@@ -64,6 +67,10 @@ fn publish(out: &Path) -> io::Result<()> {
     fs::create_dir_all(&dest)?;
     for file in BRAND {
         fs::copy(brand.join(file), dest.join(file))?;
+    }
+    let tour = package.join("../../docs/readme");
+    for file in README_ART {
+        fs::copy(tour.join(file), dest.join(file))?;
     }
     let media = film::files().filter(|name| !ASSETS.contains(&name.as_str()));
     for file in ASSETS.iter().map(|s| s.to_string()).chain(media) {
@@ -119,15 +126,26 @@ mod tests {
     fn home_exposes_the_whole_product_without_a_client_runtime() {
         let html = render(Page::Home);
         assert!(html.starts_with("<!doctype html>"));
-        for section in
-            ["devices", "channels", "connections", "story", "watch-party"]
-        {
+        for section in [
+            "devices",
+            "channels",
+            "connections",
+            "story",
+            "watch-party",
+            "away",
+            "server",
+        ] {
             assert!(html.contains(&format!("id=\"{section}\"")));
         }
         assert!(html.contains("href=\"/get-started/\""));
         assert!(html.contains("countertop-816.webp"));
         assert!(html.contains("together-1600.webp"));
         assert!(html.contains("/assets/harbour.webp"));
+        assert!(html.contains("Denis Villeneuve"));
+        assert!(html.contains("Amy Adams"));
+        assert!(html.contains("116 min"));
+        assert!(html.contains("/assets/console.webp"));
+        assert!(html.contains("/assets/direct.svg"));
         assert!(!html.contains("autoplay"));
     }
 
