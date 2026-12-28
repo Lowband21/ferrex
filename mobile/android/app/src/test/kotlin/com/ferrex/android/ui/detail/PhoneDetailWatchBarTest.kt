@@ -44,15 +44,14 @@ class PhoneDetailWatchBarTest {
     private fun visit(result: DetailLoadResult, steps: RenderedScreen.() -> Unit) =
         RenderedScreen(1080, 2340, television = false) { Page(result) }.use(steps)
 
-    @Test(timeout = 120_000) fun connectionsOpensFromTheTitleOrItsArtWithoutPlayingOrSaving() {
+    @Test(timeout = 120_000) fun theBarePosterOpensConnectionsWithoutPlayingOrSaving() {
         var visits = 0
         connections = { visits++ }
         visit(sample.movie()) {
             picture("design-phone-detail")
-            tap("phone-detail-connections")
-            assertEquals(1, visits)
+            assertNull(says("phone-detail-connections"))
             tap("phone-detail-connection-art")
-            assertEquals(2, visits)
+            assertEquals(1, visits)
             assertStarts("Resume · 42:00", says("phone-detail-playback"))
             assertTrue(played.isEmpty())
             assertEquals(0, saves)

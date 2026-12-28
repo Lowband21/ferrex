@@ -54,12 +54,20 @@ internal class ConnectionEntry(
     val frame: ULong,
     val source: JsonObject?,
     private val trails: MutableMap<ULong, ConnectionTrail>,
+    private val choices: MutableMap<ULong, DetailChoice> = mutableMapOf(),
     private val admitted: () -> Boolean,
 ) {
     private var retired = false
     fun retire() { retired = true }
     var images by mutableStateOf(emptySet<ImageRequestKey>())
-    val trail: ConnectionTrail? get() = trails[frame]?.takeIf { source == null || it.root == source }
+    var detailImages by mutableStateOf(emptySet<ImageRequestKey>())
+    val trail: ConnectionTrail? get() = trails[frame]?.takeIf { source == null || it.owner == source }
+    val detailChoice get() = choices[frame]?.takeIf { it.origin == source }
+    fun rememberChoice(choice: DetailChoice) {
+        if (choice.origin != source) return
+        if (choices.size >= 64 && frame !in choices) choices.keys.minOrNull()?.let { choices.remove(it) }
+        choices[frame] = choice
+    }
     val visible get() = trail != null
     fun current() = !retired && admitted() && ContentAccessAuthority.isCurrent(scope)
     fun open() { source?.let { start(it, null) } }
@@ -94,10 +102,16 @@ internal class ConnectionEntry(
         connectionOrigin(route, null)?.let { start(it, cover, backdrop) }
     }
 
+    fun openSuggestion(film: DetailFilm, row: DetailCredits) {
+        if (row.entry !== this || !row.permits(film)) return
+        connectionOrigin(film.route, null)?.let { start(it, film.art) }
+    }
+
     private fun start(root: JsonObject, cover: ImageRequestKey?, backdrop: ImageRequestKey? = null) {
         if (!current() || visible) return
         if (trails.size >= 6 && frame !in trails) trails.keys.minOrNull()?.let { trails.remove(it) }
-        trails[frame] = ConnectionTrail(root, listOf(ConnectionStep(root, cover = cover, backdrop = backdrop)))
+        trails[frame] = ConnectionTrail(root, listOf(ConnectionStep(root, cover = cover, backdrop = backdrop)),
+            owner = source ?: root)
     }
     fun replace(old: ConnectionTrail, next: ConnectionTrail?) {
         if (trails[frame] !== old || !current()) return
@@ -117,13 +131,14 @@ internal fun rememberConnections(
     current: () -> Boolean,
 ): ConnectionEntry? {
     val trails = remember(scope, session, repository) { mutableStateMapOf<ULong, ConnectionTrail>() }
+    val choices = remember(scope, session, repository) { mutableStateMapOf<ULong, DetailChoice>() }
     val source = remember(route, collection) { connectionOrigin(route, collection) }
     if ((route != null || collection != null) && source == null) return null
     if (repository == null || !available || !ContentAccessAuthority.isCurrent(scope)) return null
     if (route != null && route.libraryId?.let { ContentAccessAuthority.permits(scope, it) } != true) return null
     val admitted by rememberUpdatedState(current)
     val entry = remember(scope, session, frame, source, repository) {
-        ConnectionEntry(scope, repository.connections, frame, source, trails) { admitted() }
+        ConnectionEntry(scope, repository.connections, frame, source, trails, choices) { admitted() }
     }
     DisposableEffect(entry) { onDispose { entry.retire() } }
     return entry
@@ -314,7 +329,12 @@ private fun ConnectionResults(
             data.groups.getOrNull(section)?.items?.firstOrNull()?.open != null) section to 0 else null
         val target = jump ?: returning ?: landing
         val returnTarget = remember(target) { FocusRequester() }
-        RemoteDialogFocus(tv, if (target != null) returnTarget else first)
+        val about = remember { FocusRequester() }
+        RemoteDialogFocus(tv, when {
+            target != null -> returnTarget
+            data.profile != null -> about
+            else -> first
+        })
         // A featured poster pushes Details inward. Otherwise Left can jump
         // diagonally down to See all matches in the same scroll container.
         val sourceTarget = remember { FocusRequester() }
@@ -345,6 +365,11 @@ private fun ConnectionResults(
         }
         val navigationPane: @Composable () -> Unit = {
             Origin(data, wide, cover, images, loader, if (indexed) Modifier else sourceFocus,
+                {
+                    data.profile?.let { person ->
+                        ConnectionAbout(entry, tv, data.title, person, ::active, Modifier.focusRequester(about))
+                    }
+                },
                 query, { query = it }, { read(connectionSearch(request, query)) }, ::read,
                 if (compactIndex) groupLinks else null)
             val path = data.groups.singleOrNull()?.takeIf { it.kind == "path" }
@@ -424,6 +449,7 @@ private fun Origin(
     images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?,
     lastAction: Modifier,
+    about: @Composable () -> Unit,
     query: String,
     update: (String) -> Unit,
     submit: () -> Unit,
@@ -446,6 +472,7 @@ private fun Origin(
                 if (page.detail != RelatedTitleDetail && page.detail.isNotBlank()) Text(page.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
             }
         }
+        if (page.profile != null) about()
         page.notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Colors.Teal) }
         choices?.invoke()
         page.searchHint?.let { hint ->

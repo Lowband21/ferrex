@@ -7,6 +7,20 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.ui.connections.ConnectionAbout
+import com.ferrex.android.ui.connections.ConnectionArtwork
+import com.ferrex.android.ui.connections.DetailPortrait
+import com.ferrex.android.ui.connections.Facts
+import com.ferrex.android.ui.connections.creditBand
+import com.ferrex.android.ui.connections.DetailCredits
+import com.ferrex.android.ui.connections.DetailFilmPoster
+import com.ferrex.android.ui.connections.DetailRead
+import com.ferrex.android.ui.connections.PosterShape
+import com.ferrex.android.ui.connections.TurnablePoster
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -96,10 +113,14 @@ internal fun TvDetailRow(row: CouchRow, couch: TvCouchPage, modifier: Modifier =
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TvDetailRail(row: CouchRow, couch: TvCouchPage, state: LazyListState, selected: Int, gap: Int,
-    modifier: Modifier = Modifier, items: LazyListScope.() -> Unit) {
-    val focus = couch.view.focus?.takeIf { it.row == row }?.index?.toInt()
+    modifier: Modifier = Modifier, first: Int = 0, items: LazyListScope.() -> Unit) {
+    val focus = couch.view.focus?.takeIf { it.row == row }?.index?.toInt()?.minus(first)?.takeIf { it >= 0 }
     // A rail opens on its selected item, and shows it again when the season or the page changes it.
-    LaunchedEffect(row, selected) { if (selected >= 0 && focus == null) state.scrollToItem(selected) }
+    LaunchedEffect(row, selected) {
+        if (selected >= 0 && focus == null && state.layoutInfo.visibleItemsInfo.none {
+                it.index == selected && it.offset >= 0 && it.offset + it.size <= state.layoutInfo.viewportEndOffset
+            }) state.scrollToItem(selected)
+    }
     LaunchedEffect(focus) {
         if (focus != null && state.layoutInfo.visibleItemsInfo.none { it.index == focus }) state.scrollToItem(focus)
     }
@@ -171,26 +192,176 @@ internal fun TvEpisodeRail(row: CouchRow, episodes: List<DetailRailItem>, couch:
     }
 }
 
-/** Cast and crew. They open nothing; the remote reads along them. */
+/** A verified person can fill the film row. The others remain readable. */
 @Composable
-internal fun TvPeopleRail(row: CouchRow, people: List<DetailRailItem>, couch: TvCouchPage, state: LazyListState, artwork: TvDetailArtwork) {
-    TvDetailRail(row, couch, state, -1, 12) {
+internal fun TvPeopleRail(row: CouchRow, people: List<DetailRailItem>, couch: TvCouchPage, state: LazyListState,
+    artwork: TvDetailArtwork, credits: DetailCredits? = null, railKey: String = "") {
+    val chosen = credits?.portrait?.takeIf { it.rail == railKey }?.index ?: -1
+    TvDetailRail(row, couch, state, chosen, 12) {
         itemsIndexed(people, key = { index, person -> "${person.stableId}:$index" }) { index, person ->
             val focus = CouchFocus(row, index.toUInt())
-            TvCard(focus, couch, listOfNotNull(person.title, person.subtitle).joinToString(". "), Modifier.width(92.dp),
-                "tv-person:$index", {}) { focused ->
-                Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(TvCompactGeometry.artShape).cardEdge(focused, false)) {
-                    TvDetailArt(person.art, 2f / 3f, artwork, Modifier.fillMaxSize()) {
+            val id = person.personTmdbId
+            val at = id?.let { DetailPortrait(railKey, index, it) }
+            val selected = at != null && at == credits?.portrait
+            val action = if (id == null || credits == null) null else if (selected) "Clear selected credit" else "Show other titles"
+            val role = person.subtitle?.takeIf(String::isNotBlank) ?: person.badge
+            val label = listOfNotNull(person.title, role, action).joinToString(". ")
+            val choose: (() -> Unit)? = if (id == null || credits == null) null else {
+                { if (selected) credits.select(null) else credits.select(id, at) }
+            }
+            TvCard(focus, couch, label, Modifier.width(92.dp).semantics { this.selected = selected },
+                "tv-person:$index", choose) { focused ->
+                val edge = when {
+                    focused -> Modifier.border(2.dp, ModernBrowseTheme.Teal, CircleShape)
+                    selected -> Modifier.border(1.dp, ModernBrowseTheme.Teal, CircleShape)
+                    else -> Modifier
+                }
+                Box(Modifier.align(Alignment.CenterHorizontally).size(78.dp).clip(CircleShape).then(edge)) {
+                    TvDetailArt(person.art, 1f, artwork, Modifier.fillMaxSize()) {
                         TvCompactText(person.title.initials(), TvCompactTextRole.Heading, color = ModernBrowseTheme.Muted)
                     }
                 }
-                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     TvCompactText(person.title, TvCompactTextRole.CardTitle, maxLines = 2)
-                    person.subtitle?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
+                    role?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
                 }
             }
         }
     }
+}
+
+/** The same row key is registered with the shared couch controller. Only
+ * explicit selection exposes an empty state or a way to clear the credit. */
+internal fun DetailCredits.tvOffset(): Int = if (profile?.about == null) 0 else 1
+internal fun DetailCredits.tvStart(): Int = if (matches == null) 0 else startIndex + tvOffset()
+
+internal fun DetailCredits.tvSlots(): Int = tvOffset() + matches?.films.orEmpty().size +
+    (if (person != null) 1 else 0) + (if (read == DetailRead.Failed) 1 else 0)
+
+@Composable
+internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: LazyListState, artwork: TvDetailArtwork,
+    portraits: LazyListState?) {
+    val row = section(SectionKind.RECOMMENDATIONS)
+    val films = credits.matches?.films.orEmpty()
+    val selected = credits.person
+    val art = ConnectionArtwork(artwork.images, artwork.loader)
+    val person = credits.profile
+    val item = credits.selected
+    val first = credits.tvOffset()
+    TvDetailRow(row, couch, Modifier.creditBand(portraits, credits.portrait, 24.dp, 18.dp)
+        .padding(vertical = 14.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val across = maxWidth >= 610.dp
+            val coverWidth = if (maxWidth >= 740.dp) 124.dp else 106.dp
+            val single = across && films.size == 1
+            val headingWidth = if (first > 0 || credits.matches?.team != null) 202.dp else 148.dp
+            val captionWidth = (maxWidth - headingWidth - 366.dp).coerceIn(142.dp, 292.dp)
+            val heading: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.semantics(mergeDescendants = true) { heading() }) {
+                        val team = credits.matches?.team
+                        TvCompactText(if (team == null) credits.lead else "In common",
+                            TvCompactTextRole.ContinueTitle, color = ModernBrowseTheme.Teal)
+                        if (team == null) TvCompactText(credits.title, TvCompactTextRole.Heading, maxLines = 4)
+                        else Facts(team, primary = true, showScope = false)
+                    }
+                    if (person != null && item != null) {
+                        val focus = CouchFocus(row, 0u)
+                        ConnectionAbout(credits.entry, true, item.title, person, credits::current,
+                            credit = credits.credit, stacked = true,
+                            titleButton = { open ->
+                                TvCompactButton("About", open, enabled = LocalTvFocusAllowed.current,
+                                    focusRequester = couch.requester(focus), onFocused = { couch.focused(focus) },
+                                    contentDescription = "About ${item.title}", testTag = "person-about") {
+                                    BrowseIcon("forward", size = 16.dp, tint = ModernBrowseTheme.Teal)
+                                    Spacer(Modifier.width(7.dp))
+                                    TvCompactText("About", TvCompactTextRole.Control)
+                                }
+                            }) {
+                            TvDetailArt(item.art, 1f, artwork, Modifier.size(84.dp).clip(CircleShape)) {
+                                TvCompactText(item.title.initials(), TvCompactTextRole.Heading, color = ModernBrowseTheme.Muted)
+                            }
+                        }
+                    }
+                }
+            }
+            val rail: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when (credits.read) {
+                        DetailRead.Ready -> Unit
+                        DetailRead.Loading -> TvCompactText("Finding other titles", TvCompactTextRole.Control)
+                        DetailRead.Failed -> TvCompactText("Couldn’t load these credits.", TvCompactTextRole.Control)
+                        DetailRead.Empty -> TvCompactText("No other titles in your library.", TvCompactTextRole.Control)
+                    }
+                    TvDetailRail(row, couch, state, credits.startIndex, 16, first = first) {
+                        itemsIndexed(films, key = { _, film -> film.key }) { index, film ->
+                            val focus = CouchFocus(row, (index + first).toUInt())
+                            val still = film.route.mediaType == BrowseMediaType.Episode
+                            val width = if (still) 166.dp else coverWidth
+                            val open = { credits.open(film) }
+                            val poster: @Composable () -> Unit = {
+                                TurnablePoster(film.title, { credits.explore(film) }, open, film,
+                                    if (still) PosterShape.Landscape else PosterShape.Portrait) {
+                                    TvCard(focus, couch, film.label, Modifier.width(width), "tv-credit-film-$index", open) { focused ->
+                                        DetailFilmPoster(film, art, Modifier.fillMaxWidth().cardEdge(focused, false))
+                                    }
+                                }
+                            }
+                            val caption: @Composable () -> Unit = {
+                                val focused = couch.holdsRemote && couch.view.focus == focus
+                                Column(Modifier.width(if (single) captionWidth else width).clearAndSetSemantics { },
+                                    verticalArrangement = Arrangement.spacedBy(if (single) 4.dp else 1.dp)) {
+                                    TvCompactText(film.title, if (single) TvCompactTextRole.Section else TvCompactTextRole.ContinueTitle,
+                                        maxLines = 3, color = if (focused) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
+                                    if (film.timing.isNotEmpty()) TvCompactText(film.timing,
+                                        if (single) TvCompactTextRole.Control else TvCompactTextRole.Metadata, color = ModernBrowseTheme.Muted)
+                                    film.credit?.let { TvCompactText(it, TvCompactTextRole.Metadata, color = ModernBrowseTheme.Teal) }
+                                }
+                            }
+                            if (single) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    poster()
+                                    caption()
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    poster()
+                                    caption()
+                                }
+                            }
+                        }
+                        if (credits.read == DetailRead.Failed) item(key = "retry") {
+                            TvCreditAction(couch, first, "Try again", "tv-retry-credit") { credits.select(selected) }
+                        }
+                        if (selected != null) item(key = "clear") {
+                            TvCreditAction(couch, credits.tvSlots() - 1, "Clear selection", "tv-clear-credit") {
+                                credits.select(null)
+                            }
+                        }
+                    }
+                }
+            }
+            if (across) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Box(Modifier.width(headingWidth)) { heading() }
+                    Box(Modifier.weight(1f)) { rail() }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    heading()
+                    rail()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvCreditAction(couch: TvCouchPage, index: Int, label: String, tag: String, action: () -> Unit) {
+    val focus = CouchFocus(section(SectionKind.RECOMMENDATIONS), index.toUInt())
+    TvCompactButton(label, action, enabled = LocalTvFocusAllowed.current,
+        focusRequester = couch.requester(focus), onFocused = { couch.focused(focus) }, testTag = tag)
 }
 
 /** The whole synopsis and the facts. The hero shows only its first lines. */
@@ -241,9 +412,21 @@ internal fun TvNoticeRow(notice: TvDetailNotice, focus: CouchFocus, couch: TvCou
 
 /** An artwork card: focus shows on its picture, so the text under it never shifts. */
 @Composable
-private fun TvCard(focus: CouchFocus, couch: TvCouchPage, label: String, modifier: Modifier, testTag: String, onOpen: () -> Unit,
+private fun TvCard(focus: CouchFocus, couch: TvCouchPage, label: String, modifier: Modifier, testTag: String, onOpen: (() -> Unit)?,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.(Boolean) -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    if (onOpen == null) {
+        // Every cast member stays readable and reachable from the remote.
+        // A printed name alone cannot start a search.
+        Column(modifier.testTag(testTag).focusRequester(couch.requester(focus))
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) couch.focused(focus)
+            }
+            .semantics(mergeDescendants = true) { contentDescription = label }
+            .focusable(enabled = LocalTvFocusAllowed.current)) { content(focused) }
+        return
+    }
     TvFocusableSurface(onOpen, label, modifier, enabled = LocalTvFocusAllowed.current, focusRequester = couch.requester(focus),
         onFocused = { couch.focused(focus) }, onFocusStateChanged = { focused = it }, presentation = Card, containerColor = Color.Transparent,
         contentColor = ModernBrowseTheme.Text, showFocusDecoration = false, testTag = testTag) {

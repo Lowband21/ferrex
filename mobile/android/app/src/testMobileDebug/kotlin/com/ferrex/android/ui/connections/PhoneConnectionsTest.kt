@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.browse.PhoneShellDestination
@@ -39,6 +40,301 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
+    private fun RenderedScreen.credit(name: String) = nodes().single { node ->
+        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(name) }
+    }
+
+    private fun RenderedScreen.chooseDafoe() {
+        val portrait = credit("Willem Dafoe")
+        requireNotNull(portrait.config[SemanticsActions.OnClick].action).invoke()
+        settle()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun fromDirectorToCastAndBackThroughAnotherFilmsDetails() {
+        val library = CreditLibrary()
+        val original = library.at
+        library.screen().use { screen ->
+            screen.picture("design-phone-inline-open")
+            assertTrue(screen.visible("Also directed by"))
+            assertTrue(screen.visible("Wes Anderson"))
+            assertNull(screen.says("phone-detail-connections"))
+            assertNull(screen.credit("Tony Revolori").config.getOrNull(SemanticsActions.OnClick))
+            assertEquals(1, library.requests.size)
+            val list = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "phone-compact-detail" }
+            requireNotNull(list.config[SemanticsActions.ScrollBy].action).invoke(0f, 918f)
+            screen.settle()
+            screen.picture("design-phone-inline-credit")
+            screen.chooseDafoe()
+            screen.picture("design-phone-inline-person")
+            assertEquals(JsonPrimitive(13), library.requests.last()["source"]!!.jsonObject["person"])
+            assertTrue(screen.visible("Also featuring"))
+            assertTrue(screen.says("credit-film-0").orEmpty().contains("Fantastic Mr. Fox"))
+            assertTrue(screen.says("credit-film-1").orEmpty().contains("The Lighthouse"))
+            assertNull(screen.says("credit-film-2"))
+            fun bounds(index: Int) = screen.nodes().single {
+                it.config.getOrNull(SemanticsProperties.TestTag) == "credit-film-$index"
+            }
+            // Layout bounds alone miss a clipped cover when coming back through the dialog.
+            fun farEdge() = bounds(1).boundsInRoot.run {
+                (2..16).map { screen.pixel(right.toInt() - 14, (top + height * it / 20).toInt()) }
+            }
+            val edge = farEdge()
+            assertTrue(edge.distinct().size > 4)
+            val card = bounds(0).boundsInRoot
+            val portrait = screen.credit("Willem Dafoe")
+            assertTrue(portrait.config[SemanticsProperties.Selected])
+            assertTrue(portrait.boundsInRoot.bottom <= card.top)
+            assertTrue(screen.visible("Age 71 · Appleton, Wisconsin"))
+            assertFalse(library.requests.any { it["view"] == JsonPrimitive("profile") })
+            screen.tap("person-about")
+            screen.picture("design-phone-inline-about")
+            assertEquals(JsonPrimitive("profile"), library.requests.last()["view"])
+            assertTrue(screen.visible("Jopling in The Grand Budapest Hotel"))
+            assertTrue(screen.visible("July 22, 1955 (age 71)"))
+            screen.select("Done")
+            assertEquals(card, bounds(0).boundsInRoot)
+            assertEquals(edge, farEdge())
+            screen.touch(ACTION_DOWN, card.center.x, card.center.y)
+            screen.advanceFrames(android.view.ViewConfiguration.getLongPressTimeout() / 16 + 3)
+            screen.touch(ACTION_MOVE, card.right + 44f, card.bottom - 52f)
+            screen.settle()
+            screen.picture("design-phone-inline-hold")
+            screen.touch(ACTION_UP, card.right + 44f, card.bottom - 52f)
+            screen.settle()
+            assertTrue(library.active.visible)
+            assertNotEquals(library.active.source, library.active.trail?.root)
+            screen.picture("design-phone-inline-explore")
+            screen.press(KEYCODE_BACK)
+            assertFalse(library.active.visible)
+            assertEquals(original, library.at)
+            screen.tap("credit-film-0")
+            screen.picture("design-phone-inline-next")
+            assertNotEquals(original, library.at)
+            screen.tap("phone-detail-back")
+            screen.settle()
+            screen.picture("design-phone-inline-back")
+            assertEquals(card.top, bounds(0).boundsInRoot.top, 1f)
+            val second = bounds(1)
+            assertEquals(second.size.width.toFloat(), second.boundsInRoot.width, 1f)
+            assertEquals(edge, farEdge())
+            assertEquals(original, library.at)
+            assertEquals(13L, library.active.detailChoice?.person)
+            assertTrue(screen.visible("Willem Dafoe"))
+            screen.tap("clear-credit")
+            screen.picture("design-phone-inline-clear")
+            assertTrue(screen.visible("Also directed by"))
+            assertTrue(library.saves.isEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun aSwipeComesBackToTheSameFilmAtTheSamePoint() {
+        val library = CreditLibrary().apply { many = true }
+        library.screen().use { screen ->
+            fun item(tag: String) = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+            fun swipe(label: String, x: Float, y: Float) {
+                requireNotNull(item(label).config[SemanticsActions.ScrollBy].action).invoke(x, y)
+                screen.settle()
+            }
+            assertTrue(screen.visible("Possible theme"))
+            swipe("phone-compact-detail", 0f, 246f)
+            swipe("credit-films", 583f, 0f)
+            val target = "credit-film-2"
+            val before = item(target).boundsInRoot
+            assertTrue(before.left > 120f)
+            assertTrue(item(target).size.width - before.width < 1f)
+            // A stale scroll layer can crop the rightmost poster even when
+            // Compose reports the full width. Check the rendered edge too.
+            fun edge() = item(target).boundsInRoot.run {
+                (2..16).map { screen.pixel(right.toInt() - 14, (top + height * it / 20).toInt()) }
+            }
+            val colors = edge()
+            assertTrue(colors.distinct().size > 4)
+            screen.picture("design-phone-inline-swipe")
+            screen.tap(target)
+            screen.tap("phone-detail-back")
+            val after = item(target).boundsInRoot
+            assertEquals(before.left, after.left, 1f)
+            assertEquals(before.top, after.top, 1f)
+            screen.picture("design-phone-inline-swipe-return")
+            assertEquals(colors, edge())
+            assertEquals(3, library.requests.size)
+
+            // A later scan leaves just one different recommendation.
+            // The old card can neither open nor give it the old position.
+            val owner = library.at
+            val previous = requireNotNull(item(target).config[SemanticsActions.OnClick].action)
+            screen.tap(target)
+            library.many = false
+            screen.tap("phone-detail-back")
+            previous.invoke()
+            screen.settle()
+            assertEquals(owner, library.at)
+            assertNull(screen.says(target))
+            assertTrue(screen.says("credit-film-0").orEmpty().contains("Fantastic Mr. Fox"))
+            assertTrue(library.saves.isEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun aProfileThatLostItsIdentityCannotReceiveTheOldFilms() {
+        val library = CreditLibrary()
+        library.screen().use { screen ->
+            val pending = CompletableDeferred<Unit>()
+            library.pending = pending
+            screen.chooseDafoe()
+            assertEquals(13L, library.active.detailChoice?.person)
+            library.pending = null
+            library.linked = false
+            screen.settle()
+            pending.complete(Unit)
+            screen.settle()
+            assertNull(library.active.detailChoice?.person)
+            assertTrue(screen.visible("Also directed by"))
+            assertNull(screen.says("credit-film-1"))
+            assertNull(screen.credit("Willem Dafoe").config.getOrNull(SemanticsActions.OnClick))
+            requireNotNull(screen.credit("Ralph Fiennes").config[SemanticsActions.OnClick].action).invoke()
+            screen.settle()
+            assertEquals(11L, library.active.detailChoice?.person)
+            assertEquals(JsonPrimitive(11), library.requests.last()["source"]!!.jsonObject["person"])
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun holdingTheSuggestionSavesOnlyTheChosenFilmAndChecksAccessOnRelease() {
+        val library = CreditLibrary()
+        library.screen().use { screen ->
+            val owner = library.at
+            val poster = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "credit-film-0" }
+            val oldAction = poster.config[SemanticsActions.CustomActions].single { it.label == "Save to collection" }
+            val card = poster.boundsInRoot
+            fun holdOverSave() {
+                screen.touch(ACTION_DOWN, card.center.x, card.center.y)
+                screen.advanceFrames(android.view.ViewConfiguration.getLongPressTimeout() / 16 + 3)
+                screen.touch(ACTION_MOVE, card.right + 60f, card.center.y)
+                screen.settle()
+            }
+            holdOverSave()
+            assertTrue(library.saves.isEmpty())
+            screen.touch(ACTION_UP, card.right + 60f, card.center.y)
+            screen.settle()
+            assertEquals(listOf("Fantastic Mr. Fox"), library.saves)
+            holdOverSave()
+            library.allowed = false
+            screen.settle()
+            screen.touch(ACTION_UP, card.right + 60f, card.center.y)
+            oldAction.action()
+            screen.settle()
+            assertEquals(listOf("Fantastic Mr. Fox"), library.saves)
+            assertEquals(owner, library.at)
+            assertFalse(library.active.visible)
+            assertNull(screen.says("credit-film-0"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun delayedPersonCanBeClearedAndRetryKeepsTheCredit() {
+        val library = CreditLibrary()
+        library.screen().use { screen ->
+            val held = CompletableDeferred<Unit>()
+            library.pending = held
+            screen.chooseDafoe()
+            screen.picture("design-phone-inline-loading")
+            assertTrue(screen.visible("Finding other titles"))
+            library.pending = null
+            screen.tap("clear-credit")
+            held.complete(Unit)
+            screen.settle()
+            assertTrue(screen.visible("Also directed by"))
+            assertNull(screen.says("clear-credit"))
+            library.failed = true
+            screen.chooseDafoe()
+            screen.picture("design-phone-inline-retry")
+            assertTrue(screen.visible("Try again"))
+            library.failed = false
+            library.empty = true
+            screen.tap("retry-credit")
+            screen.picture("design-phone-inline-empty")
+            assertTrue(screen.visible("No other titles in your library."))
+            assertEquals(library.requests.last(), library.requests[library.requests.lastIndex - 1])
+            library.failed = true
+            screen.tap("person-about")
+            assertTrue(screen.visible("Couldn’t load the profile."))
+            library.failed = false
+            screen.select("Try again")
+            assertTrue(screen.visible("Biography"))
+            screen.select("Done")
+            assertTrue(screen.visible("No other titles in your library."))
+            screen.tap("clear-credit")
+            assertNull(screen.says("phone-credit-row"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-land-xxhdpi")
+    fun inLandscapeTheFilmNamesStayWithTheirPosters() {
+        val library = CreditLibrary()
+        library.screen(landscape = true).use { screen ->
+            screen.picture("design-phone-inline-open-wide")
+            val list = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "phone-compact-detail" }
+            requireNotNull(list.config[SemanticsActions.ScrollToIndex].action).invoke(4)
+            screen.settle()
+            screen.chooseDafoe()
+            screen.picture("design-phone-inline-person-wide")
+            assertTrue(screen.visible("Also featuring"))
+            // Only the poster should announce the name and runtime. The
+            // visible caption sits beside it without a duplicate focus stop.
+            fun tagged(tag: String) = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+            listOf("Fantastic Mr. Fox" to "87 min", "The Lighthouse" to "109 min").forEachIndexed { index, (title, duration) ->
+                val spoken = screen.says("credit-film-$index").orEmpty()
+                assertTrue(spoken, title in spoken && duration in spoken)
+                val poster = tagged("credit-film-$index").boundsInRoot
+                val caption = tagged("credit-caption-$index")
+                val box = caption.boundsInRoot
+                assertTrue(box.left >= poster.right && box.center.y in poster.top..poster.bottom)
+                assertEquals(caption.size.width.toFloat(), box.width, 1f)
+                assertEquals(caption.size.height.toFloat(), box.height, 1f)
+            }
+            fun edge() = tagged("credit-caption-1").boundsInRoot.run {
+                val bounds = tagged("credit-film-1").boundsInRoot
+                assertTrue(bounds.right <= left && right <= 2160)
+                (2..16).map { screen.pixel(bounds.right.toInt() - 14, (bounds.top + bounds.height * it / 20).toInt()) }
+            }
+            val original = edge()
+            assertTrue(original.distinct().size > 4)
+            screen.tap("credit-film-0")
+            screen.tap("phone-detail-back")
+            screen.settle()
+            screen.picture("design-phone-inline-back-wide")
+            assertEquals(original, edge())
+            assertTrue(library.saves.isEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun theNarrowPageKeepsAReadableCaptionAndLosesItWithAccess() {
+        val library = CreditLibrary()
+        library.screen(narrow = true).use { screen ->
+            val list = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "phone-compact-detail" }
+            list.config[SemanticsActions.ScrollToIndex].action!!.invoke(3)
+            screen.settle()
+            screen.picture("design-phone-inline-narrow")
+            assertTrue(screen.visible("Wes Anderson"))
+            assertTrue(screen.says("credit-film-0").orEmpty().contains("87 min"))
+            library.allowed = false
+            screen.settle()
+            assertNull(screen.says("phone-credit-row"))
+            assertTrue(library.saves.isEmpty())
+        }
+    }
+
     private fun collection(narrow: Boolean = false) = show(false, narrow = narrow, shelf = { art ->
         art.HomeBackground {
             val jobs = rememberCoroutineScope()
@@ -140,11 +436,12 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             choose(0)
             screen.picture("design-phone-arrival-page")
             assertTrue(screen.visible("Arrival"))
+            assertTrue(screen.says("credit-film-0").orEmpty().contains("Blade Runner 2049"))
             assertEquals("00000000-0000-4000-8000-000000000010", opened.single().mediaId)
             screen.tap("phone-detail-back")
             screen.picture("design-phone-after-details")
             assertTrue(screen.visible("Science fiction"))
-            assertEquals(0, reads)
+            assertEquals(1, reads)
             assertEquals(0, writes)
         }
     }
@@ -351,7 +648,8 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             screen.picture("design-phone-title-turn")
             screen.touch(ACTION_CANCEL, detailArt.right + 96, detailArt.bottom - 62)
             screen.settle()
-            assertEquals(1, reads)
+            assertEquals(2, reads)
+            assertTrue(screen.says("credit-film-0").orEmpty().contains("Arrival"))
             screen.tap("phone-detail-connection-art")
             screen.picture("design-phone-credits")
             assertEquals(connectionOrigin(opened.single(), null)?.get("source"), requests.last()["source"])
@@ -359,11 +657,11 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             assertTrue(screen.visible("Arrival"))
             screen.select("Back")
             assertTrue(screen.visible("Blade Runner 2049"))
-            assertFalse(screen.visible("Arrival"))
+            assertTrue(screen.says("credit-film-0").orEmpty().contains("Arrival"))
             screen.tap("phone-detail-back")
             assertFalse(inDetails.value)
             screen.picture("design-phone-return")
-            assertEquals(3, reads)
+            assertEquals(4, reads)
             assertEquals(requests.first(), requests.last())
             assertTrue(screen.visible("Blade Runner 2049"))
             screen.select("Back")

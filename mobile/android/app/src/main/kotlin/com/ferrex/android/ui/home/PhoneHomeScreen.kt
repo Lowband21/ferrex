@@ -21,6 +21,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.ferrex.android.ui.connections.DetailCreditHost
+import com.ferrex.android.ui.connections.LocalDetailCreditHost
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
@@ -405,7 +407,7 @@ internal fun PhoneHomeScreen(
         selectedDetailRoute, collectionState.inspection?.collectionId,
         !playerVisible && detailConnectionUi.networkActionsEnabled && collectionState.layer == null && collectionActionId == null,
     ) { routes.isCurrent(connectionCaller) && routes.activePlaybackContract == null && shell?.isAdmitted() != false }
-    val connectionImages = connections?.images.orEmpty()
+    val connectionImages = connections?.let { it.images + it.detailImages }.orEmpty()
     // A film picker obscures the surface that requested a resume position.
     LaunchedEffect(playIntent, connections?.visible) { if (connections?.visible == true) playIntent.synchronize() }
     // The restorations already read back on this scope (D6 AuthorityRestored).
@@ -1507,8 +1509,20 @@ internal fun PhoneHomeScreen(
     val sharing = remember(collectionSaveController, collectionState.authority) {
         collectionState.authority?.let { collectionSaveController?.sharingSession(it) }
     }
+    val creditHost = connections?.takeIf { selectedDetailRoute != null }?.let { entry ->
+        val saveSuggestion: ((MediaRouteArgs, String) -> Unit)? =
+            if (collectionSaveController == null || posterAuthority == null || collectionState.authority != posterAuthority) null
+            else save@{ route, title ->
+                val now = collectionSaveController.state.value
+                if (!entry.current() || entry.visible || now.authority != posterAuthority || now.layer != null) return@save
+                val target = CollectionMediaId.saveTarget(route) ?: return@save
+                collectionSaveController.open(CollectionSaveTarget(target, title, CollectionCaller(selectedDetailRoute, selectedDestination.name)))
+            }
+        DetailCreditHost(entry, { routes.openDetail(it, connectionCaller) }, saveSuggestion)
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         com.ferrex.android.ui.sharing.LocalSharingSession provides sharing,
+        LocalDetailCreditHost provides creditHost,
         com.ferrex.android.ui.components.LocalImageDelivery provides visibleImageState.delivery,
     ) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {

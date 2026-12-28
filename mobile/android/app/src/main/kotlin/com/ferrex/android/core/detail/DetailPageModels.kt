@@ -378,6 +378,8 @@ data class DetailRailItem(
     val runtimeMinutes: Int? = null,
     /** A season's watched episodes, and how many it has. */
     val watchedOf: Pair<Int, Int>? = null,
+    /** A profile list's stable id can be a credit or name. Only this id leads to a filmography. */
+    val personTmdbId: Long? = null,
 )
 
 data class DetailImagePrefetchPolicy(
@@ -1634,6 +1636,7 @@ object DetailPageMapper {
                 DetailRailItem(
                     stableId = credit.personId ?: credit.personTmdbId?.toString() ?: credit.creditId ?: credit.name,
                     title = credit.name,
+                    personTmdbId = credit.personTmdbId?.takeIf { it > 0 },
                     subtitle = credit.character,
                     badge = credit.knownForDepartment,
                     progress = null,
@@ -1678,6 +1681,7 @@ object DetailPageMapper {
                 DetailRailItem(
                     stableId = listOfNotNull(episode.id, credit.personId ?: credit.personTmdbId?.toString() ?: credit.name).joinToString(":"),
                     title = credit.name,
+                    personTmdbId = credit.personTmdbId?.takeIf { it > 0 },
                     subtitle = listOfNotNull(credit.character, "S${episode.seasonNumber} E${episode.episodeNumber}").joinToString(" • "),
                     badge = credit.knownForDepartment,
                     progress = null,
@@ -1722,6 +1726,7 @@ object DetailPageMapper {
                 DetailRailItem(
                     stableId = credit.personId ?: credit.personTmdbId?.toString() ?: credit.creditId ?: "${credit.department}:${credit.name}",
                     title = credit.name,
+                    personTmdbId = credit.personTmdbId?.takeIf { it > 0 },
                     subtitle = credit.job,
                     badge = credit.department,
                     progress = null,

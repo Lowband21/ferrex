@@ -451,10 +451,38 @@ impl CouchDetail {
                     last: EPISODES,
                 }
             }
-            Some(row) => CouchReveal::Rows {
-                first: row,
-                last: row,
-            },
+            Some(row) => {
+                // A title's opening suggestion belongs to the title. Only
+                // a selected portrait followed by its own films forms a pair.
+                for pair in self.rows.windows(2) {
+                    if let [
+                        first @ CouchRowFact::Section {
+                            kind:
+                                SectionKind::Cast
+                                | SectionKind::GuestCast
+                                | SectionKind::Crew,
+                            ..
+                        },
+                        last @ CouchRowFact::Section {
+                            kind: SectionKind::Recommendations,
+                            ..
+                        },
+                    ] = pair
+                        && first.selected().is_some()
+                        && last.count() > 0
+                        && (row == first.row() || row == last.row())
+                    {
+                        return CouchReveal::Rows {
+                            first: first.row(),
+                            last: last.row(),
+                        };
+                    }
+                }
+                CouchReveal::Rows {
+                    first: row,
+                    last: row,
+                }
+            }
         }
     }
 }
@@ -578,6 +606,53 @@ mod tests {
     const CAST: CouchRow = CouchRow::Section {
         kind: SectionKind::Cast,
     };
+
+    #[test]
+    fn only_a_chosen_credit_and_the_films_below_it_share_a_viewport() {
+        use SectionKind::{Cast, Crew, GuestCast, Recommendations};
+        let films = CouchRow::Section {
+            kind: Recommendations,
+        };
+        for kind in [Cast, GuestCast, Crew] {
+            let people = CouchRow::Section { kind };
+            let credit = CouchRowFact::Section {
+                kind,
+                count: 6,
+                selected: Some(3),
+                subject: None,
+            };
+            let titles = CouchRowFact::Section {
+                kind: Recommendations,
+                count: 4,
+                selected: Some(1),
+                subject: None,
+            };
+            let mut page = Page::new(vec![titles.clone(), section(kind, 6)]);
+            assert_eq!(
+                page.0.view().reveal,
+                CouchReveal::Rows {
+                    first: films,
+                    last: films
+                }
+            );
+            assert_eq!(page.go(D::Down), (people, 0));
+            assert_eq!(page.go(D::Right), (people, 1));
+            page.go(D::Right);
+            page.go(D::Right);
+            page.send(CouchEvent::Show {
+                rows: vec![credit, titles],
+            });
+            let both = CouchReveal::Rows {
+                first: people,
+                last: films,
+            };
+            assert_eq!(page.0.view().reveal, both);
+            assert_eq!(page.go(D::Down), (films, 1));
+            assert_eq!(page.0.view().reveal, both);
+            assert_eq!(page.go(D::Up), (people, 3));
+            assert_eq!(page.0.view().reveal, both);
+        }
+    }
 
     /// The remote reaches every row that holds something, once each and in
     /// order, and comes back the way it went, whatever the page has.

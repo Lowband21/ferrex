@@ -3,6 +3,7 @@ package com.ferrex.android.ui.connections
 import android.app.Application
 import android.view.KeyEvent.KEYCODE_DPAD_CENTER
 import android.view.KeyEvent.KEYCODE_DPAD_DOWN
+import android.view.KeyEvent.KEYCODE_DPAD_UP
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
@@ -62,13 +63,16 @@ internal abstract class ConnectionsScreenFixture {
     protected fun show(
         tv: Boolean, cinema: Boolean = false, path: Boolean = false, pair: Boolean = false,
         narrow: Boolean = false, fromPoster: Boolean = false, scoped: Boolean = false, team: Boolean = false,
+        person: Boolean = false, longProfile: Boolean = false,
         homeRoute: (@Composable (ConnectionPosters) -> Unit)? = null,
         shelf: (@Composable (ConnectionPosters) -> Unit)? = null,
         tvDetails: (@Composable (ConnectionPosters, ConnectionEntry, DetailLoadResult.Movie, () -> Unit) -> Unit)? = null,
     ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val grant = ContentAccessAuthority.snapshot(scope)!!.connectionAuthority()
-        val root = if (path) buildJsonObject {
+        val root = if (person) buildJsonObject {
+            putJsonObject("source") { put("person", 42) }
+        } else if (path) buildJsonObject {
             putJsonObject("source") { put("person", 1) }
             putJsonObject("other") { put("person", 2) }
             put("view", "trace")
@@ -157,6 +161,18 @@ internal abstract class ConnectionsScreenFixture {
                 requests.add(request)
                 pending?.await()
                 if (failRead) return ApiResult.HttpError(404, "Unavailable")
+                if (person) {
+                    val query = JsonObject(root + ("view" to JsonPrimitive("profile")))
+                    val details = when {
+                        request["view"] != JsonPrimitive("profile") -> ConnectionProfile(42, 1, about = query)
+                        narrow -> ConnectionProfile(42, 1)
+                        else -> ConnectionProfile(42, 1, "Acting", "Albany", "May 2, 1960", "April 15, 2008",
+                            age = 47, biography = if (longProfile) "Ari worked in radio. ".repeat(180) else "Ari was a narrator.")
+                    }
+                    val roles = ConnectionGroup("credits", "Credits", "", listOf(card), emptyList())
+                    return ApiResult.Success(ConnectionPage("Ari Shore", "", emptyList(), listOf(roles),
+                        coverage = coverage, authority = grant, profile = details))
+                }
                 if (shelf != null) {
                     val answer = ConnectionGroup("credits", "Denis Villeneuve · Director",
                         "2 of 3 here · 1 of 6 elsewhere. Shared by Arrival and Blade Runner 2049.",
@@ -256,10 +272,13 @@ internal abstract class ConnectionsScreenFixture {
                         ConnectionEntry(scope, entry.reader, 2uL, connectionOrigin(movie.route, null), trails) { inDetails.value && admitted }
                     }
                     val back = { inDetails.value = false }
-                    if (tv) {
-                        val titleScreen = requireNotNull(tvDetails)
-                        titleScreen(art, details, movie, back)
-                    } else art.Details(details, movie, entry.frame, back)
+                    val host = DetailCreditHost(details, { error("Unexpected related title") })
+                    CompositionLocalProvider(LocalDetailCreditHost provides host) {
+                        if (tv) {
+                            val titleScreen = requireNotNull(tvDetails)
+                            titleScreen(art, details, movie, back)
+                        } else art.Details(details, movie, entry.frame, back)
+                    }
                 }
             }
         }
@@ -285,6 +304,155 @@ internal abstract class ConnectionsScreenFixture {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 internal class ConnectionsScreenTest : ConnectionsScreenFixture() {
+    @Test
+    fun theExplanationBelongsToTheFirstUsableGroup() {
+        val start = ConnectionLink(SearchMediaId(SearchMediaType.Movie, film), library)
+        val origin = requireNotNull(connectionOrigin(start.route(), null))
+        fun title(index: Int, name: String, role: String) = ConnectionCard(
+            name, "Film · 2017 · 99 min", listOf(role),
+            ConnectionLink(SearchMediaId(SearchMediaType.Movie, film.dropLast(1) + index), library), emptyList(),
+        )
+        val self = title(4, "Origin", "Cast")
+        val filmA = title(5, "North", "Cast")
+        val filmB = title(6, "South", "Director")
+        val badEpisode = filmA.copy(open = ConnectionLink(SearchMediaId(SearchMediaType.Episode, film), library))
+        val missing = listOf(self, badEpisode, filmA.copy(open = null), filmB.copy(title = "  "))
+        val director = ConnectionGroup("credits", "Pat Lee · Director", "Shared credit", missing, emptyList())
+        val theme = ConnectionGroup("similarity", "Rivalry", "A theme suggested by keywords or the synopsis",
+            listOf(filmB), emptyList())
+        val page = ConnectionPage("Pat Lee", "", emptyList(), listOf(theme, director),
+            coverage = ConnectionCoverage(3, 3, 0, 0, 0, 0, 0), authority = ConnectionAuthority("viewer", "server", 1, 1))
+        val fallback = requireNotNull(page.forDetails(origin, null))
+        assertEquals("Possible theme", fallback.lead)
+        assertEquals("Rivalry", fallback.title)
+        assertEquals("South", fallback.films.single().title)
+        assertNull(page.forDetails(origin, 5L))
+        assertNull(page.copy(groups = listOf(director)).forDetails(origin, null))
+        val routed = page.copy(groups = listOf(theme, director.copy(items = missing + listOf(filmA, filmA, filmB))))
+        val shared = requireNotNull(routed.forDetails(origin, null))
+        assertEquals("Also directed by", shared.lead)
+        assertEquals("Pat Lee", shared.title)
+        assertEquals(listOf("North", "South"), shared.films.map { it.title })
+        assertEquals("2017 · 99 min", shared.films.first().timing)
+        assertTrue(shared.films.all { it.credit == null })
+        val different = requireNotNull(routed.forDetails(origin, 5L))
+        assertEquals("More credits for", different.lead)
+        assertEquals(listOf("Cast", "Director"), different.films.map { it.credit })
+    }
+
+    @Test
+    fun profileChecksThePersonOnBothSidesAndLabelsAgeAtDeath() {
+        val source = buildJsonObject { putJsonObject("source") { put("person", 42) } }
+        val full = JsonObject(source + ("view" to JsonPrimitive("profile")))
+        val correct = ConnectionProfile(42, 1, about = full)
+        assertTrue(correct.belongsTo(source))
+        assertFalse(correct.copy(id = 7).belongsTo(source))
+        assertFalse(correct.copy(about = source).belongsTo(source))
+        assertFalse(correct.belongsTo(full))
+        assertTrue(correct.copy(about = null).belongsTo(full))
+        assertEquals("1 title in your library", correct.summary())
+        assertEquals("Died aged 47 · Albany", correct.copy(age = 47, died = "April 15, 2008", birthplace = "Albany").summary())
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun profileIsAnExplicitReadAndLeavesTheSameCreditsInPlace() {
+        show(false, person = true).use { screen ->
+            assertEquals(1, reads)
+            val trail = entry.trail
+            assertTrue(screen.visible("1 title in your library"))
+            screen.select("About")
+            assertEquals(2, reads)
+            assertEquals("profile", requests.last()["view"]?.jsonPrimitive?.content)
+            assertEquals(42, requests.last()["source"]?.jsonObject?.get("person")?.jsonPrimitive?.int)
+            assertTrue(screen.visible("April 15, 2008 (age 47)"))
+            assertTrue(screen.visible("Ari was a narrator."))
+            screen.picture("connections-about-phone")
+            screen.select("Done")
+            assertSame(trail, entry.trail)
+            assertTrue(screen.visible("Died aged 47 · Albany"))
+            assertFalse(screen.visible("Ari was a narrator."))
+            assertEquals(2, reads)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun profileOpensBesideCreditsAndReturnsTheRemoteToAbout() {
+        show(true, person = true).use { screen ->
+            assertTrue(screen.focused().orEmpty().contains("About"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertTrue(screen.visible("Ari was a narrator."))
+            assertEquals("Done", screen.focused())
+            screen.picture("connections-about-tv")
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertTrue(screen.focused().orEmpty().contains("About"))
+            assertEquals(2, reads)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun largeTypeAndMissingDetailsKeepAboutUsable() {
+        show(false, person = true, narrow = true).use { screen ->
+            failRead = true
+            screen.select("About")
+            assertTrue(screen.visible("Try again"))
+            screen.picture("connections-about-retry")
+            failRead = false
+            screen.select("Try again")
+            assertTrue(screen.visible("No biography available."))
+            screen.select("Done")
+            assertEquals(3, reads)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun aLongerProfileScrollsIndependentlyAndKeepsDoneReachable() {
+        show(true, person = true, longProfile = true).use { screen ->
+            val trail = entry.trail
+            screen.press(KEYCODE_DPAD_CENTER)
+            fun offset() = screen.nodes().mapNotNull {
+                it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+            }.single { it.maxValue() > 0f }.value()
+            assertEquals(0f, offset(), 1f)
+            screen.press(KEYCODE_DPAD_DOWN)
+            val moved = offset()
+            assertTrue(moved > 0f)
+            assertEquals("Done", screen.focused())
+            screen.press(KEYCODE_DPAD_UP)
+            assertTrue(offset() < moved)
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertSame(trail, entry.trail)
+            assertTrue(screen.focused().orEmpty().contains("About"))
+            assertEquals(2, reads)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun dismissingAnUnfinishedProfileDoesNotReplaceTheSummary() {
+        show(false, person = true).use { screen ->
+            val gate = CompletableDeferred<Unit>()
+            pending = gate
+            screen.select("About")
+            assertEquals(2, reads)
+            screen.select("Done")
+            gate.complete(Unit)
+            screen.settle()
+            assertTrue(screen.visible("1 title in your library"))
+            assertFalse(screen.visible("Died aged 47 · Albany"))
+            assertFalse(screen.visible("Ari was a narrator."))
+            screen.select("About")
+            assertEquals(3, reads)
+            assertTrue(screen.visible("Ari was a narrator."))
+            screen.select("Done")
+            assertTrue(screen.visible("Died aged 47 · Albany"))
+        }
+    }
+
     @Test
     fun guestCreditsCountEpisodes() {
         val totals = ConnectionCoverage(2, 1, 6, 2, 1, 1, 1)

@@ -393,7 +393,7 @@ internal fun ConnectionCard.evidenceSource(reason: String): String? = actions.fi
 /** A block represents one set of titles. Keep the role with its value
  * when the layout stacks for a long label or enlarged text. */
 @Composable
-private fun Facts(
+internal fun Facts(
     block: ConnectionEvidence,
     primary: Boolean = false,
     showScope: Boolean = true,
@@ -634,8 +634,23 @@ private fun Monogram(item: ConnectionCard) {
     }
 }
 
-private fun initials(title: String) = title.split(' ').filter(String::isNotBlank).take(2)
+internal fun initials(title: String) = title.split(' ').filter(String::isNotBlank).take(2)
     .joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase()
+
+@Composable
+internal fun DetailFilmPoster(film: DetailFilm, artwork: ConnectionArtwork, modifier: Modifier) {
+    val still = film.route.mediaType == com.ferrex.android.core.browse.BrowseMediaType.Episode
+    Box(modifier.aspectRatio(if (still) 16f / 9f else 2f / 3f).clip(RoundedCornerShape(5.dp))
+        .background(Colors.Drawer), contentAlignment = Alignment.Center) {
+        Text(initials(film.title), maxLines = 1, color = Colors.Muted,
+            style = MaterialTheme.typography.titleLarge, modifier = Modifier.clearAndSetSemantics { })
+        val ready = film.art?.let { artwork.images[it] as? ImageResolution.Ready }
+        if (ready != null && artwork.loader != null) {
+            AsyncImage(model = ready.url, imageLoader = artwork.loader, contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+    }
+}
 
 @Composable
 internal fun OriginPoster(title: String, key: ImageRequestKey, ready: ImageResolution.Ready?, loader: ImageLoader) {

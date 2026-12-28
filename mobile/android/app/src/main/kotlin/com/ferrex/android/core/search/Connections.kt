@@ -31,7 +31,30 @@ data class ConnectionPage(
     val notice: String? = null,
     val coverage: ConnectionCoverage,
     val authority: ConnectionAuthority,
+    val profile: ConnectionProfile? = null,
 )
+
+@Serializable
+data class ConnectionProfile(
+    val id: Long,
+    @SerialName("title_count") val titleCount: Int,
+    val department: String? = null,
+    val birthplace: String? = null,
+    val born: String? = null,
+    val died: String? = null,
+    val age: Int? = null,
+    val biography: String? = null,
+    val about: JsonObject? = null,
+) {
+    // Names and portraits are not unique. Both the answer and its expansion
+    // must refer to the exact person the viewer selected.
+    internal fun belongsTo(request: JsonObject): Boolean {
+        val source = buildJsonObject { put("person", id) }
+        if (id <= 0 || titleCount < 0 || request["source"] != source || "other" in request) return false
+        if (request["view"] == JsonPrimitive("profile")) return about == null
+        return about != null && about["source"] == source && about["view"] == JsonPrimitive("profile") && "other" !in about
+    }
+}
 
 @Serializable
 data class ConnectionCoverage(
@@ -148,6 +171,8 @@ internal data class ConnectionTrail(
     val root: JsonObject,
     val steps: List<ConnectionStep> = listOf(ConnectionStep(root)),
     val returning: Boolean = false,
+    /** When a suggestion on a detail page starts a new trail, its frame still belongs to the original work. */
+    val owner: JsonObject = root,
 ) {
     val current get() = steps.last()
     fun advance(next: JsonObject, scroll: Int, section: Int = 0, navigationScroll: Int = 0,
@@ -192,6 +217,8 @@ internal class ConnectionReader(private val transport: MediaSearchTransport) {
             ContentAccessAuthority.stale(scope)
             return null
         }
+        if (page.profile?.belongsTo(request) == false ||
+            (request["view"] == JsonPrimitive("profile") && page.profile == null)) return null
         return page
     }
 

@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.tv.ui.foundation.*
 import androidx.compose.runtime.Composable
+import com.ferrex.android.ui.connections.DetailCreditHost
+import com.ferrex.android.ui.connections.LocalDetailCreditHost
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -384,7 +386,7 @@ internal fun TvHomeScreen(
         detailConnectionUi.networkActionsEnabled && !partyOpen && collectionState.layer == null &&
             collectionActionId == null && playbackSession?.activeRoute == null,
     ) { nav.isCurrent(connectionCaller) && nav.playback == null }
-    val connectionImages = connections?.images.orEmpty()
+    val connectionImages = connections?.let { it.images + it.detailImages }.orEmpty()
     val modalVisible = connections?.visible == true || partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
@@ -1442,7 +1444,10 @@ internal fun TvHomeScreen(
         TvLoadingScreen()
         return@Box
     }
-    CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
+    val creditHost = connections?.takeIf { childScreen is TvHomeChild.Detail }?.let { entry ->
+        DetailCreditHost(entry, { nav.openDetail(connectionCaller, it) })
+    }
+    CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible, LocalDetailCreditHost provides creditHost) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"
         // A details page belongs to the destination it was opened under.
         is TvHomeChild.Detail -> when (nav.view.top.destination) { NavDestination.LIBRARIES -> "browse"; NavDestination.COLLECTIONS -> "collections"
@@ -1451,7 +1456,7 @@ internal fun TvHomeScreen(
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> if (builderShown) "Build a collection" else "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
         enabled = true, modalVisible = modalVisible,
         headerFocus = headerFocus, onDestination = ::selectRoot,
-        onConnections = connections?.takeIf { it.source != null }?.let { it::open },
+        onConnections = connections?.takeIf { childScreen == TvHomeChild.Collections && it.source != null }?.let { it::open },
         back = if (builderShown || childScreen is TvHomeChild.Detail || nav.collectionFrame() != null)
             TvSidebarBack(if (builderShown) "Back to Collections" else detailBackLabel(), sidebarBack) { handleBack(BackSource.EXPLICIT) } else null,
         visit = nav.view.top.id.takeIf { childScreen is TvHomeChild.Detail },

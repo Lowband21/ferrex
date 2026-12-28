@@ -44,7 +44,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import com.ferrex.android.ui.connections.DetailRead
+import com.ferrex.android.ui.connections.rememberDetailCredits
+import com.ferrex.android.tv.ui.detail.TvCreditRow
+import com.ferrex.android.tv.ui.detail.tvOffset
+import com.ferrex.android.tv.ui.detail.tvSlots
+import com.ferrex.android.tv.ui.detail.tvStart
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
@@ -264,15 +271,28 @@ internal fun TvMediaDetailScreen(
             }
             val actionable = notices.filter { it.action != null }
             val rails = remember(page?.rails, selector) { page?.rails.orEmpty().filter { it.items.isNotEmpty() && it.kind in TvRails } }
+            val discovery = rememberDetailCredits(page)
+            val credits = discovery?.takeIf { it.visible }
+            val suggestions = section(SectionKind.RECOMMENDATIONS)
+            val opening = rails.takeWhile {
+                it.kind == DetailRailKind.Episodes || it.kind == DetailRailKind.SiblingEpisodes
+            }.size
+            val beforeCredits = credits?.insertAfter(rails, opening) ?: opening
             val facts = remember(page, detailResult) { page?.let { it.aboutFacts(detailResult) }.orEmpty() }
             val seasonIndex = selector?.entries?.indexOfFirst { it.stableId == selector.selectedSeasonId } ?: -1
             val rows = buildList {
                 add(CouchRowFact.Bar(bar.row))
                 add(CouchRowFact.Notices(actionable.size.toUInt()))
                 selector?.let { add(CouchRowFact.Section(SectionKind.SEASONS, it.entries.size.toUInt(), seasonIndex.takeIf { at -> at >= 0 }?.toUInt(), null)) }
-                rails.forEach { rail ->
+                for (index in 0..rails.size) {
+                    if (index == beforeCredits && credits != null) {
+                        add(CouchRowFact.Section(SectionKind.RECOMMENDATIONS, credits.tvSlots().toUInt(),
+                            credits.tvStart().toUInt(), null))
+                    }
+                    val rail = rails.getOrNull(index) ?: continue
                     add(CouchRowFact.Section(rail.kind.section, rail.items.size.toUInt(),
-                        rail.items.indexOfFirst { it.selected }.takeIf { it >= 0 }?.toUInt(),
+                        credits?.portrait?.takeIf { it.rail == rail.stableKey }?.index?.toUInt()
+                            ?: rail.items.indexOfFirst { it.selected }.takeIf { it >= 0 }?.toUInt(),
                         selector?.selectedSeasonId?.takeIf { rail.kind == DetailRailKind.Episodes }?.let(DetailPageMapper::presentationKey)))
                 }
                 if (page != null && page.emptyState == null && (!page.overview.isNullOrBlank() || facts.isNotEmpty())) add(CouchRowFact.About(1u))
@@ -295,13 +315,32 @@ internal fun TvMediaDetailScreen(
                 }
             }
             val focusAllowed = LocalTvFocusAllowed.current && restoreFocus
+            // Only focus an item from the rows we just composed. A cached reply
+            // can finish before the loading row's effects even start. Its slot
+            // zero then becomes About and the first film moves to slot one.
+            val target = credits?.takeIf { focusAllowed && it.reveal && it.read != DetailRead.Loading }
+                ?.let { CouchFocus(suggestions, it.tvStart().toUInt()) }
+            val ticket = credits?.request
+            LaunchedEffect(credits, ticket, target) {
+                if (credits == null || target == null) return@LaunchedEffect
+                // Let the controller receive these rows and the lazy rail attach
+                // its focus requesters. A deliberate move cancels the transfer.
+                withFrameNanos { }
+                if (!credits.current() || !credits.reveal || credits.request != ticket) return@LaunchedEffect
+                if (couch.holdsRemote) couch.focused(target)
+                credits.revealed()
+            }
             val scroll = retainedScrollState ?: rememberScrollState()
             val margin = with(LocalDensity.current) { 28.dp.roundToPx() }
             LaunchedEffect(couch.view, couch.placement, focusAllowed) {
                 if (!focusAllowed || !couch.holdsRemote) return@LaunchedEffect
                 couch.scrollTarget(scroll.viewportSize, margin)?.let { if (it != scroll.value) scroll.animateScrollTo(it) }
             }
-            LaunchedEffect(couch.view.focus, focusAllowed, couch.holdsRemote, options == null) {
+            val suggestionFocus = couch.view.focus?.takeIf { it.row == suggestions }
+            val filmIndex = suggestionFocus?.index?.toInt()?.minus(credits?.tvOffset() ?: 0)
+            val posterFocus = filmIndex != null && filmIndex in credits?.matches?.films.orEmpty().indices
+            LaunchedEffect(couch.view.focus, focusAllowed, couch.holdsRemote, options == null,
+                credits?.read.takeIf { suggestionFocus != null }) {
                 val focus = couch.view.focus ?: return@LaunchedEffect
                 if (!focusAllowed || !couch.holdsRemote || options != null) return@LaunchedEffect
                 // A rail may still be composing the item it scrolled to.
@@ -315,9 +354,24 @@ internal fun TvMediaDetailScreen(
                 ModernBrowseTypography {
                     Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas).testTag(FerrexQaTags.Tv.Detail)
                         .onFocusChanged { if (it.hasFocus) couch.holdsRemote = true }
+                        .onKeyEvent { event ->
+                            // The focused poster can consume directions on its back. All other
+                            // directions still go to the shared controller, once per key down.
+                            val direction = event.key.couchDirection
+                            if (posterFocus && direction != null && event.type == KeyEventType.KeyDown) {
+                                carryOut(couch.move(direction))
+                                true
+                            } else false
+                        }
                         .onPreviewKeyEvent { event ->
                             val direction = event.key.couchDirection
+                            // A move made after choosing a person outranks the pending focus transfer.
+                            if (direction != null && event.type == KeyEventType.KeyDown && discovery?.reveal == true) {
+                                discovery.moved()
+                            }
                             when {
+                                posterFocus && (direction != null ||
+                                    event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_MENU) -> false
                                 event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_MENU &&
                                     onConnections != null && focusAllowed && options == null -> {
                                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) onConnections()
@@ -362,7 +416,13 @@ internal fun TvMediaDetailScreen(
                                     options = TvDetailOptions(shown?.title ?: "Season", shown?.badge, seasonBar.list)
                                 }
                             }
-                            rails.forEach { rail ->
+                            for (index in 0..rails.size) {
+                                if (index == beforeCredits && credits != null) {
+                                    val state = railStates.getOrPut("credit-films") { LazyListState() }
+                                    val portraits = credits.portrait?.let { railStates.getOrPut(it.rail) { LazyListState() } }
+                                    TvCreditRow(credits, couch, state, artwork, portraits)
+                                }
+                                val rail = rails.getOrNull(index) ?: continue
                                 val row = section(rail.kind.section)
                                 val state = railStates.getOrPut(rail.stableKey) { LazyListState() }
                                 // The season tabs already name the episodes under them.
@@ -371,7 +431,7 @@ internal fun TvMediaDetailScreen(
                                     TvDetailRow(row, couch, title = title) {
                                         if (rail.kind == DetailRailKind.Episodes || rail.kind == DetailRailKind.SiblingEpisodes)
                                             TvEpisodeRail(row, rail.items, couch, state, artwork) { it.route?.let(onOpenDetail) }
-                                        else TvPeopleRail(row, rail.items, couch, state, artwork)
+                                        else TvPeopleRail(row, rail.items, couch, state, artwork, discovery, rail.stableKey)
                                     }
                                 }
                             }
@@ -441,16 +501,8 @@ private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: 
                 .semantics(mergeDescendants = true) {
                     onClick("Connections for ${page.title}") { onConnections(); true }
                 }
-            Column(Modifier.width(it.width).then(target), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TvDetailArt(it.art, it.aspect, artwork, Modifier.width(it.width).aspectRatio(it.aspect)) {
-                    BrowseIcon("play", size = 28.dp, tint = ModernBrowseTheme.Muted)
-                }
-                if (onConnections != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        BrowseIcon("connections", size = 16.dp, tint = ModernBrowseTheme.Teal)
-                        Text("Menu · Connections", fontSize = 11.sp, lineHeight = 15.sp, color = ModernBrowseTheme.Teal)
-                    }
-                }
+            TvDetailArt(it.art, it.aspect, artwork, Modifier.width(it.width).aspectRatio(it.aspect).then(target)) {
+                BrowseIcon("play", size = 28.dp, tint = ModernBrowseTheme.Muted)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -464,7 +516,7 @@ private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: 
                 !(page.kind == DetailPageKind.Episode && EpisodeCoordinate.matches(it.label)) }.map { it.label } +
                 result.genres().take(2)).joinToString("  ·  ").takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.Control, maxLines = 1) }
             page.overview?.takeIf { it.isNotBlank() }?.let {
-                Text(it, Modifier.widthIn(max = 580.dp), color = ModernBrowseTheme.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+                Text(it, Modifier.widthIn(max = 474.dp), color = ModernBrowseTheme.Text, fontSize = 13.sp, lineHeight = 19.sp,
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(4.dp))
@@ -497,7 +549,11 @@ private fun TvDetailBackdrop(page: DetailPageModel, artwork: TvDetailArtwork, sc
             alpha = (1f - scroll.value / size.height).coerceIn(0f, 1f) * .75f
         }) {
             TvDetailArt(art, 16f / 9f, artwork, Modifier.fillMaxSize()) {}
-            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to ModernBrowseTheme.Canvas, .6f to Color.Transparent)))
+            // Keep a bright still clear at the far edge, with enough shadow behind the synopsis.
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                0f to ModernBrowseTheme.Canvas, .53f to ModernBrowseTheme.Canvas.copy(alpha = .72f),
+                .9f to Color.Transparent,
+            )))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(.35f to Color.Transparent, 1f to ModernBrowseTheme.Canvas)))
         }
     }

@@ -15,6 +15,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -339,7 +342,15 @@ private fun PhoneDetailStageBackdrop(
         imageLoader = imageLoader,
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
+        // The stage already renders its backdrop in an alpha layer. Feather
+        // that image into the ambient color behind the scrolling credits.
+        modifier = Modifier.fillMaxSize().drawWithCache {
+            val fade = Brush.verticalGradient(.36f to Color.Black, 1f to Color.Transparent)
+            onDrawWithContent {
+                drawContent()
+                drawRect(fade, blendMode = BlendMode.DstIn)
+            }
+        },
     )
 }
 

@@ -89,6 +89,44 @@ class ConnectionsTest {
         }
     }
 
+    @Test fun aboutUsesTheSelectedPersonAndCurrentGrantAcrossBothReads() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val origin = server.url("/gateway/").toString()
+            val scope = verifiedTestScope(origin, user, listOf(library))
+            val expected = ContentAccessAuthority.snapshot(scope)!!.connectionAuthority()
+            val reader = reader(origin)
+            val root = buildJsonObject { putJsonObject("source") { put("person", 42) } }
+            val query = """{"source":{"person":42},"view":"profile","page":0}"""
+            fun answer(fields: String) {
+                server.enqueue(MockResponse().setBody(example.replace("SERVER", expected.server)
+                    .replace("\"title\":\"Two collaborators\"",
+                        """"title":"Ari Shore","profile":{"title_count":1,$fields}""")))
+            }
+            answer(""""id":42,"biography":null,"about":$query""")
+            val preview = checkNotNull(reader.page(scope, root)?.profile)
+            assertNull(preview.biography)
+            assertEquals(1, server.requestCount)
+            server.takeRequest()
+            val action = checkNotNull(preview.about)
+            answer(""""id":42,"age":47,"died":"April 15, 2008","biography":"From this server","about":null""")
+            val full = checkNotNull(reader.page(scope, action)?.profile)
+            assertEquals("From this server", full.biography)
+            assertEquals(47, full.age)
+            assertNull(full.about)
+            val sent = server.takeRequest()
+            assertEquals("/gateway/api/v1/discovery/connections", sent.path)
+            val body = Json.parseToJsonElement(sent.body.readUtf8()).jsonObject
+            assertEquals(JsonObject(action + ("expected" to Json.encodeToJsonElement(expected))), body)
+            // A shared display name does not make the other person's biography valid.
+            answer(""""id":17,"biography":"Wrong profile","about":null""")
+            assertNull(reader.page(scope, action))
+            answer(""""id":42,"about":${query.replace("42", "17")}""")
+            assertNull(reader.page(scope, root))
+            assertTrue(ContentAccessAuthority.isCurrent(scope))
+        }
+    }
+
     @Test fun restrictedResultsAndMalformedRoutesNeverReachTheViewer() = runTest {
         MockWebServer().use { server ->
             server.start()

@@ -35,6 +35,7 @@ import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.*
 import com.ferrex.android.core.watch.ContinueWatchingCard
 import com.ferrex.android.core.watch.ContinueWatchingProgressState
+import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.ui.detail.PhoneDetailScreen
 import com.ferrex.android.ui.home.AuthenticatedPhoneShell
@@ -190,15 +191,19 @@ internal class ConnectionPosters(private val library: String) {
     }
 
     @Composable
-    fun Details(entry: ConnectionEntry, movie: DetailLoadResult.Movie, parentFrame: ULong, back: () -> Unit) {
+    fun Details(entry: ConnectionEntry, movie: DetailLoadResult.Movie, parentFrame: ULong, back: () -> Unit, caller: String? = null) {
+        val id = movie.detail.id
+        val watch = WatchRepositoryState(media = mapOf(id to WatchMediaProgress(id)))
         CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text) {
             PhoneDetailScreen(
-                movie, WatchRepositoryState(), images, true, loader, entry.scope, null, health, null, back,
+                movie, watch, images, true, loader, entry.scope, null, health, null, back,
                 onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {},
                 onChangeServer = {}, onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {},
                 onClearProgress = {}, onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> },
                 onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { error("Unexpected Play") },
-                onSave = { error("Unexpected Save") }, callerLabel = entry.callerLabel(parentFrame), onConnections = entry::open,
+                // PhoneHomeScreen supplies one list state per visit.
+                listState = androidx.compose.runtime.remember(movie.route) { androidx.compose.foundation.lazy.LazyListState() },
+                onSave = { error("Unexpected Save") }, callerLabel = entry.callerLabel(parentFrame) ?: caller, onConnections = entry::open,
             )
             ConnectionDialog(entry, false, images, loader, movie) { error("Unexpected Details") }
         }

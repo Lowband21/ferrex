@@ -9,16 +9,20 @@ import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
 import android.view.KeyEvent.KEYCODE_DPAD_UP
 import android.view.KeyEvent.KEYCODE_MENU
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.connection.SaveServer
+import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.search.*
+import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.tv.ui.TvCollectionsScreen
 import com.ferrex.android.tv.ui.TvMediaDetailScreen
@@ -43,6 +47,136 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 internal class TvConnectionsTest : ConnectionsScreenFixture() {
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun inlinePostersOwnMenuDirectionsAndTheReturnToTheSelectedCredit() {
+        val library = CreditLibrary()
+        val start = library.at
+        library.detailOnTv().use { screen ->
+            fun checkFocus(title: String) = assertTrue("Expected $title, found " + screen.focused(), title in screen.focused().orEmpty())
+            screen.picture("design-tv-inline-open")
+            assertFalse(screen.visible("Menu · Connections"))
+            assertTrue(screen.visible("Also directed by"))
+            screen.press(KEYCODE_DPAD_DOWN)
+            screen.picture("design-tv-inline-credit")
+            checkFocus("Fantastic Mr. Fox")
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            screen.picture("design-tv-inline-cast")
+            checkFocus("Willem Dafoe")
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-inline-person")
+            checkFocus("Fantastic Mr. Fox")
+            assertTrue(screen.visible("Also featuring"))
+            screen.press(KEYCODE_DPAD_UP)
+            checkFocus("Willem Dafoe")
+            screen.press(KEYCODE_DPAD_DOWN)
+            checkFocus("Fantastic Mr. Fox")
+            screen.press(KEYCODE_DPAD_LEFT)
+            checkFocus("About")
+            assertFalse(library.requests.any { it["view"] == JsonPrimitive("profile") })
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-inline-about")
+            assertEquals(JsonPrimitive("profile"), library.requests.last()["view"])
+            assertTrue(screen.visible("July 22, 1955 (age 71)"))
+            screen.press(KEYCODE_BACK)
+            checkFocus("About")
+            screen.press(KEYCODE_DPAD_RIGHT)
+            checkFocus("Fantastic Mr. Fox")
+            screen.press(KEYCODE_DPAD_RIGHT)
+            checkFocus("The Lighthouse")
+            screen.picture("design-tv-inline-right")
+            screen.press(KEYCODE_MENU)
+            assertFalse(library.active.visible)
+            screen.picture("design-tv-inline-hold")
+            screen.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_DOWN, KEYCODE_BACK)
+            checkFocus("The Lighthouse")
+            screen.press(KEYCODE_MENU, KEYCODE_DPAD_LEFT)
+            checkFocus("Fantastic Mr. Fox")
+            assertFalse(screen.nodes().any {
+                "Connections for The Lighthouse" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+            })
+            screen.press(KEYCODE_MENU)
+            screen.picture("design-tv-inline-fox-menu")
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-inline-explore")
+            assertTrue(library.active.visible)
+            assertNotEquals(library.active.source, library.active.trail?.root)
+            screen.press(KEYCODE_BACK)
+            checkFocus("Fantastic Mr. Fox")
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-inline-next")
+            assertNotEquals(start, library.at)
+            screen.press(KEYCODE_DPAD_LEFT)
+            checkFocus("Back to The Grand Budapest Hotel")
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals(start, library.at)
+            screen.picture("design-tv-inline-back")
+            checkFocus("Fantastic Mr. Fox")
+            assertEquals(13L, library.active.detailChoice?.person)
+            screen.press(KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER)
+            screen.picture("design-tv-inline-clear")
+            assertTrue(screen.visible("Wes Anderson"))
+            assertTrue(library.saves.isEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun duplicateCreditsFollowTheChosenJobAndItsRowOnReturn() {
+        val library = CreditLibrary().apply { duplicate = true }
+        library.detailOnTv().use { screen ->
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT)
+            assertTrue(screen.focused().orEmpty().contains("Producer"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertTrue(screen.focused().orEmpty().contains("Fantastic Mr. Fox"))
+            val chosen = requireNotNull(library.active.detailChoice?.portrait)
+            assertEquals(13L, chosen.person)
+            assertEquals(1, chosen.index)
+            screen.press(KEYCODE_DPAD_LEFT, KEYCODE_DPAD_CENTER)
+            assertTrue(screen.visible("Producer in The Grand Budapest Hotel"))
+            screen.press(KEYCODE_BACK, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER)
+            screen.press(KEYCODE_DPAD_LEFT, KEYCODE_DPAD_CENTER)
+            assertEquals(chosen, library.active.detailChoice?.portrait)
+            screen.press(KEYCODE_DPAD_UP)
+            assertTrue(screen.focused().orEmpty().contains("Producer"))
+            screen.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            assertTrue(screen.focused().orEmpty().contains("Jopling"))
+            screen.press(KEYCODE_DPAD_CENTER)
+            val cast = requireNotNull(library.active.detailChoice?.portrait)
+            assertEquals(chosen.person, cast.person)
+            assertNotEquals(chosen.rail, cast.rail)
+        }
+    }
+
+    private fun CreditLibrary.detailOnTv(watchReady: Boolean = true) = screen { art, details, movie, back ->
+        TvCreditPage(art, details, movie, back, caller = caller, watchReady = watchReady)
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun browsingTheCastTakesPrecedenceOverALateReply() {
+        val library = CreditLibrary()
+        library.detailOnTv(watchReady = false).use { screen ->
+            screen.press(KEYCODE_DPAD_DOWN)
+            assertTrue("Retry watch state" in screen.focused().orEmpty())
+            screen.picture("design-tv-inline-recovery")
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            assertTrue("Willem Dafoe" in screen.focused().orEmpty())
+            val held = CompletableDeferred<Unit>()
+            library.pending = held
+            screen.press(KEYCODE_DPAD_CENTER, KEYCODE_DPAD_LEFT)
+            val previous = screen.focused()
+            assertTrue("Tony Revolori" in previous.orEmpty())
+            val stop = screen.nodes().first { it.config.getOrNull(SemanticsProperties.Focused) == true }
+            assertNull(stop.config.getOrNull(SemanticsActions.OnClick))
+            library.pending = null
+            held.complete(Unit)
+            screen.settle()
+            assertTrue(screen.visible("Also featuring"))
+            assertEquals(previous, screen.focused())
+        }
+    }
+
     private fun collection() = show(true, shelf = { art ->
         art.HomeBackground {
             TvUiScaled(3) {
@@ -254,29 +388,13 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
     @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
     fun aFilmOpenedFromAMatchNamesTheWayBackEvenAfterAnotherSearch() {
         show(true, cinema = true, fromPoster = true) { art, details, movie, back ->
-            TvUiScaled(3) {
-                val sidebar = remember { FocusRequester() }
-                val caller = details.callerLabel(entry.frame) ?: "Home"
-                TvNavigationShell("home", "Home", enabled = true, modalVisible = details.visible,
-                    headerFocus = remember { FocusRequester() }, onDestination = {}, onDiagnostics = {},
-                    back = TvSidebarBack("Back to $caller", sidebar, back), visit = details.frame,
-                    onConnections = details::open) {
-                    TvMediaDetailScreen(movie, WatchRepositoryState(), LibraryFreshness.Fresh(26, 0L),
-                        art.images, art.loader, details.scope, null, art.health, onBack = back,
-                        onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {},
-                        onChangeServer = {}, onResetConnection = {}, onRetryWatch = {}, onClearProgress = {},
-                        onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> },
-                        onPlaybackContract = { error("Unexpected Play") }, onOpenDetail = { error("Unexpected title") },
-                        onOpenDiagnostics = {}, onSave = { error("Unexpected Save") }, onConnections = details::open,
-                        onLeaveToSidebar = { sidebar.requestFocus() }, retainedCouch = remember { TvCouchPage() })
-                }
-                ConnectionDialog(details, true, art.images, art.loader, movie) { error("Unexpected Details") }
-            }
+            TvCreditPage(art, details, movie, back, details.callerLabel(entry.frame) ?: "Home")
         }.use { screen ->
             assertTrue(screen.focused().orEmpty().contains("Details, Blade Runner 2049"))
             screen.press(KEYCODE_DPAD_CENTER)
             screen.picture("design-tv-title")
             assertTrue(screen.visible("Blade Runner 2049"))
+            assertTrue(screen.says("tv-credit-film-0").orEmpty().contains("Arrival"))
             screen.press(KEYCODE_MENU)
             screen.picture("design-tv-title-credits")
             assertTrue(screen.focused().orEmpty().contains("Details, Arrival"))
@@ -287,7 +405,7 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
             screen.press(KEYCODE_DPAD_CENTER)
             screen.picture("design-tv-title-return")
             assertTrue(screen.focused().orEmpty().contains("Details, Blade Runner 2049"))
-            assertEquals(3, reads)
+            assertEquals(4, reads)
             assertEquals(requests.first(), requests.last())
             assertEquals(0, writes)
         }
@@ -313,5 +431,38 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
             assertEquals(start.current.backdrop, entry.trail!!.current.backdrop)
             assertEquals(0, writes)
         }
+    }
+}
+
+
+@Composable
+internal fun TvCreditPage(
+    art: ConnectionPosters,
+    details: ConnectionEntry,
+    movie: DetailLoadResult.Movie,
+    back: () -> Unit,
+    caller: String = "Home",
+    watchReady: Boolean = true,
+) {
+    val id = movie.detail.id
+    val watch = if (watchReady) WatchRepositoryState(media = mapOf(id to WatchMediaProgress(id)))
+        else WatchRepositoryState()
+    TvUiScaled(3) {
+        val sidebar = remember { FocusRequester() }
+        TvNavigationShell("home", "Home", enabled = true, modalVisible = details.visible,
+            headerFocus = remember { FocusRequester() }, onDestination = {}, onDiagnostics = {},
+            back = TvSidebarBack("Back to $caller", sidebar, back), visit = details.frame) {
+            CompositionLocalProvider(LocalTvFocusAllowed provides !details.visible) {
+                TvMediaDetailScreen(movie, watch, LibraryFreshness.Fresh(26, 0L),
+                    art.images, art.loader, details.scope, null, art.health, onBack = back,
+                    onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {},
+                    onChangeServer = {}, onResetConnection = {}, onRetryWatch = {}, onClearProgress = {},
+                    onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> },
+                    onPlaybackContract = { error("Unexpected Play") }, onOpenDetail = { error("Unexpected title") },
+                    onOpenDiagnostics = {}, onSave = { error("Unexpected Save") }, onConnections = details::open,
+                    onLeaveToSidebar = { sidebar.requestFocus() }, retainedCouch = remember { TvCouchPage() })
+            }
+        }
+        ConnectionDialog(details, true, art.images, art.loader, movie) { error("Unexpected Details") }
     }
 }

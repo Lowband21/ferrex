@@ -42,6 +42,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     private val recomposer = Recomposer(dispatcher + clock)
     private val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
     private val root: View = activity.get().window.decorView
+    private val dialogStack = mutableListOf<android.app.Dialog>()
     private var focusedWindow = root
     private var frame = 0L
     private val screen = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -57,7 +58,15 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         settle()
     }
 
-    private fun dialog(): android.app.Dialog? = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
+    // A profile can sit over the Connections dialog. The latest dialog
+    // remains the dismissed one until the next show, so track the stack.
+    private val dialogs get() = dialogStack.filter { it.isShowing }
+
+    private fun dialog(): android.app.Dialog? {
+        dialogStack.removeAll { !it.isShowing }
+        ShadowDialog.getLatestDialog()?.takeIf { it.isShowing && it !in dialogStack }?.let(dialogStack::add)
+        return dialogStack.lastOrNull()
+    }
 
     fun settle() = advanceFrames(FRAMES)
 
@@ -77,7 +86,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
                 front.dispatchWindowFocusChanged(true)
                 focusedWindow = front
             }
-            for (panel in listOfNotNull(root, front.takeIf { it !== root })) {
+            for (panel in listOf(root) + dialogs.mapNotNull { it.window?.decorView }) {
                 views(panel).forEach { it.forceLayout() }
                 // The page fills the screen; a dialog takes what it needs of it.
                 val mode = if (panel === root) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
@@ -91,10 +100,13 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     private fun draw() {
         val canvas = Canvas(screen)
         root.draw(canvas)
-        dialog()?.window?.decorView?.let { panel ->
+        for (dialog in dialogs) {
+            val panel = dialog.window?.decorView ?: continue
+            canvas.save()
             canvas.drawColor(0x99000000.toInt())
             canvas.translate((width - panel.width) / 2f, (height - panel.height) / 2f)
             panel.draw(canvas)
+            canvas.restore()
         }
     }
 

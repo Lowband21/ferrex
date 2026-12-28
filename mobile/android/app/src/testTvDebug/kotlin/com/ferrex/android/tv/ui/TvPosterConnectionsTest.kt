@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -37,6 +39,9 @@ import com.ferrex.android.ui.RenderedScreen
 import com.ferrex.android.ui.connections.ConnectionDialog
 import com.ferrex.android.ui.connections.ConnectionEntry
 import com.ferrex.android.ui.connections.ConnectionPosters
+import com.ferrex.android.ui.connections.DetailCreditHost
+import com.ferrex.android.ui.connections.LocalDetailCreditHost
+import com.ferrex.android.ui.connections.TvCreditPage
 import com.ferrex.android.ui.theme.FerrexTheme
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import kotlinx.serialization.json.JsonObject
@@ -129,10 +134,25 @@ class TvPosterConnectionsTest {
                 return ApiResult.Success(posters.suggestions(request, grant))
             }
         })
-        val entry = ConnectionEntry(scope, reader, 1uL, null, mutableStateMapOf()) { true }
-        val actions = posters.actions(entry) { _, key -> details.add(key) }
+        val visiting = mutableStateOf(false)
+        val entry = ConnectionEntry(scope, reader, 1uL, null, mutableStateMapOf()) { !visiting.value }
+        val actions = posters.actions(entry) { _, key ->
+            details.add(key)
+            visiting.value = true
+        }
         RenderedScreen {
             FerrexTheme {
+                if (visiting.value) {
+                    val film = remember { posters.arrival(posters.cards.first().route) }
+                    val page = remember {
+                        ConnectionEntry(scope, reader, 2uL, connectionOrigin(film.route, null), mutableStateMapOf()) { visiting.value }
+                    }
+                    val host = DetailCreditHost(page, { error("Unexpected film") })
+                    CompositionLocalProvider(LocalDetailCreditHost provides host) {
+                        TvCreditPage(posters, page, film, { visiting.value = false })
+                    }
+                    return@FerrexTheme
+                }
                 val header = remember { FocusRequester() }
                 posters.HomeBackground {
                     TvUiScaled(rows.intValue) {
@@ -190,6 +210,14 @@ class TvPosterConnectionsTest {
             assertTrue(caption.distinct().size > 2)
             screen.press(KEYCODE_DPAD_CENTER)
             assertEquals(posters.cards.first().stableKey, details.single())
+            screen.picture("design-tv-arrival-page")
+            assertTrue(screen.says("tv-credit-film-0").orEmpty().contains("Blade Runner 2049"))
+            assertEquals(connectionOrigin(posters.cards.first().route, null)?.get("source"), requests.single()["source"])
+            screen.press(KEYCODE_DPAD_LEFT, KEYCODE_DPAD_CENTER)
+            assertFalse(visiting.value)
+            assertTrue(screen.focused().orEmpty().contains("Arrival"))
+            screen.picture("design-tv-after-details")
+            requests.clear()
             screen.press(KEYCODE_MENU)
             screen.picture("design-home-tv-turn")
             assertTrue(screen.showsReverse("Arrival"))
