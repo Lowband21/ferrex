@@ -69,6 +69,14 @@ pub fn focus_on_slate(accent: Color) -> Color {
     stroke
 }
 
+/// The same hue, at most as light as `luminance` says, so that words can lie
+/// on it.
+pub fn no_lighter_than(color: Color, luminance: f32) -> Color {
+    let [r, g, b, alpha] = color.into_linear();
+    let scale = (luminance / color.relative_luminance()).min(1.0);
+    Color::from_linear_rgba(scale * r, scale * g, scale * b, alpha)
+}
+
 /// Set the global accent color
 ///
 /// This updates the atomic storage that all theme functions read from.

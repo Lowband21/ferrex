@@ -9,7 +9,10 @@ use iced::{
 };
 
 use crate::infra::design_tokens::SurfaceTokens;
-use crate::infra::theme::{accent, accent::focus_on_slate};
+use crate::infra::theme::{
+    accent,
+    accent::{focus_on_slate, no_lighter_than},
+};
 use crate::state::State;
 use ferrex_player_kit::{color::mix, tone, word};
 
@@ -212,7 +215,7 @@ mod tests {
     use crate::domains::ui::windows::WindowKind;
 
     #[test]
-    fn form_selection_preserves_text_and_highlight_contrast() {
+    fn selected_text_can_be_read_with_every_accent() {
         for accent in [
             MediaServerTheme::ACCENT,
             Color::WHITE,
@@ -220,12 +223,9 @@ mod tests {
             Color::from_rgb8(0, 0, 255),
             Color::from_rgb8(255, 240, 0),
         ] {
-            let selection = TextInput::form_selection(accent);
+            let selection = TextInput::selection(accent);
             assert!(selection.relative_contrast(tone::WELL) >= 3.);
-            assert!(
-                selection.relative_contrast(MediaServerTheme::TEXT_PRIMARY)
-                    >= 4.5
-            );
+            assert!(selection.relative_contrast(word::TEXT) >= 4.5);
         }
     }
 
@@ -679,32 +679,12 @@ impl Default for TextInput {
 impl TextInput {
     /// Iced keeps the same text colour inside a selection. Tint the
     /// highlight to a luminance between the dark field and light text.
-    fn form_selection(accent: Color) -> Color {
-        let tint = focus_on_slate(accent);
-        let [r, g, b, _] = tint.into_linear();
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    fn selection(accent: Color) -> Color {
         // At 0.14 the highlight clears 3:1 against the field while the
         // text clears 4.5:1 against the highlight, even for a white accent.
-        let scale = 0.14 / luminance.max(0.14);
-        Color::from_linear_rgba(scale * r, scale * g, scale * b, 1.0)
+        no_lighter_than(focus_on_slate(accent), 0.14)
     }
 
-    /// Entry fields sit between the dark input fill and a lighter form panel.
-    /// Delineate both edges.
-    pub(crate) fn form(
-        tenfoot: bool,
-    ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + Copy {
-        move |theme, status| {
-            let mut field = Self::style()(theme, status);
-            if !tenfoot {
-                field.selection = Self::form_selection(field.selection);
-                if status == text_input::Status::Active {
-                    field.border.color = Color::from_rgb8(92, 122, 130);
-                }
-            }
-            field
-        }
-    }
     pub fn style() -> fn(&Theme, text_input::Status) -> text_input::Style {
         |_, status| {
             let (line, width) = match status {
@@ -731,7 +711,7 @@ impl TextInput {
                 icon: word::SOFT,
                 placeholder: word::DIM,
                 value,
-                selection: accent(),
+                selection: Self::selection(accent()),
             }
         }
     }
